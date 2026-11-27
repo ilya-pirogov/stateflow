@@ -24,6 +24,8 @@
 
 import type { StateFlowLogEntry } from "./logger";
 import {
+  type ArgsOf,
+  type CallSpec,
   delegatesOf,
   type HandlerRef,
   type HandlerSpec,
@@ -91,14 +93,22 @@ export interface DeclaredTransition {
   timeoutMs: number;
 }
 
+/** @internal What a row's StateResult.call asks for: the call handler `handler`, run with `args`. */
+export interface AskedCall {
+  handler: HandlerRef;
+  args: object;
+}
+
 /**
  * @internal What a reducer's StateResult decided: the instance it commits, where a refused step takes the node
- * (undefined, which only an ok answer leaves it: it stays as it was), and, for a transition, the rest.
+ * (undefined, which only an ok answer leaves it: it stays as it was), for a transition the rest, and for a call the
+ * handler it asks for, its next then being the node's own instance.
  */
 export interface ReducerAnswer {
   next: StateInstance<any>;
   failed: StateInstance<any> | undefined;
   transition: DeclaredTransition | null;
+  call?: AskedCall;
 }
 
 /** @internal A named result's data and where it folds: the result reducer `name` of `variant`. */
@@ -239,7 +249,7 @@ export abstract class Result {
 
   /**
    * The records of the outcomes of the declared handlers a send ran, one per handler and node, in the order of the
-   * calls: on the send's own result, those of the exit, update and enter handlers of the steps it ran before it
+   * calls: on the send's own result, those of the exit, update, enter and call handlers of the steps it ran before it
    * returned; when its step started works, on the result its done() resolves to, those and then one per work. A
    * commit handler's outcome is only logged. An outcome gives its kind, name, reason and data; a handler that threw,
    * or whose answer its step refused, gives one of kind `error`, and a work that ended unanswered one of kind
@@ -438,23 +448,46 @@ export abstract class Result {
   }
 }
 
+// Type-only key: no object holds it at run time.
+declare const CALL_ID: unique symbol;
+
 /**
  * What a signal reducer returns. A reducer may also return props or an instance bare: an instance is the same as
  * `StateResult.ok(instance)`, and props have no other way in, since ok and transition take instances only.
+ * `TCallId`, set only on a {@link StateResult.call}, is the id of the handler it asks for, so a row's return type
+ * admits the calls of its own variant only.
  */
-export class StateResult extends Result {
-  // What the reducer decided; null for ignored, rejected and error.
+export class StateResult<TCallId extends string = never> extends Result {
+  // Type-only: the id of the call handler this answer asks for. Public, because a private member loses its type in the
+  // emitted declarations.
+  declare readonly [CALL_ID]?: TCallId;
+
+  // What the reducer decided; null for ignored, rejected, error and a call.
   readonly #answer: ReducerAnswer | null;
 
-  private constructor(kind: ResultKind, reason: string | Error, answer: ReducerAnswer | null) {
+  // The handler a call asks for; null for every other answer.
+  readonly #call: AskedCall | null;
+
+  private constructor(
+    kind: ResultKind,
+    reason: string | Error,
+    answer: ReducerAnswer | null,
+    call: AskedCall | null = null,
+  ) {
     super(kind, reason);
     this.#answer = answer;
+    this.#call = call;
     Object.freeze(this);
   }
 
-  /** @internal What the reducer decided, read by the engine; null for ignored, rejected and error. */
+  /** @internal What the reducer decided, read by the engine; null for ignored, rejected, error and a call. */
   get answer(): ReducerAnswer | null {
     return this.#answer;
+  }
+
+  /** @internal The handler a call asks for, with its arguments, read by the engine; null for every other answer. */
+  get call(): AskedCall | null {
+    return this.#call;
   }
 
   /**
@@ -574,6 +607,23 @@ export class StateResult extends Result {
       );
     }
     return new StateResult(ResultKind.InTransition, "", { next, failed, transition: { temp, timeoutMs } });
+  }
+
+  /**
+   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}) runs in
+   * the step with `args`: after the step's enter handlers, with the step's AbortSignal, in the order the rows answered.
+   * Its outcome is recorded and logged and folds nowhere, since a call's outcomes carry no data; a rejected one refuses
+   * the step, as an enter handler's does. The other nodes the signal reaches answer as they would, and a dispatch whose
+   * answers are calls only is OK. Returned by the row of a signal, a fact or a work's outcome; a row of another state's
+   * result that returns it is an Error.
+   *
+   * @example
+   * ```ts
+   * keepaliveDue: (s) => StateResult.call(socket.live.handlers.sendPing, { ws: s.ws }),
+   * ```
+   */
+  static call<R extends HandlerRef<string, CallSpec>>(handler: R, args: ArgsOf<R>): StateResult<R["id"]> {
+    return new StateResult(ResultKind.OK, "", null, { handler, args });
   }
 
   /** The reducer does not take the signal: its state stays as it is. */
@@ -953,7 +1003,7 @@ export class ResultCollector {
    * returned, the error it threw, or what became of a transition handler's work. */
   logHandler(
     stateName: string,
-    type: "enter" | "exit" | "update" | "commit" | "transition",
+    type: "enter" | "exit" | "update" | "commit" | "transition" | "call",
     handlerName: string,
     result: unknown,
   ): void {

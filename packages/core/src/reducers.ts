@@ -142,9 +142,9 @@ export function reduce(
  * state, where only the declaring node takes the result, by its fold (see {@link fold}). As the reducers of a
  * signal run (see {@link reduce}): in pre-order with the states in the flow's order, every one on `snapshot`, with the
  * result's data for the signal, its answer read as a signal reducer's (see {@link normalize}), and their verdicts
- * merged in that order. A transition or a failed in an answer is an Error: the transition belongs to the signal
- * reducers, and a node that takes a result stays as it was when its step is refused, as a node whose reducer declared no
- * failed.
+ * merged in that order. A transition, a failed or a call in an answer is an Error: the transition and the call belong
+ * to the signal reducers, and a node that takes a result stays as it was when its step is refused, as a node whose
+ * reducer declared no failed.
  *
  * @returns The merged refusal (Rejected or Error); otherwise the answers, none when no node took the result.
  */
@@ -170,11 +170,10 @@ export function reduceResult(
       const outcome = runReducer(reducible, data, snapshot, where, byValue);
       if (outcome instanceof Result) {
         verdicts.push(outcome);
-      } else if (outcome.transition !== null || outcome.failed !== undefined) {
+      } else if (outcome.transition !== null || outcome.failed !== undefined || outcome.call !== undefined) {
+        const what = outcome.call === undefined ? "a transition or a failed" : "a call";
         verdicts.push(
-          Verdict.error(
-            new StateFlowError("SF056", `${where()} returned a transition or a failed; it answers with next only`),
-          ),
+          Verdict.error(new StateFlowError("SF056", `${where()} returned ${what}; it answers with next only`)),
         );
       } else {
         const node = decidedAt(decided, path);
@@ -421,8 +420,9 @@ export function reducerContext(
  * The return of a reducer that ran on `before`, its node's instance, as the node's answer, or as the verdict it gives
  * instead: a StateResult's ignored, rejected or error; an Error for an instance of another state, since a reducer
  * decides its own node only; an Error for a promise, since reducers are synchronous; an Error for anything that is
- * neither a StateResult, an instance nor props. `where` names the reducer in an Error's message; a function, so the
- * name is built only for an Error, not for every reducer of every dispatch.
+ * neither a StateResult, an instance nor props. A call (see StateResult.call) is an answer whose next is `before`.
+ * `where` names the reducer in an Error's message; a function, so the name is built only for an Error, not for every
+ * reducer of every dispatch.
  * Props become an instance of the node's current variant, so a parser's throw is the reducer's Error. In a keyed set,
  * a new element, a temp and a failed instance must keep the element's key. A nested node's transition is an answer
  * like a top-level one's: the plan lifts it into the face through its ancestors.
@@ -444,6 +444,10 @@ function normalize(
   }
   let answer: ReducerAnswer;
   if (returned instanceof StateResult) {
+    // A call has no answer of its own, so this comes first: its node stays as it is.
+    if (returned.call !== null) {
+      return { next: before, failed: undefined, transition: null, call: returned.call };
+    }
     if (returned.answer === null) {
       return returned;
     }

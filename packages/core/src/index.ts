@@ -47,7 +47,7 @@ export {
   setConsoleLogSilenced,
   setGlobalDispatchContextProvider,
 } from "./logger";
-export { Answers, HandlerRef, ignored, OutcomeRecord, ok, rejected } from "./outcomes";
+export { Answers, HandlerRef, ignored, OutcomeRecord, ok, passedByCaller, rejected } from "./outcomes";
 export {
   HandlerResult,
   Result,

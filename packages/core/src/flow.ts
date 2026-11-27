@@ -70,7 +70,15 @@ import {
   type StateFlowLogHandler,
   withGlobalLogHandlers,
 } from "./logger";
-import { answersOf, type HandlerRef, type HandlerSpecs, type Outcome, type OutcomeRecord } from "./outcomes";
+import {
+  answersOf,
+  type CallSpec,
+  type HandlerRef,
+  type HandlerSpec,
+  type HandlerSpecs,
+  type Outcome,
+  type OutcomeRecord,
+} from "./outcomes";
 import { isInReducer, runInReducer } from "./reducer-scope";
 import {
   type Answer,
@@ -86,7 +94,16 @@ import {
   reducerContext,
   type TreeReducers,
 } from "./reducers";
-import { HandlerResult, mergeResults, outcomeResult, Result, ResultCollector, ResultKind, Verdict } from "./result";
+import {
+  type AskedCall,
+  HandlerResult,
+  mergeResults,
+  outcomeResult,
+  Result,
+  ResultCollector,
+  ResultKind,
+  Verdict,
+} from "./result";
 import type { Signal } from "./signal";
 import {
   type AnyDefinition,
@@ -177,10 +194,10 @@ export type FlowTap = {
    * an abort when it is sent; a muted dispatch too, and one its reducers refuse or ignore. */
   dispatched(target: object, signal: Signal): void;
   /**
-   * A handler of `kind` gave `result` in `call`, one call of a step on one node: what an exit, update or enter handler
-   * returned, or what a transition handler's promise settled to, a throw as its Error, told when it settles: before the
-   * transition's end commits, or, for a late answer that settles once the transition ended (its timeout, another
-   * work's refusal, an abort, disposeFlow), after that end committed. A named result's name and data are in
+   * A handler of `kind` gave `result` in `call`, one call of a step on one node: what an exit, update, enter or call
+   * handler returned, or what a transition handler's promise settled to, a throw as its Error, told when it settles:
+   * before the transition's end commits, or, for a late answer that settles once the transition ended (its timeout,
+   * another work's refusal, an abort, disposeFlow), after that end committed. A named result's name and data are in
    * `result.named`, the data a refusal carries in `result.data`. `call.name` is the node's path as the log names it,
    * `call.instance` the instance the handler got; every handler of one call is told with the same `call` object, and
    * another call has another.
@@ -188,7 +205,7 @@ export type FlowTap = {
    */
   handled(
     target: object,
-    kind: "exit" | "update" | "enter" | "transition",
+    kind: "exit" | "update" | "enter" | "call" | "transition",
     call: { readonly name: string; readonly instance: StateInstance },
     result: Result,
   ): void;
@@ -465,8 +482,13 @@ type Step = {
   update: HandlerCall[];
   /** Also the calls of the commit handlers, which are keyed like enter handlers. */
   enter: HandlerCall[];
+  /** The calls the reducers of the step's signal asked for (see StateResult.call); empty in every other step. */
+  call: AskedHandlerCall[];
   changes: StateChange[];
 };
+
+/** A call a reducer asked for (see StateResult.call): the node it runs on, and the handler with its arguments. */
+type AskedHandlerCall = HandlerCall & { asked: AskedCall };
 
 /** What the reducers of a dispatch decided, prepared without touching the world: the committed snapshot `C` they ran
  * on, their reduction, and the first step: to next, or for a declared transition to its temp face. */
@@ -509,8 +531,8 @@ type DispatchRun = {
   lockId: symbol | null;
   /** The node works its steps started, which the done() of its result waits for (see awaitNodeWorks). */
   nodeWorks: NodeWork[];
-  /** The records of the outcomes its steps' declared exit, update and enter handlers answered, in the order of their
-   * calls, which the result of its entry reports (see finish). */
+  /** The records of the outcomes its steps' declared exit, update, enter and call handlers answered, in the order of
+   * their calls, which the result of its entry reports (see finish). */
   outcomes: OutcomeRecord[];
 };
 
@@ -1240,7 +1262,7 @@ function prepareDispatch(
     reduction.declared.length === 0
       ? N
       : face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next);
-  const first = prepareStep(meta, C, T);
+  const first = { ...prepareStep(meta, C, T), call: askedCalls(reduction) };
   // The transitional check: an Error when the dispatch would leave a node in a transitional variant, which commits
   // only as the temp of a declared transition. An abort's dispatch runs on a snapshot that holds one, the temp of
   // each pending transition, and its reducers must leave those of the transitions it aborts:
@@ -1637,16 +1659,29 @@ function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot):
     // diffNode collects in pre-order; reversed, this tree's exits run children first and later siblings first.
     exit.push(...tree.exit.reverse());
   }
-  return { from, to, exit, update, enter, changes };
+  return { from, to, exit, update, enter, call: [], changes };
 }
 
 /**
- * Runs a prepared step: its exit, update and enter handlers, the fold of the named results the update and enter
- * handlers returned into the nodes whose handlers returned them, the answers of the other states that take those
- * results (see {@link answerResults}), the commit of what that gives, then the commit delegates: `delegates` first,
- * then those the handlers' results carry, of every round, in the order of their calls (see HandlerResult.onCommit),
- * then the commit handlers, then the disposal of the DisposableBoxes the step carried that the committed states do not
- * hold (see {@link disposeCarried}).
+ * The calls the answers of `reduction` ask for (see StateResult.call), in the order the reducers answered, each on its
+ * node as its reducer saw it: the call phase of the first step of their signal.
+ */
+function askedCalls(reduction: Reduction): AskedHandlerCall[] {
+  // `prev` and `key` are read only by added handlers and by argument builders, which a call has neither of.
+  return reduction.answers.flatMap(({ node: { path }, before, call }) =>
+    call === undefined
+      ? []
+      : [{ path, name: pathName(path), instance: before, prev: undefined, key: undefined, asked: call }],
+  );
+}
+
+/**
+ * Runs a prepared step: its exit, update and enter handlers and the calls its reducers asked for (see
+ * StateResult.call), the fold of the named results the update and enter handlers returned into the nodes whose
+ * handlers returned them, the answers of the other states that take those results (see {@link answerResults}), the
+ * commit of what that gives, then the commit delegates: `delegates` first, then those the handlers' results carry, of
+ * every round, in the order of their calls (see HandlerResult.onCommit), then the commit handlers, then the disposal of
+ * the DisposableBoxes the step carried that the committed states do not hold (see {@link disposeCarried}).
  *
  * The handlers of the phases see the instances as the reducers declared them; the commit, the delegates, the commit
  * handlers, the observers and the entry's changes see them folded.
@@ -1672,11 +1707,11 @@ function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot):
  * In a temp step (`starting`, the transitions its dispatch declared), they are pending from the commit on, so a commit
  * handler that calls sync() or lock() waits for their ends.
  *
- * The update and enter handlers of every round get the step's AbortSignal, which aborts when the step does not commit,
- * whatever stopped it, and never once it committed (see EnterHandler). A throw that stops the step before its commit
- * (a string form, see logChanges) reaches the caller, and no failed step takes over what the step carried: as the
- * signal aborts, the DisposableBoxes the committed states do not hold are disposed. The step is the unit because its
- * rounds commit together or not at all.
+ * The update, enter and call handlers of every round get the step's AbortSignal, which aborts when the step does not
+ * commit, whatever stopped it, and never once it committed (see EnterHandler). A throw that stops the step before its
+ * commit (a string form, see logChanges) reaches the caller, and no failed step takes over what the step carried: as
+ * the signal aborts, the DisposableBoxes the committed states do not hold are disposed. The step is the unit because
+ * its rounds commit together or not at all.
  */
 function runStep(
   run: DispatchRun,
@@ -1840,11 +1875,13 @@ function disposeCarried(
 }
 
 /**
- * Runs one round of a step that started from `from`: the exit, update and enter handlers of `round`, the fold of
- * `failures` and of the named results the update and enter handlers return into `round.to`, in the order of their
- * calls, and the other states' answers to those named results (see {@link answerResults}); `declared` are the
- * transitions whose temps the step commits, none in any other step, `signal` the step's AbortSignal, and `delegates`
- * the step's commit delegates, which the handlers' results add to.
+ * Runs one round of a step that started from `from`: the exit, update and enter handlers of `round` and the calls its
+ * reducers asked for, which only the first step of a dispatch or an accepted abort has, in its first round (see
+ * askedCalls; prepareStep, which builds every later round and the failed step, asks for none), the fold of `failures` and of the named
+ * results the update and enter handlers return into `round.to`, in the order of their calls, and the other states'
+ * answers to those named results (see {@link answerResults}); `declared` are the transitions whose temps the step
+ * commits, none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit delegates, which
+ * the handlers' results add to.
  *
  * @returns The round's failure: outside a floor step, the first phase's refusal, which stops the round, or the fold's
  *   or an answer's; in a floor step, the merge of all of them; null when none failed. Also the target with the results
@@ -1863,7 +1900,7 @@ function runRound(
 ): { failure: Result | null; folded: FlowSnapshot; answered: FlowSnapshot; named: NamedResult[] } {
   const named: NamedResult[] = [];
   const refusals: Result[] = [];
-  for (const kind of ["exit", "update", "enter"] as const) {
+  for (const kind of ["exit", "update", "enter", "call"] as const) {
     const phase = runPhase(run, kind, round[kind], from, round.to, named, signal, delegates);
     if (phase !== null) {
       refusals.push(phase);
@@ -2054,8 +2091,10 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 /**
  * Runs every handler of one phase of a step.
  * - Order: the calls in their order (see {@link prepareStep}); for each call, its variant's declared handlers of the
- *   phase in the order it declares them (see {@link declaredFor}), then its added ones in registration order.
- * - What each gets: an update or enter handler gets `signal`, the step's AbortSignal, an added one fifth (see
+ *   phase in the order it declares them (see {@link declaredFor}), then its added ones in registration order. In the
+ *   call phase, each call runs the one handler its reducer asked for, with the arguments it passed, if it has an
+ *   implementation.
+ * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, an added one fifth (see
  *   EnterHandler), a declared one in its tools; an exit handler gets none.
  * - Which run: all of them, but a declared update handler only when its arguments changed: when what its builder makes
  *   from the new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from,
@@ -2070,8 +2109,8 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  */
 function runPhase(
   run: DispatchRun,
-  kind: "exit" | "update" | "enter",
-  calls: HandlerCall[],
+  kind: "exit" | "update" | "enter" | "call",
+  calls: ReadonlyArray<HandlerCall & { asked?: AskedCall }>,
   from: FlowSnapshot,
   snapshot: FlowSnapshot,
   named: NamedResult[],
@@ -2088,23 +2127,28 @@ function runPhase(
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
+    // Only the call phase's calls carry `asked` (see Step.call): the one handler each runs, with the arguments its
+    // reducer passed.
+    const { asked } = call;
     // A declared handler's `ref` is its own; an added one has none, and its return is a Result already.
     const handlers = [
-      ...declaredFor(meta.implementations, variant, kind).map((declared) => ({
-        name: declared.ref.id,
-        ref: declared.ref,
-        invoke: () => {
-          const args = argsOf(declared, call.instance, call, snapshot);
-          // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
-          if (
-            kind === "update" &&
-            sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
-          ) {
-            return UNCHANGED;
-          }
-          return callDeclared(declared, args, stepSignal);
-        },
-      })),
+      ...declaredFor(meta.implementations, variant, kind)
+        .filter((declared) => asked === undefined || declared.ref === asked.handler)
+        .map((declared) => ({
+          name: declared.ref.id,
+          ref: declared.ref,
+          invoke: () => {
+            const args = asked?.args ?? argsOf(declared, call.instance, call, snapshot);
+            // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
+            if (
+              kind === "update" &&
+              sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
+            ) {
+              return UNCHANGED;
+            }
+            return callDeclared(declared, args, stepSignal);
+          },
+        })),
       ...handlersFor(meta.handlers, variant, kind).map((handler) => ({
         name: handler.name,
         ref: null,
@@ -2159,7 +2203,9 @@ const UNCHANGED = Symbol("UNCHANGED");
 function argsOf({ spec }: Declared, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
   const parentPath = above(call.path);
   const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
-  return runInReducer(() => spec.args(instance, reducerContext(snapshot, parent, call.key)));
+  // runPhase passes a call's own arguments and never builds them here, so `spec` is another moment's.
+  const built = spec as Exclude<HandlerSpec, CallSpec>;
+  return runInReducer(() => built.args(instance, reducerContext(snapshot, parent, call.key)));
 }
 
 /** Whether two objects one builder made hold the same keys with the same values, each compared by Object.is. */
@@ -2863,11 +2909,14 @@ function completeAbort(
   const now: Plan = {
     C,
     reduction,
-    first: prepareStep(
-      meta,
-      C,
-      face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next),
-    ),
+    first: {
+      ...prepareStep(
+        meta,
+        C,
+        face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next),
+      ),
+      call: askedCalls(reduction),
+    },
   };
   let outcome: Result | Promise<Result>;
   try {

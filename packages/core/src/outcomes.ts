@@ -84,10 +84,37 @@ export interface WorkSpec<TProps = any, TDefs = any> {
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
 
+// Type-only key: no object holds it at run time.
+declare const BY_CALLER: unique symbol;
+
+/** The arguments of a call, which the row that asks for it passes (see {@link passedByCaller}); `A` is their type. */
+export interface PassedByCaller<A extends object> {
+  readonly [BY_CALLER]: A;
+}
+
 /**
- * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a work), and what
- * it may answer (`outcomes`). The synchronous moments run inside a step, where a handler of that kind an adder registered
- * runs (see EnterHandler, StateHandler, CommitHandler):
+ * What a call declares as its `args`: `args: passedByCaller<{ ws: Socket }>()`. A call's arguments are not built from
+ * the node's instance: the row that answers `StateResult.call(ref, args)` passes them, and their type is `A`.
+ */
+export function passedByCaller<A extends object>(): PassedByCaller<A> {
+  return Object.freeze({}) as PassedByCaller<A>;
+}
+
+/**
+ * A call, a handler that a row asks for instead of a change, by answering `StateResult.call(ref, args)` (see there for
+ * when it runs). Its outcomes carry no data, so it folds nothing into the state and leaves nothing to release.
+ */
+export interface CallSpec {
+  readonly on: "call";
+  readonly args: PassedByCaller<object>;
+  readonly outcomes: Readonly<Record<string, OutcomeSpec<OutcomeKind, undefined>>>;
+}
+
+/**
+ * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a work; a call's
+ * are passed by the row that asks for it), and what it may answer (`outcomes`). The synchronous moments run inside a
+ * step, enter, update, exit and commit where a handler of that kind an adder registered runs (see EnterHandler,
+ * StateHandler, CommitHandler), a call after the step's enter handlers:
  * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
  *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
  *   one refuses the step. An update handler runs only when its arguments changed: when what its builder makes from the
@@ -106,9 +133,12 @@ type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
  * with arguments built on the end's target. An ok outcome with data folds into the node at the transition's end
  * through the variant's row of its name, and every other state with a row of that name takes it in the end step; a
  * rejected outcome ends the transition in its failed, whose FAILURE gets its name and its data.
+ *
+ * `call` declares a handler a row runs by answering `StateResult.call`; see {@link CallSpec}.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | WorkSpec<TProps, TDefs>
+  | CallSpec
   | {
       readonly on: "enter" | "update" | "transition";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
@@ -145,8 +175,9 @@ type OutcomesOf<R> = SpecOf<R>["outcomes"];
 /** The data an outcome declared as `O` carries, `undefined` for none. */
 export type DataOf<O> = O extends OutcomeSpec<OutcomeKind, infer D> ? D : never;
 
-/** The arguments the builder of the declared handler `R` makes. */
-export type ArgsOf<R> = ReturnType<SpecOf<R>["args"]>;
+/** The arguments the builder of the declared handler `R` makes, or for a call those its row passes. */
+export type ArgsOf<R> =
+  SpecOf<R>["args"] extends PassedByCaller<infer A> ? A : ReturnType<Exclude<SpecOf<R>, CallSpec>["args"]>;
 
 /** One outcome that an implementation of the handler `Id` answered, `Name` being one its declaration names. */
 export interface Outcome<Id extends string = string, Name extends string = string> {

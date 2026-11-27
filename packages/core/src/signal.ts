@@ -148,13 +148,14 @@ export interface ReducerContext<TDefs = any> {
   read<K extends keyof TDefs & string>(name: K): 0 extends 1 & TDefs ? StateInstance : InstanceOf<TDefs[K]>;
 }
 
-/** A signal reducer: what `state`, the instance the signal reaches (typed as its props), becomes. */
-export type SignalReducer<TProps = unknown, TArgs = unknown, TDefs = any> = (
+/** A signal reducer: what `state`, the instance the signal reaches (typed as its props), becomes, or the call of its
+ * variant it asks for, one of `TCallId` (see StateResult.call). */
+export type SignalReducer<TProps = unknown, TArgs = unknown, TDefs = any, TCallId extends string = never> = (
   state: TProps,
   signal: TArgs,
   ctx: ReducerContext<TDefs>,
-) => ReducerReturn<TProps>;
+) => ReducerReturn<TProps, TCallId>;
 
-export type SignalReducers<TProps, TSignals, TDefs = any> = Partial<{
-  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs>;
+export type SignalReducers<TProps, TSignals, TDefs = any, TCallId extends string = never> = Partial<{
+  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs, TCallId>;
 }>;

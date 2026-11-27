@@ -85,8 +85,12 @@ export type ArrayToRecord<T extends readonly unknown[]> = {
   [K in T[number] as ExtractName<K>]: Readonly<Infer<K>>;
 };
 
-/** What a signal reducer may return: props or an instance of its own state bare, or a StateResult. */
-export type ReducerReturn<TProps> = TProps | StateInstance<TProps> | StateResult;
+/** What a signal reducer may return: props or an instance of its own state bare, or a StateResult; `TCallId`, the ids
+ * of the call handlers of the reducer's variant, admits a StateResult.call of one of them. */
+export type ReducerReturn<TProps, TCallId extends string = never> =
+  | TProps
+  | StateInstance<TProps>
+  | StateResult<TCallId>;
 
 type Parser<T> = (val: object) => T;
 
@@ -130,7 +134,13 @@ export type ResultReducer<TProps, TData, TDefs = any> = (
  * ties a name to the state that declares it.
  */
 type OtherResultReducers<V> = {
-  readonly [name: string]: (state: Infer<V>, data: never, ctx: ReducerContext<DefsOf<V>>) => ReducerReturn<Infer<V>>;
+  // The index also covers the variant's work rows (see WorkRows), which may answer a call, so a call of the variant
+  // types here too; a row of another state's result that answers one is an Error (SF056).
+  readonly [name: string]: (
+    state: Infer<V>,
+    data: never,
+    ctx: ReducerContext<DefsOf<V>>,
+  ) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
 };
 
 /** The flow's definitions a variant's reducers read siblings by (`ctx.read`); `any` when the state declared none. */
@@ -483,6 +493,9 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, T
    * disposeFlow; an answer after that is dropped. Otherwise the answer is a step of its own, decided by the variant's
    * row of the outcome's name (see defineFlow), and the `done()` of the send whose step started the work waits for it.
    * The DisposableBoxes of an answer's data that no committed state holds afterwards are disposed.
+   *
+   * `{ on: "call", args: passedByCaller<A>(), outcomes }` declares a call, which runs only when a row of the variant
+   * answers `StateResult.call(ref, args)` with arguments of type `A` (see StateResult.call).
    */
   handlers?: THandlers;
 }
@@ -910,6 +923,13 @@ type FailureReducer<V> = ResultReducer<Infer<V>, FailureData, DefsOf<V>>;
 /** The handlers the variant `V` declares, by name. */
 type HandlersOfVariant<V> = V extends { readonly [HANDLERS]: infer H } ? H : NoHandlers;
 
+/** The ids of the call handlers the variant `V` declares: the calls its rows may answer (see StateResult.call). */
+type CallIdsOf<V> = {
+  [K in keyof HandlersOfVariant<V>]: HandlersOfVariant<V>[K] extends { readonly on: "call" }
+    ? `${VariantId<V>}.${K & string}`
+    : never;
+}[keyof HandlersOfVariant<V>];
+
 /** The intersection of the members of the union `U`. */
 type Intersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
 
@@ -952,7 +972,11 @@ type RowRequired<O> = {
  * of its own, which the row decides as a signal's reducer decides (see {@link ReducerReturn}), so it may move the node,
  * a transition included. `state` is the node's instance when the outcome's step runs.
  */
-type WorkRow<V, TData> = (state: Infer<V>, data: TData, ctx: ReducerContext<DefsOf<V>>) => ReducerReturn<Infer<V>>;
+type WorkRow<V, TData> = (
+  state: Infer<V>,
+  data: TData,
+  ctx: ReducerContext<DefsOf<V>>,
+) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
 
 /** The rows of the outcomes of the variant's works: required for an outcome that carries data or refuses (see
  * RowRequired), optional for any other, which changes nothing without one. */
@@ -987,8 +1011,8 @@ type FlowReducers<V> = 0 extends 1 & V
       ? [results: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V>]
       : [results: ResultReducers<V>]
     : [RequiredResultRows<V>] extends [never]
-      ? [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results?: ResultReducers<V>]
-      : [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results: ResultReducers<V>];
+      ? [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>, results?: ResultReducers<V>]
+      : [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>, results: ResultReducers<V>];
 
 /** The names of the result rows the variant `V` must define: its named results, the outcomes to fold (see FoldRows) and
  * the work outcomes that need a row (see WorkRows). */
@@ -1012,8 +1036,8 @@ type Rows<V> = [
 ] extends [never]
   ? { readonly outcomes: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V> }
   : {
-      readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>;
-      readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>>;
+      readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>;
+      readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>, CallIdsOf<V>>;
     } & ([RequiredResultRows<V>] extends [never]
       ? { readonly outcomes?: ResultReducers<V> }
       : { readonly outcomes: ResultReducers<V> });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { type DispatchFn, dispatch } from "..";
+import { type DispatchFn, dispatch, ok, passedByCaller } from "..";
 import { HandlerResult, mergeResults, Result, ResultKind, StateResult, Verdict } from "../result";
 import { defineSignal } from "../signal";
 import { defineState } from "../state";
@@ -124,6 +124,27 @@ describe("Result", () => {
       for (const result of [StateResult.ignored("x"), StateResult.rejected("x"), StateResult.error("x")]) {
         expect(result.answer, String(result)).toBeNull();
       }
+    });
+
+    it("StateResult.call(ref, args) is an OK that asks for the call with those arguments and carries no instance; every other answer asks for none", () => {
+      const socket = defineState<{ ws: string }>()
+        .name("socket")
+        .variant("live", {
+          initial: true,
+          handlers: { ping: { on: "call", args: passedByCaller<{ ws: string }>(), outcomes: { pinged: ok() } } },
+        })
+        .build();
+      const args = { ws: "w1" };
+
+      const result = StateResult.call(socket.live.handlers.ping, args);
+
+      expect(result).toBeInstanceOf(StateResult);
+      expect(String(result)).toBe("OK");
+      expect(result.answer).toBeNull();
+      expect(result.call).toEqual({ handler: socket.live.handlers.ping, args });
+      expect(result.call?.args).toBe(args);
+      expect(StateResult.ok(job.done({ n: 1 })).call).toBeNull();
+      expect(StateResult.ignored().call).toBeNull();
     });
 
     it("ok takes an instance as next, and failed as an instance of next's state", () => {

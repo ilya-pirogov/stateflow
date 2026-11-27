@@ -136,9 +136,10 @@ export type CommitHandler<V> = (
  *   disposeFlow ran (kind disposed). Its synchronous part, and the signal's abort listeners when a step leaves the
  *   variant, run inside that step. A throw, or a rejected promise, is recorded as the work's `error` and changes no
  *   state.
- * - an enter, update or exit handler answers at once, inside its step, before the commit: a promise is an Error that
- *   refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswerTiming}). The step's
- *   signal, which an enter or update handler gets, aborts when the step does not commit, as an EnterHandler's does.
+ * - an enter, update, exit or call handler answers at once, inside its step, before the commit: a promise is an Error
+ *   that refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswerTiming}). The step's
+ *   signal, which an enter, update or call handler gets, aborts when the step does not commit, as an EnterHandler's
+ *   does.
  * - a commit handler runs right after the commit and cannot fail the step: a throw is logged as its Error, and a
  *   promise is not awaited, its rejection reported with console.error, as for a CommitHandler.
  * - a transition handler answers by a promise, as a TransitionHandler does, with the transition's signal, and
@@ -165,14 +166,14 @@ type ToolsOf<R extends HandlerRef> =
     : { readonly answer: Answers<R>; readonly signal: AbortSignal };
 
 /**
- * When the moment of `R` takes its answer (see {@link Implementation}): for an exit, update or enter handler at once,
- * for a transition handler by a promise; nothing for any other. addHandler takes an `Implementation<R> &
+ * When the moment of `R` takes its answer (see {@link Implementation}): for an exit, update, enter or call handler at
+ * once, for a transition handler by a promise; nothing for any other. addHandler takes an `Implementation<R> &
  * AnswerTiming<R>`: an intersection of two function types takes only a function that fits both, so a function that
- * returns a promise does not compile for the first three, nor one that returns an outcome for a transition handler,
+ * returns a promise does not compile for the first four, nor one that returns an outcome for a transition handler,
  * while `unknown`, the type every value has, leaves the other moments' implementations as Implementation types them.
  */
 type AnswerTiming<R extends HandlerRef> =
-  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" }
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "call" }
     ? (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R>
     : SpecOf<R> extends { readonly on: "transition" }
       ? (args: ArgsOf<R>, tools: ToolsOf<R>) => Promise<AnswerOf<R>>
@@ -199,7 +200,7 @@ export function declaredFor(
   variant: StateVariant,
   on: HandlerSpec["on"],
 ): Declared[] {
-  if (handlersDisabled || (on !== "work" && mocks.get(variant)?.[on] !== undefined)) {
+  if (handlersDisabled || mocks.get(variant)?.[on] !== undefined) {
     return [];
   }
   return Object.entries(variant[HANDLERS] as HandlerSpecs).flatMap(([name, spec]) => {
@@ -344,14 +345,15 @@ const HANDLER_KINDS: readonly HandlerKind[] = ["transition", "exit", "update", "
 /** A registered handler: the callback, the `this` it is called with, and the name its handler results carry. */
 type Registered = { cb: (...args: any[]) => unknown; context: unknown; name: string };
 
-/** A target's handlers by variant object and kind, in registration order. */
-export type HandlerRegistry = Map<StateVariant, Partial<Record<HandlerKind, Registered[]>>>;
+/** A target's handlers by variant object and kind, in registration order. Keyed by every moment, so a lookup for a
+ * call or a work, which no adder registers, finds none. */
+export type HandlerRegistry = Map<StateVariant, Partial<Record<HandlerSpec["on"], Registered[]>>>;
 
 /** See {@link setHandlersDisabled}. */
 let handlersDisabled = false;
 
-/** The mocks in force, by variant object and kind; see {@link mockHandlers}. */
-const mocks = new WeakMap<StateVariant, Partial<Record<HandlerKind, Registered>>>();
+/** The mocks in force, by variant object and kind, keyed as the registry is; see {@link mockHandlers}. */
+const mocks = new WeakMap<StateVariant, Partial<Record<HandlerSpec["on"], Registered>>>();
 
 /**
  * Turns the handlers-off switch on or off, for simulation tests: a run with every handler off shows what a
@@ -469,7 +471,7 @@ function refuseSynchronous(variant: StateVariant): void {
 export function handlersFor(
   registry: HandlerRegistry,
   variant: StateVariant,
-  kind: HandlerKind,
+  kind: HandlerSpec["on"],
 ): readonly Registered[] {
   const mock = mocks.get(variant)?.[kind];
   if (mock !== undefined) {
@@ -529,7 +531,7 @@ export function stateManager(
 export function stepResult(
   value: unknown,
   handlerName: string,
-  kind: "exit" | "update" | "enter",
+  kind: "exit" | "update" | "enter" | "call",
   variant: StateVariant,
 ): Result {
   if (isThenable(value)) {
