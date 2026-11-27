@@ -458,5 +458,25 @@
     "message": "Flow is already defined: <variant>",
     "cause": "defineFlow ran twice for one variant.",
     "fix": "Call defineFlow once per variant, with all its reducers."
+  },
+  "SF094": {
+    "message": "<handler> has an implementation already; a declared handler takes one per target",
+    "cause": "addHandler was called a second time for one declared handler on one target.",
+    "fix": "Register each declared handler once, in applyFlow's setup."
+  },
+  "SF095": {
+    "message": "<answer> came after its work ended; the answer is dropped",
+    "cause": "An Ignored result: a work's answer waited for its turn, and meanwhile a step left the variant that declares the work, at its node.",
+    "fix": "Expect it where a work's node may move on before its answer is taken; the engine disposed the answer's DisposableBoxes."
+  },
+  "SF096": {
+    "message": "<path> left <variant>; its work <handler> is dropped",
+    "cause": "The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the work, at its node, before its answer was taken.",
+    "fix": "Stop the work on abort and release what it acquired; its answer will not be taken."
+  },
+  "SF097": {
+    "message": "<variant>: <name> is declared twice among its named results and its handlers' outcomes",
+    "cause": "Two handlers of one variant, or a handler and the variant's named results, declare one name; the variant's row of a name takes every result and outcome of that name.",
+    "fix": "Give each named result and each outcome of a variant's handlers a name of its own."
   }
 }

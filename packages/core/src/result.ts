@@ -23,6 +23,7 @@
  */
 
 import type { StateFlowLogEntry } from "./logger";
+import type { HandlerRef, OutcomeRecord, RecordOf } from "./outcomes";
 import type { Signal } from "./signal";
 import { isState, type StateInstance, type StateVariant } from "./state";
 import { DEF, VARIANT, VARIANT_ID } from "./symbols";
@@ -123,8 +124,12 @@ export abstract class Result {
   // sets it on the Verdict it makes, as it sets the signal, handler and state (see #verdictWith).
   #data: Readonly<Record<string, unknown>> | undefined;
 
-  // What done() waits for: set only on the pending result of a send whose end is still to come.
+  // What done() waits for: set only on the result of a send whose end, or the fold of a work its step started, is
+  // still to come.
   readonly #pending: Promise<Result> | null;
+
+  // The records of the outcomes of the works a send's step started (see outcomes); set on the result done() resolves to.
+  #outcomes: readonly OutcomeRecord[] = [];
 
   // kinds the caller asserted via expect() on an InTransition result.
   // The assertion is deferred to the FINAL resolved result and enforced in done().
@@ -176,6 +181,13 @@ export abstract class Result {
    * Resolves to the outcome of a pending result (the end a declared transition reached, or a queued send's
    * own result once it is reduced, or the Error of disposeFlow when it ended the transition first); resolves to the
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
+   *
+   * When the send's step started node works (see `handlers` in the options of a variant), it resolves once each has
+   * folded or ended, to the merge (see merge) of the outcome above with the result of each work's fold, whose
+   * `outcomes` hold a record of each work. Works that a fold, or a transition's end, started are not waited for. A
+   * work's answer folds under the lock whose send started it while that lock is held, so done() awaited inside that
+   * lock resolves; awaited under a later lock of the same target, it waits for that lock's release and never resolves,
+   * as settled() does under one's own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
@@ -210,6 +222,34 @@ export abstract class Result {
    */
   get code(): string | null {
     return this.#reason instanceof StateFlowError ? this.#reason.code : this.#code;
+  }
+
+  /**
+   * The records of the outcomes of the works the send's step started, one per work: on the result done() resolves to,
+   * none on any other. An outcome a work answered gives its kind, name, reason and data; a work that threw gives one of
+   * kind `error`, and one that ended unanswered one of kind `dropped` (see OutcomeRecord).
+   */
+  get outcomes(): readonly OutcomeRecord[] {
+    return this.#outcomes;
+  }
+
+  /** The records of {@link outcomes} of the declared handler `handler`, one per node it ran on, typed by it. */
+  outcomesOf<R extends HandlerRef>(handler: R): ReadonlyArray<RecordOf<R>> {
+    return this.#outcomes.filter((record) => record.handler === handler.id) as ReadonlyArray<RecordOf<R>>;
+  }
+
+  /** @internal Sets the records of the works' outcomes this result reports. */
+  withOutcomes(records: readonly OutcomeRecord[]): this {
+    this.#outcomes = records;
+    return this;
+  }
+
+  /**
+   * @internal A new Verdict of this result's kind, reason, data, signal, handler, state and times, whose done()
+   * resolves to `outcome`: the result of a send whose step started works, which done() waits for.
+   */
+  awaiting(outcome: Promise<Result>): Verdict {
+    return this.#verdictWith(this.#reason, this.#code, outcome).withTimestamps(...this.#timestamps);
   }
 
   /**
@@ -346,9 +386,10 @@ export abstract class Result {
     }
   }
 
-  // A new Verdict of this result's kind with `reason` and `code`, keeping its data, signal, handler and state.
-  #verdictWith(reason: string | Error, code: string | null): Verdict {
-    const verdict = new Verdict(this.kind, reason, null, code);
+  // A new Verdict of this result's kind with `reason`, `code` and `pending`, keeping its data, signal, handler and
+  // state.
+  #verdictWith(reason: string | Error, code: string | null, pending: Promise<Result> | null = null): Verdict {
+    const verdict = new Verdict(this.kind, reason, pending, code);
     verdict.#data = this.#data;
     verdict.#signal = this.#signal;
     verdict.#handler = this.#handler;

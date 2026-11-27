@@ -414,3 +414,19 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 **SF093** Flow is already defined: <variant>
 - Cause: defineFlow ran twice for one variant.
 - Fix: Call defineFlow once per variant, with all its reducers.
+
+**SF094** <handler> has an implementation already; a declared handler takes one per target
+- Cause: addHandler was called a second time for one declared handler on one target.
+- Fix: Register each declared handler once, in applyFlow's setup.
+
+**SF095** <answer> came after its work ended; the answer is dropped
+- Cause: An Ignored result: a work's answer waited for its turn, and meanwhile a step left the variant that declares the work, at its node.
+- Fix: Expect it where a work's node may move on before its answer is taken; the engine disposed the answer's DisposableBoxes.
+
+**SF096** <path> left <variant>; its work <handler> is dropped
+- Cause: The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the work, at its node, before its answer was taken.
+- Fix: Stop the work on abort and release what it acquired; its answer will not be taken.
+
+**SF097** <variant>: <name> is declared twice among its named results and its handlers' outcomes
+- Cause: Two handlers of one variant, or a handler and the variant's named results, declare one name; the variant's row of a name takes every result and outcome of that name.
+- Fix: Give each named result and each outcome of a variant's handlers a name of its own.

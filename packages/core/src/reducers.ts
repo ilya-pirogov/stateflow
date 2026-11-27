@@ -2,11 +2,13 @@
  * The reducer side of a dispatch, where user reducer code runs: every signal reducer of every node in the flow's tree
  * (top-level and nested states) whose variant has one, each in reducer scope on the frozen snapshot from before
  * the signal, read as an answer or as a verdict; the result reducers that fold a step's named results, and a
- * failed step's FAILURE results, into the nodes they are given to; and the result reducers by which the other states
- * take a named result, read as answers on the snapshot the step started from.
+ * failed step's FAILURE results, into the nodes they are given to; the result reducers by which the other states
+ * take a named result, read as answers on the snapshot the step started from; and the reducer by which a node takes
+ * an outcome its work answered, read as an answer on the committed snapshot.
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyFunctionOf, keyString } from "./collections";
+import type { Outcome } from "./outcomes";
 import { runInReducer } from "./reducer-scope";
 import {
   type DeclaredTransition,
@@ -193,6 +195,50 @@ export function reduceResult(
 }
 
 /**
+ * Runs the reducer by which the node of `call` takes `outcome`, an outcome its work answered: the result reducer of
+ * the outcome's name of the variant the node is in on `snapshot`, the committed snapshot, which is the variant that
+ * declares the work, since a step that leaves it ends the work. It runs as a signal reducer does (see {@link reduce}),
+ * with the outcome's data for the signal, and its return is read as a signal reducer's (see {@link normalize}), so it
+ * may move the node or declare a transition. No other node takes the outcome.
+ *
+ * @returns The reducer's refusal; Ignored when the variant has no reducer of that name; otherwise the reduction.
+ */
+export function reduceOutcome(
+  snapshot: FlowSnapshot,
+  call: HandlerCall,
+  outcome: Outcome,
+  byValue: boolean,
+): Reduction | Result {
+  const x = instanceAt(snapshot, call.path) as StateInstance;
+  const variant = x[VARIANT];
+  const message = `${outcome.handler}:${outcome.name}`;
+  const reducer = (variant[RESULT_REDUCERS] as Readonly<Record<string, Reducible["reducer"] | undefined>>)[
+    outcome.name
+  ];
+  if (reducer === undefined) {
+    return Verdict.ignored("SF064", `no reducer for ${message} in ${String(variant)}`);
+  }
+  const parentPath = above(call.path);
+  const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
+  const where = () => `${call.name}: the reducer of ${String(variant)} for ${message}`;
+  const returned = runReducer(
+    { reducer, x, path: call.path, parent, key: call.key },
+    outcome.data,
+    snapshot,
+    where,
+    byValue,
+  );
+  if (returned instanceof Result) {
+    return returned;
+  }
+  const decided = new Map<string, Decided>();
+  const node = decidedAt(decided, call.path);
+  const answer: Answer = { ...returned, node, before: x };
+  node.answer = answer;
+  return { decided, answers: [answer], declared: answer.transition !== null ? (answer as DeclaredAnswer) : null };
+}
+
+/**
  * Runs a node's reducer (see {@link Reducible}) in reducer scope on the node's instance, with `payload` (a signal, or a
  * result's data) and a ctx that reads `snapshot`, and reads its return as the node's answer or the verdict it gives
  * (see {@link normalize}); its throw is its Error. `where` names the reducer in an Error's message.
@@ -362,7 +408,11 @@ function changedKey(where: string, x: StateInstance, element: KeyedElement | und
  * SNAPSHOT, which a definition called on ctx reads, and it is frozen, so a reducer's write to it fails (in
  * strict-mode code it throws, which is the reducer's Error).
  */
-function reducerContext(snapshot: FlowSnapshot, parent: StateInstance | undefined, key: unknown): ReducerContext {
+export function reducerContext(
+  snapshot: FlowSnapshot,
+  parent: StateInstance | undefined,
+  key: unknown,
+): ReducerContext {
   const read = (name: string): StateInstance => {
     const state = snapshot[name];
     if (state === undefined) {

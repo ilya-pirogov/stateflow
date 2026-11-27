@@ -31,12 +31,14 @@
  */
 
 import { emptyItems, type Items } from "./collections";
+import type { DataOf, HandlerRef, HandlerSpecs, WorkSpec } from "./outcomes";
 import { type HandlerResult, namedResult, type StateResult } from "./result";
 import { sealProps } from "./seal-props";
 import type { ReducerContext, SignalReducers } from "./signal";
 import {
   DEF,
   type FAILURE,
+  HANDLERS,
   IS_ASYNC,
   IS_INITIAL,
   IS_TRANSITIONAL,
@@ -156,6 +158,16 @@ export type FailureData = {
   data?: Readonly<Record<string, unknown>>;
 };
 
+/** The handlers of a variant that declares none. */
+type NoHandlers = Record<never, never>;
+
+/** The handlers the definition's handlers map `THandlers` declares for the variant `TVariant`. */
+type HandlersOf<THandlers, TVariant extends PropertyKey> = THandlers extends {
+  readonly [P in TVariant]: infer H extends HandlerSpecs;
+}
+  ? H
+  : NoHandlers;
+
 //#endregion
 
 //#region State Types
@@ -185,6 +197,8 @@ export type StateDefinition<
   TAsync extends string = string,
   // The flow's definitions by state name, which the reducers read siblings by (defineState<Props, Defs>()).
   TDefs = any,
+  // The declared handlers of each variant, by variant name.
+  THandlers = NoHandlers,
 > = {
   /** This state's instance in a snapshot, or in the snapshot a reducer's ctx carries: `power(ctx)`. */
   (snapshotOrCtx: unknown): StateInstance<TProps, TVariants, TSignals, TName>;
@@ -194,7 +208,7 @@ export type StateDefinition<
    */
   items<K = string>(options?: {
     key: (item: StateInstance<TProps, TVariants, TSignals>) => K;
-  }): Items<StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs>, K>;
+  }): Items<StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers>, K>;
   readonly [Symbol.toStringTag]: TName;
   readonly [SIGNALS]: TSignals;
   readonly [PARSER]: Parser<TProps>;
@@ -208,7 +222,8 @@ export type StateDefinition<
     K & string,
     ResultTypesOf<TResults, K>,
     IsAsync<TAsync, K>,
-    TDefs
+    TDefs,
+    HandlersOf<THandlers, K>
   >;
 };
 
@@ -228,6 +243,8 @@ export type StateVariant<
   TAsync extends boolean = boolean,
   // The flow's definitions by state name, which the reducers read siblings by (defineState<Props, Defs>()).
   TDefs = any,
+  // The handlers the variant declares, by name.
+  THandlers extends HandlerSpecs = NoHandlers,
 > = {
   readonly [Symbol.toStringTag]: string;
   readonly [DEF]: StateDefinition<TProps, "", TSignals, TName>;
@@ -248,6 +265,12 @@ export type StateVariant<
   readonly results: { readonly [K in keyof TResults]: (data: TResults[K]) => HandlerResult<`${TName}.${TVariant}`> };
   /** Type-only: "<state>.<variant>", which ties the named results above to this variant's handlers. */
   readonly [VARIANT_ID]?: `${TName}.${TVariant}`;
+  /** The declarations of the handlers the variant declares, by name. */
+  readonly [HANDLERS]: THandlers;
+  /** One ref per handler the variant declares, by name: what code registers its implementation by and names it by. */
+  readonly handlers: {
+    readonly [K in keyof THandlers & string]: HandlerRef<`${TName}.${TVariant}.${K}`, THandlers[K]>;
+  };
 
   (props: TProps): StateInstance<TProps, TVariants, TSignals, TName>;
 };
@@ -397,7 +420,7 @@ function extract(def: AnyDefinition, snapshotOrCtx: unknown): StateInstance {
 type ResultParsers<TResults extends ResultTypes> = { readonly [K in keyof TResults]: (data: unknown) => TResults[K] };
 
 /** Options of a variant (see `variant()` of the state builder). */
-interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean> {
+interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, THandlers> {
   /** The variant applyFlow starts the state in; one per state. */
   initial?: boolean;
   /**
@@ -422,15 +445,30 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean> {
    * the flow declares the same name.
    */
   results?: ResultParsers<TResults>;
+  /**
+   * The handlers the variant declares, by name: `{ on: "work", args, outcomes }` declares a node work, which does not
+   * hold the target's lock. It starts once a step that enters the variant at a node has committed, still inside that
+   * step, so its synchronous part may not dispatch to or dispose the target: `args(instance, ctx)` builds its
+   * arguments from the committed instance, in reducer scope, and the implementation registered for it (see
+   * StateManager.addHandler) gets them with the work's AbortSignal. A work with no implementation does not start, and
+   * nothing starts for an initial or a start instance, which no step entered. The node stays in the variant and takes
+   * signals meanwhile, and another instance of the variant keeps the work running. A step that leaves the variant at
+   * the node aborts the work, and so does disposeFlow; an answer after that is dropped. Otherwise the answer is a step
+   * of its own, decided by the variant's row of the outcome's name (see defineFlow), and the `done()` of the send whose
+   * step started the work waits for it. The DisposableBoxes of an answer's data that no committed state holds
+   * afterwards are disposed.
+   */
+  handlers?: THandlers;
 }
 
-/** One `.variant()` call: the variant's name, its flags, and the parsers of its named results. */
+/** One `.variant()` call: the variant's name, its flags, the parsers of its named results, and its handlers. */
 type VariantSpec<TVariants> = {
   name: TVariants;
   isInitial: boolean;
   isTransitional: boolean;
   isAsync: boolean;
   results: ResultParsers<ResultTypes>;
+  handlers: HandlerSpecs;
 };
 
 class StateBuilder<
@@ -443,6 +481,8 @@ class StateBuilder<
   TAsync extends string,
   // The flow's definitions by state name, which the reducers read siblings by (see defineState).
   TDefs = any,
+  // The declared handlers of each variant, by variant name.
+  THandlers = NoHandlers,
 > {
   #signals?: TSignals;
 
@@ -456,8 +496,17 @@ class StateBuilder<
 
   name<TNewName extends string>(
     name: TNewName,
-  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs> {
-    const self = this as unknown as StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs>;
+  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers> {
+    const self = this as unknown as StateBuilder<
+      TProps,
+      TVariants,
+      TSignals,
+      TNewName,
+      TResults,
+      TAsync,
+      TDefs,
+      THandlers
+    >;
     self.#name = name;
     return self;
   }
@@ -468,8 +517,17 @@ class StateBuilder<
    */
   signals<TArgSignals>(
     signals: TArgSignals,
-  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs> {
-    const self = this as unknown as StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs>;
+  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers> {
+    const self = this as unknown as StateBuilder<
+      TProps,
+      TVariants,
+      TArgSignals,
+      TName,
+      TResults,
+      TAsync,
+      TDefs,
+      THandlers
+    >;
     self.#signals = signals;
     return self;
   }
@@ -477,16 +535,30 @@ class StateBuilder<
   /**
    * Adds a variant. `options.results` declares its named results; each data type is its parser's return type, so
    * a parser takes `unknown`. `options.async`, written as the literal `true`, marks it asynchronous in its type too,
-   * so only an asynchronous variant's transition handlers compile.
+   * so only an asynchronous variant's transition handlers compile. `options.handlers` declares its handlers, typed:
+   * each work's arguments are what its builder returns, and its outcomes' data the types `ok<D>()` and `rejected<D>()`
+   * name.
    *
    * @throws StateFlowError when `options.initial` is set and another variant is initial already, or together with
    *   `options.transitional` or `options.async`: applyFlow commits the initial variant with no transition. Also when
    *   `options.transitional` and `options.async` are both set: a temp is entered synchronously, an asynchronous
-   *   variant only as a transition's next.
+   *   variant only as a transition's next. Also when one name is given twice among `options.results` and the
+   *   outcomes of `options.handlers`: the variant has one row per name.
    */
-  variant<TVariant extends string, TVariantResults extends ResultTypes = NoResults, TIsAsync extends boolean = false>(
+  variant<
+    TVariant extends string,
+    TVariantResults extends ResultTypes = NoResults,
+    TIsAsync extends boolean = false,
+    TVariantHandlers extends Readonly<Record<string, WorkSpec<TProps, TDefs>>> = NoHandlers,
+  >(
     variant: TVariant,
-    options: VariantOptions<TVariantResults, TIsAsync> = {},
+    // The mapped type types each work's `args` by the state while TVariantHandlers is inferred from the object given:
+    // inference leaves out a function whose parameters are untyped, so TVariantHandlers alone would type it by nothing.
+    options: VariantOptions<
+      TVariantResults,
+      TIsAsync,
+      TVariantHandlers & { readonly [K in keyof TVariantHandlers]: WorkSpec<TProps, TDefs> }
+    > = {},
   ): StateBuilder<
     TProps,
     TVariants | TVariant,
@@ -496,7 +568,8 @@ class StateBuilder<
     // Brackets keep the check from distributing over `boolean`: only a literal true marks the variant, since a
     // boolean flag may be false when the code runs.
     TAsync | ([TIsAsync] extends [true] ? TVariant : never),
-    TDefs
+    TDefs,
+    THandlers & { [P in TVariant]: TVariantHandlers }
   > {
     const self = this as unknown as StateBuilder<
       TProps,
@@ -505,7 +578,8 @@ class StateBuilder<
       TName,
       TResults & { [P in TVariant]: TVariantResults },
       TAsync | ([TIsAsync] extends [true] ? TVariant : never),
-      TDefs
+      TDefs,
+      THandlers & { [P in TVariant]: TVariantHandlers }
     >;
     const isInitial = options.initial === true;
     const isTransitional = options.transitional === true;
@@ -522,7 +596,21 @@ class StateBuilder<
     if (isTransitional && isAsync) {
       throw new StateFlowError("SF088", `${variant}: a transitional variant cannot be asynchronous`);
     }
-    self.#variants.push({ name: variant, isInitial, isTransitional, isAsync, results: options.results ?? {} });
+    const results = options.results ?? {};
+    const handlers = options.handlers ?? {};
+    // The variant's result reducers are keyed by name alone, so one name takes one row.
+    const names = [
+      ...Object.keys(results),
+      ...Object.values(handlers as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
+    ];
+    const repeated = names.find((name, i) => names.indexOf(name) !== i);
+    if (repeated !== undefined) {
+      throw new StateFlowError(
+        "SF097",
+        `${variant}: ${repeated} is declared twice among its named results and its handlers' outcomes`,
+      );
+    }
+    self.#variants.push({ name: variant, isInitial, isTransitional, isAsync, results, handlers });
     return self;
   }
 
@@ -541,7 +629,7 @@ class StateBuilder<
    *   own method), or a key of the signals is not the name of the signal listed under it: a reducer is keyed by the
    *   name of the signal it takes, so a reducer keyed by that key would never run.
    */
-  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs> {
+  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers> {
     // A state built without .signals() takes none; its reducers object stays empty.
     const signals = this.#signals ?? (Object.freeze({}) as TSignals);
     const name = this.#name;
@@ -572,8 +660,16 @@ class StateBuilder<
       }
     }
 
-    const def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync> = ((snapshotOrCtx: unknown) =>
-      extract(def, snapshotOrCtx)) as unknown as StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync>;
+    const def = ((snapshotOrCtx: unknown) => extract(def, snapshotOrCtx)) as unknown as StateDefinition<
+      TProps,
+      TVariants,
+      TSignals,
+      TName,
+      TResults,
+      TAsync,
+      TDefs,
+      THandlers
+    >;
     Object.assign(def, Object.fromEntries(this.#variants.map((spec) => this.buildFactories(def, spec))));
 
     Object.defineProperties(def, {
@@ -596,8 +692,8 @@ class StateBuilder<
   }
 
   private buildFactories(
-    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs>,
-    { name: variant, isInitial, isTransitional, isAsync, results }: VariantSpec<TVariants>,
+    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers>,
+    { name: variant, isInitial, isTransitional, isAsync, results, handlers }: VariantSpec<TVariants>,
   ): [PropertyKey, StateVariant<TProps, TVariants, TSignals>] {
     const fn = Object.defineProperties(
       function stateFactory(props) {
@@ -625,6 +721,20 @@ class StateBuilder<
               Object.entries(results).map(([result, parse]) => [
                 result,
                 (data: unknown) => namedResult({ variant: fn, name: result, data: parse(data) }),
+              ]),
+            ),
+          ),
+          enumerable: false,
+          writable: false,
+          configurable: false,
+        },
+        [HANDLERS]: { value: Object.freeze({ ...handlers }), enumerable: false, writable: false, configurable: false },
+        handlers: {
+          value: Object.freeze(
+            Object.fromEntries(
+              Object.keys(handlers).map((handler) => [
+                handler,
+                Object.freeze({ id: `${this.#name}.${String(variant)}.${handler}` }),
               ]),
             ),
           ),
@@ -713,29 +823,63 @@ type ResultFactoriesOf<V> = V extends { readonly results: infer R } ? R : never;
 /** The reducer of the FAILURE result for the variant `V`: it folds what led to a failure into props. */
 type FailureReducer<V> = ResultReducer<Infer<V>, FailureData, DefsOf<V>>;
 
+/** The handlers the variant `V` declares, by name. */
+type HandlersOfVariant<V> = V extends { readonly [HANDLERS]: infer H } ? H : NoHandlers;
+
+/** The intersection of the members of the union `U`. */
+type Intersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
+
+/** The outcomes the works of the variant `V` declare, by outcome name, of all its works together. */
+type WorkOutcomesOf<V> = Intersection<
+  {
+    [N in keyof HandlersOfVariant<V>]: HandlersOfVariant<V>[N] extends { readonly outcomes: infer O } ? O : never;
+  }[keyof HandlersOfVariant<V>]
+>;
+
+/** The names among the outcomes `O` that need a row: one that carries data, which only a row takes into props, and a
+ * refusal, whose meaning for the state only a row can say. */
+type RowRequired<O> = {
+  [K in keyof O]: O[K] extends { readonly kind: "rejected" } ? K : [DataOf<O[K]>] extends [undefined] ? never : K;
+}[keyof O];
+
+/**
+ * The row of the variant `V` for an outcome of one of its works, which takes the outcome's data: the outcome is a step
+ * of its own, which the row decides as a signal's reducer decides (see {@link ReducerReturn}), so it may move the node,
+ * a transition included. `state` is the node's instance when the outcome's step runs.
+ */
+type WorkRow<V, TData> = (state: Infer<V>, data: TData, ctx: ReducerContext<DefsOf<V>>) => ReducerReturn<Infer<V>>;
+
+/** The rows of the outcomes of the variant's works: required for an outcome that carries data or refuses (see
+ * RowRequired), optional for any other, which changes nothing without one. */
+type WorkRows<V, O = WorkOutcomesOf<V>> = {
+  readonly [K in keyof O as K extends RowRequired<O> ? K : never]: WorkRow<V, DataOf<O[K]>>;
+} & { readonly [K in keyof O as K extends RowRequired<O> ? never : K]?: WorkRow<V, DataOf<O[K]>> };
+
 /** A reducer for every named result the variant declares, a missing one does not compile; one for FAILURE if the
- * variant takes it; and one for each other state's result it takes. */
+ * variant takes it; one for each outcome of its works (see WorkRows); and one for each other state's result it takes. */
 type ResultReducers<V> = {
   readonly [K in keyof ResultFactoriesOf<V>]: ResultReducer<
     Infer<V>,
     ResultFactoriesOf<V>[K] extends (data: infer TData) => unknown ? TData : never,
     DefsOf<V>
   >;
-} & { readonly [FAILURE]?: FailureReducer<V> } & OtherResultReducers<V>;
+} & { readonly [FAILURE]?: FailureReducer<V> } & WorkRows<V> &
+  OtherResultReducers<V>;
 
 /**
  * What defineFlow takes after the variant, chosen by its definition: signal reducers when the state takes signals,
- * then result reducers, required when the variant declares named results, optional when it declares none. A variant
- * with neither signals nor named results defines FAILURE's reducer, and beside it any other state's result it takes.
+ * then result reducers, required when the variant declares named results or work outcomes that need a row, optional
+ * otherwise. A variant with neither signals nor named results nor work outcomes defines FAILURE's reducer, and beside
+ * it any other state's result it takes.
  */
 type FlowReducers<V> = 0 extends 1 & V
   ? // V is `any` (only `any` makes `1 & V` a type that 0 extends): it names no definition to choose by.
     unknown[]
   : [keyof ExtractSignals<V>] extends [never]
-    ? [keyof ResultFactoriesOf<V>] extends [never]
+    ? [keyof ResultFactoriesOf<V> | keyof WorkOutcomesOf<V>] extends [never]
       ? [results: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V>]
       : [results: ResultReducers<V>]
-    : [keyof ResultFactoriesOf<V>] extends [never]
+    : [keyof ResultFactoriesOf<V> | RowRequired<WorkOutcomesOf<V>>] extends [never]
       ? [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results?: ResultReducers<V>]
       : [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results: ResultReducers<V>];
 
@@ -752,6 +896,10 @@ type FlowReducers<V> = 0 extends 1 & V
  * another state whose variant has such a reducer of that name answers on the snapshot the step started from, and the
  * answers commit with the step, as a signal's do. A refusal among them refuses the step, an Ignored answers nothing,
  * and a transition or a failed is an Error. applyFlow throws when two definitions it sees declare results of one name.
+ *
+ * The row of a work's outcome (see `handlers` in the options of a variant) decides the outcome's step at the node
+ * whose work answered, as a signal's reducer decides, so it may move the node; no other node takes it. With no row,
+ * that step is Ignored.
  *
  * Any variant may also take the FAILURE result, without declaring it, with a result reducer keyed by that symbol. A
  * refused step, or the failure of a declared transition, takes nodes to the failed their reducers declared

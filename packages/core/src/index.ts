@@ -31,6 +31,7 @@ export {
   CommitHandler,
   EnterHandler,
   HandlerMocks,
+  Implementation,
   mockHandlers,
   StateHandler,
   StateManager,
@@ -46,6 +47,7 @@ export {
   setConsoleLogSilenced,
   setGlobalDispatchContextProvider,
 } from "./logger";
+export { Answers, HandlerRef, ignored, OutcomeRecord, ok, rejected } from "./outcomes";
 export {
   HandlerResult,
   Result,

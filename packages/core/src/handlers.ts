@@ -4,6 +4,7 @@
  * keyed by the variant object, so a variant of a nested state is registered like a top-level one, and two
  * definitions that share a name never share handlers.
  */
+import type { AnswerOf, Answers, ArgsOf, HandlerRef } from "./outcomes";
 import { HandlerResult, type Result, Verdict } from "./result";
 import type { AnyVariant, AsyncVariant, FlowSnapshot, InstanceOfVariant, StateVariant, VariantId } from "./state";
 import { IS_ASYNC } from "./symbols";
@@ -126,6 +127,24 @@ export type CommitHandler<V> = (
   key: unknown,
 ) => void;
 
+/**
+ * The implementation of the declared work `R` (see `handlers` in the options of a variant), typed from its
+ * declaration: it gets the arguments the declaration's builder made, and in `tools` the factories of its outcomes and
+ * the work's AbortSignal, and returns a promise of one outcome. The signal aborts when its answer will not be taken: a
+ * step left the variant at the node (a TransitionAborted of kind dropped), or disposeFlow ran (kind disposed). Its
+ * synchronous part, and the signal's abort listeners when a step leaves the variant, run inside that step, so neither
+ * may dispatch to or dispose its own target synchronously: that throws. A throw, or a rejected promise, is recorded as
+ * the work's `error` and changes no state.
+ */
+export type Implementation<R extends HandlerRef> = (
+  args: ArgsOf<R>,
+  tools: { readonly answer: Answers<R>; readonly signal: AbortSignal },
+) => Promise<AnswerOf<R>>;
+
+/** A target's implementations of declared handlers, by the handler's ref, each as the engine calls it, whatever the
+ * declaration it was typed by. */
+export type Implementations = Map<HandlerRef, Implementation<HandlerRef>>;
+
 /** What an event or a watch decides on: the flow's committed states after a commit (`cur`) and as of the commit before it (`prev`). */
 export type ChangePredicate<TStates> = (cur: TStates, prev: TStates) => boolean;
 
@@ -226,6 +245,14 @@ export interface StateManager<TStates = any> {
    * {@link CommitHandler}). Like any handler, it must not dispatch to or dispose its own target synchronously:
    * that throws, and the throw is logged as its handler result. */
   addCommitHandler<V extends AnyVariant>(variant: V, cb: NoInfer<CommitHandler<V>>, context?: unknown): void;
+
+  /**
+   * Registers `implementation` for the declared handler `handler`, `state.variant.handlers.<name>`, typed from its
+   * declaration (see {@link Implementation}). It runs for every node of the target's tree whose variant declares the
+   * handler, as the declaration's moment says. A declared handler with no implementation does not run.
+   * @throws StateFlowError when the handler has an implementation on this target already
+   */
+  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
 }
 
 /**
@@ -389,8 +416,12 @@ export function handlersFor(
   return registry.get(variant)?.[kind] ?? [];
 }
 
-/** The StateManager whose adders register into `registry`. */
-export function stateManager(registry: HandlerRegistry, defineEvent: EventRegistrar): StateManager {
+/** The StateManager whose adders register into `registry`, and its addHandler into `implementations`. */
+export function stateManager(
+  registry: HandlerRegistry,
+  implementations: Implementations,
+  defineEvent: EventRegistrar,
+): StateManager {
   const register =
     (kind: HandlerKind) =>
     (variant: StateVariant, cb: (...args: any[]) => unknown, context?: unknown): void => {
@@ -410,6 +441,15 @@ export function stateManager(registry: HandlerRegistry, defineEvent: EventRegist
     addUpdateHandler: register("update"),
     addTransitionHandler: register("transition"),
     addCommitHandler: register("commit"),
+    addHandler: (handler, implementation) => {
+      if (implementations.has(handler)) {
+        throw new StateFlowError(
+          "SF094",
+          `${handler.id} has an implementation already; a declared handler takes one per target`,
+        );
+      }
+      implementations.set(handler, implementation as unknown as Implementation<HandlerRef>);
+    },
     defineEvent,
   };
 }

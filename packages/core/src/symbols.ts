@@ -27,6 +27,8 @@ export const FAILURE = Symbol("FAILURE");
  * object holds it at run time.
  */
 export const VARIANT_ID = Symbol.for("VARIANT_ID");
+/** On a variant: the declarations of its handlers, by name (see `handlers` in the options of a variant). */
+export const HANDLERS = Symbol.for("HANDLERS");
 /** On an Items: its brand, by which the engine finds the nested states a prop holds by key. */
 export const ITEMS = Symbol.for("ITEMS");
 /** On a reducer's ctx: the frozen snapshot the reducer reads, so a definition called on ctx reads that snapshot. */
