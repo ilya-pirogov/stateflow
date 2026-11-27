@@ -22,7 +22,7 @@ A signal asks a target to change. The reducers of the variants the target is in 
 - Read only its arguments: the instance, the payload, and `ctx.read("<state>")` for another top-level state. Every reducer of a signal sees the snapshot from before the signal, so their verdicts can merge; a rejection from any of them refuses the dispatch.
 - Never read the clock, randomness or anything outside its arguments, never `deref()` a `Box` (it throws), never dispatch: the same input must give the same answer, which is what lets a test run the logic alone.
 - Put a live resource into props only in a `Box`; props are deep-frozen.
-- An entry that waits for the world is declared, never awaited: `StateResult.transition(next, temp, failed, options?)` names all three ends; the variant whose entry waits is marked `{ async: true }`, and its transition handlers do the work.
+- An entry that waits for the world is declared, never awaited: `StateResult.transition(next, temp, failed, options?)` names all three ends; the variant whose entry waits is marked `{ async: true }`, and its transition handlers do the work. Several reducers of one signal, a parent's and its child's included, may each declare one: each ends on its own, at its next or its failed.
 
 ## What a handler may do
 
@@ -37,7 +37,7 @@ A signal asks a target to change. The reducers of the variants the target is in 
 ## Sending and reading a result
 
 - Send through the lock: `await using send = await lock(target)`, then `send(signal)`. Locks are served in the order asked for, and the release waits until no transition is pending. Take the lock outside any `try` that has a `catch`: a refused lock is the caller's error. `dispatch()` is deprecated, kept for synchronous teardown, bootstrap before any lock, and `{ abort: true }` on a transition whose lock another caller holds.
-- Every send returns a `Result`. `kind` is `OK`, `Ignored`, `InTransition`, `Rejected` or `Error`; `ResultKind[result.kind]` is its name. A send that declares a transition with work (a transition handler that runs for the variant it enters: a registered one with handlers on, or a mock) returns `InTransition` at once, and `await result.done()` resolves to its end; with no work, its next commits inside the send, which returns the end's result, `OK` when it commits; `done()` on any other result resolves to itself, so `await send(signal).done()` fits both.
+- Every send returns a `Result`. `kind` is `OK`, `Ignored`, `InTransition`, `Rejected` or `Error`; `ResultKind[result.kind]` is its name. A send that declares a transition with work (a transition handler that runs for the variant it enters: a registered one with handlers on, or a mock) returns `InTransition` at once, and `await result.done()` resolves to its end, or, once the last of several ended, to the merge of their ends; with no work, its next commits inside the send, which returns the end's result, `OK` when it commits; `done()` on any other result resolves to itself, so `await send(signal).done()` fits both.
 - Ignored is not silent success: no reducer took the signal. A caller for whom anything but OK is an error says so with `.expect(ResultKind.OK)`, which throws for another kind; on a pending result it is checked at `done()`, so write `await send(signal).expect(ResultKind.OK).done()`.
 - `result.message` is an Ignored or Rejected result's text, `result.error` an Error result's error, and `result.code` the code below when the engine wrote the text. A log entry carries the same as data in `finalResultData` (`kind`, `message`, `errors`, `code`): read that, never parse `finalResult`.
 
@@ -168,7 +168,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Let one of the two decide that node: drop the result reducer's change or the step's.
 
 **SF031** <where> answered for a node the transition of <path> decides at its next or failed; two answers would decide one state
-- Cause: A result reducer answered for a node that a pending transition's next or failed decides.
+- Cause: A result reducer answered for a node a pending transition decides at its next or failed: in that transition's temp step, or by replacing or removing its node at another transition's end.
 - Fix: Fold the result into the transition's next and failed, or into a node outside them.
 
 **SF032** <where> would leave <path> in a transitional variant, which commits only as the temp of a declared transition
@@ -188,7 +188,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Make the work answer sooner or raise timeoutMs; release what it acquired on abort.
 
 **SF036** an abort of <path> is already in progress
-- Cause: A Rejected result: an abort was sent while another abort of the same transition was waiting for its work.
+- Cause: A Rejected result: an abort was sent while another abort was waiting for the work of the transitions it aborts.
 - Fix: Send one abort per transition and wait for its result.
 
 **SF037** <signal> changes nothing; the transition continues
@@ -262,10 +262,6 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 **SF054** Handler '<handler>' on <variant> returned <variant>'s named result <name>
 - Cause: A handler returned a named result of another variant than the one it was registered on.
 - Fix: Return a named result of the handler's own variant.
-
-**SF055** two transitions declared in one dispatch: <path> and <path>
-- Cause: Two reducers answered one signal with StateResult.transition; an object has one pending transition.
-- Fix: Declare the transition in one reducer; let the other answer with next.
 
 **SF056** <where> returned a transition or a failed; it answers with next only
 - Cause: A result reducer of another state returned StateResult.transition or a failed.
@@ -430,3 +426,11 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 **SF097** <variant>: <name> is declared twice among its named results and its handlers' outcomes
 - Cause: Two handlers of one variant, or a handler and the variant's named results, declare one name; the variant's row of a name takes every result and outcome of that name.
 - Fix: Give each named result and each outcome of a variant's handlers a name of its own.
+
+**SF098** <signal> answers for none of the pending transitions; they continue
+- Cause: A Rejected result: no answer of an abort's reducers is at or inside a pending transition's declaring node, and none replaces or removes one, so the abort would end no transition.
+- Fix: Give the abort signal a reducer on the temp of the transition it should end.
+
+**SF099** <where> answered for a node the waiting abort decides at <path>; two answers would decide one state
+- Cause: A result reducer, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.
+- Fix: Fold the result into a node the abort does not decide, or let the abort end that transition too.

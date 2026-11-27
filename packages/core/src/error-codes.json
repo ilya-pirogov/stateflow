@@ -151,7 +151,7 @@
   },
   "SF031": {
     "message": "<where> answered for a node the transition of <path> decides at its next or failed; two answers would decide one state",
-    "cause": "A result reducer answered for a node that a pending transition's next or failed decides.",
+    "cause": "A result reducer answered for a node a pending transition decides at its next or failed: in that transition's temp step, or by replacing or removing its node at another transition's end.",
     "fix": "Fold the result into the transition's next and failed, or into a node outside them."
   },
   "SF032": {
@@ -176,7 +176,7 @@
   },
   "SF036": {
     "message": "an abort of <path> is already in progress",
-    "cause": "A Rejected result: an abort was sent while another abort of the same transition was waiting for its work.",
+    "cause": "A Rejected result: an abort was sent while another abort was waiting for the work of the transitions it aborts.",
     "fix": "Send one abort per transition and wait for its result."
   },
   "SF037": {
@@ -268,11 +268,6 @@
     "message": "Handler '<handler>' on <variant> returned <variant>'s named result <name>",
     "cause": "A handler returned a named result of another variant than the one it was registered on.",
     "fix": "Return a named result of the handler's own variant."
-  },
-  "SF055": {
-    "message": "two transitions declared in one dispatch: <path> and <path>",
-    "cause": "Two reducers answered one signal with StateResult.transition; an object has one pending transition.",
-    "fix": "Declare the transition in one reducer; let the other answer with next."
   },
   "SF056": {
     "message": "<where> returned a transition or a failed; it answers with next only",
@@ -478,5 +473,15 @@
     "message": "<variant>: <name> is declared twice among its named results and its handlers' outcomes",
     "cause": "Two handlers of one variant, or a handler and the variant's named results, declare one name; the variant's row of a name takes every result and outcome of that name.",
     "fix": "Give each named result and each outcome of a variant's handlers a name of its own."
+  },
+  "SF098": {
+    "message": "<signal> answers for none of the pending transitions; they continue",
+    "cause": "A Rejected result: no answer of an abort's reducers is at or inside a pending transition's declaring node, and none replaces or removes one, so the abort would end no transition.",
+    "fix": "Give the abort signal a reducer on the temp of the transition it should end."
+  },
+  "SF099": {
+    "message": "<where> answered for a node the waiting abort decides at <path>; two answers would decide one state",
+    "cause": "A result reducer, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.",
+    "fix": "Fold the result into a node the abort does not decide, or let the abort end that transition too."
   }
 }

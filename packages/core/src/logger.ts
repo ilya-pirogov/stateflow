@@ -17,9 +17,9 @@ export interface StateFlowLogEntry {
    * nothing, and "final" or "failed" on its end. A refused temp step keeps "temp", or, when its failed step commits,
    * is marked "failed". */
   transition?: "temp" | "final" | "failed";
-  /** Set on the entry of an accepted abort: the path of the node whose transition it aborted, as `job` or
-   * `media.producers[cam]`. */
-  aborted?: string;
+  /** Set on the entry of an accepted abort: the paths of the nodes whose transitions it aborted, as `job` or
+   * `media.producers[cam]`, in the engine's pre-order. */
+  aborted?: string[];
   message: string; // Formatted message suitable for logging
 
   // States

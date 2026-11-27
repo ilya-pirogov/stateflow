@@ -474,7 +474,7 @@ describe("abort", () => {
       await flush();
       expect(entries.map((e) => [e.signal, e.transition, e.aborted])).toEqual([
         ["start{}", "temp", undefined],
-        ["stop{}", undefined, "job"],
+        ["stop{}", undefined, ["job"]],
       ]);
       expect(entries[1].handlerResults).toEqual([
         {
@@ -725,7 +725,7 @@ describe("abort", () => {
       await flush();
       expect(entries.map((e) => [e.signal, e.transition, e.aborted])).toEqual([
         ["start{}", "temp", undefined],
-        ["retry{}", "temp", "job"],
+        ["retry{}", "temp", ["job"]],
         ["retry{}", "final", undefined],
       ]);
     });
@@ -775,7 +775,7 @@ describe("abort", () => {
           outcome,
         ).toEqual([
           ["start{}", "temp", undefined, 1],
-          ["redo{}", "temp", "job", 0],
+          ["redo{}", "temp", ["job"], 0],
           ["redo{}", outcome === "OK" ? "final" : "failed", undefined, 1],
         ]);
         expect(
@@ -842,7 +842,7 @@ describe("abort", () => {
       expect(send(reset()).kind).toBe(ResultKind.OK);
       await send[Symbol.asyncDispose]();
       await flush();
-      expect(entries[1].aborted).toBe("job");
+      expect(entries[1].aborted).toEqual(["job"]);
       expect(entries[1].finalStates).toEqual({ job: "job.failed(n=0)", lamp: "lamp.broken(n=0)" });
     });
 
@@ -1095,8 +1095,8 @@ describe("abort", () => {
       await flush();
       expect(entries.map((e) => [e.transition, e.aborted, e.finalStates])).toEqual([
         ["temp", undefined, { job: "job.running(n=0)" }],
-        ["temp", "job", { job: "job.retrying(n=0)" }],
-        [undefined, "job", { job: "job.failed(n=7)" }],
+        ["temp", ["job"], { job: "job.retrying(n=0)" }],
+        [undefined, ["job"], { job: "job.failed(n=7)" }],
       ]);
     });
 

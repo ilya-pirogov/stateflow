@@ -608,6 +608,43 @@ describe("recordSessions and replay", () => {
       );
     }
   });
+  it("marks a record unreplayable while one of the transitions a dispatch declared is pending, though the other ended", async () => {
+    const run = defineSignal("run");
+    const workerOf = <N extends string>(name: N) => {
+      const worker = defineState<{ n: number }>()
+        .name(name)
+        .signals({ run })
+        .variant("idle", { initial: true })
+        .variant("running", { transitional: true })
+        .variant("done", { async: true })
+        .variant("failed")
+        .build();
+      defineFlow(worker.idle, {
+        run: (s) => StateResult.transition(worker.done(s), worker.running(s), worker.failed(s)),
+      });
+      return worker;
+    };
+    const fast = workerOf("fast");
+    const stuck = workerOf("stuck");
+    const clock = new TestClock();
+    using recording = recordSessions();
+    const target = { fast: { n: 0 }, stuck: { n: 0 } };
+    applyFlow(
+      target,
+      [fast, stuck],
+      (sm) => {
+        sm.addTransitionHandler(fast.done, async () => HandlerResult.ok());
+        sm.addTransitionHandler(stuck.done, neverAnswers);
+      },
+      { timers: clock },
+    );
+    dispatch(target, run());
+    await clock.idle(); // fast's work answered, and its end committed
+    expect([String(target.fast), String(target.stuck)]).toEqual(["fast.done(n=0)", "stuck.running(n=0)"]);
+    expect(JSON.parse(recording.record(target)).cannotReplay).toBe(
+      "a transition was pending where the record starts or ends",
+    );
+  });
   it("replays from the middle of a session and reports the first difference once the reducer changed", async () => {
     threshold = 2;
     const target = meter({});

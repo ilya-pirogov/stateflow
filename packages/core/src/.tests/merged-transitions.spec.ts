@@ -1,0 +1,717 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  applyFlow,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  HandlerResult,
+  type InstanceOf,
+  lock,
+  ResultKind,
+  type StateFlowLogEntry,
+  StateResult,
+  sync,
+  type TransitionOptions,
+} from "..";
+
+/**
+ * Several reducers may answer one signal with StateResult.transition: one temp step commits every temp, and each
+ * transition then runs on its own, with its own work, timer and AbortSignal, and ends exactly as a single one does, at
+ * the first refusal of its work, at its timeout, or once all its work answered, each end prepared from what committed
+ * last and written to an entry of its own. done() of the send resolves once the last of them ended, to the merge of
+ * their ends, and the lock's release and the queued sends wait for that too. An abort ends the transitions of the
+ * pending nodes it answers at or inside, and of those its answers replace; the others go on. Definitions are made
+ * inside each test, because defineFlow binds once per variant.
+ */
+describe("transitions declared in one dispatch", () => {
+  const start = defineSignal("start");
+  const stop = defineSignal("stop");
+  const retry = defineSignal("retry");
+  const reset = defineSignal("reset");
+  const poke = defineSignal("poke");
+
+  /** A fresh state `name` whose idle declares done (n + 1) through running, a transitional temp, with failed. */
+  function defineWorker<N extends string>(name: N, options?: TransitionOptions) {
+    const worker = defineState<{ n: number }>()
+      .name(name)
+      .signals({ start, stop, retry, reset })
+      .variant("idle", { initial: true })
+      .variant("running", { transitional: true })
+      .variant("retrying", { transitional: true })
+      .variant("done", { async: true })
+      .variant("failed")
+      .variant("stopped")
+      .build();
+    defineFlow(worker.idle, {
+      start: (s) => StateResult.transition(worker.done({ n: s.n + 1 }), worker.running(s), worker.failed(s), options),
+    });
+    defineFlow(worker.failed, { reset: () => worker.idle({ n: 0 }) });
+    return worker;
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** A work that settles with `result` after `ms`, or, when its signal aborts first, throws the signal's reason. */
+  const settling =
+    (ms: number, result: () => HandlerResult = () => HandlerResult.ok()) =>
+    async (_next: unknown, _snapshot: unknown, _prev: unknown, _key: unknown, signal: AbortSignal) => {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      signal.throwIfAborted();
+      return result();
+    };
+
+  // Log entries are delivered on a microtask after the step.
+  const flush = async (): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  /** Each entry's transition mark and the nodes it changed. */
+  const marks = (entries: StateFlowLogEntry[]) =>
+    entries.map((entry) => [entry.transition, entry.stateChanges.map((change) => change.stateName)]);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("each transition ends on its own", () => {
+    it("two states' transitions commit their temps in one step; each ends in an entry of its own when its own work answered, in the order they answered; done() resolves once both ended, to the merge of their ends", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      const entries: StateFlowLogEntry[] = [];
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(
+        target,
+        [job, aux],
+        (sm) => {
+          sm.addTransitionHandler(job.done, settling(20));
+          sm.addTransitionHandler(aux.done, settling(10));
+        },
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      let ended = false;
+
+      const r = dispatch(target, start());
+      const done = r.done().then((outcome) => {
+        ended = true;
+        return outcome;
+      });
+
+      expect(r.kind).toBe(ResultKind.InTransition);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.running(n=0)", "aux.running(n=0)"]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.running(n=0)", "aux.done(n=1)"]);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.done(n=1)", "aux.done(n=1)"]);
+      expect((await done).kind).toBe(ResultKind.OK);
+      await flush();
+      expect(marks(entries)).toEqual([
+        ["temp", ["job", "aux"]],
+        ["final", ["aux"]],
+        ["final", ["job"]],
+      ]);
+    });
+
+    it("with no work, each ends inside the send, in an entry of its own, in pre-order, and the send's result is the merge of their ends", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      const entries: StateFlowLogEntry[] = [];
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+
+      const r = dispatch(target, start());
+
+      expect(r.kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.done(n=1)", "aux.done(n=1)"]);
+      await flush();
+      expect(marks(entries)).toEqual([
+        ["temp", ["job", "aux"]],
+        ["final", ["job"]],
+        ["final", ["aux"]],
+      ]);
+    });
+
+    it("a work that refuses ends its own transition at once in its failed and aborts its own signal; the other runs on to its next, and done() is the merge, the refusal", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      const signals: Record<string, AbortSignal> = {};
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], (sm) => {
+        sm.addTransitionHandler(job.done, async (_next, _snapshot, _prev, _key, signal) => {
+          signals.job = signal;
+          await sleep(5);
+          return HandlerResult.rejected("no camera");
+        });
+        sm.addTransitionHandler(aux.done, async (next, snapshot, prev, key, signal) => {
+          signals.aux = signal;
+          return settling(20)(next, snapshot, prev, key, signal);
+        });
+      });
+
+      const r = dispatch(target, start());
+      await vi.advanceTimersByTimeAsync(5);
+
+      expect([String(target.job), String(target.aux)]).toEqual(["job.failed(n=0)", "aux.running(n=0)"]);
+      expect([signals.job.aborted, signals.aux.aborted]).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(String(target.aux)).toBe("aux.done(n=1)");
+      expect(String(await r.done())).toBe("Rejected: no camera");
+    });
+
+    it("each transition times out at its own deadline, in its failed, with an Error whose code is SF035; the other is still pending then", async () => {
+      const job = defineWorker("job", { timeoutMs: 100 });
+      const aux = defineWorker("aux", { timeoutMs: 200 });
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], (sm) => {
+        sm.addTransitionHandler(job.done, settling(1000));
+        sm.addTransitionHandler(aux.done, settling(1000));
+      });
+
+      const r = dispatch(target, start());
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect([String(target.job), String(target.aux)]).toEqual(["job.failed(n=0)", "aux.running(n=0)"]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(String(target.aux)).toBe("aux.failed(n=0)");
+      const outcome = await r.done();
+      expect(outcome.kind).toBe(ResultKind.Error);
+      expect(outcome.code).toBe("SF035");
+      expect(outcome.error?.message).toContain("job did not reach job.done within 100 ms");
+      expect(outcome.error?.message).toContain("aux did not reach aux.done within 200 ms");
+    });
+
+    it("a parent's and its child's transitions each end at their own end, and the parent's end keeps what the child's end committed, whichever ends first", async () => {
+      for (const first of ["child", "parent"] as const) {
+        const producer = defineState<{ id: string }>()
+          .name("producer")
+          .signals({ start })
+          .variant("idle", { initial: true })
+          .variant("creating", { transitional: true })
+          .variant("active", { async: true })
+          .variant("failed")
+          .build();
+        defineFlow(producer.idle, {
+          start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+        });
+        const media = defineState<{ producer: InstanceOf<typeof producer> }>()
+          .name("media")
+          .signals({ start })
+          .variant("idle", { initial: true })
+          .variant("joining", { transitional: true })
+          .variant("live", { async: true })
+          .build();
+        // Each end keeps the producer, whose own reducer declares the other transition.
+        defineFlow(media.idle, {
+          start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
+        });
+        const entries: StateFlowLogEntry[] = [];
+        const target = { media: { producer: producer.idle({ id: "cam" }) } };
+        applyFlow(
+          target,
+          [media],
+          (sm) => {
+            sm.addTransitionHandler(producer.active, settling(first === "child" ? 10 : 20));
+            sm.addTransitionHandler(media.live, settling(first === "child" ? 20 : 10));
+          },
+          { logHandlers: [(entry) => entries.push(entry)] },
+        );
+
+        const r = dispatch(target, start());
+
+        expect(String(target.media), first).toBe("media.joining(producer=producer.creating(id=cam))");
+        await vi.advanceTimersByTimeAsync(10);
+        expect(String(target.media), first).toBe(
+          first === "child"
+            ? "media.joining(producer=producer.active(id=cam))"
+            : "media.live(producer=producer.creating(id=cam))",
+        );
+        await vi.advanceTimersByTimeAsync(10);
+        expect(String(target.media), first).toBe("media.live(producer=producer.active(id=cam))");
+        expect((await r.done()).kind, first).toBe(ResultKind.OK);
+        await flush();
+        expect(marks(entries), first).toEqual([
+          ["temp", ["media", "media.producer"]],
+          // The child's end rebuilds the parent around it, so its entry lists the parent too.
+          ...(first === "child"
+            ? [
+                ["final", ["media", "media.producer"]],
+                ["final", ["media"]],
+              ]
+            : [
+                ["final", ["media"]],
+                ["final", ["media", "media.producer"]],
+              ]),
+        ]);
+      }
+    });
+
+    it("the ends without work run inside the send before any work starts, so a parent's work gets the end its child reached as its target", async () => {
+      const producer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active")
+        .variant("failed")
+        .build();
+      defineFlow(producer.idle, {
+        start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+      });
+      const media = defineState<{ producer: InstanceOf<typeof producer> }>()
+        .name("media")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("joining", { transitional: true })
+        .variant("live", { async: true })
+        .build();
+      defineFlow(media.idle, {
+        start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
+      });
+      const target = { media: { producer: producer.idle({ id: "cam" }) } };
+      const targets: string[] = [];
+      applyFlow(target, [media], (sm) => {
+        sm.addTransitionHandler(media.live, async (_next, snapshot) => {
+          targets.push(String(snapshot.media));
+          return HandlerResult.ok();
+        });
+      });
+
+      const r = dispatch(target, start());
+
+      expect(targets).toEqual(["media.live(producer=producer.active(id=cam))"]);
+      expect((await r.done()).kind).toBe(ResultKind.OK);
+      expect(String(target.media)).toBe("media.live(producer=producer.active(id=cam))");
+    });
+
+    it("an end step whose other states' answers would replace the node of a transition still pending is refused, and its transition goes to its failed (SF031); the pending one ends at its own end", async () => {
+      const job = defineState<{ n: number }>()
+        .name("job")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("running", { transitional: true })
+        .variant("done", { async: true, results: { made: (data) => Number(data) } })
+        .variant("failed")
+        .build();
+      defineFlow(job.idle, {
+        start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
+      });
+      defineFlow(job.done, {}, { made: (s, n) => ({ ...s, n }) });
+      const aux = defineWorker("aux");
+      // aux's temp takes job's result by moving aux elsewhere, while aux's own transition is pending.
+      defineFlow(aux.running, {}, { made: (s) => aux.stopped(s) });
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], (sm) => {
+        sm.addTransitionHandler(job.done, async () => {
+          await sleep(5);
+          return job.done.results.made(7);
+        });
+        sm.addTransitionHandler(aux.done, settling(20));
+      });
+
+      const r = dispatch(target, start());
+      await vi.advanceTimersByTimeAsync(5);
+
+      expect([String(target.job), String(target.aux)]).toEqual(["job.failed(n=0)", "aux.running(n=0)"]);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(String(target.aux)).toBe("aux.done(n=1)");
+      const outcome = await r.done();
+      expect(outcome.kind).toBe(ResultKind.Error);
+      expect(outcome.code).toBe("SF031");
+      expect(outcome.error?.message).toContain(
+        "aux: the result reducer made of aux.running answered for a node the transition of aux decides at its next or failed",
+      );
+    });
+  });
+
+  describe("the abort", () => {
+    it("answered by one of two temps, it ends that transition only: its work's signal aborts, the abort's step commits once that work settled, and the other runs on to its own end", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      defineFlow(job.running, { stop: (s) => job.stopped(s) });
+      const signals: Record<string, AbortSignal> = {};
+      const entries: StateFlowLogEntry[] = [];
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(
+        target,
+        [job, aux],
+        (sm) => {
+          sm.addTransitionHandler(job.done, async (next, snapshot, prev, key, signal) => {
+            signals.job = signal;
+            return settling(1000)(next, snapshot, prev, key, signal);
+          });
+          sm.addTransitionHandler(aux.done, async (next, snapshot, prev, key, signal) => {
+            signals.aux = signal;
+            return settling(20)(next, snapshot, prev, key, signal);
+          });
+        },
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      const send = await lock(target);
+      const original = send(start());
+
+      const aborting = send(stop(), { abort: true });
+      await flush();
+
+      expect(aborting.kind).toBe(ResultKind.InTransition);
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.stopped(n=0)", "aux.running(n=0)"]);
+      expect([signals.job.aborted, signals.aux.aborted]).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(String(target.aux)).toBe("aux.done(n=1)");
+      expect(String(await original.done())).toBe("Rejected: aborted by stop");
+      await send[Symbol.asyncDispose]();
+      await flush();
+      expect(entries.map((entry) => [entry.signal, entry.transition, entry.aborted])).toEqual([
+        ["start{}", "temp", undefined],
+        ["stop{}", undefined, ["job"]],
+        ["start{}", "final", undefined],
+      ]);
+    });
+
+    it("answered by both temps, it ends both, and its entry lists both paths in pre-order", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      defineFlow(job.running, { stop: (s) => job.stopped(s) });
+      defineFlow(aux.running, { stop: (s) => aux.stopped(s) });
+      const entries: StateFlowLogEntry[] = [];
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(
+        target,
+        [job, aux],
+        (sm) => {
+          sm.addTransitionHandler(job.done, settling(1000));
+          sm.addTransitionHandler(aux.done, settling(1000));
+        },
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      const send = await lock(target);
+      const original = send(start());
+
+      const aborting = send(stop(), { abort: true });
+      await flush();
+
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.stopped(n=0)", "aux.stopped(n=0)"]);
+      expect(String(await original.done())).toBe("Rejected: aborted by stop");
+      await send[Symbol.asyncDispose]();
+      await flush();
+      expect(entries[1].aborted).toEqual(["job", "aux"]);
+    });
+
+    it("answered inside a child's temp, it ends the child's transition only: the parent, whose own temp has no row for it, stays pending, and its end keeps the abort's step", async () => {
+      const producer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ start, stop })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active", { async: true })
+        .variant("failed")
+        .variant("closed")
+        .build();
+      defineFlow(producer.idle, {
+        start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+      });
+      defineFlow(producer.creating, { stop: (p) => producer.closed(p) });
+      const media = defineState<{ producer: InstanceOf<typeof producer> }>()
+        .name("media")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("joining", { transitional: true })
+        .variant("live", { async: true })
+        .build();
+      defineFlow(media.idle, {
+        start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
+      });
+      const entries: StateFlowLogEntry[] = [];
+      const target = { media: { producer: producer.idle({ id: "cam" }) } };
+      applyFlow(
+        target,
+        [media],
+        (sm) => {
+          sm.addTransitionHandler(media.live, settling(20));
+          sm.addTransitionHandler(producer.active, settling(1000));
+        },
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      const send = await lock(target);
+      const original = send(start());
+
+      const aborting = send(stop(), { abort: true });
+      await flush();
+
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect(String(target.media)).toBe("media.joining(producer=producer.closed(id=cam))");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(String(target.media)).toBe("media.live(producer=producer.closed(id=cam))");
+      expect(String(await original.done())).toBe("Rejected: aborted by stop");
+      await send[Symbol.asyncDispose]();
+      await flush();
+      expect(entries[1].aborted).toEqual(["media.producer"]);
+    });
+
+    it("answered by no pending node, it is refused (SF098) and every transition continues", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      const lamp = defineState<{ n: number }>()
+        .name("lamp")
+        .signals({ poke })
+        .variant("on", { initial: true })
+        .variant("off")
+        .build();
+      defineFlow(lamp.on, { poke: (s) => lamp.off(s) });
+      const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
+      applyFlow(target, [job, aux, lamp], (sm) => {
+        sm.addTransitionHandler(job.done, settling(10));
+        sm.addTransitionHandler(aux.done, settling(10));
+      });
+      const send = await lock(target);
+      const original = send(start());
+
+      const r = send(poke(), { abort: true });
+
+      expect(r.kind).toBe(ResultKind.Rejected);
+      expect(r.code).toBe("SF098");
+      expect(r.message).toBe("poke answers for none of the pending transitions; they continue");
+      expect(String(target.lamp)).toBe("lamp.on(n=0)");
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await original.done()).kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.done(n=1)", "aux.done(n=1)"]);
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("whose answer replaces the node of a pending transition, it ends that transition too, as it ends a single one whose node a parent's answer replaces", async () => {
+      for (const withJob of [false, true]) {
+        const job = defineWorker("job");
+        defineFlow(job.running, { stop: (s) => job.stopped(s) });
+        const producer = defineState<{ id: string }>()
+          .name("producer")
+          .signals({ start })
+          .variant("idle", { initial: true })
+          .variant("creating", { transitional: true })
+          .variant("active", { async: true })
+          .variant("failed")
+          .build();
+        defineFlow(producer.idle, {
+          start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+        });
+        const media = defineState<{ producer: InstanceOf<typeof producer> }>()
+          .name("media")
+          .signals({ stop })
+          .variant("idle", { initial: true })
+          .build();
+        // A new producer in place of the one whose transition is pending; the producer's temp has no row for stop.
+        defineFlow(media.idle, { stop: () => media.idle({ producer: producer.idle({ id: "mic" }) }) });
+        const entries: StateFlowLogEntry[] = [];
+        // Without job's transition, stopped has no row for start: the producer's is the only one.
+        const target = { job: { n: 0 }, media: { producer: producer.idle({ id: "cam" }) } };
+        applyFlow(
+          target,
+          [job, media],
+          (sm) => {
+            sm.addTransitionHandler(job.done, settling(10));
+            sm.addTransitionHandler(producer.active, settling(10));
+          },
+          {
+            logHandlers: [(entry) => entries.push(entry)],
+            ...(withJob ? {} : { start: { job: job.stopped({ n: 0 }) } }),
+          },
+        );
+        const send = await lock(target);
+        const original = send(start());
+
+        const aborting = send(stop(), { abort: true });
+        await flush();
+
+        expect((await aborting.done()).kind, String(withJob)).toBe(ResultKind.OK);
+        expect(String(target.media)).toBe("media.idle(producer=producer.idle(id=mic))");
+        expect(String(await original.done())).toBe("Rejected: aborted by stop");
+        await send[Symbol.asyncDispose]();
+        await flush();
+        expect(entries[1].aborted).toEqual(withJob ? ["job", "media.producer"] : ["media.producer"]);
+      }
+    });
+
+    it("while it waits, an end of a transition it leaves pending may not decide a node its answers decide: that end is refused (SF099) and goes to its failed, and the abort's step then commits as planned", async () => {
+      const job = defineWorker("job");
+      defineFlow(job.running, { stop: (s) => job.stopped(s) });
+      const aux = defineState<{ n: number }>()
+        .name("aux")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("running", { transitional: true })
+        .variant("done", { async: true, results: { made: (data) => Number(data) } })
+        .variant("failed")
+        .build();
+      defineFlow(aux.idle, {
+        start: (s) => StateResult.transition(aux.done(s), aux.running(s), aux.failed(s)),
+      });
+      defineFlow(aux.done, {}, { made: (s, n) => ({ ...s, n }) });
+      const lamp = defineState<{ n: number }>()
+        .name("lamp")
+        .signals({ stop })
+        .variant("on", { initial: true })
+        .variant("dim")
+        .variant("off")
+        .build();
+      // The abort turns the lamp off; aux's result would dim it.
+      defineFlow(lamp.on, { stop: (s) => lamp.off(s) }, { made: (s) => lamp.dim(s) });
+      const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
+      applyFlow(target, [job, aux, lamp], (sm) => {
+        // Settles OK whatever its signal does.
+        sm.addTransitionHandler(job.done, async () => {
+          await sleep(100);
+          return HandlerResult.ok();
+        });
+        sm.addTransitionHandler(aux.done, async () => {
+          await sleep(10);
+          return aux.done.results.made(7);
+        });
+      });
+      const send = await lock(target);
+      const original = send(start());
+
+      const aborting = send(stop(), { abort: true });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect([String(target.aux), String(target.lamp)]).toEqual(["aux.failed(n=0)", "lamp.on(n=0)"]);
+      await vi.advanceTimersByTimeAsync(90);
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.lamp)]).toEqual(["job.stopped(n=0)", "lamp.off(n=0)"]);
+      const outcome = await original.done();
+      expect(outcome.kind).toBe(ResultKind.Error);
+      expect(outcome.error?.message).toContain(
+        "lamp: the result reducer made of lamp.on answered for a node the waiting abort decides at lamp; two answers would decide one state [SF099]",
+      );
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("whose rows declare a transition: it joins the transitions still pending, the abort's done() resolves to its end, and the holder's release and sync() wait for every one of them", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      defineFlow(job.running, {
+        retry: (s) => StateResult.transition(job.done({ n: s.n + 10 }), job.retrying(s), job.failed(s)),
+      });
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], (sm) => {
+        // The retry's work, from retrying, takes 30 ms; the first, from running, honours the abort.
+        sm.addTransitionHandler(job.done, async (next, snapshot, prev, key, signal) =>
+          settling(String(prev).startsWith("job.retrying") ? 30 : 1000)(next, snapshot, prev, key, signal),
+        );
+        sm.addTransitionHandler(aux.done, settling(50));
+      });
+      const holder = await lock(target);
+      const original = holder(start());
+
+      const aborting = holder(retry(), { abort: true });
+      let released = false;
+      const releasing = holder[Symbol.asyncDispose]().then(() => {
+        released = true;
+      });
+      let synced = false;
+      const syncing = sync(target).then(() => {
+        synced = true;
+      });
+      await flush();
+
+      expect([String(target.job), String(target.aux)]).toEqual(["job.retrying(n=0)", "aux.running(n=0)"]);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(String(target.job)).toBe("job.done(n=10)");
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect([released, synced]).toEqual([false, false]);
+      await vi.advanceTimersByTimeAsync(20);
+      await Promise.all([releasing, syncing]);
+      expect(String(target.aux)).toBe("aux.done(n=1)");
+      expect(String(await original.done())).toBe("Rejected: aborted by retry");
+    });
+
+    it("a transition it leaves pending may end while it waits for the work it aborts; its step is then prepared from what that end committed, so a parent's answer keeps the child's end", async () => {
+      const producer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active", { async: true })
+        .variant("failed")
+        .build();
+      defineFlow(producer.idle, {
+        start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+      });
+      const media = defineState<{ producer: InstanceOf<typeof producer> }>()
+        .name("media")
+        .signals({ start, stop })
+        .variant("idle", { initial: true })
+        .variant("joining", { transitional: true })
+        .variant("live", { async: true })
+        .build();
+      defineFlow(media.idle, {
+        start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
+      });
+      // The abort keeps the producer, whose temp has no row for stop: its transition stays pending.
+      defineFlow(media.joining, { stop: (m) => media.idle(m) });
+      const target = { media: { producer: producer.idle({ id: "cam" }) } };
+      applyFlow(target, [media], (sm) => {
+        // Settles OK whatever its signal does.
+        sm.addTransitionHandler(media.live, async () => {
+          await sleep(100);
+          return HandlerResult.ok();
+        });
+        sm.addTransitionHandler(producer.active, settling(10));
+      });
+      const send = await lock(target);
+      const original = send(start());
+
+      const aborting = send(stop(), { abort: true });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(String(target.media)).toBe("media.joining(producer=producer.active(id=cam))");
+      await vi.advanceTimersByTimeAsync(90);
+      expect((await aborting.done()).kind).toBe(ResultKind.OK);
+      expect(String(target.media)).toBe("media.idle(producer=producer.active(id=cam))");
+      expect(String(await original.done())).toBe("Rejected: aborted by stop");
+      await send[Symbol.asyncDispose]();
+    });
+  });
+
+  describe("the lock", () => {
+    it("its release waits for the last end, and the sends queued meanwhile are reduced in order after it", async () => {
+      const job = defineWorker("job");
+      const aux = defineWorker("aux");
+      defineFlow(job.done, { reset: () => job.idle({ n: 0 }) });
+      defineFlow(aux.done, { reset: () => aux.idle({ n: 0 }) });
+      const target = { job: { n: 0 }, aux: { n: 0 } };
+      applyFlow(target, [job, aux], (sm) => {
+        sm.addTransitionHandler(job.done, settling(20));
+        sm.addTransitionHandler(aux.done, settling(10));
+      });
+      const send = await lock(target);
+      send(start());
+      const resetting = send(reset());
+      let released = false;
+      const releasing = send[Symbol.asyncDispose]().then(() => {
+        released = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+
+      // aux ended, but job is pending: the queued reset waits, and so does the release.
+      expect([String(target.job), String(target.aux)]).toEqual(["job.running(n=0)", "aux.done(n=1)"]);
+      expect(released).toBe(false);
+      await vi.advanceTimersByTimeAsync(10);
+      await releasing;
+      expect((await resetting.done()).kind).toBe(ResultKind.OK);
+      expect([String(target.job), String(target.aux)]).toEqual(["job.idle(n=0)", "aux.idle(n=0)"]);
+    });
+  });
+});

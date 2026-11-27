@@ -80,6 +80,11 @@ export function samePath(a: Path, b: Path): boolean {
   );
 }
 
+/** Whether the node at `path` is the node at `ancestor` or below it. */
+export function within(path: Path, ancestor: Path): boolean {
+  return samePath(ancestor, { state: path.state, positions: path.positions.slice(0, ancestor.positions.length) });
+}
+
 /** How the log names the node at `path`: `media`, `media.transport`, `media.producers[cam]`. */
 export function pathName(path: Path): string {
   return (

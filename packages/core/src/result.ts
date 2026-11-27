@@ -868,9 +868,9 @@ export class ResultCollector {
     this.entry.transition = which;
   }
 
-  /** Marks the entry as an accepted abort of the transition of the node at `path` (`media.producers[cam]`). */
-  setAborted(path: string): void {
-    this.entry.aborted = path;
+  /** Marks the entry as an accepted abort of the transitions of the nodes at `paths` (`media.producers[cam]`). */
+  setAborted(paths: string[]): void {
+    this.entry.aborted = paths;
   }
 
   /** Marks the entry as an asynchronous end of a transition that started at `startTime`. */

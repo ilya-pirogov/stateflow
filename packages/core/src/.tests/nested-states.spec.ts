@@ -554,7 +554,7 @@ describe("nested states", () => {
       expect(stateVar(t.media.producers.get("mic") as InstanceOf<typeof made.producer>)).toBe(made.producer.active);
     });
 
-    it("two transitions anywhere in the flow are an Error, and nothing commits", () => {
+    it("transitions declared anywhere in the flow in one dispatch merge: a nested node's and a top-level state's both run, and each reaches its own next", () => {
       const { producer, media } = defineMedia();
       const lamp = defineState<{ n: number }>()
         .name("lamp")
@@ -568,15 +568,13 @@ describe("nested states", () => {
         lamp: { n: 0 },
       };
       applyFlow(target, [media, lamp], () => {});
-      const before = [target.media, target.lamp];
 
       const r = dispatch(target, go({ key: "cam" }));
 
-      expect(r.kind).toBe(ResultKind.Error);
-      expect(r.error?.message).toBe(
-        "two transitions declared in one dispatch: media.producers[cam] and lamp [SF055] Declare the transition in one reducer; let the other answer with next.",
-      );
-      expect([target.media, target.lamp]).toEqual(before);
+      // Neither next has work, so both ends run inside the send.
+      expect(r.kind).toBe(ResultKind.OK);
+      expect(String(target.media)).toBe("media.busy(producers=Items(1){cam=producer.active(id=cam)})");
+      expect(String(target.lamp)).toBe("lamp.on(n=0)");
     });
 
     it("a transitional variant commits at any depth only inside the declaring node's temp: an answer that puts one at depth 2 outside it is an Error", () => {

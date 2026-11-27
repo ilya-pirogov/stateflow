@@ -80,6 +80,8 @@ import {
 } from "./outcomes";
 import { isInReducer, runInReducer } from "./reducer-scope";
 import {
+  type Answer,
+  type Decided,
   type DeclaredAnswer,
   fold,
   type NamedResult,
@@ -133,9 +135,9 @@ import {
   placesIn,
   replaceAt,
   type StateChange,
-  samePath,
   type TreeDiff,
   topLevel,
+  within,
 } from "./tree";
 import { buildName, type Infer, isThenable, StateFlowError, TransitionAborted } from "./utils";
 
@@ -152,18 +154,20 @@ const disposedValues = new WeakSet<object>();
  * to the target and its disposeFlow throw, as a handler's do, and the throw is reported as any throw of a tap is.
  *
  * Every `dispatched` whose dispatch returns is followed by exactly one `ended` with the same signal object, for a step
- * its reducers refuse or ignore and a refused abort too; a declared transition's end adds one more `ended`, marked
+ * its reducers refuse or ignore and a refused abort too; each declared transition's end adds one more `ended`, marked
  * final or failed, with no `dispatched`. A tool pairs them by the signal's identity, as it pairs a late answer with
- * the call an `ended` listed as unsettled. An accepted abort drops that end, and the abort's own `ended` lists the
- * works it dropped unsettled. A transition pending when its flow is disposed gets no end. A dispatch that throws is
- * outside this: once it was told `dispatched`, only a string form, an Error's getter or a flow timer that throws
- * makes it throw, and it is then told its `ended`, with the Error, only when the throw came from its step. A tap added
- * or removed between a step's `dispatched` and its `ended` gets only the one told while it was there.
+ * the call an `ended` listed as unsettled. An accepted abort drops the ends of the transitions it aborts, and the
+ * abort's own `ended` lists the works it dropped unsettled. A transition pending when its flow is disposed gets no
+ * end. A dispatch that throws is outside this: once it was told `dispatched`, only a string form, an Error's getter
+ * or a flow timer that throws makes it throw, and it is then told its `ended`, with the Error, only when the throw
+ * came from its step. A tap added or removed between a step's `dispatched` and its `ended` gets only the one told
+ * while it was there.
  * The order of the tellings, for one target:
  * - a plain step, one its reducers refuse or ignore, and one a handler refuses whose failed step commits:
  *   `dispatched`, then `handled` for each handler of the step and of its failed step, then `ended`;
  * - a declared transition: `dispatched`, the temp step's `handled`, `ended` marked temp; then, as its work settles,
  *   each work's `handled`, the end step's, and `ended` marked final or failed; with no work, all of it inside the send;
+ *   several transitions of one dispatch share the temp step, and each one's end comes as its own work settles;
  * - a timeout, or a work's refusal while another work is unsettled: `ended` marked failed lists the unsettled works,
  *   and their answers, if they come, are told to `handled` after it;
  * - an accepted abort: its `dispatched` when it is sent; a work that answers the abort is told to `handled`; once the
@@ -214,11 +218,14 @@ export type FlowTapStep = {
   /** That dispatch was sent as an abort of a pending transition, accepted or refused; a transition's end carries
    * its dispatch's. False for an abort sent with nothing pending, which is dispatched as usual. */
   abort: boolean;
-  /** The step's Result: what the dispatch returns (for a temp step, a Pending of the same end), or what the
-   * transition's done() resolves to. A timeout's is an Error whose `code` is SF035. */
+  /** The step's Result: what the dispatch returns (for a temp step, a Pending of the same ends), or a transition's
+   * end's outcome, which its dispatch's done() resolves to, merged with the other ends' when it declared several
+   * transitions. A timeout's is an Error whose `code` is SF035. */
   result: Result;
   /** The log entry's mark: "temp" on a declared transition's temp step, "final" or "failed" on its end. */
   transition: "temp" | "final" | "failed" | undefined;
+  /** Whether a declared transition is pending on the target once this step ended. */
+  pending: boolean;
   /** What the step committed, node by node in the engine's pre-order (the states in the flow's order), with
    * `stateName` the node's path as the log names it; a side is undefined where the position was or becomes empty.
    * Empty when nothing committed. */
@@ -305,13 +312,18 @@ type StateFlowMeta = {
   /** The node works running on the target's nodes, by {@link nodeWorkKey}: from the commit of the step that started
    * each until its answer's step takes it, or it ends unanswered. */
   nodeWorks: Map<string, NodeWork>;
-  /** The declared transition that has started and not ended yet; null otherwise. */
-  pending: PendingTransition | null;
+  /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
+   * reducers declared more, of several; each ends on its own (see endTransition). Empty while none is pending. */
+  pending: Transition[];
+  /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
+   * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An
+   * end that commits meanwhile may not decide a node those answers decide (see {@link answerResult}). */
+  aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
   /** True while a step runs its handlers and its commit, or a transition's work its handlers' synchronous parts.
    * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still
    * needs the handlers and observers the other removes. */
   inStep: boolean;
-  /** The lock holder's sends made while a transition is pending; reduced in order after it ends. */
+  /** The lock holder's sends made while a transition is pending; reduced in order once the last one ended. */
   queue: QueuedSend[];
   lockHolder: symbol | null;
   /** FIFO waiters. Each carries its OWN lock id so dispose() can hand ownership
@@ -432,14 +444,15 @@ export interface FlowConfig {
 
 /** Options of {@link dispatch} and of a lock's `send`. */
 export interface DispatchOptions {
-  /** Abort the target's pending declared transition with this signal. Every reducer the signal reaches runs on the
-   * committed snapshot, which holds the transition's temp. The abort is accepted when its reducers commit something
-   * and leave no node in a transitional variant: the work's signal aborts, the engine waits for the work no longer
-   * than what is left of its timeout, and the abort's own step commits; the transition's result is Rejected
-   * "aborted by <signal>". Otherwise the abort's
-   * result is Rejected or Error and the transition continues; so is a second abort during the first. With nothing
-   * pending, the signal is dispatched as usual (a bare `dispatch` under a held lock returns Rejected instead of
-   * throwing). */
+  /** Abort the target's pending declared transitions with this signal. Every reducer the signal reaches runs on the
+   * committed snapshot, which holds each transition's temp. The abort ends the transition of each pending node its
+   * reducers answer at or inside, the deepest one where pending nodes nest, and of each pending node an answer replaces
+   * or removes. It is accepted when its reducers commit something, end a transition and leave no node of those they
+   * end in a transitional variant: the signal of each ended transition's work aborts, the engine waits for that work
+   * no longer than what is left of its timeout, and the abort's own step commits; each ended transition's result is
+   * Rejected "aborted by <signal>". The others go on meanwhile and end on their own. Otherwise the abort's result is
+   * Rejected or Error and every transition continues; so is a second abort during the first. With nothing pending,
+   * the signal is dispatched as usual (a bare `dispatch` under a held lock returns Rejected instead of throwing). */
   abort?: boolean;
   /** Write no log entry for this dispatch (none of a transition it declares). */
   mute?: boolean;
@@ -490,9 +503,9 @@ type DispatchRun = {
   mute: boolean;
   /** The entry its steps write. */
   collector: ResultCollector;
-  /** The transition it aborts: set on an abort's dispatch, accepted or refused, and kept by the end of a transition
-   * that dispatch declares; null on any other. */
-  aborted: PendingTransition | null;
+  /** The transitions it aborts (see {@link answeredBy}): set on an abort's dispatch, empty for a refused one, and kept
+   * by the ends of the transitions that dispatch declares; null on any other. */
+  aborted: readonly Transition[] | null;
   /** The works of the transition whose end, or whose drop by an accepted abort, this run's entry writes; absent on
    * any other run. finish tells the taps those still unsettled. */
   works?: readonly WorkCall[];
@@ -545,8 +558,9 @@ type WorkCall = { call: HandlerCall; handler: Registered; result: Result | null 
  * whose result carried it, which the log entry of its throw names. */
 type DelegateCall = { call: HandlerCall; handler: Registered; delegate: () => void };
 
-/** A declared transition from its start to its end; see {@link startTransition}. */
-type PendingTransition = {
+/** A declared transition from its start to its end; see {@link startTransition}. Each transition a dispatch declares
+ * has its own: its work, its timer and its signal belong to it alone. */
+type Transition = {
   /** The dispatch that declared it. */
   run: DispatchRun;
   declared: DeclaredAnswer;
@@ -562,14 +576,12 @@ type PendingTransition = {
   works: WorkCall[];
   /** Settles when every work has settled. Set when the work starts. */
   settled: Promise<unknown>;
-  /** Set when an abort is accepted: the work's result is dropped from then on, and the abort's step replaces
-   * the end. */
-  aborting: boolean;
   /** Set once an accepted abort's entry logged the works: a work that settles after that is reported on the
    * console, since no entry will show it. */
   dropped: boolean;
   startTime: number;
-  /** Resolves with the outcome; the pending result of its dispatch waits on it. */
+  /** Resolves with the outcome; the pending result of its dispatch waits on it, with those of the other transitions
+   * that dispatch declared. */
   promise: Promise<Result>;
   /** Every end resolves through here, which stamps the outcome with the transition's span (startedAt when it
    * started, finishedAt the end) before it resolves `promise`. */
@@ -799,7 +811,8 @@ export function applyFlow<TStates extends Array<object>>(
     logHandlers,
     states: states as StateDefinition[],
     reducers: new Map(),
-    pending: null,
+    pending: [],
+    aborting: null,
     inStep: false,
     queue: [],
     lockHolder: null,
@@ -909,9 +922,9 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
   if (meta.inStep) {
     throw new StateFlowError("SF016", `Cannot dispatch to ${meta.name} from inside its own dispatch`);
   }
-  // An abort skips the lock: its holder is waiting for the very transition the abort ends.
-  if (options.abort && meta.pending != null) {
-    return abortTransition(target, meta, meta.pending, signal, options, null);
+  // An abort skips the lock: its holder is waiting for the very transitions the abort ends.
+  if (options.abort && meta.pending.length > 0) {
+    return abortTransition(target, meta, signal, options, null);
   }
   if (meta.lockHolder != null) {
     if (options.abort) {
@@ -922,7 +935,7 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
     }
     throw new StateFlowError("SF018", "Lock is held. Use `await using send = await lock(target)` for queued access");
   }
-  if (meta.pending != null) {
+  if (meta.pending.length > 0) {
     throw new StateFlowError(
       "SF019",
       `A transition is pending on ${meta.name}; use lock() to queue, or { abort: true }`,
@@ -937,8 +950,8 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  * Use with `await using` for automatic cleanup.
  *
  * While a declared transition is pending, the returned `send` queues each signal and returns a pending
- * result; the queued signals are reduced in order after the transition ends. `send(signal, { abort: true })`
- * aborts the pending transition instead (see {@link DispatchOptions}).
+ * result; the queued signals are reduced in order once no transition is pending. `send(signal, { abort: true })`
+ * aborts pending transitions instead (see {@link DispatchOptions}).
  *
  * Once disposeFlow ran, every send answers Rejected "<name> is disposed", with no log entry and nothing dispatched,
  * whatever its lock: one taken before the dispose, one whose wait for its turn or for a pending transition the dispose
@@ -983,10 +996,10 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
       return;
     }
 
-    // Wait for the pending transition before releasing. An abort or a queued send can start a new one
-    // when it ends, so wait until none is pending.
-    while (meta.pending != null) {
-      await meta.pending.promise;
+    // Wait for the pending transitions before releasing. An abort or a queued send can start new ones
+    // when they end, so wait until none is pending.
+    while (meta.pending.length > 0) {
+      await Promise.all(meta.pending.map((t) => t.promise));
     }
 
     // Flush this lock's buffered entries as one grouped console block before handing off, so a
@@ -1032,9 +1045,9 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
       if (meta.inStep) {
         throw new StateFlowError("SF016", `Cannot dispatch to ${meta.name} from inside its own dispatch`);
       }
-      if (meta.pending != null) {
+      if (meta.pending.length > 0) {
         return options.abort
-          ? abortTransition(target, meta, meta.pending, signal, options, id)
+          ? abortTransition(target, meta, signal, options, id)
           : queueBehindTransition(meta, signal, options, id);
       }
 
@@ -1095,7 +1108,7 @@ function newRun(
   meta: StateFlowMeta,
   signal: Signal,
   options: DispatchOptions,
-  aborted: PendingTransition | null,
+  aborted: readonly Transition[] | null,
   lockId: symbol | null,
 ): DispatchRun {
   // Production never registers a tap, so a dispatch must not pay a call and a closure for one: each place that tells
@@ -1127,6 +1140,7 @@ function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Resul
       abort: run.aborted !== null,
       result: tagged,
       transition: entry.transition,
+      pending: run.meta.pending.length > 0,
       changes: run.committed ?? [],
       fired: entry.observers.filter(({ needObserve }) => needObserve),
       unsettled: (run.works ?? []).filter((work) => work.result === null).map((work) => work.call),
@@ -1156,7 +1170,7 @@ function dispatchNow(
     return takeAnswer(run, committed, answer.work, answer.outcome);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction, null));
+  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction, []));
   return run.nodeWorks.length === 0 ? result : awaitNodeWorks(result, run.nodeWorks);
 }
 
@@ -1175,7 +1189,7 @@ function takeAnswer(run: DispatchRun, committed: FlowSnapshot, work: NodeWork, o
   // Its step takes the answer now, so the work is over: a step that leaves the variant has nothing to abort.
   run.meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
   const reduction = reduceOutcome(committed, work.call, outcome, run.meta.byValue);
-  return runPlan(run, committed, prepareDispatch(run.meta, committed, reduction, null));
+  return runPlan(run, committed, prepareDispatch(run.meta, committed, reduction, []));
 }
 
 /** Runs `plan`, what a dispatch's reducers decided on `committed`: its refusal or Ignored as the run's result, or its
@@ -1184,24 +1198,24 @@ function runPlan(run: DispatchRun, committed: FlowSnapshot, plan: Result | Plan)
   if (plan instanceof Result) {
     return finish(run, committed, plan);
   }
-  const declared = plan.reduction.declared;
-  return declared !== null ? startTransition(run, plan, declared) : runOk(run, plan);
+  return plan.reduction.declared.length > 0 ? startTransition(run, plan) : runOk(run, plan);
 }
 
 /**
  * Plans, without touching the world, what `reduction`, the reducers' reduction of a signal on the committed snapshot
  * `C` (see {@link reduce}), decided: their answers composed into the tree (see {@link face}), and the first step, to
- * next, or for a declared transition to its temp face: there the declaring node holds temp, while every other answer
- * takes its next.
- * `aborted` is the transition an abort's dispatch aborts, null for any other dispatch. Returns the reducers' refusal or
- * Ignored; an Error when the answers break a rule of the plan, each checked in this order (see {@link findConflict},
- * the transitional check below, {@link findStepError}), so nothing commits; or the plan.
+ * next, or for declared transitions to their temp face: there each declaring node holds its temp, while every other
+ * answer takes its next.
+ * `aborted` are the transitions an abort's dispatch aborts, none for any other dispatch; it leaves the others pending,
+ * and no answer of it replaces their nodes (see {@link answeredBy}). Returns the reducers' refusal or Ignored; an Error
+ * when the answers break a rule of the plan, each checked in this order (see {@link findConflict}, the transitional
+ * check below, {@link findStepError}), so nothing commits; or the plan.
  */
 function prepareDispatch(
   meta: StateFlowMeta,
   C: FlowSnapshot,
   reduction: Reduction | Result,
-  aborted: DeclaredAnswer | null,
+  aborted: readonly Transition[],
 ): Result | Plan {
   if (reduction instanceof Result) {
     return reduction;
@@ -1211,22 +1225,23 @@ function prepareDispatch(
     return conflict;
   }
   const N = face(C, reduction.decided, (answer) => answer.next);
-  const declared = reduction.declared;
   const T =
-    declared === null
+    reduction.declared.length === 0
       ? N
-      : face(C, reduction.decided, (answer) => (answer === declared ? declared.transition.temp : answer.next));
+      : face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next);
   const first = prepareStep(meta, C, T);
   // The transitional check: an Error when the dispatch would leave a node in a transitional variant, which commits
-  // only as the temp of a declared transition. An abort's dispatch runs on a snapshot that holds one, the aborted
-  // transition's temp, and its reducers must leave it:
-  // - None may stay at any depth of next (`N`). The temp face needs no check of its own: outside the declaring node's
-  //   subtree it holds the variants `N` holds, and inside it a temp may hold transitional variants.
+  // only as the temp of a declared transition. An abort's dispatch runs on a snapshot that holds one, the temp of
+  // each pending transition, and its reducers must leave those of the transitions it aborts:
+  // - None may stay at any depth of next (`N`), once the transitions the abort leaves pending have reached their next,
+  //   as their ends will put it. The temp face needs no check of its own: outside the declaring nodes' subtrees it
+  //   holds the variants `N` holds, and inside them a temp may hold transitional variants.
   // - None may stand in a failed as it composes with the failed of the answers below it: each one's failed, or its
   //   node before the signal when it declares none.
-  const left = findTransitionalIn(C, N);
+  const atNexts = reachedNext(N, keptBy(meta, aborted));
+  const left = findTransitionalIn(C, atNexts);
   if (left !== null) {
-    const variant = (instanceAt(N, left) as StateInstance)[VARIANT];
+    const variant = (instanceAt(atNexts, left) as StateInstance)[VARIANT];
     return Verdict.error(
       new StateFlowError(
         "SF021",
@@ -1250,7 +1265,30 @@ function prepareDispatch(
       );
     }
   }
-  return findStepError(reduction, first, aborted) ?? { C, reduction, first };
+  return findStepError(meta, reduction, first, aborted) ?? { C, reduction, first };
+}
+
+/** The transitions pending on `meta`'s target that a dispatch aborting `aborted` leaves pending: every other one. */
+function keptBy(meta: StateFlowMeta, aborted: readonly Transition[]): Transition[] {
+  return meta.pending.filter((t) => !aborted.includes(t));
+}
+
+/**
+ * Whether `answer` replaces or removes the node at `path`, its own node or one below it: its next, its temp or its
+ * failed holds there another instance than its node before the signal held, the one its reducer saw.
+ */
+function replaces(answer: Answer, path: Path): boolean {
+  if (!within(path, answer.node.path)) {
+    return false;
+  }
+  const below = path.positions.slice(answer.node.path.positions.length);
+  const was = heldAt(answer.before, below);
+  return [answer.next, answer.transition?.temp, answer.failed].some((x) => x !== undefined && heldAt(x, below) !== was);
+}
+
+/** `snapshot` with the node of each transition of `kept` at its next, as its end puts it there (see endFace). */
+function reachedNext(snapshot: FlowSnapshot, kept: readonly Transition[]): FlowSnapshot {
+  return kept.reduce((reached, t) => endFace(reached, t.declared, t.declared.next), snapshot);
 }
 
 /**
@@ -1285,17 +1323,23 @@ function findConflict(reduction: Reduction): Result | null {
  * - `first`: to next, or to the temp face (which is next without a transition);
  * - the failed step after a refused `first`, which runs when an answer declared a failed: to the failed face, where
  *   each answer holds its failed, or else its instance before the signal, as one without failed stays;
- * - the declared transition's failed end, from the temp face to its failed.
+ * - each declared transition's failed end, from the temp face to its failed.
  *
- * The DisposableBox rules check the faces the plan may commit; in an abort's dispatch (`aborted`, the transition it
- * aborts) the failed step's face holds that transition's failed where the failed face would leave its temp, as
- * failPath places it.
+ * The DisposableBox rules check the faces the plan may commit; in an abort's dispatch (`aborted`, the transitions it
+ * aborts) the failed step's face holds such a transition's failed where the failed face would leave its temp, as
+ * failPath places it (see {@link failedFaceOfAbort}).
  *
- * The end and the failed end start from the committed temp, which is not made yet, so their faces are planned here
- * from the temp face. For the entry rule that is exact: a fold changes no variant, and another state's answer to a
- * named result commits in the temp step only where both ends keep the node (see endsHold).
+ * The ends and the failed ends start from the committed temp, which is not made yet, so their faces are planned here
+ * from the temp face, each end alone. For the entry rule that is exact: a fold changes no variant, another state's
+ * answer to a named result commits in the temp step only where both ends keep the node (see endsHold), and an end
+ * changes only its own declaring node.
  */
-function findStepError(reduction: Reduction, first: Step, aborted: DeclaredAnswer | null): Result | null {
+function findStepError(
+  meta: StateFlowMeta,
+  reduction: Reduction,
+  first: Step,
+  aborted: readonly Transition[],
+): Result | null {
   const entered = findAsynchronousEntryIn(first.from, first.to);
   if (entered !== null) {
     return Verdict.error(
@@ -1309,27 +1353,26 @@ function findStepError(reduction: Reduction, first: Step, aborted: DeclaredAnswe
   // face holds the committed instances, which it does not enter anew, so it is not built.
   const followed: Array<[FlowSnapshot, FlowSnapshot, string]> = [];
 
-  // For the DisposableBox checks: the faces the plan may commit before a declared transition's ends, and the faces of
-  // those two ends, each with its name in an Error.
-  const faces: Array<[FlowSnapshot, string]> = [[first.to, declared === null ? "in next" : "in temp"]];
+  // For the DisposableBox checks: the faces the plan may commit before the declared transitions' ends, and the faces
+  // of those ends, two per transition, each with its name in an Error.
+  const faces: Array<[FlowSnapshot, string]> = [[first.to, declared.length === 0 ? "in next" : "in temp"]];
   const ends: Array<[FlowSnapshot, string]> = [];
 
   if (reduction.answers.some((answer) => answer.failed !== undefined)) {
     const F = face(first.from, reduction.decided, (answer) => answer.failed ?? answer.before);
     followed.push([first.from, F, "in the failed step"]);
 
-    // An abort's failed step also ends the transition it aborts in that transition's failed, where F would leave its
-    // temp (see failPath), so that is the face it may commit.
-    const ending = aborted !== null && findTransitionalIn(first.from, F) !== null;
-    faces.push([ending ? endFace(F, aborted, aborted.failed) : F, "in the failed step"]);
+    // An abort's failed step also ends the transitions it aborts in their failed, where F would leave their temps
+    // (see failPath), so that is the face it may commit.
+    faces.push([failedFaceOfAbort(meta, first.from, F, aborted).face, "in the failed step"]);
   }
 
-  if (declared !== null) {
-    const temp = first.to;
-    const failedEnd = endFace(temp, declared, declared.failed);
+  const temp = first.to;
+  for (const answer of declared) {
+    const failedEnd = endFace(temp, answer, answer.failed);
     followed.push([temp, failedEnd, "at the failed end of the transition"]);
     ends.push(
-      [endFace(temp, declared, declared.next), "at the end of the transition"],
+      [endFace(temp, answer, answer.next), "at the end of the transition"],
       [failedEnd, "at the failed end of the transition"],
     );
   }
@@ -1471,26 +1514,45 @@ function runOk(run: DispatchRun, plan: Plan): Result {
  * dispatch, its entry is marked failed when that step commits.
  */
 function failPath(run: DispatchRun, plan: Plan, refused: Refused): Result {
-  let F = face(plan.C, plan.reduction.decided, (answer) => answer.failed ?? answer.before);
-  const aborted = run.aborted?.declared;
-  let cause: "aborted" | null = null;
-  // An abort's dispatch runs on a snapshot that holds a transitional variant: the temp of the transition it aborts,
-  // at or below that transition's declaring node. A node without failed keeps it, and a transitional variant commits
-  // only as a temp, so the aborted transition ends in its failed in this step, with the other answers' failed, and the
-  // step's FAILURE data says so.
-  // Placed on this face, that failed enters no asynchronous variant: what it shares with its temp comes from this face,
-  // which this dispatch's plan checked, and its own plan checked the rest against that temp, which plan.C holds as it
-  // committed (a fold changes no variant, and another state's answer in that temp step stands only where the failed
-  // keeps the node, see endsHold).
-  if (aborted !== undefined && findTransitionalIn(plan.C, F) !== null) {
-    F = endFace(F, aborted, aborted.failed);
-    cause = "aborted";
-  }
-  const step = prepareStep(run.meta, plan.C, F);
-  if (plan.reduction.declared !== null && step.changes.length > 0) {
+  const F = face(plan.C, plan.reduction.decided, (answer) => answer.failed ?? answer.before);
+  const { face: failed, ending } = failedFaceOfAbort(run.meta, plan.C, F, run.aborted ?? []);
+  const step = prepareStep(run.meta, plan.C, failed);
+  if (plan.reduction.declared.length > 0 && step.changes.length > 0) {
     run.collector.setTransition("failed");
   }
-  return runFailedStep(run, step, refused, cause);
+  return runFailedStep(run, step, refused, ending ? "aborted" : null);
+}
+
+/**
+ * `F`, the failed face of a dispatch on `C`, with each transition of `aborted`, those an abort's dispatch aborts, that
+ * F would leave in a transitional variant at its failed; and `ending`, whether there was one, which makes the step's
+ * FAILURE cause "aborted".
+ * An abort's dispatch runs on a snapshot that holds the temps of the transitions it aborts, at or below their declaring
+ * nodes. A node without failed keeps its temp, and a transitional variant commits only as a temp, so such a transition
+ * ends in its failed in this step, with the other answers' failed. The temps of the transitions the abort leaves
+ * pending stay, so the check looks at each aborted node once those have reached their next (see reachedNext).
+ * Placed on this face, that failed enters no asynchronous variant: what it shares with its temp comes from this face,
+ * which this dispatch's plan checked, and its own plan checked the rest against that temp, which `C` holds as it
+ * committed (a fold changes no variant, and another state's answer in that temp step stands only where the failed
+ * keeps the node, see endsHold).
+ */
+function failedFaceOfAbort(
+  meta: StateFlowMeta,
+  C: FlowSnapshot,
+  F: FlowSnapshot,
+  aborted: readonly Transition[],
+): { face: FlowSnapshot; ending: boolean } {
+  const atNexts = reachedNext(F, keptBy(meta, aborted));
+  let failed = F;
+  let ending = false;
+  for (const { declared } of aborted) {
+    const { path } = declared.node;
+    if (findTransitional(instanceAt(C, path), instanceAt(atNexts, path) as StateInstance, path) !== null) {
+      failed = endFace(failed, declared, declared.failed);
+      ending = true;
+    }
+  }
+  return { face: failed, ending };
 }
 
 /**
@@ -1595,8 +1657,8 @@ function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot):
  * folds folds, the commit and the commit handlers run, and the refusals come back with what it committed. Its first
  * fold starts with the FAILURE results (see {@link failureResults}).
  *
- * In a transition's temp step (`pending` given), the transition is pending from the commit on, so a commit handler
- * that calls sync() or lock() waits for its end.
+ * In a temp step (`starting`, the transitions its dispatch declared), they are pending from the commit on, so a commit
+ * handler that calls sync() or lock() waits for their ends.
  *
  * The update and enter handlers of every round get the step's AbortSignal, which aborts when the step does not commit,
  * whatever stopped it, and never once it committed (see EnterHandler). A throw that stops the step before its commit
@@ -1609,13 +1671,13 @@ function runStep(
   step: Step,
   {
     failure = null,
-    pending = null,
+    starting = [],
     delegates: givenDelegates = [],
     named: givenNamed = [],
     planned: givenPlanned = [],
   }: {
     failure?: FailureData | null;
-    pending?: PendingTransition | null;
+    starting?: readonly Transition[];
     delegates?: readonly DelegateCall[];
     named?: readonly NamedResult[];
     planned?: readonly FlowSnapshot[];
@@ -1647,7 +1709,7 @@ function runStep(
         round,
         failures,
         floor,
-        pending?.declared ?? null,
+        starting.map((t) => t.declared),
         controller.signal,
         delegates,
       );
@@ -1676,9 +1738,7 @@ function runStep(
     logChanges(collector, done.changes);
     applyState(target, meta, done.changes, collector);
     run.committed = done.changes;
-    if (pending !== null) {
-      meta.pending = pending;
-    }
+    meta.pending.push(...starting);
 
     // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.
     for (const { call, handler, delegate } of delegates) {
@@ -1770,9 +1830,9 @@ function disposeCarried(
 /**
  * Runs one round of a step that started from `from`: the exit, update and enter handlers of `round`, the fold of
  * `failures` and of the named results the update and enter handlers return into `round.to`, in the order of their
- * calls, and the other states' answers to those named results (see {@link answerResults}); `declared` is the
- * transition whose temp the step commits, null in any other step, `signal` the step's AbortSignal, and `delegates` the
- * step's commit delegates, which the handlers' results add to.
+ * calls, and the other states' answers to those named results (see {@link answerResults}); `declared` are the
+ * transitions whose temps the step commits, none in any other step, `signal` the step's AbortSignal, and `delegates`
+ * the step's commit delegates, which the handlers' results add to.
  *
  * @returns The round's failure: outside a floor step, the first phase's refusal, which stops the round, or the fold's
  *   or an answer's; in a floor step, the merge of all of them; null when none failed. Also the target with the results
@@ -1785,7 +1845,7 @@ function runRound(
   round: Step,
   failures: readonly ResultToFold[],
   floor: boolean,
-  declared: DeclaredAnswer | null,
+  declared: readonly DeclaredAnswer[],
   signal: AbortSignal,
   delegates: DelegateCall[],
 ): { failure: Result | null; folded: FlowSnapshot; answered: FlowSnapshot; named: NamedResult[] } {
@@ -1818,7 +1878,7 @@ function runRound(
  * the other states' answers to it compose into `folded.snapshot` (see {@link answerResult}), on top of the answers to
  * the results before it. A result whose fold failed, which a floor step skipped at its node, reaches no other state,
  * and FAILURE is no named result: only the failed step's own nodes take it. `from` is the snapshot the step started
- * from, where those reducers run, and `declared` the transition whose temp the step commits, null in any other step. A
+ * from, where those reducers run, and `declared` the transitions whose temps the step commits, none in any other step. A
  * result whose answers refuse, or break a rule of the plan, is a failure, as a failed fold is: it stops, and in a floor
  * step, which commits whatever happens, its answers are left out and it is kept. The fold's failure stops before any
  * other state takes a result, except in a floor step. Outside a floor step, once the answers composed, a snapshot that
@@ -1833,7 +1893,7 @@ function answerResults(
   from: FlowSnapshot,
   folded: ReturnType<typeof fold>,
   floor: boolean,
-  declared: DeclaredAnswer | null,
+  declared: readonly DeclaredAnswer[],
 ): { snapshot: FlowSnapshot; failure: Result | null } {
   if (folded.failure !== null && !floor) {
     return folded;
@@ -1872,17 +1932,19 @@ function answerResults(
  *
  * Returns the reducers' refusal, or an Error when the answers break a rule of the plan, checked in this order, so none
  * of them composes: an answer replaced or removed a node whose own reducer answered too (see {@link findConflict}); an
- * answer decides a node that the step, or an earlier result's answer, changed already (see findLostChange), or, in the
- * temp step of `declared`, a node at or below its declaring node that its next or failed does not keep (see
- * {@link endsHold}), either of which would decide one state twice; it leaves a node in a transitional variant; it
- * enters an asynchronous variant, which only a declared transition's next enters.
+ * answer decides a node that the step, or an earlier result's answer, changed already (see findLostChange); in the
+ * temp step of `declared`, a node at or below a declaring node that its next or failed does not keep (see
+ * {@link endsHold}); it replaces or removes the node of a transition pending while the step runs, at the end of another
+ * transition (see {@link replaces}); or, while an accepted abort waits, it decides a node an answer of that abort
+ * decides: each would decide one state twice; it leaves a node in a transitional variant; it enters an asynchronous variant, which only a declared transition's
+ * next enters.
  */
 function answerResult(
   meta: StateFlowMeta,
   from: FlowSnapshot,
   to: FlowSnapshot,
   result: NamedResult,
-  declared: DeclaredAnswer | null,
+  declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
   const reduction = reduceResult(meta.states, from, result, meta.reducers, meta.byValue);
   if (reduction instanceof Result) {
@@ -1892,7 +1954,8 @@ function answerResult(
   if (conflict !== null) {
     return conflict;
   }
-  for (const { node, before, next } of reduction.answers) {
+  for (const answer of reduction.answers) {
+    const { node, before, next } = answer;
     const where = `${pathName(node.path)}: the result reducer ${result.name} of ${String(before[VARIANT])}`;
     const lost = findLostChange(next, before, instanceAt(to, node.path), node.path);
     if (lost !== null) {
@@ -1903,11 +1966,26 @@ function answerResult(
         ),
       );
     }
-    if (declared !== null && !endsHold(declared, node.path, before)) {
+    // In a temp step: a node that a declaring node's next or failed builds anew, so that transition's end decides it.
+    const declaring = declared.find((d) => !endsHold(d, node.path, before));
+    // In any step: the node of a transition still pending, which its own end decides.
+    const pending = meta.pending.find((t) => replaces(answer, t.declared.node.path))?.declared;
+    const decides = declaring ?? pending;
+    if (decides !== undefined) {
       return Verdict.error(
         new StateFlowError(
           "SF031",
-          `${where} answered for a node the transition of ${pathName(declared.node.path)} decides at its next or failed; two answers would decide one state`,
+          `${where} answered for a node the transition of ${pathName(decides.node.path)} decides at its next or failed; two answers would decide one state`,
+        ),
+      );
+    }
+    // While an accepted abort waits: a node one of its answers decides, which its step applies when the wait ends.
+    const aborting = meta.aborting?.answers.find((b) => replaces(answer, b.node.path) || replaces(b, node.path));
+    if (aborting !== undefined) {
+      return Verdict.error(
+        new StateFlowError(
+          "SF099",
+          `${where} answered for a node the waiting abort decides at ${pathName(aborting.node.path)}; two answers would decide one state`,
         ),
       );
     }
@@ -1947,13 +2025,8 @@ function answerResult(
  * the end too; a node an end builds anew is that end's decision, as for the answers of the transition's own signal.
  */
 function endsHold(declared: DeclaredAnswer, path: Path, x: StateInstance): boolean {
-  const depth = declared.node.path.positions.length;
-  // The node at `path` is the declaring node or below it when the first `depth` positions of `path` lead to it.
-  const head: Path = { state: path.state, positions: path.positions.slice(0, depth) };
-  const below = path.positions.slice(depth);
-  return (
-    !samePath(declared.node.path, head) || [declared.next, declared.failed].every((end) => heldAt(end, below) === x)
-  );
+  const below = path.positions.slice(declared.node.path.positions.length);
+  return !within(path, declared.node.path) || [declared.next, declared.failed].every((end) => heldAt(end, below) === x);
 }
 
 /**
@@ -2057,40 +2130,68 @@ function runCommitHandlers(
 //#region Transition
 
 /**
- * Starts the transition `declared` declared (see StateResult.transition). Its first step commits the temp face: temp
- * at the declaring node and every other answer's next (see {@link runTempStep}). From what committed the end is
- * prepared: the step to next, which changes only the declaring node (see {@link endFace}). Its enter calls give the
- * work: every transition handler of every asynchronous variant it enters, nested states included (see
- * {@link startWork}).
+ * Starts the transitions the answers of `plan` declared (see StateResult.transition), one per declaring answer. Their
+ * first step is one, which commits the temp face: temp at each declaring node and every other answer's next (see
+ * {@link runTempStep}). Then, in pre-order, each transition without work ends at once, inside this call; and then each
+ * other one's work starts (see {@link startWork}), on its end as planned from what committed last (see
+ * {@link plannedEnd}), so a work's target holds the ends that ran inside this call.
  *
- * @returns A pending result whose done() resolves to the end; the end's outcome when there is no work, as the end
- *   then runs inside this call; or the failed path's result when a handler refused the temp step, which starts no
- *   transition.
+ * @returns A pending result whose done() resolves, once every transition ended, to the merge of their ends' outcomes;
+ *   that merge itself when none has work, as every end then runs inside this call; or the failed path's result when a
+ *   handler refused the temp step, which starts no transition.
  */
-function startTransition(run: DispatchRun, plan: Plan, declared: DeclaredAnswer): Result {
-  const { meta } = run;
-  const p = newPending(run, declared);
-  const committed = runTempStep(run, plan, p);
+function startTransition(run: DispatchRun, plan: Plan): Result {
+  const transitions = plan.reduction.declared.map((declared) => newTransition(run, declared));
+  const ends = Promise.all(transitions.map((t) => t.promise)).then(mergeEnds);
+  const committed = runTempStep(run, plan, transitions, ends);
   if (committed instanceof Result) {
     return committed;
   }
-  // No user code runs from here to startWork, so nothing can leave p pending with no end.
-  const end = prepareStep(meta, committed, endFace(committed, declared, declared.next));
+  const endedInSend: Result[] = [];
+  const working: Transition[] = [];
+  for (const t of transitions) {
+    if (plannedEnd(t).planned.length > 0) {
+      working.push(t);
+    } else {
+      // No work: the end enters no asynchronous variant, or no transition handler of one runs. The end runs inside this
+      // call; no handler got the signal, so a refused end has no signal to abort.
+      endedInSend.push(endTransition(t, null).outcome);
+    }
+  }
+  for (const t of working) {
+    const { to, planned } = plannedEnd(t);
+    startWork(t, to, planned);
+  }
+  return working.length === 0 ? mergeEnds(endedInSend) : Verdict.pending(ends).withSignal(run.signal);
+}
+
+/**
+ * The end of `t` planned from what committed last, the step to next, which changes only its declaring node (see
+ * {@link endFace}): its target, and its work, every transition handler of every asynchronous variant its enter calls
+ * enter, nested states included. The end that commits is prepared again when it runs (see {@link endTransition}),
+ * since another transition's end may commit first.
+ */
+function plannedEnd(t: Transition): { to: FlowSnapshot; planned: Array<{ call: HandlerCall; handler: Registered }> } {
+  const { target, meta } = t.run;
+  const now = prepareSnapshot(target, meta);
+  const end = prepareStep(meta, now, endFace(now, t.declared, t.declared.next));
   // Only an asynchronous variant has transition handlers: addTransitionHandler and mockHandlers refuse any other.
   const planned = end.enter.flatMap((call) =>
     handlersFor(meta.handlers, call.instance[VARIANT], "transition").map((handler) => ({ call, handler })),
   );
-  if (planned.length === 0) {
-    // No work: the end enters no asynchronous variant, or no transition handler of one runs. The end runs inside this
-    // call; no handler got the signal, so a refused end has no signal to abort.
-    return endTransition(p, end, null).outcome;
-  }
-  startWork(p, end, planned);
-  return Verdict.pending(p.promise).withSignal(run.signal);
+  return { to: end.to, planned };
+}
+
+/**
+ * The outcome of a dispatch whose transitions ended in `outcomes`: their merge (see Result.merge). A single end's own
+ * Result comes back unchanged, so done() and the tap see the same object.
+ */
+function mergeEnds(outcomes: readonly Result[]): Result {
+  return outcomes.reduce((merged, outcome) => merged.merge(outcome));
 }
 
 /** A transition of `declared`, in `run`, before anything of it ran. */
-function newPending(run: DispatchRun, declared: DeclaredAnswer): PendingTransition {
+function newTransition(run: DispatchRun, declared: DeclaredAnswer): Transition {
   const { promise, resolve } = deferred<Result>();
   const startTime = Date.now();
   return {
@@ -2101,7 +2202,6 @@ function newPending(run: DispatchRun, declared: DeclaredAnswer): PendingTransiti
     expire: () => {},
     works: [],
     settled: Promise.resolve(),
-    aborting: false,
     dropped: false,
     startTime,
     promise,
@@ -2110,29 +2210,35 @@ function newPending(run: DispatchRun, declared: DeclaredAnswer): PendingTransiti
 }
 
 /**
- * Runs the temp step of `p`'s dispatch, a full step with the dispatch's other answers, written to the dispatch's
- * entry, marked temp; one that changes nothing makes no call and commits nothing new, as any step. `p` is pending
- * from the commit on (see {@link runStep}). The entry is finished before the work is planned, so it records the
- * pending result even when the transition turns out to have no work and its end, in an entry of its own, runs inside
- * the send. A refused temp step follows ok's rules: the failed path runs (see {@link failPath}) and no transition
- * starts, so next never commits: the failed step takes over next's face as planned with what the temp step carried.
+ * Runs the temp step of the dispatch of `transitions`, a full step with the dispatch's other answers, written to the
+ * dispatch's entry, marked temp; one that changes nothing makes no call and commits nothing new, as any step. The
+ * transitions are pending from the commit on (see {@link runStep}). The entry is finished before the work is planned,
+ * so it records the pending result, `ends`, even when a transition turns out to have no work and its end, in an entry
+ * of its own, runs inside the send. A refused temp step follows ok's rules: the failed path runs (see
+ * {@link failPath}) and no transition starts, so no next commits: the failed step takes over each next's face as
+ * planned with what the temp step carried.
  *
  * @returns What the step committed; or, when a handler refused it, the failed path's result.
  */
-function runTempStep(run: DispatchRun, plan: Plan, p: PendingTransition): FlowSnapshot | Result {
+function runTempStep(
+  run: DispatchRun,
+  plan: Plan,
+  transitions: readonly Transition[],
+  ends: Promise<Result>,
+): FlowSnapshot | Result {
   run.collector.setTransition("temp");
-  let outcome: Result = Verdict.pending(p.promise);
+  let outcome: Result = Verdict.pending(ends);
   try {
-    const stepped = runStep(run, plan.first, { pending: p });
+    const stepped = runStep(run, plan.first, { starting: transitions });
     if (stepped.committed === null) {
-      const next = endFace(plan.first.to, p.declared, p.declared.next);
-      outcome = failPath(run, plan, { ...stepped, planned: [...stepped.planned, next] });
+      const nexts = transitions.map(({ declared }) => endFace(plan.first.to, declared, declared.next));
+      outcome = failPath(run, plan, { ...stepped, planned: [...stepped.planned, ...nexts] });
       return outcome;
     }
     return stepped.committed;
   } catch (err) {
-    // A string form that throws while the step's changes are logged stops it before its commit, so before p is
-    // pending: no transition starts, and the throw goes on to the caller.
+    // A string form that throws while the step's changes are logged stops it before its commit, so before the
+    // transitions are pending: none starts, and the throw goes on to the caller.
     outcome = Verdict.error(err);
     throw err;
   } finally {
@@ -2143,7 +2249,8 @@ function runTempStep(run: DispatchRun, plan: Plan, p: PendingTransition): FlowSn
 /**
  * `x`, an answer of `declared`'s reducer (its next, or a failed), as the end puts it at the declaring node of `from`
  * (see {@link adopt}): the reducer built `x` beside temp, from the same instance, and temp stands in `from` as it
- * committed, with the answers below it and the named results folded into them.
+ * committed, with the answers below it and the named results folded into them, and the ends of the transitions below
+ * it that ended since.
  */
 function adoptAt(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance): StateInstance {
   // `from` holds the declaring node: it committed it, or it is an abort's failed face that holds the transitional
@@ -2158,45 +2265,45 @@ function endFace(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance)
 }
 
 /**
- * Starts the work of `p`: each planned transition handler, called with the instance `end` enters, the end's
- * target before any fold, the instance it replaces, its key, and the transition's signal, all at once. Their
- * synchronous parts run inside the step guard, so none dispatches to or disposes its own target. Each work's result
- * goes to {@link onWorkSettled} as it settles, unless the timer ends the transition first (see {@link onTimeout}).
- * The signal aborts at every end that commits none of the work's results, and only there: as it aborts, the
- * DisposableBoxes of next's face as planned and of the results settled by then are disposed, unless the committed
+ * Starts the work of `t`: each planned transition handler, called with the instance its end enters, `endTo`, the end's
+ * target as planned when the work starts (see {@link plannedEnd}), before any fold, the instance it replaces, its key,
+ * and the transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to or disposes its own
+ * target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends the transition first
+ * (see {@link onTimeout}). The signal aborts at every end that commits none of the work's results, and only there: as
+ * it aborts, the DisposableBoxes of `endTo` and of the results settled by then are disposed, unless the committed
  * states hold them or the failed end after a refused end step disposed them already (see {@link runFailedStep}), and
  * onWorkSettled disposes those of a result that settles later.
  */
 function startWork(
-  p: PendingTransition,
-  end: Step,
+  t: Transition,
+  endTo: FlowSnapshot,
   planned: ReadonlyArray<{ call: HandlerCall; handler: Registered }>,
 ): void {
-  const { target, meta } = p.run;
-  const { timeoutMs } = p.declared.transition;
-  const signal = p.controller.signal;
+  const { target, meta } = t.run;
+  const { timeoutMs } = t.declared.transition;
+  const signal = t.controller.signal;
 
   signal.addEventListener("abort", () =>
-    disposeCarried(meta, [end.to], workResults(p.works), prepareSnapshot(target, meta)),
+    disposeCarried(meta, [endTo], workResults(t.works), prepareSnapshot(target, meta)),
   );
 
-  p.expire = () => onTimeout(p, end);
-  p.timer = meta.timers.setTimeout(() => p.expire(), timeoutMs);
+  t.expire = () => onTimeout(t);
+  t.timer = meta.timers.setTimeout(() => t.expire(), timeoutMs);
   const settled: Array<Promise<Result>> = [];
   meta.inStep = true;
   try {
     for (const { call, handler } of planned) {
       const work: WorkCall = { call, handler, result: null };
-      p.works.push(work);
+      t.works.push(work);
       const result = transitionResult(
-        () => handler.cb.call(handler.context, call.instance, end.to, call.prev, call.key, signal),
+        () => handler.cb.call(handler.context, call.instance, endTo, call.prev, call.key, signal),
         handler.name,
         call.instance[VARIANT],
       );
       settled.push(
         result.then((r) => {
           work.result = r;
-          onWorkSettled(p, end, work, r);
+          onWorkSettled(t, work, r);
           return r;
         }),
       );
@@ -2204,52 +2311,53 @@ function startWork(
   } finally {
     meta.inStep = false;
   }
-  p.settled = Promise.all(settled);
+  t.settled = Promise.all(settled);
 }
 
 /**
- * Takes `result`, what `work` of `p` settled to. While `p` is pending, the first Rejected or Error ends it at once in
- * its failed, whatever the other works give; once every work has settled OK or Ignored, the end reaches next (see
- * {@link endTransition}). When the work's result will not commit (a work refused, or the end step did not commit:
- * refused, a fold or another state's answer failed, or a string form threw while it was logged), failed commits, the
- * queue drains, and then the work's signal aborts as failed, as on a timeout.
+ * Takes `result`, what `work` of `t` settled to. While `t` is pending, the first Rejected or Error ends it at once in
+ * its failed, whatever its other works give; once every work of it has settled OK or Ignored, its end reaches next
+ * (see {@link endTransition}). The other transitions of its dispatch go on, each to its own end. When the work's
+ * result will not commit (a work refused, or the end step did not commit: refused, a fold or another state's answer
+ * failed, or a string form threw while it was logged), failed commits, the queue drains once no transition is pending,
+ * and then the work's signal aborts as failed, as on a timeout.
  * A result that settles once the signal aborted never commits, so its DisposableBoxes are disposed (see startWork).
- * A result after `p` ended (the timeout, a failure, disposeFlow) is dropped; one while an accepted abort waits is
+ * A result after `t` ended (the timeout, a failure, disposeFlow) is dropped; one while an accepted abort waits is
  * left for the abort's entry; one after that entry is reported on the console, since no entry will show it.
  */
-function onWorkSettled(p: PendingTransition, end: Step, work: WorkCall, result: Result): void {
-  const { target, meta } = p.run;
+function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
+  const { target, meta } = t.run;
   taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, "transition", work.call, result));
 
   // Settled once the work's signal aborted, the result never commits.
-  if (p.controller.signal.aborted) {
+  if (t.controller.signal.aborted) {
     disposeCarried(meta, [], workResults([work]), prepareSnapshot(target, meta));
   }
 
-  if (p.dropped) {
+  if (t.dropped) {
     console.error(
       `[SF/${meta.name}] transition handler ${work.handler.name} on ${work.call.name}: dropped after abort: ${String(result)}`,
     );
     return;
   }
-  if (meta.pending !== p || p.aborting) {
+  if (!meta.pending.includes(t) || meta.aborting?.transitions.includes(t)) {
     return;
   }
   if (result.in(ResultKind.Rejected, ResultKind.Error)) {
-    meta.timers.clearTimeout(p.timer);
+    meta.timers.clearTimeout(t.timer);
     // A tagged copy, so the refusal names its handler and its node; the handler's own result may be a shared constant.
     const failure = result.copy().withHandlerName(work.handler.name).withStateUpdating(`transition ${work.call.name}`);
-    endTransition(p, end, failure);
+    endTransition(t, failure);
     drainQueue(target, meta);
-    p.controller.abort(transitionFailed(failure));
+    t.controller.abort(transitionFailed(failure));
     return;
   }
-  if (p.works.every((other) => other.result !== null)) {
-    meta.timers.clearTimeout(p.timer);
-    const { refused } = endTransition(p, end, null);
+  if (t.works.every((other) => other.result !== null)) {
+    meta.timers.clearTimeout(t.timer);
+    const { refused } = endTransition(t, null);
     drainQueue(target, meta);
     if (refused !== null) {
-      p.controller.abort(transitionFailed(refused.refusal));
+      t.controller.abort(transitionFailed(refused.refusal));
     }
   }
 }
@@ -2264,52 +2372,55 @@ function transitionFailed(refusal: Result): TransitionAborted {
 }
 
 /**
- * Ends `p` when its work outlasts its timeout: the node goes to its failed with an Error whose error is a
- * TransitionAborted of kind timeout, the queue drains, and then the work's signal aborts with that same reason, so
- * its listeners find the failed end committed. Every other end clears the timer, and an accepted abort takes it over
- * for its wait (see {@link abortTransition}), so this runs only while `p` is pending and not aborting.
+ * Ends `t` when its work outlasts its timeout: the node goes to its failed with an Error whose error is a
+ * TransitionAborted of kind timeout, the queue drains once no transition is pending, and then the work's signal aborts
+ * with that same reason, so its listeners find the failed end committed. Every other end clears the timer, and an
+ * accepted abort takes it over for its wait (see {@link abortTransition}), so this runs only while `t` is pending and
+ * not aborting.
  */
-function onTimeout(p: PendingTransition, end: Step): void {
-  const { declared } = p;
+function onTimeout(t: Transition): void {
+  const { declared } = t;
   const reason = new TransitionAborted(
     "timeout",
     "SF035",
     `${pathName(declared.node.path)} did not reach ${String(declared.next[VARIANT])} within ${declared.transition.timeoutMs} ms`,
   );
-  endTransition(p, end, Verdict.error(reason), "timeout");
-  drainQueue(p.run.target, p.run.meta);
-  p.controller.abort(reason);
+  endTransition(t, Verdict.error(reason), "timeout");
+  drainQueue(t.run.target, t.run.meta);
+  t.controller.abort(reason);
 }
 
 /**
- * Ends `p` in an entry of its own, marked final or failed, whose handler results begin with the work's: each work's
+ * Ends `t` in an entry of its own, marked final or failed, whose handler results begin with its work's: each work's
  * result, or "unsettled at failure" for one still unsettled when `failure` ends the transition before its whole work
- * settled: another work's refusal, or, with `cause` timeout, the timeout ("unsettled at timeout"). Without a failure
- * the end reaches next (see {@link reachNext}); a failure, or a refusal on the way to next, takes the node to its
- * failed (see {@link failEnd}), whose FAILURE data takes the timeout as its kind from `cause`. Resolves `p` with the
- * outcome. After an asynchronous end no caller is on the stack, so it never throws: a throw from the failed end's step
- * (a string form that throws while its changes are logged) becomes the outcome, and the waiters are released either
- * way. That throw stopped the failed end's commit, and nothing else is left to commit, so the declaring node keeps
- * temp, as the temp step committed it, even when its variant is transitional.
+ * settled: another work's refusal, or, with `cause` timeout, the timeout ("unsettled at timeout"). `t` is pending no
+ * more from here on. The end is prepared now, from the snapshot committed last: another transition of the dispatch may
+ * have ended since `t` started. Without a failure the end reaches next (see {@link reachNext}); a failure, or a
+ * refusal on the way to next, takes the node to its failed (see {@link failEnd}), whose FAILURE data takes the timeout
+ * as its kind from `cause`. Resolves `t` with the outcome. After an asynchronous end no caller is on the stack, so it
+ * never throws: a throw from the failed end's step (a string form that throws while its changes are logged) becomes
+ * the outcome, and the waiters are released either way. That throw stopped the failed end's commit, and nothing else
+ * is left to commit, so the declaring node keeps temp, as the temp step committed it, even when its variant is
+ * transitional.
  *
  * @returns The outcome; and what kept next from committing, null when next committed or a failure ended the
  *   transition.
  */
 function endTransition(
-  p: PendingTransition,
-  end: Step,
+  t: Transition,
   failure: Result | null,
   cause: "timeout" | null = null,
 ): { outcome: Result; refused: Refused | null } {
   const run = {
-    ...p.run,
-    collector: new ResultCollector(p.run.meta.name, p.run.signal),
-    works: p.works,
+    ...t.run,
+    collector: new ResultCollector(t.run.meta.name, t.run.signal),
+    works: t.works,
     committed: undefined,
   };
-  run.meta.pending = null;
+  const { target, meta } = run;
+  meta.pending.splice(meta.pending.indexOf(t), 1);
   run.collector.setTransition("final");
-  for (const work of p.works) {
+  for (const work of t.works) {
     run.collector.logHandler(
       work.call.name,
       "transition",
@@ -2320,39 +2431,40 @@ function endTransition(
   let outcome: Result;
   let refused: Refused | null = null;
   try {
+    const from = prepareSnapshot(target, meta);
     if (failure !== null) {
       // No end step ran, so the failed end takes nothing over: the work's signal aborts on that (see startWork).
-      outcome = failEnd(run, p, end.from, { refusal: failure, named: [], planned: [] }, cause);
+      outcome = failEnd(run, t, from, { refusal: failure, named: [], planned: [] }, cause);
     } else {
-      refused = reachNext(run, p, end);
-      outcome = refused === null ? Verdict.ok() : failEnd(run, p, end.from, refused, null);
+      refused = reachNext(run, t, prepareStep(meta, from, endFace(from, t.declared, t.declared.next)));
+      outcome = refused === null ? Verdict.ok() : failEnd(run, t, from, refused, null);
     }
   } catch (err) {
     outcome = Verdict.error(err);
   }
-  if (p.works.length > 0) {
+  if (t.works.length > 0) {
     // A work settles after the send that started it returned.
-    run.collector.markAsync(p.startTime);
+    run.collector.markAsync(t.startTime);
   }
-  const result = finish(run, prepareSnapshot(run.target, run.meta), outcome);
-  p.resolve(result);
+  const result = finish(run, prepareSnapshot(target, meta), outcome);
+  t.resolve(result);
   return { outcome: result, refused };
 }
 
 /**
- * Reaches next once the work succeeded, in `run`'s entry: the named results the work returned fold into the end's
- * target, in the order of the calls that returned them, the other states take them (see {@link answerResults}), and
- * the end step commits what that gives, so its handlers see the fold and the answers. The commit delegates the work's
- * results carry run first when it commits, in the order of the works. Returns null when next committed; otherwise what
- * kept it from committing: the fold's or an answer's failure, a DisposableBox rule the end's target breaks, the end
- * step's refusal, or a throw from the end step as an Error. Only the refused end step hands over what it carried, the
- * work's results and next's face as planned among it, to the failed end (see {@link runFailedStep}): after a failed
- * fold or answer, or a broken box rule, those are disposed as the work's signal aborts (see {@link startWork}), and an
- * end step that threw disposed what it carried already.
+ * Reaches next once the work of `t` succeeded, in `run`'s entry: the named results the work returned fold into the
+ * target of `end`, the step to next, in the order of the calls that returned them, the other states take them (see
+ * {@link answerResults}), and the end step commits what that gives, so its handlers see the fold and the answers. The
+ * commit delegates the work's results carry run first when it commits, in the order of the works. Returns null when
+ * next committed; otherwise what kept it from committing: the fold's or an answer's failure, a DisposableBox rule the
+ * end's target breaks, the end step's refusal, or a throw from the end step as an Error. Only the refused end step
+ * hands over what it carried, the work's results and next's face as planned among it, to the failed end (see
+ * {@link runFailedStep}): after a failed fold or answer, or a broken box rule, those are disposed as the work's signal
+ * aborts (see {@link startWork}), and an end step that threw disposed what it carried already.
  */
-function reachNext(run: DispatchRun, p: PendingTransition, end: Step): Refused | null {
-  const named = workResults(p.works);
-  const answered = answerResults(run.meta, end.from, fold(end.to, named, false), false, null);
+function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
+  const named = workResults(t.works);
+  const answered = answerResults(run.meta, end.from, fold(end.to, named, false), false, []);
 
   // The end puts next on the temp as it committed, which the plan saw only as planned: what the temp step folded or
   // answered may leave next holding a box the temp's commit disposed, or one box twice, also when nothing folds here.
@@ -2367,7 +2479,7 @@ function reachNext(run: DispatchRun, p: PendingTransition, end: Step): Refused |
   const step = prepareStep(run.meta, end.from, answered.snapshot);
 
   // Every work settled OK or Ignored, so its result is the HandlerResult its handler returned (see transitionResult).
-  const delegates = p.works.flatMap(({ call, handler, result }) =>
+  const delegates = t.works.flatMap(({ call, handler, result }) =>
     (result as HandlerResult).delegates.map((delegate) => ({ call, handler, delegate })),
   );
   try {
@@ -2390,20 +2502,20 @@ function workResults(works: readonly WorkCall[]): NamedResult[] {
 }
 
 /**
- * The failed end of `p`, written to `run`'s entry, marked failed: the declaring node goes from `from`, what committed
- * when the work started, to the failed its reducer declared, so a transitional temp never stays. The other answers
+ * The failed end of `t`, written to `run`'s entry, marked failed: the declaring node goes from `from`, what committed
+ * last, to the failed its reducer declared, so a transitional temp never stays. The other answers of its dispatch
  * committed in the temp step and keep their next. The failed end is a failed step from what committed, after
  * `refused`, with `cause` timeout when the timeout ended the transition (see {@link runFailedStep}).
  */
 function failEnd(
   run: DispatchRun,
-  p: PendingTransition,
+  t: Transition,
   from: FlowSnapshot,
   refused: Refused,
   cause: "timeout" | null,
 ): Result {
   run.collector.setTransition("failed");
-  const { declared } = p;
+  const { declared } = t;
   return runFailedStep(run, prepareStep(run.meta, from, endFace(from, declared, declared.failed)), refused, cause);
 }
 
@@ -2412,30 +2524,35 @@ function failEnd(
 //#region Abort
 
 /**
- * Aborts the pending transition `p` with `signal` (see {@link DispatchOptions}): every reducer the signal reaches
- * runs on the committed snapshot, and the abort is refused when they refuse, change nothing, or would leave a
- * transitional variant, and when another abort is in progress; the transition then continues. Accepted, the
- * work's signal aborts with a TransitionAborted of kind aborted, "aborted by <signal>", and the abort waits for the
- * work to settle, no longer than what is left of its timeout and not past a disposeFlow, then runs its own dispatch
- * (see {@link completeAbort}). Nothing else commits meanwhile, so the plan made now stays exact.
+ * Aborts the pending transitions with `signal` (see {@link DispatchOptions}): every reducer the signal reaches runs on
+ * the committed snapshot, which holds each pending transition's temp, and the abort is for the transitions its
+ * answers answer for (see {@link answeredBy}). It is refused when the reducers refuse or change nothing, when they
+ * answer for no pending transition, when they break a rule of the plan (see {@link prepareDispatch}), and when another
+ * abort is in progress; every transition then continues. Accepted, the signal of each aborted transition's work aborts with a TransitionAborted of kind aborted,
+ * "aborted by <signal>", and the abort waits for each one's work to settle, no longer than what is left of its timeout
+ * and not past a disposeFlow, then runs its own dispatch (see {@link completeAbort}). The transitions it leaves
+ * pending go on meanwhile and end on their own.
  */
 function abortTransition(
   target: object,
   meta: StateFlowMeta,
-  p: PendingTransition,
   signal: Signal,
   options: DispatchOptions,
   lockId: symbol | null,
 ): Result {
-  const run = newRun(target, meta, signal, options, p, lockId);
+  const run = newRun(target, meta, signal, options, [], lockId);
   const committed = prepareSnapshot(target, meta);
-  const path = pathName(p.declared.node.path);
   const name = signal[Symbol.toStringTag];
-  if (p.aborting) {
-    return finish(run, committed, Verdict.rejected("SF036", `an abort of ${path} is already in progress`));
+  if (meta.aborting !== null) {
+    return finish(
+      run,
+      committed,
+      Verdict.rejected("SF036", `an abort of ${pathsOf(meta.aborting.transitions)} is already in progress`),
+    );
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const plan = prepareDispatch(meta, committed, reduction, p.declared);
+  const aborted = reduction instanceof Result ? [] : answeredBy(reduction, meta.pending);
+  const plan = prepareDispatch(meta, committed, reduction, aborted);
   if (plan instanceof Result) {
     let refusal: Result;
     if (plan.kind === ResultKind.Ignored) {
@@ -2453,74 +2570,167 @@ function abortTransition(
     }
     return finish(run, committed, refusal);
   }
-  if (plan.reduction.declared === null && plan.first.changes.length === 0) {
+  if (aborted.length === 0) {
+    return finish(
+      run,
+      committed,
+      Verdict.rejected("SF098", `${name} answers for none of the pending transitions; they continue`),
+    );
+  }
+  if (plan.reduction.declared.length === 0 && plan.first.changes.length === 0) {
     return finish(run, committed, Verdict.rejected("SF037", `${name} changes nothing; the transition continues`));
   }
 
-  run.collector.setAborted(path);
-  p.aborting = true;
-  // From here the transition's timer ends this wait at the deadline instead of the transition: only that timer knows
-  // what is left of the timeout on the flow's timers. Swapped before abort() runs the work's listeners, so a timer
-  // that fires in one of them ends the wait, not the transition.
-  const deadline = new Promise<void>((resolve) => {
-    p.expire = resolve;
+  run.aborted = aborted;
+  run.collector.setAborted(aborted.map((t) => pathName(t.declared.node.path)));
+  meta.aborting = { transitions: aborted, answers: plan.reduction.answers };
+  // Each waits for its own work, no longer than what is left of its own timeout: only its timer knows that on the
+  // flow's timers, so from here it ends this wait at the deadline instead of the transition. Every timer is swapped
+  // before the first abort() runs a work's listeners, so a timer that fires in one of them ends a wait, not a
+  // transition.
+  const waits = aborted.map((t) => {
+    const deadline = new Promise<void>((resolve) => {
+      t.expire = resolve;
+    });
+    // `t.promise` resolves during the wait only through disposeFlow (the work's result is dropped while aborting),
+    // and then the work no longer matters.
+    return Promise.race([t.settled, deadline, t.promise]).then(() => {
+      // When the work won, the timer would otherwise keep the event loop or a simulated clock busy until the deadline.
+      meta.timers.clearTimeout(t.timer);
+    });
   });
   // abort() runs the work's abort listeners inside the call. A send they make queues behind the abort, a second
-  // abort meets `aborting`, and a disposeFlow ends the transition with no step.
-  p.controller.abort(new TransitionAborted("aborted", "SF040", `aborted by ${name}`));
+  // abort meets `aborting`, and a disposeFlow ends the transitions with no step.
+  for (const t of aborted) {
+    t.controller.abort(new TransitionAborted("aborted", "SF040", `aborted by ${name}`));
+  }
 
-  // `p.promise` resolves during the wait only through disposeFlow (the work's result is dropped while aborting), and
-  // then the work no longer matters.
-  const outcome = Promise.race([p.settled, deadline, p.promise]).then(() => {
-    // When the work won, the timer would otherwise keep the event loop or a simulated clock busy until the deadline.
-    meta.timers.clearTimeout(p.timer);
-    return completeAbort(p, plan, run);
-  });
+  const outcome = Promise.all(waits).then(() => completeAbort(aborted, plan, run));
   return Verdict.pending(outcome).withSignal(signal);
 }
 
 /**
- * Completes an accepted abort once the work settled or its deadline passed: `p` ends Rejected "aborted by
- * <signal>", the abort's entry lists every work as dropped, with what it settled to or as unsettled, and the
- * abort's own dispatch runs its plan: a step, or a new transition its reducers declared. When disposeFlow ran during
- * the wait, no step runs.
- *
- * @returns The abort's result: its step's, or the end of the transition it declared.
+ * The transitions of `pending` that `reduction`, an abort's, answered for. An answer answers for the transition of the
+ * deepest pending node at or above it, so an answer inside a temp answers for that temp's transition and not for that
+ * of a pending node above it. It also answers for each pending node it replaces or removes (see {@link replaces}),
+ * whose transition could not end at a node that is gone.
  */
-function completeAbort(p: PendingTransition, plan: Plan, run: DispatchRun): Result | Promise<Result> {
-  const { target, meta } = run;
-  if (meta.pending !== p) {
+function answeredBy(reduction: Reduction, pending: readonly Transition[]): Transition[] {
+  const owners = reduction.answers.map(({ node }) => deepestAt(node.path, pending));
+  return pending.filter(
+    (t) => owners.includes(t) || reduction.answers.some((answer) => replaces(answer, t.declared.node.path)),
+  );
+}
+
+/** The transition of the deepest node of `pending` at or above the node at `path`; undefined when none is. */
+function deepestAt(path: Path, pending: readonly Transition[]): Transition | undefined {
+  const above = pending.filter((t) => within(path, t.declared.node.path));
+  // The nodes at or above one node lie on one line from its top-level state, so the deepest is below all the others.
+  return above.find((t) => above.every((other) => within(t.declared.node.path, other.declared.node.path)));
+}
+
+/** The paths of the declaring nodes of `transitions`, as the log names them, joined for a message. */
+function pathsOf(transitions: readonly Transition[]): string {
+  return transitions.map((t) => pathName(t.declared.node.path)).join(", ");
+}
+
+/**
+ * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed: each of
+ * `aborted` ends Rejected "aborted by <signal>", the abort's entry lists every work of theirs as dropped, with what it
+ * settled to or as unsettled, and the abort's own dispatch runs its plan: a step, or new transitions its reducers
+ * declared, which join those pending. The plan's answers stay as its reducers gave them when the abort was accepted,
+ * and its step is prepared now, from the snapshot committed last (see {@link adoptReduction}): a transition the abort
+ * left pending may have ended during the wait. When disposeFlow ran during the wait, no step runs.
+ *
+ * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
+ */
+function completeAbort(aborted: readonly Transition[], plan: Plan, run: DispatchRun): Result | Promise<Result> {
+  const { target, meta, signal } = run;
+  meta.aborting = null;
+  if (meta.disposed) {
     // disposeFlow ran during the wait: the target is torn down, so no step runs.
     return finish(
       run,
       plan.C,
-      Verdict.error(new StateFlowError("SF041", `flow disposed during the abort of ${pathName(p.declared.node.path)}`)),
+      Verdict.error(new StateFlowError("SF041", `flow disposed during the abort of ${pathsOf(aborted)}`)),
     );
   }
-  meta.pending = null;
-  p.resolve(Verdict.rejected("SF040", `aborted by ${run.signal[Symbol.toStringTag]}`).withSignal(p.run.signal));
-  for (const work of p.works) {
-    run.collector.logHandler(
-      work.call.name,
-      "transition",
-      work.handler.name,
-      `dropped after abort: ${work.result ?? "unsettled"}`,
-    );
+  for (const t of aborted) {
+    meta.pending.splice(meta.pending.indexOf(t), 1);
+    t.resolve(Verdict.rejected("SF040", `aborted by ${signal[Symbol.toStringTag]}`).withSignal(t.run.signal));
+    for (const work of t.works) {
+      run.collector.logHandler(
+        work.call.name,
+        "transition",
+        work.handler.name,
+        `dropped after abort: ${work.result ?? "unsettled"}`,
+      );
+    }
+    t.dropped = true;
   }
-  p.dropped = true;
-  run.works = p.works;
+  run.works = aborted.flatMap((t) => t.works);
+  const C = prepareSnapshot(target, meta);
+  const reduction = adoptReduction(plan.reduction, C);
+  const now: Plan = {
+    C,
+    reduction,
+    first: prepareStep(
+      meta,
+      C,
+      face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next),
+    ),
+  };
   let outcome: Result | Promise<Result>;
   try {
-    const declared = plan.reduction.declared;
-    outcome = (declared !== null ? startTransition(run, plan, declared) : runOk(run, plan)).done();
+    outcome = (reduction.declared.length > 0 ? startTransition(run, now) : runOk(run, now)).done();
   } catch (err) {
     // The step threw before its commit (a string form that throws while its changes are logged); no caller is on
     // the stack to take it.
-    outcome = Verdict.error(err).withSignal(run.signal);
+    outcome = Verdict.error(err).withSignal(signal);
   }
-  // Does nothing while a transition the abort's reducers declared is pending; that transition's end drains.
+  // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending; the last
+  // end drains.
   drainQueue(target, meta);
   return outcome;
+}
+
+/**
+ * `reduction`, an accepted abort's, with each answer put on `C`, what committed during the abort's wait, as an end is
+ * put on what committed last (see {@link adoptAt}): its node's instance in `C` becomes its instance before, and its
+ * next, temp and failed take what they share with the instance the reducer ran on from that one (see {@link adopt}).
+ * No reducer runs again, and the checks made when the abort was accepted still hold: what commits during the wait is
+ * the ends of the transitions the abort left pending, each of which changes only its own node, which these answers
+ * keep (or they would have answered for it, see answeredBy), and the other states' answers in those ends, which may
+ * not decide a node these answers decide (see answerResult). So each answer's node stands as the reducer saw it, or
+ * holds an end below it, which the answer then keeps.
+ */
+function adoptReduction(reduction: Reduction, C: FlowSnapshot): Reduction {
+  const answers: Answer[] = [];
+  const put = (was: Decided): Decided => {
+    const node: Decided = { path: was.path, answer: null, below: [] };
+    const answer = was.answer;
+    if (answer !== null) {
+      const before = instanceAt(C, was.path) as StateInstance;
+      const onC = (x: StateInstance) => adopt(x, answer.before, before);
+      node.answer = {
+        ...answer,
+        node,
+        before,
+        next: onC(answer.next),
+        failed: answer.failed === undefined ? undefined : onC(answer.failed),
+        transition: answer.transition === null ? null : { ...answer.transition, temp: onC(answer.transition.temp) },
+      };
+      answers.push(node.answer);
+    }
+    node.below = was.below.map(({ position, decided }) => ({ position, decided: put(decided) }));
+    return node;
+  };
+  const decided = new Map([...reduction.decided].map(([state, was]) => [state, put(was)]));
+  return {
+    decided,
+    answers,
+    declared: answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null),
+  };
 }
 
 //#endregion
@@ -2644,7 +2854,7 @@ async function foldAnswer(
   const holder = meta.lockHolder;
   if (holder === null || holder === work.lockId) {
     const result =
-      meta.pending === null
+      meta.pending.length === 0
         ? dispatchNow(target, meta, message, {}, holder)
         : queueBehindTransition(meta, message, {}, holder);
     return result.done();
@@ -2728,7 +2938,7 @@ function nodeWorkKey(call: HandlerCall, ref: HandlerRef): string {
 
 //#endregion
 
-/** Queues a send of the lock `lockId` behind the pending transition; it is reduced after the end, in order. */
+/** Queues a send of the lock `lockId` behind the pending transitions; it is reduced after the last end, in order. */
 function queueBehindTransition(
   meta: StateFlowMeta,
   signal: Signal,
@@ -2741,12 +2951,12 @@ function queueBehindTransition(
 }
 
 /**
- * Reduces the queued sends in order until the queue is empty or one of them leaves a transition pending,
- * whose end drains the rest. Runs with no caller on the stack, so a send whose dispatch throws settles
- * with the Error and the loop goes on.
+ * Reduces the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
+ * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch throws
+ * settles with the Error and the loop goes on.
  */
 function drainQueue(target: object, meta: StateFlowMeta): void {
-  while (meta.pending == null) {
+  while (meta.pending.length === 0) {
     const queued = meta.queue.shift();
     if (queued == null) {
       return;
@@ -2980,8 +3190,8 @@ function emitFlowChanges(meta: StateFlowMeta, changes: FlowChange[]): void {
  */
 export async function sync(target: object): Promise<void> {
   const meta = stateMeta(target);
-  while (meta.pending != null) {
-    await meta.pending.promise;
+  while (meta.pending.length > 0) {
+    await Promise.all(meta.pending.map((t) => t.promise));
   }
 }
 
@@ -3219,16 +3429,15 @@ export function disposeFlow(target: object): void {
   if (meta.inStep) {
     throw new StateFlowError("SF043", `Cannot dispose ${meta.name} from inside its own dispatch`);
   }
-  const p = meta.pending;
+  const pending = meta.pending.splice(0);
   const nodeWorks = [...meta.nodeWorks.values()];
-  if (p != null) {
-    meta.timers.clearTimeout(p.timer);
-    meta.pending = null;
-    p.resolve(
+  for (const t of pending) {
+    meta.timers.clearTimeout(t.timer);
+    t.resolve(
       Verdict.error(
         new StateFlowError(
           "SF044",
-          `flow disposed during the transition of ${pathName(p.declared.node.path)} to ${String(p.declared.next[VARIANT])}`,
+          `flow disposed during the transition of ${pathName(t.declared.node.path)} to ${String(t.declared.next[VARIANT])}`,
         ),
       ),
     );
@@ -3259,9 +3468,11 @@ export function disposeFlow(target: object): void {
   // A dispose that calls the flow finds it disposed. No state stays, so every DisposableBox the final states hold goes.
   disposeCarried(meta, [final], [], {});
 
-  // Last: abort() runs the work's listeners inside the call, and a listener that disposes the target again
+  // Last: abort() runs the works' listeners inside the call, and a listener that disposes the target again
   // must find it disposed. During an abort's wait the signal has aborted already and keeps its first reason.
-  p?.controller.abort(new TransitionAborted("disposed", "SF046", "flow disposed"));
+  for (const t of pending) {
+    t.controller.abort(new TransitionAborted("disposed", "SF046", "flow disposed"));
+  }
   for (const work of nodeWorks) {
     endNodeWork(meta, work, new TransitionAborted("disposed", "SF046", "flow disposed"));
   }

@@ -1615,7 +1615,7 @@ describe("transition", () => {
   });
 
   describe("refusals", () => {
-    it("declarations the reducers or the plan refuse are Errors that commit nothing: a pending result, another state's instances, an invalid timeoutMs, two transitions in one dispatch", () => {
+    it("declarations the reducers or the plan refuse are Errors that commit nothing: a pending result, another state's instances, an invalid timeoutMs", () => {
       const other = defineState<{ n: number }>()
         .name("other")
         .signals({ start })
@@ -1649,8 +1649,9 @@ describe("transition", () => {
         expect(String(t.job), message).toBe("job.idle(n=0)");
         expect(work, message).not.toHaveBeenCalled();
       }
+    });
 
-      // Two states of one flow both declare a transition for the same signal.
+    it("two states of one flow that declare a transition for the same signal both commit their temps in one step, and each reaches its own end", async () => {
       const job = defineJob();
       const aux = defineState<{ n: number }>()
         .name("aux")
@@ -1661,14 +1662,22 @@ describe("transition", () => {
         .build();
       defineFlow(aux.off, { start: (s) => StateResult.transition(aux.on(s), aux.busy(s), aux.off(s)) });
       const both = { job: { n: 0 }, aux: { n: 0 } };
-      applyFlow(both, [job, aux], () => {});
+      applyFlow(both, [job, aux], (sm) =>
+        sm.addTransitionHandler(
+          job.done,
+          settling(10, () => HandlerResult.ok()),
+        ),
+      );
 
       const r = dispatch(both, start());
 
-      expect(r.kind).toBe(ResultKind.Error);
-      expect(String(r.error)).toContain("two transitions declared in one dispatch: job and aux");
-      expect(String(both.job)).toBe("job.idle(n=0)");
-      expect(String(both.aux)).toBe("aux.off(n=0)");
+      // aux.on has no work, so aux reaches it inside the send; job waits for its work.
+      expect(r.kind).toBe(ResultKind.InTransition);
+      expect(String(both.job)).toBe("job.running(n=0)");
+      expect(String(both.aux)).toBe("aux.on(n=0)");
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await r.done()).kind).toBe(ResultKind.OK);
+      expect(String(both.job)).toBe("job.done(n=1)");
     });
 
     it("a handler that returns a reducer's StateResult, or an enter handler that returns a promise, is an Error that refuses the dispatch", async () => {

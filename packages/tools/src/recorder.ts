@@ -42,9 +42,6 @@ export type Step = {
 /** A record (docs/session-record.md) as JSON.parse gives it. */
 export type Recorded = { cannotReplay: string | null; start: object; steps: Step[]; stop: object };
 
-/** The codes of an abort its reducers refused (packages/core/src/error-codes.json): its transition goes on. */
-const refusedAbort = new Set(["SF036", "SF037", "SF038", "SF039"]);
-
 /**
  * Starts recording the session of every flow of the page, from the engine's tap, until the returned scope ends
  * (`using recording = recordSessions()`). `record(target)` gives one target's session as the text of
@@ -56,7 +53,7 @@ const refusedAbort = new Set(["SF036", "SF037", "SF038", "SF039"]);
  */
 export function recordSessions(): Disposable & { record(target: object): string } {
   // `stepOf` pairs an end with its dispatch: the engine tells both with the same signal object. `pending` says
-  // whether a transition is pending after the last end told.
+  // whether a transition is pending after the last step told.
   const sessions = new Map<object, { start: object; steps: Step[]; stepOf: Map<Signal, Step>; pending: boolean }>();
   // the record of each handler call, by the object the tap names the call with
   const calls = new WeakMap<object, Call>();
@@ -119,9 +116,7 @@ export function recordSessions(): Disposable & { record(target: object): string 
       paired.fired.push(
         ...step.fired.map(({ stateName, observerName }) => ({ node: stateName, observer: observerName })),
       );
-      if (!refusedAbort.has(step.result.code ?? "")) {
-        sessionOf(target).pending = step.transition === "temp";
-      }
+      sessionOf(target).pending = step.pending;
     },
   });
   return {

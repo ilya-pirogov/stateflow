@@ -68,13 +68,13 @@ export type DeclaredAnswer = Answer & { transition: DeclaredTransition; failed: 
 
 /**
  * What the reducers decided for one signal: the decided tree of each top-level state that has one, by name; every
- * answer in the order the reducers ran, which is pre-order, states in the flow's order; and the answer that declared a
- * transition, if one did.
+ * answer in the order the reducers ran, which is pre-order, states in the flow's order; and, in that order, the answers
+ * that declared a transition.
  */
 export type Reduction = {
   decided: Map<string, Decided>;
   answers: Answer[];
-  declared: DeclaredAnswer | null;
+  declared: DeclaredAnswer[];
 };
 
 /**
@@ -88,8 +88,7 @@ export type Reduction = {
  * unfilled, walks its tree once to collect them (see {@link reducersOf}). With `byValue`, an answer whose next is of
  * its node's variant with equal props counts as the node's instance (see {@link normalize}).
  *
- * @returns The merged refusal (Rejected or Error); Ignored when no reducer answered; an Error when two reducers
- *   declared a transition; otherwise the reduction.
+ * @returns The merged refusal (Rejected or Error); Ignored when no reducer answered; otherwise the reduction.
  */
 export function reduce(
   states: readonly StateDefinition[],
@@ -132,13 +131,8 @@ export function reduce(
       ? merged
       : Verdict.ignored("SF064", `no reducer for ${signal[Symbol.toStringTag]} in ${variants.join(", ")}`);
   }
-  // One pending transition per target: the lock, the abort and the timer each belong to one.
-  const declaring = answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null);
-  if (declaring.length > 1) {
-    const [a, b] = declaring.map((answer) => pathName(answer.node.path));
-    return Verdict.error(new StateFlowError("SF055", `two transitions declared in one dispatch: ${a} and ${b}`));
-  }
-  return { decided, answers, declared: declaring[0] ?? null };
+  const declared = answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null);
+  return { decided, answers, declared };
 }
 
 /**
@@ -191,7 +185,7 @@ export function reduceResult(
     }
   }
   const merged = mergeResults(verdicts);
-  return merged.in(ResultKind.Rejected, ResultKind.Error) ? merged : { decided, answers, declared: null };
+  return merged.in(ResultKind.Rejected, ResultKind.Error) ? merged : { decided, answers, declared: [] };
 }
 
 /**
@@ -235,7 +229,7 @@ export function reduceOutcome(
   const node = decidedAt(decided, call.path);
   const answer: Answer = { ...returned, node, before: x };
   node.answer = answer;
-  return { decided, answers: [answer], declared: answer.transition !== null ? (answer as DeclaredAnswer) : null };
+  return { decided, answers: [answer], declared: answer.transition !== null ? [answer as DeclaredAnswer] : [] };
 }
 
 /**
