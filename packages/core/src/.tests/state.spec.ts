@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyFlow,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
+  FAILURE,
   isState,
   isVariant,
   ResultKind,
@@ -13,7 +15,7 @@ import {
   stateVar,
 } from "..";
 import { getInitialState, getName } from "../state";
-import { IS_ASYNC, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
+import { FACTS, IS_ASYNC, RESULT_REDUCERS, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
 
 describe("State Management Module", () => {
   describe("defineState", () => {
@@ -77,6 +79,21 @@ describe("State Management Module", () => {
       applyFlow(both, [lamp, button], () => {});
       expect(dispatch(both, toggle()).kind).toBe(ResultKind.OK);
       expect([String(both.lamp), String(both.button)]).toEqual(["lamp.off(on=F)", "button.down(n=0)"]);
+    });
+
+    it(".facts() keeps the facts the state takes on the definition under FACTS, apart from its signals; a state without .facts() keeps a frozen empty record", () => {
+      const trackEnded = defineFact("trackEnded");
+      const mic = defineState<{ n: number }>()
+        .name("mic")
+        .signals(signals)
+        .facts({ trackEnded })
+        .variant("live", { initial: true })
+        .build();
+
+      expect(mic[FACTS]).toEqual({ trackEnded });
+      expect(mic[SIGNALS]).toBe(signals);
+      expect(Object.keys(counterState[FACTS] as object)).toEqual([]);
+      expect(Object.isFrozen(counterState[FACTS])).toBe(true);
     });
 
     it("variant(name, { initial: true }) marks the variant applyFlow starts in; other variants are not initial", () => {
@@ -236,6 +253,36 @@ describe("State Management Module", () => {
 
       expect(result).toEqual({ count: 1 });
       expect(initialReducers.increment).toHaveBeenCalledTimes(1);
+    });
+
+    it("the grouped form puts the rows under signals and facts on the variant's signal rows, by name, and the rows under outcomes, FAILURE's among them, on its result rows", () => {
+      const trackEnded = defineFact("trackEnded");
+      const mic = defineState<{ n: number }>()
+        .name("mic")
+        .signals(signals)
+        .facts({ trackEnded })
+        .variant("live", { initial: true })
+        .build();
+      const increment = (m: { n: number }) => ({ n: m.n + 1 });
+      const ended = (m: { n: number }) => ({ n: m.n - 1 });
+      const failure = (m: { n: number }) => m;
+
+      defineFlow(mic.live, { signals: { increment }, facts: { trackEnded: ended }, outcomes: { [FAILURE]: failure } });
+
+      expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment, trackEnded: ended });
+      expect(mic.live[RESULT_REDUCERS][FAILURE]).toBe(failure);
+      expect(Object.isFrozen(mic.live[SIGNAL_REDUCERS])).toBe(true);
+      expect(Object.isFrozen(mic.live[RESULT_REDUCERS])).toBe(true);
+    });
+
+    it("defineFlow on a variant typed any may be given no reducers at all, and defines none", () => {
+      const s = defineState<{ n: number }>().name("s").signals(signals).variant("a", { initial: true }).build();
+      const loose: Record<string, any> = { a: s.a };
+
+      defineFlow(loose.a);
+
+      expect(Object.keys(s.a[SIGNAL_REDUCERS])).toEqual([]);
+      expect(Object.isFrozen(s.a[SIGNAL_REDUCERS])).toBe(true);
     });
 
     it("should freeze reducers after definition", () => {

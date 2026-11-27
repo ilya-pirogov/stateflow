@@ -37,6 +37,7 @@ import { sealProps } from "./seal-props";
 import type { ReducerContext, SignalReducers } from "./signal";
 import {
   DEF,
+  FACTS,
   type FAILURE,
   HANDLERS,
   IS_ASYNC,
@@ -202,6 +203,8 @@ export type StateDefinition<
   TDefs = any,
   // The declared handlers of each variant, by variant name.
   THandlers = NoHandlers,
+  // The facts the state takes, by name (see .facts()).
+  TFacts = unknown,
 > = {
   /** This state's instance in a snapshot, or in the snapshot a reducer's ctx carries: `power(ctx)`. */
   (snapshotOrCtx: unknown): StateInstance<TProps, TVariants, TSignals, TName>;
@@ -211,9 +214,10 @@ export type StateDefinition<
    */
   items<K = string>(options?: {
     key: (item: StateInstance<TProps, TVariants, TSignals>) => K;
-  }): Items<StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers>, K>;
+  }): Items<StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts>, K>;
   readonly [Symbol.toStringTag]: TName;
   readonly [SIGNALS]: TSignals;
+  readonly [FACTS]: TFacts;
   readonly [PARSER]: Parser<TProps>;
   readonly [STRING_REPR]: StringRepr<TProps, TVariants, TSignals>;
 } & {
@@ -226,7 +230,8 @@ export type StateDefinition<
     ResultTypesOf<TResults, K>,
     IsAsync<TAsync, K>,
     TDefs,
-    HandlersOf<THandlers, K>
+    HandlersOf<THandlers, K>,
+    TFacts
   >;
 };
 
@@ -248,9 +253,12 @@ export type StateVariant<
   TDefs = any,
   // The handlers the variant declares, by name.
   THandlers extends HandlerSpecs = NoHandlers,
+  // The facts its state takes, by name.
+  TFacts = unknown,
 > = {
   readonly [Symbol.toStringTag]: string;
-  readonly [DEF]: StateDefinition<TProps, "", TSignals, TName>;
+  // StateDefinition's defaults up to its last parameter, the facts.
+  readonly [DEF]: StateDefinition<TProps, "", TSignals, TName, NoResults, string, any, NoHandlers, TFacts>;
   readonly [SIGNAL_REDUCERS]: SignalReducers<TProps, TSignals, TDefs>;
   readonly [RESULT_REDUCERS]: Partial<
     { readonly [K in keyof TResults]: ResultReducer<TProps, TResults[K], TDefs> } & {
@@ -501,8 +509,12 @@ class StateBuilder<
   TDefs = any,
   // The declared handlers of each variant, by variant name.
   THandlers = NoHandlers,
+  // The facts the state takes, by name.
+  TFacts = unknown,
 > {
   #signals?: TSignals;
+
+  #facts?: TFacts;
 
   readonly #variants: Array<VariantSpec<TVariants>> = [];
 
@@ -514,7 +526,7 @@ class StateBuilder<
 
   name<TNewName extends string>(
     name: TNewName,
-  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers> {
+  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers, TFacts> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -523,7 +535,8 @@ class StateBuilder<
       TResults,
       TAsync,
       TDefs,
-      THandlers
+      THandlers,
+      TFacts
     >;
     self.#name = name;
     return self;
@@ -531,11 +544,11 @@ class StateBuilder<
 
   /**
    * The signals the state takes, each keyed by its name: a variant's reducer keyed by a signal's name runs for it.
-   * Optional: a state without signals has no signal reducers.
+   * Optional: a state without signals has no signal reducers. No name may be one of its facts' (see `.facts()`).
    */
   signals<TArgSignals>(
-    signals: TArgSignals,
-  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers> {
+    signals: TArgSignals & { readonly [K in keyof TFacts]?: never },
+  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -544,9 +557,34 @@ class StateBuilder<
       TResults,
       TAsync,
       TDefs,
-      THandlers
+      THandlers,
+      TFacts
     >;
     self.#signals = signals;
+    return self;
+  }
+
+  /**
+   * The facts the state takes (see defineFact), each keyed by its name: a variant's reducer under `facts` keyed by a
+   * fact's name runs for it (see defineFlow). Optional: a state without facts has no fact reducers. A variant keeps the
+   * reducers of its signals and of its facts in one record by name, so no name may be one of its signals'. The kind
+   * a log entry names comes from the message's factory, defineFact or defineSignal, not from this list.
+   */
+  facts<TArgFacts>(
+    facts: TArgFacts & { readonly [K in keyof TSignals]?: never },
+  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TArgFacts> {
+    const self = this as unknown as StateBuilder<
+      TProps,
+      TVariants,
+      TSignals,
+      TName,
+      TResults,
+      TAsync,
+      TDefs,
+      THandlers,
+      TArgFacts
+    >;
+    self.#facts = facts;
     return self;
   }
 
@@ -593,7 +631,8 @@ class StateBuilder<
     // boolean flag may be false when the code runs.
     TAsync | ([TIsAsync] extends [true] ? TVariant : never),
     TDefs,
-    THandlers & { [P in TVariant]: TVariantHandlers }
+    THandlers & { [P in TVariant]: TVariantHandlers },
+    TFacts
   > {
     const self = this as unknown as StateBuilder<
       TProps,
@@ -603,7 +642,8 @@ class StateBuilder<
       TResults & { [P in TVariant]: TVariantResults },
       TAsync | ([TIsAsync] extends [true] ? TVariant : never),
       TDefs,
-      THandlers & { [P in TVariant]: TVariantHandlers }
+      THandlers & { [P in TVariant]: TVariantHandlers },
+      TFacts
     >;
     const isInitial = options.initial === true;
     const isTransitional = options.transitional === true;
@@ -657,12 +697,13 @@ class StateBuilder<
 
   /**
    * @throws StateFlowError when the state has no name or no variant, a variant is named "items" (the definition's
-   *   own method), or a key of the signals is not the name of the signal listed under it: a reducer is keyed by the
-   *   name of the signal it takes, so a reducer keyed by that key would never run.
+   *   own method), or a key of the signals or the facts is not the name of the signal or fact listed under it: a
+   *   reducer is keyed by the name of the message it takes, so a reducer keyed by that key would never run.
    */
-  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers> {
-    // A state built without .signals() takes none; its reducers object stays empty.
+  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
+    // A state built without .signals() or .facts() takes none; its rows for them stay empty.
     const signals = this.#signals ?? (Object.freeze({}) as TSignals);
+    const facts = this.#facts ?? (Object.freeze({}) as TFacts);
     const name = this.#name;
 
     if (name === "") {
@@ -680,16 +721,8 @@ class StateBuilder<
       );
     }
 
-    for (const [key, signal] of Object.entries(signals as object)) {
-      // A signal definition carries its name as its string tag; anything else listed here has none.
-      const signalName: unknown = (signal as { [Symbol.toStringTag]?: unknown } | null)?.[Symbol.toStringTag];
-      if (signalName !== key) {
-        throw new StateFlowError(
-          "SF092",
-          `${name}: the signal ${String(signalName)} is listed under the key ${key}; a reducer keyed ${key} would never run`,
-        );
-      }
-    }
+    checkKeys(name, "signal", signals);
+    checkKeys(name, "fact", facts);
 
     const def = ((snapshotOrCtx: unknown) => extract(def, snapshotOrCtx)) as unknown as StateDefinition<
       TProps,
@@ -699,7 +732,8 @@ class StateBuilder<
       TResults,
       TAsync,
       TDefs,
-      THandlers
+      THandlers,
+      TFacts
     >;
     Object.assign(def, Object.fromEntries(this.#variants.map((spec) => this.buildFactories(def, spec))));
 
@@ -707,6 +741,7 @@ class StateBuilder<
       [Symbol.toStringTag]: { value: this.#name, enumerable: false, configurable: false, writable: false },
       [Symbol.toPrimitive]: { value: () => this.#name, enumerable: false, configurable: false, writable: false },
       [SIGNALS]: { value: signals, enumerable: false, configurable: false, writable: false },
+      [FACTS]: { value: facts, enumerable: false, configurable: false, writable: false },
       [PARSER]: { value: this.#parser, enumerable: false, configurable: false, writable: false },
       [STRING_REPR]: { value: this.#stringRepr, enumerable: false, configurable: false, writable: false },
       // Not enumerable, so the definition's values are its variants only.
@@ -723,7 +758,7 @@ class StateBuilder<
   }
 
   private buildFactories(
-    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers>,
+    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts>,
     { name: variant, isInitial, isTransitional, isAsync, results, handlers }: VariantSpec<TVariants>,
   ): [PropertyKey, StateVariant<TProps, TVariants, TSignals>] {
     const fn = Object.defineProperties(
@@ -781,6 +816,24 @@ class StateBuilder<
 }
 
 /**
+ * Throws when a key of `messages`, the signals or the facts (`kind`) the state `state` takes, is not the name of the
+ * message listed under it: a reducer is keyed by the name of the message it takes, so a reducer keyed by that key
+ * would never run.
+ */
+function checkKeys(state: string, kind: "signal" | "fact", messages: unknown): void {
+  for (const [key, message] of Object.entries(messages as object)) {
+    // A signal's or a fact's definition carries its name as its string tag; anything else listed here has none.
+    const messageName: unknown = (message as { [Symbol.toStringTag]?: unknown } | null)?.[Symbol.toStringTag];
+    if (messageName !== key) {
+      throw new StateFlowError(
+        "SF092",
+        `${state}: the ${kind} ${String(messageName)} is listed under the key ${key}; a reducer keyed ${key} would never run`,
+      );
+    }
+  }
+}
+
+/**
  * Defines a new state type with associated variants and properties.
  *
  * @returns StateBuilder instance for fluent configuration of the state
@@ -809,7 +862,7 @@ export function defineState<TProps, TDefs = any>(): StateBuilder<TProps, "", unk
  * What the definitions `states` are made of, as plain data a report or a table is built from (JSON.stringify writes
  * it as it is): per definition, in the caller's order, its name and the names of the signals it takes; per variant,
  * in the order of the definition's own keys, its name, its marks as `initial`, `transitional` and `async` (the
- * options of `variant()`), the signals it has a reducer for, in the order of the object given to defineFlow (none
+ * options of `variant()`), the signals and facts it has a reducer for, in the order of the object given to defineFlow (none
  * before defineFlow, and none mapped to undefined there), and the named results it declares, in the order of their
  * object. The definition's keys are its variants as the engine itself walks them: in the order of the variant()
  * calls, except that names that are integers come first, as JavaScript orders an object's keys.
@@ -933,9 +986,37 @@ type FlowReducers<V> = 0 extends 1 & V
     ? [keyof ResultFactoriesOf<V> | Folded<StepOutcomesOf<V>> | keyof WorkOutcomesOf<V>] extends [never]
       ? [results: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V>]
       : [results: ResultReducers<V>]
-    : [keyof ResultFactoriesOf<V> | Folded<StepOutcomesOf<V>> | RowRequired<WorkOutcomesOf<V>>] extends [never]
+    : [RequiredResultRows<V>] extends [never]
       ? [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results?: ResultReducers<V>]
       : [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>, results: ResultReducers<V>];
+
+/** The names of the result rows the variant `V` must define: its named results, the outcomes to fold (see FoldRows) and
+ * the work outcomes that need a row (see WorkRows). */
+type RequiredResultRows<V> = keyof ResultFactoriesOf<V> | Folded<StepOutcomesOf<V>> | RowRequired<WorkOutcomesOf<V>>;
+
+/** The facts the state of the variant `V` takes, by name (see `.facts()`). */
+type FactsOf<V> = V extends { readonly [DEF]: { readonly [FACTS]: infer F } } ? F : unknown;
+
+/**
+ * The rows of the variant `V` in defineFlow's grouped form, by who sends what: `signals`, the reducers of the signals
+ * its state takes; `facts`, of the facts it takes; `outcomes`, every result reducer (see ResultReducers): its named
+ * results, its handlers' outcomes, FAILURE and other states' results, required when the variant must define one. A variant whose state takes neither signals nor facts, and which has no result of its own to
+ * take, defines FAILURE's reducer, as in the positional form.
+ */
+type Rows<V> = [
+  | keyof ExtractSignals<V>
+  | keyof FactsOf<V>
+  | keyof ResultFactoriesOf<V>
+  | Folded<StepOutcomesOf<V>>
+  | keyof WorkOutcomesOf<V>,
+] extends [never]
+  ? { readonly outcomes: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V> }
+  : {
+      readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>>;
+      readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>>;
+    } & ([RequiredResultRows<V>] extends [never]
+      ? { readonly outcomes?: ResultReducers<V> }
+      : { readonly outcomes: ResultReducers<V> });
 
 /**
  * Defines the reducers of a variant, once. Signal reducers: for each signal its state takes, a pure function from the
@@ -944,7 +1025,7 @@ type FlowReducers<V> = 0 extends 1 & V
  * result's data into the instance being entered or updated (see {@link ResultReducer}); they come after the signal
  * reducers, or alone, and every declared result needs one.
  *
- * A named result is a fact of the flow: a result reducer under a name the variant does not declare takes another
+ * A named result is the whole flow's: a result reducer under a name the variant does not declare takes another
  * state's result of that name (see OtherResultReducers); one under a name the variant declares folds only the
  * variant's own result. When a handler returns one, its node folds it first; then, in the same step, every node of
  * another state whose variant has such a reducer of that name answers on the snapshot the step started from, and the
@@ -965,12 +1046,25 @@ type FlowReducers<V> = 0 extends 1 & V
  * Rejected, its error's message for an Error; `data` is the record a handler gave with its Rejected, if it gave one. A
  * variant without that reducer folds nothing, and a node the failed step keeps as the same instance gets nothing.
  *
+ * The grouped form takes the rows as one object, `{ signals, facts, outcomes }`: the signal reducers under `signals`,
+ * the reducers of the facts the state takes (see `.facts()`) under `facts`, which decide a fact's step as a signal
+ * reducer decides a signal's, and every result reducer under `outcomes`: named results, handlers' outcomes, FAILURE
+ * and other states' results. Each group is optional
+ * but `outcomes` when the variant must define a result reducer.
+ *
  * @param variant - State variant to define reducers for
- * @param reducers - The signal reducers, the result reducers, or both, as the variant's definition takes them
+ * @param reducers - The rows grouped, or the signal reducers, the result reducers, or both, as the variant's definition
+ *   takes them
  * @throws StateFlowError if reducers are already defined for the state variant
  *
  * @example
  * ```ts
+ * defineFlow(microphone.live, {
+ *   signals: { close: (m) => microphone.off(m) },
+ *   facts: { trackEnded: (m) => microphone.failed({ ...m, error: "the track ended" }) },
+ *   outcomes: { gotTrack: (m, { track }) => microphone.streaming({ ...m, track }) },
+ * });
+ * // the positional form
  * defineFlow(driver.active, {
  *   stop: (s) => driver.idle({ ...s, manifest: null }),
  * }, {
@@ -989,13 +1083,13 @@ type FlowReducers<V> = 0 extends 1 & V
  * defineFlow(source.known, {}, { loaded: (k, { manifest }: { manifest: Manifest }) => ({ ...k, url: manifest.url }) });
  * ```
  */
-export function defineFlow<V extends AnyVariant>(variant: V, ...reducers: FlowReducers<V>): void {
+export function defineFlow<V extends AnyVariant>(variant: V, rows: Rows<V>): void;
+export function defineFlow<V extends AnyVariant>(variant: V, ...reducers: FlowReducers<V>): void;
+export function defineFlow(variant: AnyVariant, ...reducers: unknown[]): void {
   if (Object.isFrozen(variant[SIGNAL_REDUCERS])) {
     throw new StateFlowError("SF093", `Flow is already defined: ${String(variant)}`);
   }
-  // The overload follows the definition, as the type does: a state that takes signals takes its signal reducers first.
-  const takesSignals = Object.keys(variant[DEF][SIGNALS] as object).length > 0;
-  const [signalReducers, resultReducers] = takesSignals ? reducers : [undefined, reducers[0]];
+  const [signalReducers, resultReducers] = rowsOf(variant, reducers);
   // defineFlow takes undefined under a signal's name without a cast; it means no reducer, so it is not kept.
   Object.assign(
     variant[SIGNAL_REDUCERS],
@@ -1004,4 +1098,21 @@ export function defineFlow<V extends AnyVariant>(variant: V, ...reducers: FlowRe
   Object.freeze(variant[SIGNAL_REDUCERS]);
   Object.assign(variant[RESULT_REDUCERS], resultReducers);
   Object.freeze(variant[RESULT_REDUCERS]);
+}
+
+/**
+ * The signal reducers and the result reducers among what defineFlow got after `variant`, in either form. A fact's
+ * reducer joins the signal reducers by its name, since the engine reduces a fact as a signal.
+ */
+function rowsOf(variant: AnyVariant, reducers: unknown[]): [signalReducers: unknown, resultReducers: unknown] {
+  // A variant typed `any` may be given no reducers at all (see FlowReducers); it then defines none.
+  const first = (reducers[0] ?? {}) as { signals?: object; facts?: object; outcomes?: object };
+  // The grouped form's values are groups of reducers, objects; the positional form's are reducers, functions.
+  if (Object.values(first).some((value) => typeof value === "object")) {
+    return [{ ...first.signals, ...first.facts }, first.outcomes];
+  }
+  // The positional form follows the definition, as its type does: a state that takes signals takes its signal reducers
+  // first.
+  const takesSignals = Object.keys(variant[DEF][SIGNALS] as object).length > 0;
+  return takesSignals ? [reducers[0], reducers[1]] : [undefined, reducers[0]];
 }

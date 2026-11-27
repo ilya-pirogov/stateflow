@@ -404,9 +404,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A variant was named items, the name of the definition's own method.
 - Fix: Name the variant otherwise.
 
-**SF092** <name>: the signal <signal> is listed under the key <key>; a reducer keyed <key> would never run
-- Cause: A key of the object given to .signals() is not the name of the signal under it.
-- Fix: List each signal under the name given to its defineSignal(name).
+**SF092** <name>: the <kind> <message> is listed under the key <key>; a reducer keyed <key> would never run
+- Cause: A key of the object given to .signals() or .facts() is not the name of the signal or fact under it.
+- Fix: List each signal or fact under the name given to its defineSignal(name) or defineFact(name).
 
 **SF093** Flow is already defined: <variant>
 - Cause: defineFlow ran twice for one variant.

@@ -1,5 +1,6 @@
 /**
- * Signals: what a caller sends to a flow's target, and what its reducers take.
+ * Signals and facts: what a caller sends to a flow's target, and what its reducers take. A signal is what the
+ * application asks for, a fact what the world reports; the engine reduces both alike.
  *
  * @example ```ts
  *   const signals = {
@@ -17,25 +18,38 @@
  */
 
 import type { InstanceOf, ReducerReturn, StateInstance } from "./state";
-import { SIGNAL } from "./symbols";
+import { MESSAGE_KIND, SIGNAL } from "./symbols";
 import { type Infer, serializeDebug } from "./utils";
+
+/**
+ * What sent a message: `signal`, the application asking for something (defineSignal); `fact`, the world reporting
+ * what happened (defineFact); `outcome`, a node work answering, which only the engine sends, so no Message has it.
+ * The log entry of the message's step names it (see StateFlowLogEntry).
+ */
+export type MessageKind = "signal" | "fact" | "outcome";
 
 export interface StateSignal {
   [SIGNAL]: true;
+  readonly [MESSAGE_KIND]: MessageKind;
   [Symbol.toStringTag]: string;
+}
+
+/** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact, never a work's outcome. */
+export interface Message extends StateSignal {
+  readonly [MESSAGE_KIND]: "signal" | "fact";
 }
 
 export type Signal<TArgs = unknown> = StateSignal & TArgs;
 
 /**
- * What defineSignal returns: the factory of the signal, named by its toStringTag, which takes the payload `TArgs` when
- * the signal has one and nothing otherwise. The check wraps `TArgs` in a one-element tuple so that it does not
- * distribute over a union: a union payload gives one factory that takes any member of the union, where a bare
- * `TArgs extends ...` would give a union of factories, one per member, which no argument can call.
+ * What defineSignal and defineFact return: the factory of the message, named by its toStringTag, which takes the
+ * payload `TArgs` when the message has one and nothing otherwise. The check wraps `TArgs` in a one-element tuple so
+ * that it does not distribute over a union: a union payload gives one factory that takes any member of the union,
+ * where a bare `TArgs extends ...` would give a union of factories, one per member, which no argument can call.
  */
 export type SignalDefinition<TArgs = void> = [TArgs] extends [Record<string, unknown>]
-  ? { [Symbol.toStringTag]: string } & ((props: TArgs) => StateSignal & TArgs)
-  : { [Symbol.toStringTag]: string } & (() => StateSignal);
+  ? { [Symbol.toStringTag]: string } & ((props: TArgs) => Message & TArgs)
+  : { [Symbol.toStringTag]: string } & (() => Message);
 
 /**
  * Creates a new signal definition that can trigger state transitions.
@@ -57,12 +71,49 @@ export type SignalDefinition<TArgs = void> = [TArgs] extends [Record<string, unk
 // biome-ignore lint/suspicious/noConfusingVoidType: `void` is the intended "no payload" marker for parameterless signals.
 export function defineSignal<TArgs extends Record<string, unknown> | void = void>(
   name: string,
+  stringRepr?: (args: TArgs) => string,
+): SignalDefinition<TArgs> {
+  return defineMessage("signal", name, stringRepr);
+}
+
+/**
+ * Creates a fact definition: what the world reports, as a WebSocket's frame or a track that ended, where a signal is
+ * what the application asks for. A fact is made, sent and reduced as a signal is; a state lists the facts it takes
+ * with `.facts()`, and a variant's rows for them go under `facts` in defineFlow. The log entry of its step has
+ * `messageKind` fact.
+ *
+ * @param name - The fact's name: a variant's row keyed by it runs for the fact
+ * @param stringRepr - The payload's string form in the fact's own string form, `name{payload}`; serializeDebug by
+ *   default
+ *
+ * @example
+ * ```ts
+ * const facts = {
+ *   trackEnded: defineFact("trackEnded"),
+ *   frame: defineFact<{ data: string }>("frame"),
+ * };
+ * ```
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: `void` is the intended "no payload" marker for parameterless facts.
+export function defineFact<TArgs extends Record<string, unknown> | void = void>(
+  name: string,
+  stringRepr?: (args: TArgs) => string,
+): SignalDefinition<TArgs> {
+  return defineMessage("fact", name, stringRepr);
+}
+
+/** The factory of the messages of kind `kind` named `name` (see defineSignal and defineFact). */
+// biome-ignore lint/suspicious/noConfusingVoidType: `void` is the intended "no payload" marker for parameterless messages.
+function defineMessage<TArgs extends Record<string, unknown> | void>(
+  kind: "signal" | "fact",
+  name: string,
   stringRepr = (args: TArgs) => serializeDebug(args),
 ): SignalDefinition<TArgs> {
   const fn = (p?: Record<string, unknown>) => {
     return Object.freeze({
       ...p,
       [SIGNAL]: true,
+      [MESSAGE_KIND]: kind,
       [Symbol.toStringTag]: name,
       [Symbol.toPrimitive]: () => `${name}{${stringRepr(p as TArgs)}}`,
     });

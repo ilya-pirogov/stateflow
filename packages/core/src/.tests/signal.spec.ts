@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { defineSignal } from "../signal";
-import { SIGNAL } from "../symbols";
+import { defineFact, defineSignal } from "../signal";
+import { MESSAGE_KIND, SIGNAL } from "../symbols";
 
 describe("Signal Module", () => {
   describe("defineSignal", () => {
@@ -91,6 +91,24 @@ describe("Signal Module", () => {
       expect(instance1).not.toBe(instance2);
       expect(instance1.value).toBe(1);
       expect(instance2.value).toBe(1);
+    });
+
+    it("a signal is a message of kind signal", () => {
+      expect(defineSignal("play")()[MESSAGE_KIND]).toBe("signal");
+    });
+  });
+
+  describe("defineFact", () => {
+    it("a fact is made as a signal is, named, frozen and with its payload, and its kind is fact", () => {
+      const trackEnded = defineFact<{ reason: string }>("trackEnded");
+      const fact = trackEnded({ reason: "unplugged" });
+
+      expect(trackEnded[Symbol.toStringTag]).toBe("trackEnded");
+      expect(String(fact)).toBe("trackEnded{reason=unplugged}");
+      expect(fact.reason).toBe("unplugged");
+      expect(Object.isFrozen(fact)).toBe(true);
+      expect(fact[SIGNAL]).toBe(true);
+      expect(fact[MESSAGE_KIND]).toBe("fact");
     });
   });
 });

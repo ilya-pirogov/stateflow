@@ -33,7 +33,7 @@ import {
 } from "./outcomes";
 import type { Signal } from "./signal";
 import { isState, type StateInstance, type StateVariant } from "./state";
-import { DEF, VARIANT, VARIANT_ID } from "./symbols";
+import { DEF, MESSAGE_KIND, VARIANT, VARIANT_ID } from "./symbols";
 import { StateFlowError } from "./utils";
 
 export enum ResultKind {
@@ -901,11 +901,12 @@ export class ResultCollector {
   readonly entry: StateFlowLogEntry;
 
   /** Starts an entry of flow `flowName` for `signal`; it takes the next `dispatchOrder`. */
-  constructor(flowName: string, signal: unknown) {
+  constructor(flowName: string, signal: Signal) {
     this.entry = {
       message: "",
       flowName,
       signal: String(signal),
+      messageKind: signal[MESSAGE_KIND],
       isAsync: false,
       startTime: Date.now(),
       dispatchOrder: this.dispatchOrder,

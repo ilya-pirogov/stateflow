@@ -3,6 +3,7 @@
 // commit handlers.
 import {
   type Answers,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
@@ -106,3 +107,10 @@ result.outcomesOf(lamp.on.handlers.announce); // EXPECT ERROR
 
 // FAILURE names the declared outcome that refused.
 export const named = (failure: FailureData): string | undefined => failure.outcome;
+
+// A fact may not share its name with a signal of its state, in either order: a variant keeps the reducers of both in
+// one record by name.
+const close = defineSignal("close");
+const closed = defineFact("close");
+defineState().name("door").signals({ close }).facts({ close: closed }); // EXPECT ERROR
+defineState().name("door").facts({ close: closed }).signals({ close }); // EXPECT ERROR

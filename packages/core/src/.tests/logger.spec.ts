@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { applyFlow, defineFlow, defineSignal, defineState, dispatch } from "..";
+import { applyFlow, defineFlow, defineSignal, defineState, dispatch, type StateFlowLogEntry } from "..";
 import { createMockLogger } from "../logger-mock";
 import { HandlerResult, ResultKind } from "../result";
 
@@ -100,5 +100,18 @@ describe("MockStateFlowLogger", () => {
     expect(() => logger.should.haveHandler(testState, "enter", "enderActiveHandler")).toThrow(
       'Expected to find enter handler "enderActiveHandler" for "test"',
     );
+  });
+
+  describe("the log entry", () => {
+    it("an entry names the kind of its message: a signal's step logs signal", async () => {
+      const entries: StateFlowLogEntry[] = [];
+      const target = { test: { count: 0 } };
+      applyFlow(target, [testState], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+
+      await dispatch(target, signals.next({ value: 1 })).done();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(entries.map((entry) => [entry.signal, entry.messageKind])).toEqual([["next{value=1}", "signal"]]);
+    });
   });
 });

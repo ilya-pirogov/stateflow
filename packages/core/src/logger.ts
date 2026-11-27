@@ -1,7 +1,12 @@
+import type { MessageKind } from "./signal";
+
 export interface StateFlowLogEntry {
   // Flow identification
   flowName: string;
   signal: string;
+  // The kind of the message `signal` names (see MessageKind); a declared transition's end entry names the kind of the
+  // message that declared the transition
+  messageKind: MessageKind;
   isAsync: boolean;
   startTime: number;
   duration?: number; // Present on the end entry of an asynchronous declared transition

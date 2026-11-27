@@ -1,4 +1,6 @@
 export const SIGNAL = Symbol.for("SIGNAL");
+/** On a message: its kind, which its step's log entry names (see MessageKind in signal.ts). */
+export const MESSAGE_KIND = Symbol.for("MESSAGE_KIND");
 export const DEF = Symbol.for("DEF");
 export const IS_INITIAL = Symbol.for("IS_INITIAL");
 /** On a variant: whether it is transitional, committed only as the temp of a declared transition. */
@@ -8,6 +10,8 @@ export const IS_TRANSITIONAL = Symbol.for("IS_TRANSITIONAL");
 export const IS_ASYNC = Symbol.for("IS_ASYNC");
 export const VARIANT = Symbol.for("VARIANT");
 export const SIGNALS = Symbol.for("SIGNALS");
+/** On a definition: the facts it takes, by name, as `.facts()` listed them. */
+export const FACTS = Symbol.for("FACTS");
 /** On a variant: its signal reducers, set once by defineFlow. */
 export const SIGNAL_REDUCERS = Symbol.for("SIGNAL_REDUCERS");
 /** On a variant: its result reducers, set once by defineFlow, which fold its named results into an entered or updated

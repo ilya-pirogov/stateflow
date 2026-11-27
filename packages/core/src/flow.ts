@@ -103,7 +103,7 @@ import {
   type StateInstance,
   type StateVariant,
 } from "./state";
-import { DEF, FAILURE, HANDLERS, RESULT_REDUCERS, SIGNAL, VARIANT } from "./symbols";
+import { DEF, FAILURE, HANDLERS, MESSAGE_KIND, RESULT_REDUCERS, SIGNAL, VARIANT } from "./symbols";
 import {
   type AsynchronousEntry,
   above,
@@ -542,8 +542,8 @@ type Folded = { record: OutcomeRecord; result: Result | null };
 const ANSWER = Symbol("ANSWER");
 
 /**
- * A node work's answer as the engine dispatches it, through its queues and its log: shaped as a signal, named
- * `<handler id>:<outcome>`, and carrying the work and the outcome.
+ * A node work's answer as the engine dispatches it, through its queues and its log: shaped as a signal of kind
+ * outcome, named `<handler id>:<outcome>`, and carrying the work and the outcome.
  */
 type AnswerMessage = Signal & { readonly [ANSWER]: { work: NodeWork; outcome: Outcome } };
 
@@ -3098,6 +3098,7 @@ function answerMessage(work: NodeWork, outcome: Outcome): AnswerMessage {
   const name = `${work.ref.id}:${outcome.name}`;
   return Object.freeze({
     [SIGNAL]: true as const,
+    [MESSAGE_KIND]: "outcome" as const,
     [Symbol.toStringTag]: name,
     [Symbol.toPrimitive]: () => name,
     [ANSWER]: { work, outcome },
