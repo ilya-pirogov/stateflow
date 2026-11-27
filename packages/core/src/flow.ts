@@ -1864,7 +1864,7 @@ function runRound(
   const named: NamedResult[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter"] as const) {
-    const phase = runPhase(run, kind, round[kind], round.to, named, signal, delegates);
+    const phase = runPhase(run, kind, round[kind], from, round.to, named, signal, delegates);
     if (phase !== null) {
       refusals.push(phase);
       if (!floor) {
@@ -2054,9 +2054,13 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 /**
  * Runs every handler of one phase of a step.
  * - Order: the calls in their order (see {@link prepareStep}); for each call, its variant's declared handlers of the
- *   phase in the order it declares them (see {@link callDeclared}), then its added ones in registration order.
+ *   phase in the order it declares them (see {@link declaredFor}), then its added ones in registration order.
  * - What each gets: an update or enter handler gets `signal`, the step's AbortSignal, an added one fifth (see
  *   EnterHandler), a declared one in its tools; an exit handler gets none.
+ * - Which run: all of them, but a declared update handler only when its arguments changed: when what its builder makes
+ *   from the new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from,
+ *   differ (see {@link sameArgs}). Otherwise it is not called, logged or recorded. In a later round too the instance
+ *   before is the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold made.
  * - What is collected: each handler's result is logged; a declared one's outcome is recorded in `run.outcomes`; the
  *   named results, a declared one's ok outcome with data among them, go to `named` with their calls, and the commit
  *   delegates the results carry, whatever their kind, to `delegates`, in the order of the calls.
@@ -2068,6 +2072,7 @@ function runPhase(
   run: DispatchRun,
   kind: "exit" | "update" | "enter",
   calls: HandlerCall[],
+  from: FlowSnapshot,
   snapshot: FlowSnapshot,
   named: NamedResult[],
   signal: AbortSignal,
@@ -2088,7 +2093,17 @@ function runPhase(
       ...declaredFor(meta.implementations, variant, kind).map((declared) => ({
         name: declared.ref.id,
         ref: declared.ref,
-        invoke: () => callDeclared(declared, call, snapshot, stepSignal),
+        invoke: () => {
+          const args = argsOf(declared, call.instance, call, snapshot);
+          // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
+          if (
+            kind === "update" &&
+            sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
+          ) {
+            return UNCHANGED;
+          }
+          return callDeclared(declared, args, stepSignal);
+        },
       })),
       ...handlersFor(meta.handlers, variant, kind).map((handler) => ({
         name: handler.name,
@@ -2101,6 +2116,9 @@ function runPhase(
       let result: Result;
       try {
         answered = invoke();
+        if (answered === UNCHANGED) {
+          continue;
+        }
         // A declared handler's outcome becomes the HandlerResult the step takes; a promise goes on as it is, and
         // stepResult refuses it.
         const returned = ref === null || isThenable(answered) ? answered : outcomeResult(answered as Outcome, variant);
@@ -2130,22 +2148,38 @@ function runPhase(
   return failures.length > 0 ? mergeResults(failures) : null;
 }
 
+/** What runPhase's invoke returns for a declared handler it did not call: a value no implementation returns. */
+const UNCHANGED = Symbol("UNCHANGED");
+
 /**
- * Calls the implementation of `declared` on the node of `call`: with the arguments its builder makes from the node's
- * instance and a reducer's ctx on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads
- * the instance and the snapshot and nothing else, as a reducer does; and with the answer factories of its outcomes and
- * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw of either
- * goes to the caller.
+ * The arguments the builder of `declared` makes from `instance`, an instance of the node of `call`, and a reducer's ctx
+ * on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads the instance and the
+ * snapshot and nothing else, as a reducer does. A throw goes to the caller.
  */
-function callDeclared(
-  { ref, spec, implementation }: Declared,
-  call: HandlerCall,
-  snapshot: FlowSnapshot,
-  signal: AbortSignal | undefined,
-): unknown {
+function argsOf({ spec }: Declared, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
   const parentPath = above(call.path);
   const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
-  const args = runInReducer(() => spec.args(call.instance, reducerContext(snapshot, parent, call.key)));
+  return runInReducer(() => spec.args(instance, reducerContext(snapshot, parent, call.key)));
+}
+
+/** Whether two objects one builder made hold the same keys with the same values, each compared by Object.is. */
+function sameArgs(before: object, after: object): boolean {
+  const keys = Object.keys(after);
+  return (
+    keys.length === Object.keys(before).length &&
+    keys.every(
+      (key) =>
+        key in before && Object.is((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key]),
+    )
+  );
+}
+
+/**
+ * Calls the implementation of `declared` with `args` (see {@link argsOf}), the answer factories of its outcomes and
+ * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw goes to the
+ * caller.
+ */
+function callDeclared({ ref, spec, implementation }: Declared, args: object, signal: AbortSignal | undefined): unknown {
   const answer = answersOf(ref.id, spec.outcomes);
   return implementation(args, signal === undefined ? { answer } : { answer, signal });
 }
@@ -2163,7 +2197,7 @@ function stepRecord(ref: HandlerRef, call: HandlerCall, answered: Outcome, resul
 /**
  * Runs the commit handlers of the entered nodes, `calls`, the enter calls of the diff to `snapshot`, the committed
  * one, so each holds the node as committed: its declared ones in the order its variant declares them, with the
- * arguments their builders make there (see callDeclared), then its added ones, each logged as a handler result, a
+ * arguments their builders make there (see argsOf), then its added ones, each logged as a handler result, a
  * declared one's as the outcome it answered, which is logged only: the send's result records no commit handler's.
  * None can throw out of here: in a declared transition's temp step they run after the transition is pending, where a
  * throw would leave it with no end.
@@ -2181,7 +2215,7 @@ function runCommitHandlers(
       ...declaredFor(meta.implementations, variant, "commit").map((declared) => ({
         name: declared.ref.id,
         ref: declared.ref,
-        invoke: () => callDeclared(declared, call, snapshot, undefined),
+        invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined),
       })),
       ...handlersFor(meta.handlers, variant, "commit").map((handler) => ({
         name: handler.name,
@@ -2278,7 +2312,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
       call,
       name: declared.ref.id,
       ref: declared.ref,
-      invoke: () => callDeclared(declared, call, end.to, signal),
+      invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, end.to), signal),
     })),
     ...handlersFor(meta.handlers, call.instance[VARIANT], "transition").map((handler) => ({
       call,
@@ -2375,7 +2409,7 @@ function endFace(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance)
 /**
  * Starts the work of `t`: each planned transition handler, called on `endTo`, the end's target as planned when the
  * work starts (see {@link plannedEnd}), before any fold: an added one with the instance its end enters, `endTo`, the
- * instance it replaces and its key, a declared one with the arguments its builder makes there (see callDeclared), each
+ * instance it replaces and its key, a declared one with the arguments its builder makes there (see argsOf), each
  * with the transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to
  * or disposes its own target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends
  * the transition first (see {@link onTimeout}). The signal aborts at every end that commits none of the work's
@@ -2925,7 +2959,7 @@ function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
 /**
  * Starts the node work `declared` on the node of `call`, an enter call of a step that committed `snapshot`: its
  * implementation gets the arguments its builder makes from the node's committed instance, with the work's signal (see
- * callDeclared). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed.
+ * argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed.
  */
 function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
@@ -2943,9 +2977,8 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
   let answered: Promise<Outcome>;
   try {
     // A work may answer at once (see Implementation); its answer is a step of its own either way.
-    answered = Promise.resolve(
-      callDeclared(declared, call, snapshot, work.controller.signal) as Outcome | Promise<Outcome>,
-    );
+    const args = argsOf(declared, call.instance, call, snapshot);
+    answered = Promise.resolve(callDeclared(declared, args, work.controller.signal) as Outcome | Promise<Outcome>);
   } catch (error) {
     onNodeWorkFailed(meta, work, error);
     return;

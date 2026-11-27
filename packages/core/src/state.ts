@@ -456,10 +456,11 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, T
    *
    * `on: "enter"`, `"update"` and `"exit"` run in the step's phase of that name, before the handlers of that kind an
    * adder registered, with the instance such a handler gets (the one left, for an exit) and the snapshot the step
-   * prepared. An ok outcome with data is a named result of the variant under the outcome's name, which the variant's
-   * row of that name folds (see defineFlow) and which every other state with a row of that name takes; a rejected
-   * outcome refuses the step, and the failed step's FAILURE gets its name and its data (see FailureData); an ignored
-   * outcome, or an ok one without data, changes nothing. `on: "commit"` runs where a commit handler runs, before those,
+   * prepared. A declared update handler runs only when its arguments changed (see HandlerSpec). An ok outcome with
+   * data is a named result of the variant under the outcome's name, which the variant's row of that name folds (see
+   * defineFlow) and which every other state with a row of that name takes; a rejected outcome refuses the step, and the
+   * failed step's FAILURE gets its name and its data (see FailureData); an ignored outcome, or an ok one without data,
+   * changes nothing. `on: "commit"` runs where a commit handler runs, before those,
    * with the committed instance and snapshot; its outcome is logged.
    *
    * `on: "transition"`, only on an asynchronous variant, is part of a declared transition's work (see HandlerSpec).

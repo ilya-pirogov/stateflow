@@ -90,7 +90,12 @@ type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
  * runs (see EnterHandler, StateHandler, CommitHandler):
  * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
  *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
- *   one refuses the step;
+ *   one refuses the step. An update handler runs only when its arguments changed: when what its builder makes from the
+ *   new instance, on the step's target, and from the instance before, on the snapshot the step started from, differ:
+ *   in a key one of them lacks, or in a key's value by Object.is. A value the builder reads through its ctx (the
+ *   parent, another state) is compared too, but a change there alone gives the node no other instance, so it runs no
+ *   update handler. The builder runs on both instances, so a throw on the instance before refuses the step as the
+ *   handler's Error;
  * - `exit`, before the commit of a step that leaves the variant at a node: a rejected outcome refuses the step, and an
  *   ok one carries no data, since the node keeps no instance of the variant to fold it into;
  * - `commit`, right after a step that entered the variant committed: it cannot refuse, so it answers ok or ignored,

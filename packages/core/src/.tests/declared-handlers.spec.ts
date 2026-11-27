@@ -124,36 +124,6 @@ describe("declared synchronous handlers", () => {
       ]);
     });
 
-    it("an update handler runs whenever a step gives its node another instance of its variant, its arguments equal or not", () => {
-      const meter = defineState<MeterProps & { note: string }>()
-        .name("meter")
-        .signals({ switchOn, switchOff })
-        .variant("reading", {
-          initial: true,
-          handlers: { show: { on: "update", args: (m) => ({ count: m.count }), outcomes: { shown: ok() } } },
-        })
-        .build();
-      defineFlow(meter.reading, {
-        switchOn: (m) => ({ ...m, count: m.count + 1 }),
-        // A prop the builder does not read: the arguments it builds stay equal.
-        switchOff: (m) => ({ ...m, note: "off" }),
-      });
-      const target = { meter: { count: 0, note: "" } };
-      const counts: number[] = [];
-      apply(target, [meter], (sm) => {
-        sm.addHandler(meter.reading.handlers.show, ({ count }, { answer }) => {
-          counts.push(count);
-          return answer.shown();
-        });
-      });
-
-      dispatch(target, switchOn());
-      dispatch(target, switchOn());
-      dispatch(target, switchOff());
-
-      expect(counts).toEqual([1, 2, 2]);
-    });
-
     it("a variant's declared handlers run in the order it declares them, then those the adders registered, in their order", () => {
       const lamp = defineState<LampProps>()
         .name("lamp")
