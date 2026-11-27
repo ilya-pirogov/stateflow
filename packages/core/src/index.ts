@@ -63,7 +63,6 @@ export {
   defineSignal,
   Message,
   MessageKind,
-  OutcomeMessage,
   ReducerContext,
   Signal,
   StateSignal,

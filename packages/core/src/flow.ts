@@ -320,8 +320,13 @@ type StateFlowMeta = {
   /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
   implementations: Implementations;
   /** The node works running on the target's nodes, by {@link nodeWorkKey}: from the commit of the step that started
-   * each until its answer's step takes it, or it ends unanswered. */
+   * each until its answer's step takes it, or it ends unanswered. startArgs outlives each entry. */
   nodeWorks: Map<string, NodeWork>;
+  /** The arguments each node work last started with, by {@link nodeWorkKey}, from its first start until its node
+   * leaves the variant or the flow is disposed, whether the run is in flight, answered or threw, since other arguments
+   * start it again (see restartChangedNodeWorks). The value is undefined when the builder threw at that start; no entry
+   * means the work has not started since its node entered the variant, as for an initial or a start instance. */
+  startArgs: Map<string, object | undefined>;
   /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
    * reducers declared more, of several; each ends on its own (see endTransition). Empty while none is pending. */
   pending: Transition[];
@@ -543,7 +548,7 @@ type DispatchRun = {
  */
 type NodeWork = {
   ref: HandlerRef;
-  /** The enter call of the step that started it: the node's path, its name in the log, its key. */
+  /** The enter or update call of the step that started it: the node's path, its name in the log, its key. */
   call: HandlerCall;
   /** Aborts the work's signal when it ends unanswered (see endNodeWork) or its timedOut answers (see
    * onNodeWorkTimedOut): an answer of the implementation after that is dropped. */
@@ -837,6 +842,7 @@ export function applyFlow<TStates extends Array<object>>(
     handlers,
     implementations,
     nodeWorks: new Map(),
+    startArgs: new Map(),
     logHandlers,
     states: states as StateDefinition[],
     reducers: new Map(),
@@ -2165,9 +2171,8 @@ function runPhase(
         if (answered === UNCHANGED) {
           continue;
         }
-        // A declared handler's outcome becomes the HandlerResult the step takes; a promise goes on as it is, and
-        // stepResult refuses it.
-        const returned = ref === null || isThenable(answered) ? answered : outcomeResult(answered as Outcome, variant);
+        // A declared handler's outcome becomes the HandlerResult the step takes.
+        const returned = ref === null ? answered : outcomeResult(answered as Outcome, variant);
         result = stepResult(returned, name, kind, variant);
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw.
@@ -2984,14 +2989,16 @@ function adoptReduction(reduction: Reduction, C: FlowSnapshot): Reduction {
 
 /**
  * Ends the node work of each node that `done`, a committed step, left in the variant that declares the work (see
- * endNodeWork). A node given another instance of the same variant keeps its work running, unless its arguments
- * changed (see restartChangedNodeWorks).
+ * endNodeWork), and forgets the arguments it last started with. A node given another instance of the same variant
+ * keeps its work running, unless its arguments changed (see restartChangedNodeWorks).
  */
 function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
   for (const call of done.exit) {
     const variant = call.instance[VARIANT];
     for (const ref of Object.values(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
-      const work = meta.nodeWorks.get(nodeWorkKey(call, ref));
+      const key = nodeWorkKey(call, ref);
+      meta.startArgs.delete(key);
+      const work = meta.nodeWorks.get(key);
       if (work !== undefined) {
         const reason = `${call.name} left ${String(variant)}; its work ${ref.id} is dropped`;
         endNodeWork(meta, work, new TransitionAborted("dropped", "SF096", reason));
@@ -3001,33 +3008,38 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
 }
 
 /**
- * Restarts each running node work at a node that `done`, a committed step, gave another instance of the same variant,
- * when the work's builder makes other arguments from the new instance, on what the step committed, than from the
- * instance before, on the snapshot the step started from, compared as an update handler's are (see sameArgs): the
- * running work ends as dropped (see endNodeWork), and the work starts again on the new instance. A builder that
- * throws cannot show its arguments are the same, so its work restarts too, and the new start records the throw.
+ * Starts again each node work whose node `done`, a committed step, gave another instance of the same variant, when
+ * its arguments differ from its last start's (see argsChanged and startArgs): a run still in flight ends as dropped
+ * first (see endNodeWork).
  */
 function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
   const { meta } = run;
   for (const call of done.update) {
     for (const declared of declaredFor(meta.implementations, call.instance[VARIANT], "work")) {
-      const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
-      if (running !== undefined && argsChanged(declared, call, done)) {
-        const reason = `the arguments of ${call.name}'s work ${declared.ref.id} changed; the work starts again`;
-        endNodeWork(meta, running, new TransitionAborted("dropped", "SF101", reason));
+      const key = nodeWorkKey(call, declared.ref);
+      if (meta.startArgs.has(key) && argsChanged(declared, call, done.to, meta.startArgs.get(key))) {
+        const running = meta.nodeWorks.get(key);
+        if (running !== undefined) {
+          const reason = `the arguments of ${call.name}'s work ${declared.ref.id} changed; the work starts again`;
+          endNodeWork(meta, running, new TransitionAborted("dropped", "SF101", reason));
+        }
         startNodeWork(run, done.to, call, declared);
       }
     }
   }
 }
 
-/** Whether the builder of `declared` makes other arguments for the node of `call`, an update call of `done`, before
- * the step than after it; true when it throws. */
-function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean {
+/** Whether the builder of `declared` makes, for the node of `call` on `snapshot`, other arguments than `started`, those
+ * of the work's last start, compared as an update handler's are (see sameArgs). A builder that throws, now or at that
+ * start (`started` is undefined), cannot show the arguments are the same. */
+function argsChanged(
+  declared: Declared,
+  call: HandlerCall,
+  snapshot: FlowSnapshot,
+  started: object | undefined,
+): boolean {
   try {
-    // An update call's node holds an instance of the same variant on the snapshot the step started from (see runStep).
-    const before = argsOf(declared, instanceAt(done.from, call.path) as StateInstance, call, done.from);
-    return !sameArgs(before, argsOf(declared, call.instance, call, done.to));
+    return started === undefined || !sameArgs(started, argsOf(declared, call.instance, call, snapshot));
   } catch {
     return true;
   }
@@ -3047,10 +3059,11 @@ function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
 }
 
 /**
- * Starts the node work `declared` on the node of `call`, an enter call of a step that committed `snapshot`: its
- * implementation gets the arguments its builder makes from the node's committed instance, with the work's signal (see
- * argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed. A timedOut
- * among its outcomes sets its timer on the flow's timers once the implementation returned (see onNodeWorkTimedOut).
+ * Starts the node work `declared` on the node of `call`, an enter or update call of a step that committed `snapshot`:
+ * its implementation gets the arguments its builder makes from the node's committed instance, with the work's signal
+ * (see argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed. The
+ * first timedOut declared among its outcomes sets its timer on the flow's timers once the implementation returned (see
+ * onNodeWorkTimedOut).
  */
 function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
@@ -3063,12 +3076,15 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
     lockId: run.lockId,
     fold: deferred<Folded>(),
   };
-  meta.nodeWorks.set(nodeWorkKey(call, ref), work);
+  const key = nodeWorkKey(call, ref);
+  meta.nodeWorks.set(key, work);
   run.nodeWorks.push(work);
+  meta.startArgs.set(key, undefined);
   let answered: Promise<Outcome>;
   try {
     // A work may answer at once (see Implementation); its answer is a step of its own either way.
     const args = argsOf(declared, call.instance, call, snapshot);
+    meta.startArgs.set(key, args);
     answered = Promise.resolve(callDeclared(declared, args, work.controller.signal) as Outcome | Promise<Outcome>);
   } catch (error) {
     onNodeWorkFailed(meta, work, error);
@@ -3770,6 +3786,7 @@ export function disposeFlow(target: object): void {
   }
   meta.handlers.clear();
   meta.implementations.clear();
+  meta.startArgs.clear();
   meta.reducers.clear();
   meta.emitter.removeAllListeners();
   meta.watchers.splice(0);

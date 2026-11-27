@@ -372,22 +372,6 @@ describe("declared synchronous handlers", () => {
       return { target, entries };
     }
 
-    it("a promise from an enter, update or exit implementation is an Error that refuses the step (SF050)", () => {
-      const lamp = defineLitLamp();
-      const { target } = applyLamp(lamp, (sm) => {
-        // A promise breaks the implementation's type, hence the cast.
-        sm.addHandler(lamp.on.handlers.light, (async () => undefined) as never);
-      });
-
-      const result = dispatch(target, switchOn());
-
-      expect(result.kind).toBe(ResultKind.Error);
-      expect(result.error?.message).toBe(
-        `Handler 'lamp.on.light' returned a promise; enter, exit and update handlers are synchronous${suffix("SF050")}`,
-      );
-      expect(variantOf(target.lamp)).toBe("lamp.broken");
-    });
-
     it("an exit implementation's ok outcome that carries data is an Error that refuses the step (SF051)", () => {
       const lamp = defineLitLamp();
       const { target } = applyLamp(lamp, (sm) => {

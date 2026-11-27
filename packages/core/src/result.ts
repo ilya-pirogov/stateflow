@@ -249,10 +249,12 @@ export abstract class Result {
   }
 
   /**
-   * The records of the outcomes of the declared handlers a send ran, one per handler and node, in the order of the
-   * calls: on the send's own result, those of the exit, update, enter and call handlers of the steps it ran before it
-   * returned; on the result its done() resolves to, those, its transitions' ends' and its works' (see done). A
-   * commit handler's outcome is only logged. An outcome gives its kind, name, reason and data; a handler that threw,
+   * The records of the outcomes of the declared handlers a send ran, one per handler and node: on the send's own
+   * result, those of the exit, update, enter and call handlers of the steps it ran before it returned, in the order of
+   * the calls. On the result its done() resolves to they come in one order whatever the timing: those of the send's
+   * own result; then each transition's end's, in the order of the transitions' nodes; then, per work in the order the
+   * works started, the work's own record and those of its fold's step (see done). A commit handler's outcome is only
+   * logged. An outcome gives its kind, name, reason and data; a handler that threw,
    * or whose answer its step refused, gives one of kind `error`, and a work that ended unanswered one of kind
    * `dropped` (see OutcomeRecord).
    */

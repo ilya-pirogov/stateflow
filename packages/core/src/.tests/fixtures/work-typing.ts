@@ -77,14 +77,3 @@ sm.addHandler(door.opening.handlers.swing, async (_args, { answer }) => answer.t
 // A timedOut refuses, so its row is required.
 defineFlow(door.opening, {}); // EXPECT ERROR
 defineFlow(door.opening, { tooSlow: (d) => door.shut(d) });
-
-const lateLight = { on: "enter", args: () => ({}), outcomes: { late: timedOut(1) } } as const;
-const twoDeadlines = { on: "work", args: () => ({}), outcomes: { a: timedOut(1), b: timedOut(2) } } as const;
-// Only a work declares a timedOut.
-defineState<{ n: number }>()
-  .name("probe")
-  .variant("idle", { handlers: { light: lateLight } }); // EXPECT ERROR
-// A work declares at most one timedOut.
-defineState<{ n: number }>()
-  .name("probe")
-  .variant("idle", { handlers: { wait: twoDeadlines } }); // EXPECT ERROR

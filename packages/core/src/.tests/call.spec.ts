@@ -209,23 +209,6 @@ describe("the call", () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);
   });
 
-  it("a promise from a call's implementation is an Error that refuses the step (SF050)", () => {
-    const lamp = defineLamp();
-    const socket = defineCaller("socket");
-    const target = { lamp: { level: 0, outcome: null }, socket: { id: "s1" } };
-    apply(target, [lamp, socket], (sm) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit({ level: 1 }));
-      // A promise breaks the implementation's type, hence the cast.
-      sm.addHandler(socket.live.handlers.beep, (async () => undefined) as never);
-    });
-
-    const result = dispatch(target, tick());
-
-    expect(result.kind).toBe(ResultKind.Error);
-    expect(result.code).toBe("SF050");
-    expect(variantOf(target.lamp)).toBe("lamp.broken");
-  });
-
   it("a row of another state's result that answers a call is an Error that refuses the step (SF056)", () => {
     const lamp = defineLamp();
     const socket = defineState<{ id: string }>()

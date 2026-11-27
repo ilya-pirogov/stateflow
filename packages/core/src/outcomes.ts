@@ -78,19 +78,17 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
 /**
  * An outcome of kind rejected that the engine answers for a work that has not answered within `ms` of its start: the
  * outcome folds as an answer of the work would, and the work's signal aborts with a TransitionAborted of kind timeout.
- * Only a work declares one, at most one each, and its implementation has no factory for it.
+ * Only a work's timedOut is ever answered, and of several only the first declared; no implementation has a factory for
+ * one.
  */
 export function timedOut(ms: number): TimedOutSpec {
   return Object.freeze({ kind: "rejected", timeoutMs: ms });
 }
 
-/** An outcome other than a timedOut, which only a work declares. */
-type NotTimedOut<K extends OutcomeKind = OutcomeKind, D = unknown> = OutcomeSpec<K, D> & { readonly timeoutMs?: never };
-
 /**
  * A work, a handler that does not hold the target's lock. `args` builds its arguments from the node's committed
  * instance and a reducer's ctx, in reducer scope, so it reads its instance and the snapshot and nothing else, as a
- * reducer does. `outcomes` are what its implementation may answer, by name, and at most one timedOut.
+ * reducer does. `outcomes` are what its implementation may answer, by name, and a timedOut that the engine answers.
  */
 export interface WorkSpec<TProps = any, TDefs = any> {
   readonly on: "work";
@@ -124,7 +122,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 export interface CallSpec {
   readonly on: "call";
   readonly args: PassedByCaller<object>;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeKind, undefined>>>;
+  readonly outcomes: Readonly<Record<string, OutcomeSpec<OutcomeKind, undefined>>>;
 }
 
 /**
@@ -159,12 +157,12 @@ export type HandlerSpec<TProps = any, TDefs = any> =
   | {
       readonly on: "enter" | "update" | "transition";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, NotTimedOut>>;
+      readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
     }
   | {
       readonly on: "exit";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, Plain | NotTimedOut<"rejected">>>;
+      readonly outcomes: Readonly<Record<string, Plain | OutcomeSpec<"rejected">>>;
     }
   | {
       readonly on: "commit";

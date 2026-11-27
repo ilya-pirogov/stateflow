@@ -869,6 +869,142 @@ describe("work that does not hold the lock", () => {
         ]);
       }
     });
+
+    it("a work that answered starts again when a step gives its node other arguments than its last start's, and not for the same ones", async () => {
+      const mic = defineMic();
+      const { calls, implementation } = controlled<OpenTrack>();
+      const { target } = applyMic(mic, implementation);
+      const opened = dispatch(target, open());
+      calls[0].resolve(calls[0].tools.answer.alreadyOpen());
+      await opened.done();
+
+      dispatch(target, relabel({ label: "renamed" }));
+      expect(calls).toHaveLength(1);
+      const constrained = dispatch(target, constrain({ constraints: "hd" }));
+      calls[1].resolve(calls[1].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+      const done = await constrained.done();
+
+      expect(calls.map((call) => call.args)).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
+      expect(calls[0].tools.signal.aborted).toBe(false);
+      expect(variantOf(target.mic)).toBe("mic.streaming");
+      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
+    });
+
+    it("a work that threw starts again when a step gives its node other arguments than its last start's, and not for the same ones", async () => {
+      const mic = defineMic();
+      const { calls, implementation } = controlled<OpenTrack>();
+      const { target } = applyMic(mic, implementation);
+      const opened = dispatch(target, open());
+      calls[0].fail(new Error("no device"));
+      await opened.done();
+
+      dispatch(target, relabel({ label: "renamed" }));
+      expect(calls).toHaveLength(1);
+      dispatch(target, constrain({ constraints: "hd" }));
+
+      expect(calls.map((call) => call.args)).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
+    });
+
+    it("a work whose builder threw at its start starts again on the next step that gives its node another instance", async () => {
+      const set = defineSignal<{ v: number }>("set");
+      const job = defineState<{ v: number }>()
+        .name("job")
+        .signals({ open, set })
+        .variant("idle", { initial: true })
+        .variant("busy", {
+          handlers: {
+            run: {
+              on: "work",
+              args: ({ v }) => {
+                if (v < 0) {
+                  throw new Error("negative");
+                }
+                return { v };
+              },
+              outcomes: { finished: ok() },
+            },
+          },
+        })
+        .build();
+      defineFlow(job.idle, { open: (j) => job.busy(j) });
+      defineFlow(job.busy, { set: (j, { v }) => ({ ...j, v }) });
+      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
+      const target = { job: { v: -1 } };
+      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
+      const started = dispatch(target, open());
+      expect((await started.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([
+        { kind: "error", data: new Error("negative") },
+      ]);
+
+      dispatch(target, set({ v: 2 }));
+
+      expect(calls.map((call) => call.args)).toEqual([{ v: 2 }]);
+    });
+
+    it("a work whose builder reads another state starts again when a step at its node finds other arguments than its last start's, though that state changed in an earlier step that did not touch the node", async () => {
+      const rename = defineSignal<{ name: string }>("rename");
+      const touch = defineSignal("touch");
+      const lobby = defineState<{ name: string }>()
+        .name("lobby")
+        .signals({ rename })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(lobby.open, { rename: (_l, { name }) => ({ name }) });
+      const call = defineState<{ n: number }, { lobby: typeof lobby }>()
+        .name("call")
+        .signals({ open, touch })
+        .variant("idle", { initial: true })
+        .variant("joined", {
+          handlers: {
+            join: { on: "work", args: (_c, ctx) => ({ room: ctx.read("lobby").name }), outcomes: { entered: ok() } },
+          },
+        })
+        .build();
+      defineFlow(call.idle, { open: (c) => call.joined(c) });
+      defineFlow(call.joined, { touch: (c) => ({ n: c.n + 1 }) });
+      const { calls, implementation } = controlled<typeof call.joined.handlers.join>();
+      const target = { lobby: { name: "a" }, call: { n: 0 } };
+      applyFlow(target, [lobby, call], (sm) => sm.addHandler(call.joined.handlers.join, implementation));
+      const opened = dispatch(target, open());
+      calls[0].resolve(calls[0].tools.answer.entered());
+      await opened.done();
+
+      dispatch(target, rename({ name: "b" }));
+      expect(calls).toHaveLength(1);
+      // The instance before this step and the new one both read lobby b: only the last start read lobby a.
+      dispatch(target, touch());
+
+      expect(calls.map((each) => each.args)).toEqual([{ room: "a" }, { room: "b" }]);
+    });
+
+    it("the step of a work's own answer starts the work again when the outcome's row keeps the variant and gives other arguments", async () => {
+      const job = defineState<{ tries: number }>()
+        .name("job")
+        .signals({ open })
+        .variant("idle", { initial: true })
+        .variant("busy", {
+          handlers: {
+            run: { on: "work", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored(), finished: ok() } },
+          },
+        })
+        .variant("done")
+        .build();
+      defineFlow(job.idle, { open: (j) => job.busy(j) });
+      defineFlow(job.busy, {}, { retry: (j) => ({ tries: j.tries + 1 }), finished: (j) => job.done(j) });
+      defineFlow(job.done, {});
+      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
+      const target = { job: { tries: 0 } };
+      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
+      dispatch(target, open());
+
+      calls[0].resolve(calls[0].tools.answer.retry());
+      await tick();
+      calls[1].resolve(calls[1].tools.answer.finished());
+      await tick();
+
+      expect(calls.map((each) => each.args)).toEqual([{ tries: 0 }, { tries: 1 }]);
+      expect(String(target.job)).toBe("job.done(tries=1)");
+    });
   });
 
   describe("timedOut", () => {
@@ -1249,6 +1385,61 @@ describe("work that does not hold the lock", () => {
       }
     });
 
+    it("done() gives the works' records, each with its fold step's, in the order the works started, neither in the order of their nodes nor in the order they answered", async () => {
+      const prime = defineSignal("prime");
+      const go = defineSignal("go");
+      const deck = defineState<{ n: number }>()
+        .name("deck")
+        .signals({ go })
+        .variant("off", { initial: true })
+        .variant("playing", {
+          handlers: {
+            cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
+            spin: { on: "work", args: ({ n }) => ({ n }), outcomes: { spun: ok() } },
+          },
+        })
+        .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
+        .build();
+      defineFlow(deck.off, {});
+      defineFlow(deck.playing, {}, { spun: (d) => deck.spun(d) });
+      defineFlow(deck.spun, {});
+      const rack = defineState<{ decks: ReturnType<typeof deck.items> }>()
+        .name("rack")
+        .signals({ prime, go })
+        .variant("open", { initial: true })
+        .build();
+      // go restarts b's work, its arguments changed, before it enters a: the works start b first.
+      defineFlow(rack.open, {
+        prime: (r) => ({ decks: r.decks.with("b", deck.playing({ n: 0 })) }),
+        go: (r) => ({ decks: r.decks.with("a", deck.playing({ n: 0 })).with("b", deck.playing({ n: 1 })) }),
+      });
+      const { calls, implementation } = controlled<typeof deck.playing.handlers.spin>();
+      const off = deck.off({ n: 0 });
+      const target = { rack: { decks: deck.items().with("a", off).with("b", off) } };
+      applyFlow(target, [rack], (sm) => {
+        sm.addHandler(deck.playing.handlers.cue, (_args, { answer }) => answer.cued());
+        sm.addHandler(deck.playing.handlers.spin, implementation);
+        sm.addHandler(deck.spun.handlers.show, (_args, { answer }) => answer.showed());
+      });
+      dispatch(target, prime());
+      const sent = dispatch(target, go());
+      const [, restarted, entered] = calls;
+
+      // a's work, which started last, answers first.
+      entered.resolve(entered.tools.answer.spun());
+      await tick();
+      restarted.resolve(restarted.tools.answer.spun());
+      const done = await sent.done();
+
+      expect(done.outcomes.map(({ handler, path, name }) => `${handler} ${path} ${name}`)).toEqual([
+        "deck.playing.cue rack.decks[a] cued",
+        "deck.playing.spin rack.decks[b] spun",
+        "deck.spun.show rack.decks[b] showed",
+        "deck.playing.spin rack.decks[a] spun",
+        "deck.spun.show rack.decks[a] showed",
+      ]);
+    });
+
     it("done() of an accepted abort whose step starts a work waits for that work's fold, as any send's does", async () => {
       const stop = defineSignal("stop");
       const kiln = defineState<{ n: number }>()
@@ -1415,7 +1606,7 @@ describe("work that does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, a timedOut answered by the implementation or without a row, off a work, or twice on one work", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/work-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
