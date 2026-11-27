@@ -152,7 +152,7 @@ export abstract class Result {
   // The records of the outcomes of the declared handlers a send ran (see outcomes).
   #outcomes: readonly OutcomeRecord[] = [];
 
-  // kinds the caller asserted via expect() on an InTransition result.
+  // kinds the caller asserted via expect() on an InTransition result or one whose done() waits for works.
   // The assertion is deferred to the FINAL resolved result and enforced in done().
   #expectedKinds: ResultKind[] | null = null;
 
@@ -206,8 +206,9 @@ export abstract class Result {
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
    *
    * When the send's step started node works (see `handlers` in the options of a variant), it resolves once each has
-   * folded or ended, to the merge (see merge) of the outcome above with the result of each work's fold, whose
-   * `outcomes` hold a record of each work. Works that a fold, or a transition's end, started are not waited for. A
+   * folded or ended, to the merge (see merge) of the outcome above with the result of each work's fold. Its `outcomes`
+   * hold the records of the send's step (a transition's temp step), of each end, and then, per work in the order the
+   * works started, the work's own record and those of its fold's step. Works that a fold, or a transition's end, started are not waited for. A
    * work's answer folds under the lock whose send started it while that lock is held, so done() awaited inside that
    * lock resolves; awaited under a later lock of the same target, it waits for that lock's release and never resolves,
    * as settled() does under one's own lock.
@@ -250,7 +251,7 @@ export abstract class Result {
   /**
    * The records of the outcomes of the declared handlers a send ran, one per handler and node, in the order of the
    * calls: on the send's own result, those of the exit, update, enter and call handlers of the steps it ran before it
-   * returned; when its step started works, on the result its done() resolves to, those and then one per work. A
+   * returned; on the result its done() resolves to, those, its transitions' ends' and its works' (see done). A
    * commit handler's outcome is only logged. An outcome gives its kind, name, reason and data; a handler that threw,
    * or whose answer its step refused, gives one of kind `error`, and a work that ended unanswered one of kind
    * `dropped` (see OutcomeRecord).
@@ -299,11 +300,11 @@ export abstract class Result {
   }
 
   expect(...kinds: ResultKind[]): this {
-    if (this.kind === ResultKind.InTransition) {
-      // Defer the assertion to the FINAL resolved result. No side promise is parked here: one that
-      // rejected would be an unhandled rejection whenever done() is never called. done() applies
-      // #expectedKinds to whatever the transition resolves to, so `.expect(...).done()` composes in
-      // any order.
+    if (this.kind === ResultKind.InTransition || this.#pending != null) {
+      // A transition, or a result that still waits for a work's fold: defer the assertion to the FINAL resolved
+      // result. No side promise is parked here: one that rejected would be an unhandled rejection whenever done() is
+      // never called. done() applies #expectedKinds to whatever the result resolves to, so `.expect(...).done()`
+      // composes in any order.
       this.#expectedKinds = kinds;
       return this;
     }
@@ -319,7 +320,7 @@ export abstract class Result {
   }
 
   /**
-   * Applies the kinds expect() stored on an InTransition result to the FINAL
+   * Applies the kinds expect() stored on an InTransition result, or one whose done() waits for works, to the FINAL
    * resolved result. Throws if the final kind is not allowed. No-op when no
    * expectation was registered.
    * @internal

@@ -10,6 +10,7 @@ import {
   disposeFlow,
   HandlerResult,
   type InstanceOf,
+  ok,
   ResultKind,
   type StateFlowLogEntry,
   StateResult,
@@ -153,6 +154,46 @@ describe("a flow that starts from a given state", () => {
     expect(() => applyFlow(target, [lamp, meter], () => {}, { start: { lamp: sw.up({ watts: 5 }) } })).toThrow(
       "switch and meter both declare a result named switched",
     );
+  });
+
+  it("starts no work for a given instance, nested ones included, as no step entered its variant; a step that enters the variant later starts it", () => {
+    const pump = defineState<{ rate: number }>()
+      .name("pump")
+      .signals(signals)
+      .variant("idle", { initial: true })
+      .variant("running", {
+        handlers: { prime: { on: "work", args: (p) => ({ rate: p.rate }), outcomes: { primed: ok() } } },
+      })
+      .build();
+    defineFlow(pump.idle, { light: (p) => pump.running(p) });
+    defineFlow(pump.running, { stop: (p) => pump.idle(p) });
+    const station = defineState<{ pumps: ReturnType<typeof pump.items> }>()
+      .name("station")
+      .variant("up", { initial: true })
+      .build();
+    const primed: unknown[] = [];
+    const target = { pump: { rate: 0 }, station: { pumps: pump.items() } };
+
+    applyFlow(
+      target,
+      [pump, station],
+      (sm) =>
+        sm.addHandler(pump.running.handlers.prime, (args) => {
+          primed.push(args);
+          return new Promise(() => {});
+        }),
+      {
+        start: {
+          pump: pump.running({ rate: 5 }),
+          station: station.up({ pumps: pump.items().with("a", pump.running({ rate: 7 })) }),
+        },
+      },
+    );
+    expect(primed).toEqual([]);
+
+    dispatch(target, signals.stop());
+    dispatch(target, signals.light());
+    expect(primed).toEqual([{ rate: 5 }, { rate: 7 }]);
   });
 
   it("writes no log entry for the start; the first dispatch writes the first", async () => {

@@ -47,7 +47,7 @@ export {
   setConsoleLogSilenced,
   setGlobalDispatchContextProvider,
 } from "./logger";
-export { Answers, HandlerRef, ignored, OutcomeRecord, ok, passedByCaller, rejected } from "./outcomes";
+export { Answers, HandlerRef, ignored, OutcomeRecord, ok, passedByCaller, rejected, timedOut } from "./outcomes";
 export {
   HandlerResult,
   Result,
@@ -58,7 +58,16 @@ export {
 } from "./result";
 // StateSignal is part of an exported type (Signal is `StateSignal & TArgs`): exported so a consumer can name it in its
 // own declarations.
-export { defineFact, defineSignal, Message, MessageKind, ReducerContext, Signal, StateSignal } from "./signal";
+export {
+  defineFact,
+  defineSignal,
+  Message,
+  MessageKind,
+  OutcomeMessage,
+  ReducerContext,
+  Signal,
+  StateSignal,
+} from "./signal";
 export {
   defineFlow,
   defineState,

@@ -9,6 +9,7 @@ import {
   ok,
   rejected,
   type StateManager,
+  timedOut,
 } from "../..";
 
 declare const sm: StateManager;
@@ -62,3 +63,28 @@ defineFlow(mic.live, {}, { gotTrack: (m, { track }) => mic.streaming({ ...m, tra
 defineFlow(mic.live, { close: (m) => mic.off(m) }); // EXPECT ERROR
 // A row takes the outcome's data as declared.
 defineFlow(mic.live, {}, { gotTrack: (m, { stream }: { stream: string }) => m, refused: (m) => m }); // EXPECT ERROR
+
+export const door = defineState<{ n: number }>()
+  .name("door")
+  .variant("shut", { initial: true })
+  .variant("opening", {
+    handlers: { swing: { on: "work", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } },
+  })
+  .build();
+
+// The engine answers a timedOut: an implementation has no factory for it.
+sm.addHandler(door.opening.handlers.swing, async (_args, { answer }) => answer.tooSlow()); // EXPECT ERROR
+// A timedOut refuses, so its row is required.
+defineFlow(door.opening, {}); // EXPECT ERROR
+defineFlow(door.opening, { tooSlow: (d) => door.shut(d) });
+
+const lateLight = { on: "enter", args: () => ({}), outcomes: { late: timedOut(1) } } as const;
+const twoDeadlines = { on: "work", args: () => ({}), outcomes: { a: timedOut(1), b: timedOut(2) } } as const;
+// Only a work declares a timedOut.
+defineState<{ n: number }>()
+  .name("probe")
+  .variant("idle", { handlers: { light: lateLight } }); // EXPECT ERROR
+// A work declares at most one timedOut.
+defineState<{ n: number }>()
+  .name("probe")
+  .variant("idle", { handlers: { wait: twoDeadlines } }); // EXPECT ERROR

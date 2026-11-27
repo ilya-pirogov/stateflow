@@ -39,8 +39,8 @@ A signal asks a target to change. The reducers of the variants the target is in 
 ## Sending and reading a result
 
 - Send through the lock: `await using send = await lock(target)`, then `send(signal)`. Locks are served in the order asked for, and the release waits until no transition is pending. Take the lock outside any `try` that has a `catch`: a refused lock is the caller's error. `dispatch()` is deprecated, kept for synchronous teardown, bootstrap before any lock, and `{ abort: true }` on a transition whose lock another caller holds.
-- Every send returns a `Result`. `kind` is `OK`, `Ignored`, `InTransition`, `Rejected` or `Error`; `ResultKind[result.kind]` is its name. A send that declares a transition with work (a transition handler that runs for the variant it enters: a registered one with handlers on, or a mock) returns `InTransition` at once, and `await result.done()` resolves to its end, or, once the last of several ended, to the merge of their ends; with no work, its next commits inside the send, which returns the end's result, `OK` when it commits; `done()` on any other result resolves to itself, so `await send(signal).done()` fits both.
-- Ignored is not silent success: no reducer took the signal. A caller for whom anything but OK is an error says so with `.expect(ResultKind.OK)`, which throws for another kind; on a pending result it is checked at `done()`, so write `await send(signal).expect(ResultKind.OK).done()`.
+- Every send returns a `Result`. `kind` is `OK`, `Ignored`, `InTransition`, `Rejected` or `Error`; `ResultKind[result.kind]` is its name. A send that declares a transition with work (a transition handler that runs for the variant it enters: a registered one with handlers on, or a mock) returns `InTransition` at once, and `await result.done()` resolves to its end, or, once the last of several ended, to the merge of their ends; with no work, its next commits inside the send, which returns the end's result, `OK` when it commits; `done()` on any other result resolves to itself, so `await send(signal).done()` fits both. When the send's step started works (`on: "work"`), `done()` also waits for each work's answer to be folded, and its `outcomes` hold every record of the step, the ends and the works' folds.
+- Ignored is not silent success: no reducer took the signal. A caller for whom anything but OK is an error says so with `.expect(ResultKind.OK)`, which throws for another kind; on a result that still waits, for a transition's end or the answer of a work its step started, it is checked at `done()`, so write `await send(signal).expect(ResultKind.OK).done()`.
 - `result.message` is an Ignored or Rejected result's text, `result.error` an Error result's error, and `result.code` the code below when the engine wrote the text. A log entry carries the same as data in `finalResultData` (`kind`, `message`, `errors`, `code`): read that, never parse `finalResult`.
 
 ## Error codes
@@ -437,6 +437,10 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A result reducer, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.
 - Fix: Fold the result into a node the abort does not decide, or let the abort end that transition too.
 
-**SF100** <variant>: its handler <name> is on: "transition", but only a variant declared { async: true } has a transition's work
-- Cause: A variant not declared { async: true } declares a handler on: "transition"; only a declared transition's next enters a variant asynchronously, and its work is that variant's transition handlers.
-- Fix: Declare the variant with { async: true }, or declare the handler on: "enter".
+**SF100** <path>: its work <handler> did not answer within <ms> ms
+- Cause: The reason of a work's AbortSignal (TransitionAborted of kind timeout): the work declares timedOut(ms) and had not answered when that time passed, so the engine answered the timedOut outcome in its place.
+- Fix: Stop the work on abort and release what it acquired; its answer will not be taken. Raise the timedOut's ms if the work needs longer.
+
+**SF101** the arguments of <path>'s work <handler> changed; the work starts again
+- Cause: The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step gave the work's node another instance of its variant, and the work's builder makes other arguments from it.
+- Fix: Stop the work on abort and release what it acquired; the work runs again with the new arguments, and the answer of this run will not be taken.

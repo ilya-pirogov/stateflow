@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { applyFlow, dispatch } from "../flow";
+import { ok, rejected } from "../outcomes";
 import { HandlerResult, ResultKind, StateResult } from "../result";
 import { defineSignal } from "../signal";
 import { defineFlow, defineState } from "../state";
@@ -122,5 +123,53 @@ describe("expect() on async dispatch transitions", () => {
   it("sync: expect(OK) on a synchronous Rejected result still throws synchronously", () => {
     const result = StateResult.rejected("sync reject");
     expect(() => result.expect(ResultKind.OK)).toThrow();
+  });
+
+  /** A target whose `go` enters busy, whose work `run` answers `outcome`; busy's row of refused refuses. */
+  function makeWorking(outcome: "finished" | "refused") {
+    const go = defineSignal("go");
+    const job = defineState<{ n: number }>()
+      .name("job")
+      .signals({ go })
+      .variant("idle", { initial: true })
+      .variant("busy", {
+        handlers: { run: { on: "work", args: () => ({}), outcomes: { finished: ok(), refused: rejected() } } },
+      })
+      .variant("done")
+      .build();
+    defineFlow(job.idle, { go: (j) => job.busy(j) });
+    defineFlow(job.busy, {}, { finished: (j) => job.done(j), refused: () => StateResult.rejected("not now") });
+    defineFlow(job.done, {});
+    const context = { job: { n: 0 } };
+    applyFlow(context, [job], (sm) =>
+      sm.addHandler(job.busy.handlers.run, async (_args, { answer }) =>
+        outcome === "finished" ? answer.finished() : answer.refused(),
+      ),
+    );
+    return { context, go };
+  }
+
+  it("expect(OK) on a send whose step started a work is checked at done(), on the merge with the work's fold: a fold its row refuses makes done() throw, though the send itself is OK, and leaks no unhandledRejection", async () => {
+    const { context, go } = makeWorking("refused");
+
+    const sent = dispatch(context, go());
+    expect(sent.kind).toBe(ResultKind.OK);
+    const expected = sent.expect(ResultKind.OK);
+
+    await expect(expected.done()).rejects.toThrow("not now");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it("expect(Rejected).done() on a send whose step started a work accepts the Rejected its fold gives, and expect(OK).done() an OK fold", async () => {
+    const refused = makeWorking("refused");
+    const finished = makeWorking("finished");
+
+    const rejectedFinal = await dispatch(refused.context, refused.go()).expect(ResultKind.Rejected).done();
+    const okFinal = await dispatch(finished.context, finished.go()).expect(ResultKind.OK).done();
+
+    expect(rejectedFinal.kind).toBe(ResultKind.Rejected);
+    expect(okFinal.kind).toBe(ResultKind.OK);
+    expect(String(finished.context.job)).toBe("job.done(n=0)");
   });
 });

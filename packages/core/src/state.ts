@@ -31,7 +31,7 @@
  */
 
 import { emptyItems, type Items } from "./collections";
-import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs } from "./outcomes";
+import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import { type HandlerResult, namedResult, type StateResult } from "./result";
 import { sealProps } from "./seal-props";
 import type { ReducerContext, SignalReducers } from "./signal";
@@ -181,6 +181,19 @@ type HandlersOf<THandlers, TVariant extends PropertyKey> = THandlers extends {
 }
   ? H
   : NoHandlers;
+
+/** The names of the timedOut outcomes the handler declaration `H` declares. */
+type TimedOutNames<H> = H extends { readonly outcomes: infer O }
+  ? { [N in keyof O]: O[N] extends TimedOutSpec ? N : never }[keyof O]
+  : never;
+
+/** Whether `U` is a union of two or more members: distributed, each member is checked against the whole. */
+type IsUnion<U, Whole = U> = U extends unknown ? ([Whole] extends [U] ? false : true) : never;
+
+/** What a handler declaration `H` is checked against besides its moment's type: a work declares at most one timedOut,
+ * since the engine answers the first deadline and a second would never be reached. */
+type AtMostOneTimedOut<H> =
+  true extends IsUnion<TimedOutNames<H>> ? { readonly outcomes: "a work declares at most one timedOut" } : unknown;
 
 //#endregion
 
@@ -488,11 +501,17 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, T
    * dispatch to or dispose the target: `args(instance, ctx)` builds its arguments from the committed instance, in
    * reducer scope, and the implementation registered for it (see StateManager.addHandler) gets them with the work's
    * AbortSignal. A work with no implementation does not start, and nothing starts for an initial or a start instance,
-   * which no step entered. The node stays in the variant and takes signals meanwhile, and another instance of the
-   * variant keeps the work running. A step that leaves the variant at the node aborts the work, and so does
-   * disposeFlow; an answer after that is dropped. Otherwise the answer is a step of its own, decided by the variant's
-   * row of the outcome's name (see defineFlow), and the `done()` of the send whose step started the work waits for it.
-   * The DisposableBoxes of an answer's data that no committed state holds afterwards are disposed.
+   * which no step entered. The node stays in the variant and takes signals meanwhile. A step that gives the node
+   * another instance of the variant keeps the work running while the builder makes the same arguments from the
+   * instance before, on the snapshot the step started from, and from the new one, on what it committed (compared as an
+   * update handler's are); when they differ, or the builder throws, the work is aborted and starts again with the new
+   * arguments. A work runs once per entry: once it answered or threw, another instance of the variant does not start
+   * it again. A step that leaves the variant at the node aborts the work, and so does disposeFlow; an answer after
+   * an abort is dropped. A `timedOut(ms)` among the outcomes is answered by the engine when the work has not answered
+   * within `ms`, and the work's signal then aborts; the implementation's answer after that is dropped. Otherwise the
+   * answer is a step of its own, decided by the variant's row of the outcome's name and by other states' rows of that
+   * name (see defineFlow), and the `done()` of the send whose step started the work waits for it. The DisposableBoxes
+   * of an answer's data that no committed state holds afterwards are disposed.
    *
    * `{ on: "call", args: passedByCaller<A>(), outcomes }` declares a call, which runs only when a row of the variant
    * answers `StateResult.call(ref, args)` with arguments of type `A` (see StateResult.call).
@@ -613,8 +632,7 @@ class StateBuilder<
    *   `options.transitional` or `options.async`: applyFlow commits the initial variant with no transition. Also when
    *   `options.transitional` and `options.async` are both set: a temp is entered synchronously, an asynchronous
    *   variant only as a transition's next. Also when one name is given twice among `options.results` and the
-   *   outcomes of `options.handlers`: the variant has one row per name. Also when a handler `on: "transition"` sits on
-   *   a variant not declared `{ async: true }`: only an asynchronous entry has a transition's work.
+   *   outcomes of `options.handlers`: the variant has one row per name.
    */
   variant<
     TVariant extends string,
@@ -625,13 +643,15 @@ class StateBuilder<
     variant: TVariant,
     // The mapped type types each handler's `args` by the state while TVariantHandlers is inferred from the object
     // given: inference leaves out a function whose parameters are untyped, so TVariantHandlers alone would type it by
-    // nothing. Off an asynchronous variant it also leaves "transition" out of `on`, as the build does (SF100).
+    // nothing. Off an asynchronous variant it also leaves "transition" out of `on`, and it refuses a second timedOut
+    // among a work's outcomes.
     options: VariantOptions<
       TVariantResults,
       TIsAsync,
       TVariantHandlers & {
         readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs> &
-          ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<HandlerSpec["on"], "transition"> });
+          ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<HandlerSpec["on"], "transition"> }) &
+          AtMostOneTimedOut<TVariantHandlers[K]>;
       }
     > = {},
   ): StateBuilder<
@@ -685,13 +705,6 @@ class StateBuilder<
       throw new StateFlowError(
         "SF097",
         `${variant}: ${repeated} is declared twice among its named results and its handlers' outcomes`,
-      );
-    }
-    const transition = Object.keys(handlers).find((name) => (handlers as HandlerSpecs)[name].on === "transition");
-    if (transition !== undefined && !isAsync) {
-      throw new StateFlowError(
-        "SF100",
-        `${variant}: its handler ${transition} is on: "transition", but only a variant declared { async: true } has a transition's work`,
       );
     }
     self.#variants.push({ name: variant, isInitial, isTransitional, isAsync, results, handlers });
@@ -1058,8 +1071,10 @@ type Rows<V> = [
  *
  * The row of an outcome with data of an enter, update or transition handler (see `handlers` in the options of a
  * variant) is the result reducer of a named result of that name, and folds as one does. The row of a work's outcome
- * decides the outcome's step at the node whose work answered, as a signal's reducer decides, so it may move the node;
- * no other node takes it. With no row, that step is Ignored.
+ * decides the outcome's step at the node whose work answered, as a signal's reducer decides, so it may move the node.
+ * Other states take the outcome, whatever its kind, by their result reducers of its name, in the same step, as they
+ * take a named result: next only, a transition, a failed or a call being an Error; the other nodes of the answering
+ * node's state do not. With no row taking it, that step is Ignored.
  *
  * Any variant may also take the FAILURE result, without declaring it, with a result reducer keyed by that symbol. A
  * refused step, or the failure of a declared transition, takes nodes to the failed their reducers declared

@@ -529,19 +529,6 @@ describe("declared transition handlers", () => {
   });
 
   describe("declaration", () => {
-    it("a handler on: transition on a variant not declared { async: true } throws at build, since only an asynchronous entry has a transition's work (SF100)", () => {
-      const builder = defineState<{ n: number }>().name("probe");
-
-      expect(() =>
-        builder.variant("on", {
-          // The type refuses it (see the compile fixture); the cast stands for code the compiler does not check.
-          handlers: { load: { on: "transition" as "enter", args: () => ({}), outcomes: { loaded: ok() } } },
-        }),
-      ).toThrow(
-        /^on: its handler load is on: "transition", but only a variant declared \{ async: true \} has a transition's work \[SF100\]/,
-      );
-    });
-
     it("the compile fixture fails exactly on its marked lines: a transition handler off a variant declared { async: true }, and an implementation that answers at once", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/transition-typing.ts");

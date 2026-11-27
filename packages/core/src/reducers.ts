@@ -8,7 +8,6 @@
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyFunctionOf, keyString } from "./collections";
-import type { Outcome } from "./outcomes";
 import { runInReducer } from "./reducer-scope";
 import {
   type DeclaredTransition,
@@ -43,6 +42,7 @@ import {
   replaceAt,
   sameKey,
   sameNestedStates,
+  samePath,
   topLevel,
   valueAt,
 } from "./tree";
@@ -136,99 +136,79 @@ export function reduce(
 }
 
 /**
- * Runs the reducers by which the other states take `result`, a named result a handler of the node at `result.call`
- * returned: the result reducer of the result's name that each node of `snapshot`, the snapshot the step started from,
- * has under a name its variant does not declare (see {@link reducersOf}), unless the node is of the declaring node's
- * state, where only the declaring node takes the result, by its fold (see {@link fold}). As the reducers of a
- * signal run (see {@link reduce}): in pre-order with the states in the flow's order, every one on `snapshot`, with the
- * result's data for the signal, its answer read as a signal reducer's (see {@link normalize}), and their verdicts
- * merged in that order. A transition, a failed or a call in an answer is an Error: the transition and the call belong
- * to the signal reducers, and a node that takes a result stays as it was when its step is refused, as a node whose
- * reducer declared no failed.
+ * Runs the reducers by which the states take `result`, a named result a handler of the node at `result.call` returned,
+ * or an outcome that node's work answered: the result reducer of the result's name that each node of `snapshot` has
+ * (see {@link reducersOf}). As the reducers of a signal run (see {@link reduce}): in pre-order with the states in the
+ * flow's order, every one on `snapshot`, with the result's data for the signal, its answer read as a signal reducer's
+ * (see {@link normalize}), and their verdicts merged in that order.
  *
- * @returns The merged refusal (Rejected or Error); otherwise the answers, none when no node took the result.
+ * The nodes of the answering node's state do not take the result, but for the answering node itself when `outcome`,
+ * the work's outcome as its message names it, is given: that node takes it by its variant's row, as a signal's row,
+ * so it may move the node or declare a transition. A named result folds into its node instead (see {@link fold}).
+ * Every other node answers with a next only: a transition, a failed or a call is an Error, since the transition and
+ * the call belong to the signal reducers, and a node that takes a result stays as it was when its step is refused, as
+ * a node whose reducer declared no failed.
+ *
+ * @returns The merged refusal (Rejected or Error); for an outcome no reducer answered, Ignored, as for a signal;
+ *   otherwise the answers, none when no node took a named result.
  */
 export function reduceResult(
   states: readonly StateDefinition[],
   snapshot: FlowSnapshot,
   { call, name, data }: NamedResult,
+  outcome: string | null,
   known: Map<string, TreeReducers>,
   byValue: boolean,
 ): Reduction | Result {
   const answers: Answer[] = [];
   const verdicts: Result[] = [];
   const decided = new Map<string, Decided>();
-  const declaring = call.instance[VARIANT][DEF];
+  const answeringState = call.instance[VARIANT][DEF];
   for (const def of states) {
     const state = getName(def);
     for (const reducible of reducersOf(known, snapshot[state], state).results[name] ?? []) {
       const { x, path } = reducible;
-      if (x[VARIANT][DEF] === declaring) {
+      const own = outcome !== null && samePath(path, call.path);
+      if (x[VARIANT][DEF] === answeringState && !own) {
         continue;
       }
       const where = () => `${pathName(path)}: the result reducer ${name} of ${String(x[VARIANT])}`;
-      const outcome = runReducer(reducible, data, snapshot, where, byValue);
-      if (outcome instanceof Result) {
-        verdicts.push(outcome);
-      } else if (outcome.transition !== null || outcome.failed !== undefined || outcome.call !== undefined) {
-        const what = outcome.call === undefined ? "a transition or a failed" : "a call";
-        verdicts.push(
-          Verdict.error(new StateFlowError("SF056", `${where()} returned ${what}; it answers with next only`)),
-        );
-      } else {
-        const node = decidedAt(decided, path);
-        const answer: Answer = { ...outcome, node, before: x };
-        node.answer = answer;
-        answers.push(answer);
+      const returned = runReducer(reducible, data, snapshot, where, byValue);
+      // The answering node's own row answers as a signal's row; every other one with a next only.
+      const verdict = returned instanceof Result || own ? returned : asNextOnly(returned, where);
+      if (verdict instanceof Result) {
+        verdicts.push(verdict);
+        continue;
       }
+      const node = decidedAt(decided, path);
+      const answer: Answer = { ...verdict, node, before: x };
+      node.answer = answer;
+      answers.push(answer);
     }
   }
   const merged = mergeResults(verdicts);
-  return merged.in(ResultKind.Rejected, ResultKind.Error) ? merged : { decided, answers, declared: [] };
+  if (merged.in(ResultKind.Rejected, ResultKind.Error)) {
+    return merged;
+  }
+  if (outcome !== null && answers.length === 0) {
+    // As for a signal (see reduce): the rows that ran all gave Ignored, or none took the outcome, which says so.
+    const variants = states.map((def) => String(snapshot[getName(def)][VARIANT]));
+    return verdicts.length > 0
+      ? merged
+      : Verdict.ignored("SF064", `no reducer for ${outcome} in ${variants.join(", ")}`);
+  }
+  const declared = answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null);
+  return { decided, answers, declared };
 }
 
-/**
- * Runs the reducer by which the node of `call` takes `outcome`, an outcome its work answered: the result reducer of
- * the outcome's name of the variant the node is in on `snapshot`, the committed snapshot, which is the variant that
- * declares the work, since a step that leaves it ends the work. It runs as a signal reducer does (see {@link reduce}),
- * with the outcome's data for the signal, and its return is read as a signal reducer's (see {@link normalize}), so it
- * may move the node or declare a transition. No other node takes the outcome.
- *
- * @returns The reducer's refusal; Ignored when the variant has no reducer of that name; otherwise the reduction.
- */
-export function reduceOutcome(
-  snapshot: FlowSnapshot,
-  call: HandlerCall,
-  outcome: Outcome,
-  byValue: boolean,
-): Reduction | Result {
-  const x = instanceAt(snapshot, call.path) as StateInstance;
-  const variant = x[VARIANT];
-  const message = `${outcome.handler}:${outcome.name}`;
-  const reducer = (variant[RESULT_REDUCERS] as Readonly<Record<string, Reducible["reducer"] | undefined>>)[
-    outcome.name
-  ];
-  if (reducer === undefined) {
-    return Verdict.ignored("SF064", `no reducer for ${message} in ${String(variant)}`);
+/** `answer`, of a row by which another state takes a result, when it is a next only; an Error (SF056) when it is
+ * more: a transition, a failed or a call. `where` names the row. */
+function asNextOnly(answer: ReducerAnswer, where: () => string): ReducerAnswer | Result {
+  if (answer.transition === null && answer.failed === undefined && answer.call === undefined) {
+    return answer;
   }
-  const parentPath = above(call.path);
-  const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
-  const where = () => `${call.name}: the reducer of ${String(variant)} for ${message}`;
-  const returned = runReducer(
-    { reducer, x, path: call.path, parent, key: call.key },
-    outcome.data,
-    snapshot,
-    where,
-    byValue,
-  );
-  if (returned instanceof Result) {
-    return returned;
-  }
-  const decided = new Map<string, Decided>();
-  const node = decidedAt(decided, call.path);
-  const answer: Answer = { ...returned, node, before: x };
-  node.answer = answer;
-  return { decided, answers: [answer], declared: answer.transition !== null ? [answer as DeclaredAnswer] : [] };
+  const what = answer.call === undefined ? "a transition or a failed" : "a call";
+  return Verdict.error(new StateFlowError("SF056", `${where()} returned ${what}; it answers with next only`));
 }
 
 /**

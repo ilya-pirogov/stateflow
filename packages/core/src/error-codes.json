@@ -485,8 +485,13 @@
     "fix": "Fold the result into a node the abort does not decide, or let the abort end that transition too."
   },
   "SF100": {
-    "message": "<variant>: its handler <name> is on: \"transition\", but only a variant declared { async: true } has a transition's work",
-    "cause": "A variant not declared { async: true } declares a handler on: \"transition\"; only a declared transition's next enters a variant asynchronously, and its work is that variant's transition handlers.",
-    "fix": "Declare the variant with { async: true }, or declare the handler on: \"enter\"."
+    "message": "<path>: its work <handler> did not answer within <ms> ms",
+    "cause": "The reason of a work's AbortSignal (TransitionAborted of kind timeout): the work declares timedOut(ms) and had not answered when that time passed, so the engine answered the timedOut outcome in its place.",
+    "fix": "Stop the work on abort and release what it acquired; its answer will not be taken. Raise the timedOut's ms if the work needs longer."
+  },
+  "SF101": {
+    "message": "the arguments of <path>'s work <handler> changed; the work starts again",
+    "cause": "The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step gave the work's node another instance of its variant, and the work's builder makes other arguments from it.",
+    "fix": "Stop the work on abort and release what it acquired; the work runs again with the new arguments, and the answer of this run will not be taken."
   }
 }

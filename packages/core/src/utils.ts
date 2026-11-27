@@ -83,12 +83,15 @@ export class StateFlowError extends Error {
  * the signal a work gets (see `handlers` in the options of a variant). On every kind the result of the work will not
  * commit, so a handler releases what it acquired:
  * - `aborted`: an abort of the transition (`send(signal, { abort: true })`) was accepted: "aborted by <signal>".
- * - `timeout`: the work outlasted its timeoutMs, and the failed end has run.
+ * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a node work did not answer within its
+ *   timedOut, which the engine answered in its place.
  * - `disposed`: disposeFlow ran during the work.
  * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit
  *   (a handler refused it, a result reducer failed, a DisposableBox rule broke, or a string form threw while it
  *   was logged), and the failed end has run: "failed: <the refusal's message>".
- * - `dropped`: a step left the variant that declares the work, at the work's node, before its answer was taken.
+ * - `dropped`: a step left the variant that declares the work, at the work's node, before its answer was taken
+ *   (SF096), or gave the node an instance from which the work's arguments differ, and the work starts again (SF101):
+ *   `code` tells the two apart.
  */
 export class TransitionAborted extends StateFlowError {
   readonly kind: "aborted" | "timeout" | "disposed" | "failed" | "dropped";

@@ -78,6 +78,7 @@ import {
   type HandlerSpecs,
   type Outcome,
   type OutcomeRecord,
+  type TimedOutSpec,
 } from "./outcomes";
 import { isInReducer, runInReducer } from "./reducer-scope";
 import {
@@ -89,7 +90,6 @@ import {
   type Reduction,
   type ResultToFold,
   reduce,
-  reduceOutcome,
   reduceResult,
   reducerContext,
   type TreeReducers,
@@ -104,7 +104,7 @@ import {
   ResultKind,
   Verdict,
 } from "./result";
-import type { Signal } from "./signal";
+import type { OutcomeMessage, Signal } from "./signal";
 import {
   type AnyDefinition,
   type AnyVariant,
@@ -545,12 +545,13 @@ type NodeWork = {
   ref: HandlerRef;
   /** The enter call of the step that started it: the node's path, its name in the log, its key. */
   call: HandlerCall;
-  /** Aborts the work's signal when it ends unanswered (see endNodeWork). */
+  /** Aborts the work's signal when it ends unanswered (see endNodeWork) or its timedOut answers (see
+   * onNodeWorkTimedOut): an answer of the implementation after that is dropped. */
   controller: AbortController;
+  /** The timer of its timedOut, undefined for a work that declares none; its answer and its end clear it. */
+  timer: unknown;
   /** The lock id of the run whose step started it (see DispatchRun.lockId). */
   lockId: symbol | null;
-  /** Set when the work ended unanswered: an answer after that is dropped. */
-  ended: boolean;
   /** Resolves once the answer's step ran, or the work threw or ended: the done() of the send that started it waits
    * for it (see awaitNodeWorks). */
   fold: { promise: Promise<Folded>; resolve: (folded: Folded) => void };
@@ -563,11 +564,8 @@ type Folded = { record: OutcomeRecord; result: Result | null };
 /** The key under which a node work's answer travels in its message (see answerMessage). */
 const ANSWER = Symbol("ANSWER");
 
-/**
- * A node work's answer as the engine dispatches it, through its queues and its log: shaped as a signal of kind
- * outcome, named `<handler id>:<outcome>`, and carrying the work and the outcome.
- */
-type AnswerMessage = Signal & { readonly [ANSWER]: { work: NodeWork; outcome: Outcome } };
+/** A node work's answer as the engine dispatches it (see OutcomeMessage), carrying the work and the outcome. */
+type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { work: NodeWork; outcome: Outcome } };
 
 /**
  * A transition handler as its transition's work calls it, on the node of `call`: its name in the log; the ref of a
@@ -1209,20 +1207,23 @@ function dispatchNow(
 
 /**
  * Runs the step of `outcome`, the answer of the node work `work`, on the committed snapshot: the row of the work's
- * variant decides it at the work's node (see {@link reduceOutcome}). The node works that step starts join no done():
- * only the works a send's step starts do. An answer whose work ended while it waited for its turn is Ignored: unlike
- * one that arrives after its work ended (see onNodeWorkAnswered), it was sent already, so its turn has an entry, as
- * every queued send's has.
+ * variant decides it at the work's node, and other states' rows of its name take it (see {@link reduceResult}). The
+ * node works that step starts join no done(): only the works a send's step starts do. An answer whose work ended
+ * while it waited for its turn, so that it is no longer its node's work, is Ignored: unlike one that arrives after its
+ * work ended (see onNodeWorkAnswered), it was sent already, so its turn has an entry, as every queued send's has.
  */
 function takeAnswer(run: DispatchRun, committed: FlowSnapshot, work: NodeWork, outcome: Outcome): Result {
-  if (work.ended) {
+  const { meta } = run;
+  const key = nodeWorkKey(work.call, work.ref);
+  if (meta.nodeWorks.get(key) !== work) {
     const dropped = `${String(run.signal)} came after its work ended; the answer is dropped`;
     return finish(run, committed, Verdict.ignored("SF095", dropped));
   }
   // Its step takes the answer now, so the work is over: a step that leaves the variant has nothing to abort.
-  run.meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
-  const reduction = reduceOutcome(committed, work.call, outcome, run.meta.byValue);
-  return runPlan(run, committed, prepareDispatch(run.meta, committed, reduction, []));
+  meta.nodeWorks.delete(key);
+  const taken = { call: work.call, name: outcome.name, data: outcome.data };
+  const reduction = reduceResult(meta.states, committed, taken, String(run.signal), meta.reducers, meta.byValue);
+  return runPlan(run, committed, prepareDispatch(meta, committed, reduction, []));
 }
 
 /** Runs `plan`, what a dispatch's reducers decided on `committed`: its refusal or Ignored as the run's result, or its
@@ -1804,6 +1805,7 @@ function runStep(
     // After the commit, still inside the step guard: a node work's synchronous part, and its signal's abort listeners,
     // can no more dispatch to or dispose the target than a handler can.
     endLeftNodeWorks(meta, done);
+    restartChangedNodeWorks(run, done);
     startEnteredNodeWorks(run, done);
     return { committed: to, refusal };
   } catch (err) {
@@ -1995,7 +1997,7 @@ function answerResult(
   result: NamedResult,
   declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
-  const reduction = reduceResult(meta.states, from, result, meta.reducers, meta.byValue);
+  const reduction = reduceResult(meta.states, from, result, null, meta.reducers, meta.byValue);
   if (reduction instanceof Result) {
     return reduction;
   }
@@ -2309,9 +2311,10 @@ function runCommitHandlers(
  */
 function startTransition(run: DispatchRun, plan: Plan): Result {
   const transitions = plan.reduction.declared.map((declared) => newTransition(run, declared));
-  // done() reports the records of every end, in the order of the transitions.
+  // done() reports the records of the temp step, then those of every end, in the order of the transitions:
+  // run.outcomes is read once the ends resolved, when runTempStep below has written the temp step's records into it.
   const ends = Promise.all(transitions.map((t) => t.promise)).then((outcomes) =>
-    mergeEnds(outcomes).withOutcomes(outcomes.flatMap((end) => end.outcomes)),
+    mergeEnds(outcomes).withOutcomes([...run.outcomes, ...outcomes.flatMap((end) => end.outcomes)]),
   );
   const committed = runTempStep(run, plan, transitions, ends);
   if (committed instanceof Result) {
@@ -2350,7 +2353,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
   const { target, meta } = t.run;
   const now = prepareSnapshot(target, meta);
   const end = prepareStep(meta, now, endFace(now, t.declared, t.declared.next));
-  // Only an asynchronous variant has transition handlers: the build refuses a declared one on any other, and
+  // Only an asynchronous variant has transition handlers: its type refuses a declared one on any other, and
   // addTransitionHandler and mockHandlers an added one.
   const { signal } = t.controller;
   const planned = end.enter.flatMap((call): PlannedWork[] => [
@@ -2616,6 +2619,8 @@ function endTransition(
     collector: new ResultCollector(t.run.meta.name, t.run.signal),
     works: t.works,
     committed: undefined,
+    // The node works the end step starts join no done(): only those of the dispatch's own step do.
+    nodeWorks: [],
     outcomes: workRecords(t.works, reason),
   };
   const { target, meta } = run;
@@ -2920,7 +2925,9 @@ function completeAbort(
   };
   let outcome: Result | Promise<Result>;
   try {
-    outcome = (reduction.declared.length > 0 ? startTransition(run, now) : runOk(run, now)).done();
+    const result = reduction.declared.length > 0 ? startTransition(run, now) : runOk(run, now);
+    // As for any send, the abort's done() waits for the node works its own step started.
+    outcome = (run.nodeWorks.length === 0 ? result : awaitNodeWorks(result, run.nodeWorks)).done();
   } catch (err) {
     // The step threw before its commit (a string form that throws while its changes are logged); no caller is on
     // the stack to take it.
@@ -2977,7 +2984,8 @@ function adoptReduction(reduction: Reduction, C: FlowSnapshot): Reduction {
 
 /**
  * Ends the node work of each node that `done`, a committed step, left in the variant that declares the work (see
- * endNodeWork). A node given another instance of the same variant keeps its work running.
+ * endNodeWork). A node given another instance of the same variant keeps its work running, unless its arguments
+ * changed (see restartChangedNodeWorks).
  */
 function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
   for (const call of done.exit) {
@@ -2989,6 +2997,39 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
         endNodeWork(meta, work, new TransitionAborted("dropped", "SF096", reason));
       }
     }
+  }
+}
+
+/**
+ * Restarts each running node work at a node that `done`, a committed step, gave another instance of the same variant,
+ * when the work's builder makes other arguments from the new instance, on what the step committed, than from the
+ * instance before, on the snapshot the step started from, compared as an update handler's are (see sameArgs): the
+ * running work ends as dropped (see endNodeWork), and the work starts again on the new instance. A builder that
+ * throws cannot show its arguments are the same, so its work restarts too, and the new start records the throw.
+ */
+function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
+  const { meta } = run;
+  for (const call of done.update) {
+    for (const declared of declaredFor(meta.implementations, call.instance[VARIANT], "work")) {
+      const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
+      if (running !== undefined && argsChanged(declared, call, done)) {
+        const reason = `the arguments of ${call.name}'s work ${declared.ref.id} changed; the work starts again`;
+        endNodeWork(meta, running, new TransitionAborted("dropped", "SF101", reason));
+        startNodeWork(run, done.to, call, declared);
+      }
+    }
+  }
+}
+
+/** Whether the builder of `declared` makes other arguments for the node of `call`, an update call of `done`, before
+ * the step than after it; true when it throws. */
+function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean {
+  try {
+    // An update call's node holds an instance of the same variant on the snapshot the step started from (see runStep).
+    const before = argsOf(declared, instanceAt(done.from, call.path) as StateInstance, call, done.from);
+    return !sameArgs(before, argsOf(declared, call.instance, call, done.to));
+  } catch {
+    return true;
   }
 }
 
@@ -3008,7 +3049,8 @@ function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
 /**
  * Starts the node work `declared` on the node of `call`, an enter call of a step that committed `snapshot`: its
  * implementation gets the arguments its builder makes from the node's committed instance, with the work's signal (see
- * argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed.
+ * argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed. A timedOut
+ * among its outcomes sets its timer on the flow's timers once the implementation returned (see onNodeWorkTimedOut).
  */
 function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
@@ -3017,8 +3059,8 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
     ref,
     call,
     controller: new AbortController(),
+    timer: undefined,
     lockId: run.lockId,
-    ended: false,
     fold: deferred<Folded>(),
   };
   meta.nodeWorks.set(nodeWorkKey(call, ref), work);
@@ -3032,6 +3074,13 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
     onNodeWorkFailed(meta, work, error);
     return;
   }
+  const deadline = Object.entries(declared.spec.outcomes).find(
+    (entry): entry is [string, TimedOutSpec] => "timeoutMs" in entry[1],
+  );
+  if (deadline !== undefined) {
+    const [name, { timeoutMs }] = deadline;
+    work.timer = meta.timers.setTimeout(() => onNodeWorkTimedOut(target, meta, work, name, timeoutMs), timeoutMs);
+  }
   answered.then(
     (outcome) => onNodeWorkAnswered(target, meta, work, outcome),
     (error: unknown) => onNodeWorkFailed(meta, work, error),
@@ -3039,16 +3088,44 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
 }
 
 /**
- * Takes `outcome`, the answer of the node work `work`: one after the work ended is dropped; any other becomes a step of
- * its own (see foldAnswer), whose result, with the outcome's record, the done() of the send that started the work gets.
- * Either way the DisposableBoxes of the outcome's data that the committed states do not hold are disposed then: its
- * step refused it or did not keep them, or never ran, as the work ended while the answer waited for its turn.
+ * Takes `outcome`, the answer of the node work `work`: one after the work's signal aborted (it ended, or its timedOut
+ * answered) is dropped, and its DisposableBoxes are disposed; any other becomes a step of its own (see
+ * answerNodeWork).
  */
 function onNodeWorkAnswered(target: object, meta: StateFlowMeta, work: NodeWork, outcome: Outcome): void {
-  if (work.ended) {
+  if (work.controller.signal.aborted) {
     disposeAnswer(target, meta, work, outcome);
     return;
   }
+  meta.timers.clearTimeout(work.timer);
+  answerNodeWork(target, meta, work, outcome);
+}
+
+/**
+ * Answers the timedOut `name` of the node work `work`, which has not answered within `ms`: the outcome, of kind
+ * rejected with no data, becomes a step of its own (see answerNodeWork), and then the work's signal aborts with a
+ * TransitionAborted of kind timeout, so the implementation's answer after this is dropped.
+ */
+function onNodeWorkTimedOut(target: object, meta: StateFlowMeta, work: NodeWork, name: string, ms: number): void {
+  const outcome: Outcome = Object.freeze({
+    handler: work.ref.id,
+    name,
+    kind: "rejected",
+    data: undefined,
+    reason: undefined,
+  });
+  answerNodeWork(target, meta, work, outcome);
+  const reason = `${work.call.name}: its work ${work.ref.id} did not answer within ${ms} ms`;
+  work.controller.abort(new TransitionAborted("timeout", "SF100", reason));
+}
+
+/**
+ * Makes `outcome`, an answer of the node work `work`, a step of its own (see foldAnswer), whose result, with the
+ * outcome's record, the done() of the send that started the work gets. The DisposableBoxes of the outcome's data that
+ * the committed states do not hold are disposed then: its step refused it or did not keep them, or never ran, as the
+ * work ended while the answer waited for its turn.
+ */
+function answerNodeWork(target: object, meta: StateFlowMeta, work: NodeWork, outcome: Outcome): void {
   const message = answerMessage(work, outcome);
   const { kind, name, reason, data } = outcome;
   foldAnswer(target, meta, work, message)
@@ -3095,12 +3172,14 @@ async function foldAnswer(
 
 /**
  * Takes `error`, what the node work `work` threw or rejected with: no step runs, the node stays as it is, and the
- * done() of the send that started the work gets a record of kind error. Nothing once the work ended.
+ * done() of the send that started the work gets a record of kind error. Nothing once the work's signal aborted: it
+ * ended, or its timedOut answered.
  */
 function onNodeWorkFailed(meta: StateFlowMeta, work: NodeWork, error: unknown): void {
-  if (work.ended) {
+  if (work.controller.signal.aborted) {
     return;
   }
+  meta.timers.clearTimeout(work.timer);
   meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
   const failed = recordOf(work, { kind: "error", name: "error", reason: undefined, data: error });
   work.fold.resolve({ record: failed, result: null });
@@ -3111,8 +3190,8 @@ function onNodeWorkFailed(meta: StateFlowMeta, work: NodeWork, error: unknown): 
  * dropped, an answer after this is dropped, and the work's signal aborts last, so its listeners find the work ended.
  */
 function endNodeWork(meta: StateFlowMeta, work: NodeWork, reason: TransitionAborted): void {
+  meta.timers.clearTimeout(work.timer);
   meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
-  work.ended = true;
   const dropped = recordOf(work, { kind: "dropped", name: "dropped", reason: reason.message, data: undefined });
   work.fold.resolve({ record: dropped, result: null });
   work.controller.abort(reason);
@@ -3128,7 +3207,7 @@ function disposeAnswer(target: object, meta: StateFlowMeta, work: NodeWork, outc
 /**
  * `result`, the result of a send whose steps started the node works `started`, as a result whose done() also waits for
  * each of them to fold or end, and resolves to the merge of its own outcome with the result of each fold, carrying the
- * record of each work (see Result.done).
+ * records of what it waited for, then for each work its record and those of its fold's step (see Result.done).
  */
 function awaitNodeWorks(result: Result, started: readonly NodeWork[]): Result {
   const folds = Promise.all([result.done(), ...started.map((work) => work.fold.promise)]);
@@ -3136,7 +3215,7 @@ function awaitNodeWorks(result: Result, started: readonly NodeWork[]): Result {
     folds.then(([final, ...folded]) =>
       mergeResults([final, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
         ...final.outcomes,
-        ...folded.map((each) => each.record),
+        ...folded.flatMap((each) => [each.record, ...(each.result?.outcomes ?? [])]),
       ]),
     ),
   );
@@ -3150,6 +3229,11 @@ function answerMessage(work: NodeWork, outcome: Outcome): AnswerMessage {
     [MESSAGE_KIND]: "outcome" as const,
     [Symbol.toStringTag]: name,
     [Symbol.toPrimitive]: () => name,
+    // What taps and logs read (see OutcomeMessage); the engine takes the answer from [ANSWER].
+    handler: work.ref.id,
+    path: work.call.name,
+    outcome: outcome.name,
+    data: outcome.data,
     [ANSWER]: { work, outcome },
   });
 }
@@ -3629,8 +3713,9 @@ function subscribe<TState>(
 /**
  * Tears a flow down: removes its handlers, observers, events and watches and its state properties, then disposes every
  * DisposableBox the final states hold (see DisposableBox). A pending declared transition ends with no further commit:
- * its `done()` resolves to an Error, and so do the `done()` of an abort waiting for its work, at once, and every send
- * queued behind it. Its work's signal aborts last, with a TransitionAborted of kind disposed, "flow disposed", once the
+ * its `done()` resolves to an Error, in which each of its declared transition handlers gives a record of kind error
+ * carrying a TransitionAborted of kind disposed, "flow disposed"; so do the `done()` of an abort waiting for its work,
+ * at once, and every send queued behind it. Its work's signal aborts last, with that TransitionAborted, once the
  * teardown is done, and the DisposableBoxes of its next as planned and of the work's results are disposed then, or as
  * those results settle (see startWork). No exit handler runs; the signal is the work's only notice to release what it
  * holds. Every node work (see `handlers` in the options of a variant) is aborted the same way, after it: the done()
@@ -3659,6 +3744,7 @@ export function disposeFlow(target: object): void {
   }
   const pending = meta.pending.splice(0);
   const nodeWorks = [...meta.nodeWorks.values()];
+  const disposed = new TransitionAborted("disposed", "SF046", "flow disposed");
   for (const t of pending) {
     meta.timers.clearTimeout(t.timer);
     t.resolve(
@@ -3667,7 +3753,7 @@ export function disposeFlow(target: object): void {
           "SF044",
           `flow disposed during the transition of ${pathName(t.declared.node.path)} to ${String(t.declared.next[VARIANT])}`,
         ),
-      ),
+      ).withOutcomes(workRecords(t.works, disposed)),
     );
   }
   for (const queued of meta.queue.splice(0)) {
@@ -3699,9 +3785,9 @@ export function disposeFlow(target: object): void {
   // Last: abort() runs the works' listeners inside the call, and a listener that disposes the target again
   // must find it disposed. During an abort's wait the signal has aborted already and keeps its first reason.
   for (const t of pending) {
-    t.controller.abort(new TransitionAborted("disposed", "SF046", "flow disposed"));
+    t.controller.abort(disposed);
   }
   for (const work of nodeWorks) {
-    endNodeWork(meta, work, new TransitionAborted("disposed", "SF046", "flow disposed"));
+    endNodeWork(meta, work, disposed);
   }
 }

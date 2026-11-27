@@ -39,6 +39,22 @@ export interface Message extends StateSignal {
   readonly [MESSAGE_KIND]: "signal" | "fact";
 }
 
+/**
+ * A node work's answer as the engine sends it, through its queues, its taps and its log: a message of kind outcome,
+ * named `<handler id>:<outcome>` (see `handlers` in the options of a variant).
+ */
+export interface OutcomeMessage extends StateSignal {
+  readonly [MESSAGE_KIND]: "outcome";
+  /** The id of the work that answered, `<state>.<variant>.<name>`. */
+  readonly handler: string;
+  /** The path of the node it ran on, as the log names it. */
+  readonly path: string;
+  /** The name of the outcome it answered. */
+  readonly outcome: string;
+  /** The outcome's data, undefined for one without. */
+  readonly data: unknown;
+}
+
 export type Signal<TArgs = unknown> = StateSignal & TArgs;
 
 /**

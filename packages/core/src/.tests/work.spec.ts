@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import {
   applyFlow,
@@ -24,10 +24,12 @@ import {
   rejected,
   StateFlowError,
   type StateFlowLogEntry,
+  type StateManager,
   StateResult,
   settled,
   stateVar,
   TransitionAborted,
+  timedOut,
 } from "..";
 import errorCodes from "../error-codes.json";
 
@@ -42,6 +44,7 @@ describe("work that does not hold the lock", () => {
   const open = defineSignal("open");
   const close = defineSignal("close");
   const relabel = defineSignal<{ label: string }>("relabel");
+  const constrain = defineSignal<{ constraints: string }>("constrain");
   const warm = defineSignal("warm");
 
   /** A resource the engine owns once it is boxed: it counts its disposals. */
@@ -56,13 +59,14 @@ describe("work that does not hold the lock", () => {
   const blank: Props = { constraints: "default", label: "", track: null, error: null };
 
   /**
-   * A microphone: open enters live, whose work opens a track. gotTrack moves it to streaming with the track, refused
-   * to failed, and the row of nothingAsked refuses; alreadyOpen has no row.
+   * A microphone: open enters live, whose work opens a track with the mic's constraints. gotTrack moves it to streaming
+   * with the track, refused to failed, and the row of nothingAsked refuses; alreadyOpen has no row. relabel and
+   * constrain give live another instance, which changes the work's arguments only for constrain.
    */
   function defineMic() {
     const mic = defineState<Props>()
       .name("mic")
-      .signals({ open, close, relabel })
+      .signals({ open, close, relabel, constrain })
       .variant("off", { initial: true })
       .variant("live", {
         handlers: {
@@ -84,7 +88,11 @@ describe("work that does not hold the lock", () => {
     defineFlow(mic.off, { open: (m) => mic.live(m) });
     defineFlow(
       mic.live,
-      { close: (m) => mic.off(m), relabel: (m, { label }) => ({ ...m, label }) },
+      {
+        close: (m) => mic.off(m),
+        relabel: (m, { label }) => ({ ...m, label }),
+        constrain: (m, { constraints }) => ({ ...m, constraints }),
+      },
       {
         gotTrack: (m, { track }) => mic.streaming({ ...m, track }),
         refused: (m, { name }) => mic.failed({ ...m, error: name }),
@@ -99,9 +107,9 @@ describe("work that does not hold the lock", () => {
   type OpenTrack = Mic["live"]["handlers"]["openTrack"];
 
   /** A lamp whose warm is a declared transition, its work the one transition handler the test settles. */
-  function defineLamp() {
+  function defineLamp<N extends string>(name: N) {
     const lamp = defineState<{ n: number }>()
-      .name("lamp")
+      .name(name)
       .signals({ warm })
       .variant("off", { initial: true })
       .variant("warming", { transitional: true })
@@ -113,6 +121,40 @@ describe("work that does not hold the lock", () => {
     defineFlow(lamp.warming, {});
     defineFlow(lamp.on, {});
     return lamp;
+  }
+
+  /**
+   * `transitions` lamps, none, a lamp, or a lamp and a heater, on each of which warm declares a transition: put them in a flow
+   * whose target has `lamp` and `heater` props, and `register` them in its setup. `warmUps` settle the transitions'
+   * work, one call per transition, in the order they started.
+   */
+  function warmingLamps(transitions: 0 | 1 | 2) {
+    const lamps = (["lamp", "heater"] as const).slice(0, transitions).map((name) => defineLamp(name));
+    const warmUps: Array<(result: HandlerResult) => void> = [];
+    const warmUp = () => new Promise<HandlerResult>((resolve) => warmUps.push(resolve));
+    const register = (sm: StateManager) => {
+      for (const lamp of lamps) {
+        sm.addTransitionHandler(lamp.on, warmUp);
+      }
+    };
+    return { lamps, warmUps, register };
+  }
+
+  /** A target of `mic`, whose openTrack is `implementation`, and of `transitions` lamps (see warmingLamps). */
+  function applyWarming(mic: Mic, implementation: Implementation<OpenTrack>, transitions: 1 | 2) {
+    const { lamps, warmUps, register } = warmingLamps(transitions);
+    const entries: StateFlowLogEntry[] = [];
+    const target = { mic: blank, lamp: { n: 0 }, heater: { n: 0 } };
+    applyFlow(
+      target,
+      [mic, ...lamps],
+      (sm) => {
+        sm.addHandler(mic.live.handlers.openTrack, implementation);
+        register(sm);
+      },
+      { logHandlers: [(entry) => entries.push(entry)] },
+    );
+    return { target, entries, warmUps };
   }
 
   /** An implementation of the work `R` that answers when the test says: each call is kept with what it got. */
@@ -329,49 +371,38 @@ describe("work that does not hold the lock", () => {
       expect(calls[0].tools.signal.aborted).toBe(false);
     });
 
-    it("an answer while the lock that started the work holds a pending transition commits after that transition's end and before the lock's release", async () => {
-      const mic = defineMic();
-      const lamp = defineLamp();
-      const { calls, implementation } = controlled<OpenTrack>();
-      let warmUp: (result: HandlerResult) => void = () => {};
-      const entries: StateFlowLogEntry[] = [];
-      const target = { mic: blank, lamp: { n: 0 } };
-      applyFlow(
-        target,
-        [mic, lamp],
-        (sm) => {
-          sm.addHandler(mic.live.handlers.openTrack, implementation);
-          sm.addTransitionHandler(
-            lamp.on,
-            () =>
-              new Promise((resolve) => {
-                warmUp = resolve;
-              }),
-          );
-        },
-        { logHandlers: [(entry) => entries.push(entry)] },
-      );
-      const send = await lock(target);
-      const opened = send(open());
-      const warming = send(warm());
+    it("an answer while the lock that started the work holds pending transitions, one or two, commits after the last one's end and before the lock's release", async () => {
+      for (const count of [1, 2] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        const send = await lock(target);
+        const opened = send(open());
+        const warming = send(warm());
 
-      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
-      await tick();
-      expect(variantOf(target.mic)).toBe("mic.live");
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        await tick();
+        for (const warmUp of warmUps) {
+          expect(variantOf(target.mic), String(count)).toBe("mic.live");
+          warmUp(HandlerResult.ok());
+          await tick();
+        }
+        await warming.done();
+        expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
+        expect((await opened.done()).kind, String(count)).toBe(ResultKind.OK);
+        await send[Symbol.asyncDispose]();
+        await tick();
 
-      warmUp(HandlerResult.ok());
-      await warming.done();
-      expect(variantOf(target.mic)).toBe("mic.streaming");
-      expect((await opened.done()).kind).toBe(ResultKind.OK);
-      await send[Symbol.asyncDispose]();
-      await tick();
-
-      expect(entries.map((entry) => [entry.signal, entry.transition])).toEqual([
-        [String(open()), undefined],
-        [String(warm()), "temp"],
-        [String(warm()), "final"],
-        ["mic.live.openTrack:gotTrack", undefined],
-      ]);
+        expect(
+          entries.map((entry) => [entry.signal, entry.transition]),
+          String(count),
+        ).toEqual([
+          [String(open()), undefined],
+          [String(warm()), "temp"],
+          ...warmUps.map(() => [String(warm()), "final"]),
+          ["mic.live.openTrack:gotTrack", undefined],
+        ]);
+      }
     });
 
     it("an answer while no lock is held and nothing is pending commits at once, after a bare dispatch and after the starting lock's release alike", async () => {
@@ -428,63 +459,113 @@ describe("work that does not hold the lock", () => {
       ]);
     });
 
-    it("an answer while no lock is held and a transition a bare dispatch declared is pending commits as that transition's end drains its queue", async () => {
-      const mic = defineMic();
-      const lamp = defineLamp();
-      const { calls, implementation } = controlled<OpenTrack>();
-      let warmUp: (result: HandlerResult) => void = () => {};
-      const target = { mic: blank, lamp: { n: 0 } };
-      applyFlow(target, [mic, lamp], (sm) => {
-        sm.addHandler(mic.live.handlers.openTrack, implementation);
-        sm.addTransitionHandler(
-          lamp.on,
-          () =>
-            new Promise((resolve) => {
-              warmUp = resolve;
-            }),
-        );
-      });
-      dispatch(target, open());
-      const warming = dispatch(target, warm());
+    it("an answer while no lock is held and transitions a bare dispatch declared, one or two, are pending commits as the last one's end drains its queue", async () => {
+      for (const count of [1, 2] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target, warmUps } = applyWarming(mic, implementation, count);
+        dispatch(target, open());
+        const warming = dispatch(target, warm());
 
-      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
-      await tick();
-      expect(variantOf(target.mic)).toBe("mic.live");
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        await tick();
+        for (const warmUp of warmUps) {
+          expect(variantOf(target.mic), String(count)).toBe("mic.live");
+          warmUp(HandlerResult.ok());
+          await tick();
+        }
+        await warming.done();
+        expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
+      }
+    });
 
-      warmUp(HandlerResult.ok());
-      await warming.done();
-      expect(variantOf(target.mic)).toBe("mic.streaming");
+    it("an answer while a lock is being taken, its caller waiting for a pending transition, folds after that lock's release, not before it or under it", async () => {
+      for (const count of [1, 2] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        dispatch(target, open());
+        dispatch(target, warm());
+        const taking = lock(target);
+
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        await tick();
+        for (const warmUp of warmUps) {
+          warmUp(HandlerResult.ok());
+        }
+        const send = await taking;
+        expect(variantOf(target.mic), String(count)).toBe("mic.live");
+        send(relabel({ label: "taken" }));
+        await send[Symbol.asyncDispose]();
+        await settled(target);
+        await tick();
+
+        expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
+        expect(
+          entries.map((entry) => entry.signal),
+          String(count),
+        ).toEqual([
+          String(open()),
+          String(warm()),
+          ...warmUps.map(() => String(warm())),
+          String(relabel({ label: "taken" })),
+          "mic.live.openTrack:gotTrack",
+        ]);
+      }
+    });
+
+    it("done() of a work's send awaited under a later lock of the same target does not resolve while that lock is held: the answer folds only after its release", async () => {
+      vi.useFakeTimers();
+      try {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target } = applyMic(mic, implementation);
+        let opened: Result | null = null;
+        {
+          await using send = await lock(target);
+          opened = send(open());
+        }
+        const later = await lock(target);
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        const resolved = vi.fn();
+        void opened.done().then(resolved);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(resolved).not.toHaveBeenCalled();
+        expect(variantOf(target.mic)).toBe("mic.live");
+
+        await later[Symbol.asyncDispose]();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(resolved).toHaveBeenCalledTimes(1);
+        expect(variantOf(target.mic)).toBe("mic.streaming");
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
   describe("the lock of a queued send", () => {
-    it("a work that a send queued behind its lock's pending transition started folds under that lock: done() awaited inside it resolves", async () => {
-      const mic = defineMic();
-      const lamp = defineLamp();
-      const { calls, implementation } = controlled<OpenTrack>();
-      let warmUp: (result: HandlerResult) => void = () => {};
-      const target = { mic: blank, lamp: { n: 0 } };
-      applyFlow(target, [mic, lamp], (sm) => {
-        sm.addHandler(mic.live.handlers.openTrack, implementation);
-        sm.addTransitionHandler(
-          lamp.on,
-          () =>
-            new Promise((resolve) => {
-              warmUp = resolve;
-            }),
-        );
-      });
-      await using send = await lock(target);
-      send(warm());
-      const opened = send(open());
+    it("a work that a send queued behind its lock's pending transitions, one or two, started folds under that lock: done() awaited inside it resolves", async () => {
+      for (const count of [1, 2] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target, warmUps } = applyWarming(mic, implementation, count);
+        await using send = await lock(target);
+        send(warm());
+        const opened = send(open());
 
-      warmUp(HandlerResult.ok());
-      await tick();
-      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
-      const done = await opened.done();
+        for (const warmUp of warmUps) {
+          warmUp(HandlerResult.ok());
+          await tick();
+        }
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        const done = await opened.done();
 
-      expect(variantOf(target.mic)).toBe("mic.streaming");
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
+        expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
+        expect(done.outcomesOf(mic.live.handlers.openTrack), String(count)).toMatchObject([
+          { kind: "ok", name: "gotTrack" },
+        ]);
+      }
     });
   });
 
@@ -639,10 +720,611 @@ describe("work that does not hold the lock", () => {
     });
   });
 
+  describe("a restart", () => {
+    it("a step that gives the node another instance from which the work's arguments differ aborts the running work as dropped (SF101) and starts it again with the new arguments; the earlier run's late answer is dropped with its box", async () => {
+      const mic = defineMic();
+      const { calls, implementation } = controlled<OpenTrack>();
+      const { target, entries } = applyMic(mic, implementation);
+      const opened = dispatch(target, open());
+
+      const constrained = dispatch(target, constrain({ constraints: "hd" }));
+      const reason = calls[0].tools.signal.reason;
+      const early = new Track();
+      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(early) }));
+      await tick();
+      expect(variantOf(target.mic)).toBe("mic.live");
+      const late = DisposableBox.of(new Track());
+      calls[1].resolve(calls[1].tools.answer.gotTrack({ track: late }));
+      const done = await constrained.done();
+      await tick();
+
+      expect(calls.map((call) => call.args)).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
+      expect(reason).toMatchObject({
+        kind: "dropped",
+        code: "SF101",
+        message: `the arguments of mic's work mic.live.openTrack changed; the work starts again${suffix("SF101")}`,
+      });
+      expect(calls[1].tools.signal.aborted).toBe(false);
+      expect(early.disposed).toBe(1);
+      expect(target.mic.track).toBe(late);
+      expect((await opened.done()).outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "dropped" }]);
+      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
+      expect(entries.map((entry) => entry.signal)).toEqual([
+        String(open()),
+        String(constrain({ constraints: "hd" })),
+        "mic.live.openTrack:gotTrack",
+      ]);
+    });
+
+    it("a step whose new instance gives the same arguments keeps the work running, whoever made the instance: a parent's row too", async () => {
+      const mic = defineMic();
+      const rename = defineSignal<{ key: string; label: string }>("rename");
+      const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
+        .name("room")
+        .signals({ rename })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(room.open, {
+        rename: (r, { key, label }) => {
+          const named = r.mics.get(key);
+          return named === undefined ? r : { ...r, mics: r.mics.with(key, mic.live({ ...named, label })) };
+        },
+      });
+      const { calls, implementation } = controlled<OpenTrack>();
+      const target = { room: { mics: mic.items().with("a", mic.off(blank)) } };
+      applyFlow(target, [room], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation));
+      dispatch(target, open());
+
+      dispatch(target, rename({ key: "a", label: "renamed" }));
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].tools.signal.aborted).toBe(false);
+      expect(target.room.mics.get("a")?.label).toBe("renamed");
+    });
+
+    it("a builder that throws on the new instance restarts the work: the running work ends as dropped (SF101), the new start records the throw as an error, and the node stays", async () => {
+      const set = defineSignal<{ v: number }>("set");
+      const job = defineState<{ v: number }>()
+        .name("job")
+        .signals({ open, set })
+        .variant("idle", { initial: true })
+        .variant("busy", {
+          handlers: {
+            run: {
+              on: "work",
+              args: ({ v }) => {
+                if (v < 0) {
+                  throw new Error("negative");
+                }
+                return { v };
+              },
+              outcomes: { finished: ok() },
+            },
+          },
+        })
+        .variant("done")
+        .build();
+      defineFlow(job.idle, { open: (j) => job.busy(j) });
+      defineFlow(job.busy, { set: (j, { v }) => ({ ...j, v }) }, { finished: (j) => job.done(j) });
+      defineFlow(job.done, {});
+      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
+      const target = { job: { v: 0 } };
+      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
+      const opened = dispatch(target, open());
+
+      const changed = dispatch(target, set({ v: -1 }));
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].tools.signal.reason).toMatchObject({ kind: "dropped", code: "SF101" });
+      expect((await opened.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([{ kind: "dropped" }]);
+      expect((await changed.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([
+        { kind: "error", data: new Error("negative") },
+      ]);
+      expect(String(target.job)).toBe("job.busy(v=-1)");
+    });
+
+    it("a step queued behind the starting lock's pending transitions, one or two, restarts the work at its turn, after the last end: the earlier run's answer, which waited behind it, is dropped at its turn (SF095), and the new run's folds", async () => {
+      for (const count of [1, 2] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        const send = await lock(target);
+        send(open());
+        send(warm());
+        send(relabel({ label: "queued" }));
+        const constrained = send(constrain({ constraints: "hd" }));
+        const early = new Track();
+        calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(early) }));
+        await tick();
+        expect(calls, String(count)).toHaveLength(1);
+
+        for (const warmUp of warmUps) {
+          warmUp(HandlerResult.ok());
+          await tick();
+        }
+        expect(
+          calls.map((call) => call.args),
+          String(count),
+        ).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
+        expect(calls[0].tools.signal.reason, String(count)).toMatchObject({ kind: "dropped", code: "SF101" });
+        expect(early.disposed, String(count)).toBe(1);
+        calls[1].resolve(calls[1].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+        const done = await constrained.done();
+        await send[Symbol.asyncDispose]();
+        await tick();
+
+        expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
+        expect(done.outcomesOf(mic.live.handlers.openTrack), String(count)).toMatchObject([{ kind: "ok" }]);
+        expect(
+          entries.map((entry) => [entry.signal, entry.finalResultData?.code ?? null]),
+          String(count),
+        ).toEqual([
+          [String(open()), null],
+          [String(warm()), null],
+          ...warmUps.map(() => [String(warm()), null]),
+          [String(relabel({ label: "queued" })), null],
+          [String(constrain({ constraints: "hd" })), null],
+          ["mic.live.openTrack:gotTrack", "SF095"],
+          ["mic.live.openTrack:gotTrack", null],
+        ]);
+      }
+    });
+  });
+
+  describe("timedOut", () => {
+    /**
+     * A door whose open enters opening, whose work swing answers swung, or the engine tooSlow after 50 ms; with
+     * `transitions` lamps beside it (see warmingLamps).
+     */
+    function defineDoor(transitions: 0 | 1 | 2 = 0) {
+      const door = defineState<{ state: string; track: DisposableBox<Track> | null }>()
+        .name("door")
+        .signals({ open })
+        .variant("shut", { initial: true })
+        .variant("opening", {
+          handlers: {
+            swing: {
+              on: "work",
+              args: () => ({}),
+              outcomes: { swung: ok<{ track: DisposableBox<Track> }>(), tooSlow: timedOut(50) },
+            },
+          },
+        })
+        .variant("open")
+        .variant("stuck")
+        .build();
+      defineFlow(door.shut, { open: (d) => door.opening(d) });
+      defineFlow(
+        door.opening,
+        {},
+        { swung: (d, { track }) => door.open({ ...d, track }), tooSlow: (d) => door.stuck(d) },
+      );
+      defineFlow(door.open, {});
+      defineFlow(door.stuck, {});
+      const { calls, implementation } = controlled<typeof door.opening.handlers.swing>();
+      const { lamps, warmUps, register } = warmingLamps(transitions);
+      const target = { door: { state: "", track: null }, lamp: { n: 0 }, heater: { n: 0 } };
+      applyFlow(target, [door, ...lamps], (sm) => {
+        sm.addHandler(door.opening.handlers.swing, implementation);
+        register(sm);
+      });
+      return { door, calls, target, warmUps };
+    }
+
+    it("a work that has not answered within its timedOut gets that outcome from the engine: its row moves the node, done() records it, the work's signal aborts as timeout (SF100), and the late answer is dropped with its box", async () => {
+      vi.useFakeTimers();
+      try {
+        const { door, calls, target } = defineDoor();
+        const opened = dispatch(target, open());
+
+        await vi.advanceTimersByTimeAsync(49);
+        expect(String(stateVar(target.door))).toBe("door.opening");
+        await vi.advanceTimersByTimeAsync(1);
+        const done = await opened.done();
+        const track = new Track();
+        calls[0].resolve(calls[0].tools.answer.swung({ track: DisposableBox.of(track) }));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(String(stateVar(target.door))).toBe("door.stuck");
+        expect(done.kind).toBe(ResultKind.OK);
+        expect(done.outcomesOf(door.opening.handlers.swing)).toEqual([
+          {
+            handler: "door.opening.swing",
+            path: "door",
+            kind: "rejected",
+            name: "tooSlow",
+            reason: undefined,
+            data: undefined,
+          },
+        ]);
+        expect(calls[0].tools.signal.reason).toMatchObject({
+          kind: "timeout",
+          code: "SF100",
+          message: `door: its work door.opening.swing did not answer within 50 ms${suffix("SF100")}`,
+        });
+        expect(track.disposed).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an answer before the deadline folds, and the deadline then answers nothing: its timer is cleared", async () => {
+      vi.useFakeTimers();
+      try {
+        const { door, calls, target } = defineDoor();
+        const opened = dispatch(target, open());
+
+        await vi.advanceTimersByTimeAsync(49);
+        calls[0].resolve(calls[0].tools.answer.swung({ track: DisposableBox.of(new Track()) }));
+        const done = await opened.done();
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(String(stateVar(target.door))).toBe("door.open");
+        expect(done.outcomesOf(door.opening.handlers.swing)).toMatchObject([{ kind: "ok", name: "swung" }]);
+        expect(calls[0].tools.signal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a timedOut while the starting lock's transitions, one or two, are pending aborts the work's signal at once, and its outcome folds after the last end", async () => {
+      vi.useFakeTimers();
+      try {
+        for (const count of [1, 2] as const) {
+          const { door, calls, target, warmUps } = defineDoor(count);
+          const send = await lock(target);
+          const opened = send(open());
+          send(warm());
+
+          await vi.advanceTimersByTimeAsync(50);
+          expect(calls[0].tools.signal.reason, String(count)).toMatchObject({ kind: "timeout", code: "SF100" });
+          expect(String(stateVar(target.door)), String(count)).toBe("door.opening");
+          for (const warmUp of warmUps) {
+            warmUp(HandlerResult.ok());
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          const done = await opened.done();
+          await send[Symbol.asyncDispose]();
+
+          expect(String(stateVar(target.door)), String(count)).toBe("door.stuck");
+          expect(done.outcomesOf(door.opening.handlers.swing), String(count)).toMatchObject([
+            { kind: "rejected", name: "tooSlow" },
+          ]);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an answer while the starting lock's transitions, one or two, are pending clears the deadline though its fold waits for the last end", async () => {
+      vi.useFakeTimers();
+      try {
+        for (const count of [1, 2] as const) {
+          const { door, calls, target, warmUps } = defineDoor(count);
+          const send = await lock(target);
+          const opened = send(open());
+          send(warm());
+
+          await vi.advanceTimersByTimeAsync(49);
+          calls[0].resolve(calls[0].tools.answer.swung({ track: DisposableBox.of(new Track()) }));
+          await vi.advanceTimersByTimeAsync(100);
+          expect(String(stateVar(target.door)), String(count)).toBe("door.opening");
+          for (const warmUp of warmUps) {
+            warmUp(HandlerResult.ok());
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          const done = await opened.done();
+          await send[Symbol.asyncDispose]();
+
+          expect(String(stateVar(target.door)), String(count)).toBe("door.open");
+          expect(done.outcomesOf(door.opening.handlers.swing), String(count)).toMatchObject([
+            { kind: "ok", name: "swung" },
+          ]);
+          expect(calls[0].tools.signal.aborted, String(count)).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("other states", () => {
+    /** A meter that takes the mic's outcomes by rows of their names: gotTrack moves it to busy, refused counts. */
+    function defineMeter(gotTrack: (m: { n: number }) => ReducerReturn<{ n: number }> = (m) => m) {
+      const meter = defineState<{ n: number }>()
+        .name("meter")
+        .signals({ open })
+        .variant("idle", { initial: true })
+        .variant("busy")
+        .build();
+      defineFlow(
+        meter.idle,
+        {},
+        {
+          gotTrack: (m, _data: { track: DisposableBox<Track> }) => gotTrack(m),
+          refused: (m, _data: { name: string }) => ({ n: m.n + 1 }),
+        },
+      );
+      defineFlow(meter.busy, {});
+      return meter;
+    }
+
+    it("another state's row of a work's outcome takes it in the outcome's step, whatever its kind, and may move its node", async () => {
+      const mic = defineMic();
+      const meter = defineMeter((m) => meter.busy(m));
+      type Answers = Parameters<Implementation<OpenTrack>>[1]["answer"];
+      const answered = async (answer: (a: Answers) => Awaited<ReturnType<Implementation<OpenTrack>>>) => {
+        const target = { mic: blank, meter: { n: 0 } };
+        const entries: StateFlowLogEntry[] = [];
+        applyFlow(
+          target,
+          [mic, meter],
+          (sm) => sm.addHandler(mic.live.handlers.openTrack, async (_args, tools) => answer(tools.answer)),
+          { logHandlers: [(entry) => entries.push(entry)] },
+        );
+        await dispatch(target, open()).done();
+        await tick();
+        return {
+          mic: variantOf(target.mic),
+          meter: String(target.meter),
+          changed: entries[1].stateChanges.map((c) => c.stateName),
+        };
+      };
+
+      expect(await answered((a) => a.gotTrack({ track: DisposableBox.of(new Track()) }))).toEqual({
+        mic: "mic.streaming",
+        meter: "meter.busy(n=0)",
+        changed: ["mic", "meter"],
+      });
+      expect(await answered((a) => a.refused({ name: "denied" }))).toEqual({
+        mic: "mic.failed",
+        meter: "meter.idle(n=1)",
+        changed: ["mic", "meter"],
+      });
+    });
+
+    it("another state's row that answers a failed or a transition is an Error of the outcome's step (SF056): nothing commits", async () => {
+      const mic = defineMic();
+      const meter = defineMeter((m) => StateResult.ok(meter.busy(m), meter.idle(m)));
+      const target = { mic: blank, meter: { n: 0 } };
+      applyFlow(target, [mic, meter], (sm) =>
+        sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) =>
+          answer.gotTrack({ track: DisposableBox.of(new Track()) }),
+        ),
+      );
+
+      const done = await dispatch(target, open()).done();
+
+      expect(done.kind).toBe(ResultKind.Error);
+      expect(done.code).toBe("SF056");
+      expect(done.error?.message).toBe(
+        `meter: the result reducer gotTrack of meter.idle returned a transition or a failed; it answers with next only${suffix("SF056")}`,
+      );
+      expect([variantOf(target.mic), String(target.meter)]).toEqual(["mic.live", "meter.idle(n=0)"]);
+    });
+
+    it("a sibling of the answering node, of its state, does not take its outcome: only the node whose work answered moves", async () => {
+      const mic = defineMic();
+      const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
+        .name("room")
+        .variant("open", { initial: true })
+        .build();
+      const { calls, implementation } = controlled<OpenTrack>();
+      const target = { room: { mics: mic.items().with("a", mic.off(blank)).with("b", mic.off(blank)) } };
+      applyFlow(target, [room], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation));
+      dispatch(target, open());
+
+      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+      await tick();
+
+      expect(["a", "b"].map((key) => String(stateVar(target.room.mics.get(key) as object)))).toEqual([
+        "mic.streaming",
+        "mic.live",
+      ]);
+      expect(calls[1].tools.signal.aborted).toBe(false);
+    });
+
+    it("an outcome answered while the starting lock's transitions, one or two, are pending is taken after the last end, by the rules above: another state's row moves its node or, answering a failed, is an Error (SF056), and a sibling does not take it", async () => {
+      for (const count of [1, 2] as const) {
+        for (const moves of [true, false]) {
+          const mic = defineMic();
+          const meter = defineMeter(moves ? (m) => meter.busy(m) : (m) => StateResult.ok(meter.busy(m), meter.idle(m)));
+          const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
+            .name("room")
+            .variant("open", { initial: true })
+            .build();
+          const { calls, implementation } = controlled<OpenTrack>();
+          const { lamps, warmUps, register } = warmingLamps(count);
+          const target = {
+            room: { mics: mic.items().with("a", mic.off(blank)).with("b", mic.off(blank)) },
+            meter: { n: 0 },
+            lamp: { n: 0 },
+            heater: { n: 0 },
+          };
+          const entries: StateFlowLogEntry[] = [];
+          applyFlow(
+            target,
+            [room, meter, ...lamps],
+            (sm) => {
+              sm.addHandler(mic.live.handlers.openTrack, implementation);
+              register(sm);
+            },
+            { logHandlers: [(entry) => entries.push(entry)] },
+          );
+          const send = await lock(target);
+          send(open());
+          send(warm());
+
+          calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+          await tick();
+          expect(String(target.meter), String(count)).toBe("meter.idle(n=0)");
+          for (const warmUp of warmUps) {
+            warmUp(HandlerResult.ok());
+            await tick();
+          }
+          await send[Symbol.asyncDispose]();
+          await tick();
+
+          const mics = ["a", "b"].map((key) => String(stateVar(target.room.mics.get(key) as object)));
+          expect([...mics, String(target.meter)], `${count} ${moves}`).toEqual(
+            moves ? ["mic.streaming", "mic.live", "meter.busy(n=0)"] : ["mic.live", "mic.live", "meter.idle(n=0)"],
+          );
+          expect(entries.at(-1), `${count} ${moves}`).toMatchObject({
+            signal: "mic.live.openTrack:gotTrack",
+            finalResultData: { code: moves ? null : "SF056" },
+          });
+        }
+      }
+    });
+  });
+
+  describe("done()", () => {
+    it("done() of a send whose step started a work and declared a transition, sent at once or queued behind one or two pending transitions, resolves after the end and the fold, with every record: the step's, the end's, the work's and its fold step's", async () => {
+      for (const pending of [0, 1, 2] as const) {
+        const go = defineSignal("go");
+        const deck = defineState<{ n: number }>()
+          .name("deck")
+          .signals({ go })
+          .variant("off", { initial: true })
+          .variant("playing", {
+            handlers: {
+              cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
+              spin: { on: "work", args: () => ({}), outcomes: { spun: ok() } },
+            },
+          })
+          .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
+          .build();
+        defineFlow(deck.off, { go: (d) => deck.playing(d) });
+        defineFlow(deck.playing, {}, { spun: (d) => deck.spun(d) });
+        defineFlow(deck.spun, {});
+        const amp = defineState<{ n: number }>()
+          .name("amp")
+          .signals({ go })
+          .variant("off", { initial: true })
+          .variant("warming", { transitional: true })
+          .variant("on", {
+            async: true,
+            handlers: {
+              heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } },
+              glow: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
+            },
+          })
+          .build();
+        defineFlow(amp.off, { go: (a) => StateResult.transition(amp.on(a), amp.warming(a), amp.off(a)) });
+        defineFlow(amp.warming, {});
+        defineFlow(amp.on, {});
+        const { lamps, warmUps, register } = warmingLamps(pending);
+        const target = { deck: { n: 0 }, amp: { n: 0 }, lamp: { n: 0 }, heater: { n: 0 } };
+        applyFlow(target, [deck, amp, ...lamps], (sm) => {
+          sm.addHandler(deck.playing.handlers.cue, (_args, { answer }) => answer.cued());
+          sm.addHandler(deck.playing.handlers.spin, async (_args, { answer }) => answer.spun());
+          sm.addHandler(deck.spun.handlers.show, (_args, { answer }) => answer.showed());
+          sm.addHandler(amp.on.handlers.heat, async (_args, { answer }) => answer.heated());
+          sm.addHandler(amp.on.handlers.glow, (_args, { answer }) => answer.glowed());
+          register(sm);
+        });
+        await using send = await lock(target);
+        // With no lamp, nothing takes warm, and go is sent with nothing pending.
+        send(warm());
+        const sent = send(go());
+        for (const warmUp of warmUps) {
+          warmUp(HandlerResult.ok());
+        }
+        const done = await sent.done();
+
+        expect(String(stateVar(target.deck)), String(pending)).toBe("deck.spun");
+        expect(String(stateVar(target.amp)), String(pending)).toBe("amp.on");
+        expect(done.kind, String(pending)).toBe(ResultKind.OK);
+        expect(
+          done.outcomes.map(({ handler, name }) => `${handler} ${name}`),
+          String(pending),
+        ).toEqual([
+          "deck.playing.cue cued",
+          "amp.on.heat heated",
+          "amp.on.glow glowed",
+          "deck.playing.spin spun",
+          "deck.spun.show showed",
+        ]);
+      }
+    });
+
+    it("done() of an accepted abort whose step starts a work waits for that work's fold, as any send's does", async () => {
+      const stop = defineSignal("stop");
+      const kiln = defineState<{ n: number }>()
+        .name("kiln")
+        .signals({ warm, stop })
+        .variant("off", { initial: true })
+        .variant("warming", { transitional: true })
+        .variant("on", { async: true })
+        .variant("cooling", { handlers: { vent: { on: "work", args: () => ({}), outcomes: { vented: ok() } } } })
+        .variant("cold")
+        .build();
+      defineFlow(kiln.off, {
+        warm: (k) => StateResult.transition(kiln.on(k), kiln.warming(k), kiln.off(k), { timeoutMs: 60_000 }),
+      });
+      defineFlow(kiln.warming, { stop: (k) => kiln.cooling(k) });
+      defineFlow(kiln.on, {});
+      defineFlow(kiln.cooling, {}, { vented: (k) => kiln.cold(k) });
+      defineFlow(kiln.cold, {});
+      const vents = controlled<typeof kiln.cooling.handlers.vent>();
+      const target = { kiln: { n: 0 } };
+      applyFlow(target, [kiln], (sm) => {
+        sm.addHandler(kiln.cooling.handlers.vent, vents.implementation);
+        sm.addTransitionHandler(
+          kiln.on,
+          (_next, _snapshot, _prev, _key, signal) =>
+            new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+        );
+      });
+      dispatch(target, warm());
+
+      const aborted = dispatch(target, stop(), { abort: true });
+      const resolved = vi.fn();
+      void aborted.done().then(resolved);
+      await tick();
+      expect(String(stateVar(target.kiln))).toBe("kiln.cooling");
+      expect(resolved).not.toHaveBeenCalled();
+      vents.calls[0].resolve(vents.calls[0].tools.answer.vented());
+      const done = await aborted.done();
+
+      expect(String(stateVar(target.kiln))).toBe("kiln.cold");
+      expect(done.outcomesOf(kiln.cooling.handlers.vent)).toMatchObject([{ kind: "ok", name: "vented" }]);
+    });
+
+    it("disposeFlow during a declared transition gives each of its declared transition handlers a record of kind error carrying the TransitionAborted of kind disposed", async () => {
+      const lamp = defineState<{ n: number }>()
+        .name("lamp")
+        .signals({ warm })
+        .variant("off", { initial: true })
+        .variant("warming", { transitional: true })
+        .variant("on", {
+          async: true,
+          handlers: { heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } } },
+        })
+        .build();
+      defineFlow(lamp.off, { warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l)) });
+      defineFlow(lamp.warming, {});
+      defineFlow(lamp.on, {});
+      const target = { lamp: { n: 0 } };
+      applyFlow(target, [lamp], (sm) => sm.addHandler(lamp.on.handlers.heat, () => new Promise(() => {})));
+      const warming = dispatch(target, warm());
+
+      disposeFlow(target);
+      const done = await warming.done();
+
+      expect(done.code).toBe("SF044");
+      expect(done.outcomes.map(({ handler, path, kind, data }) => [handler, path, kind, data])).toEqual([
+        ["lamp.on.heat", "lamp", "error", new TransitionAborted("disposed", "SF046", "flow disposed")],
+      ]);
+      expect((done.outcomes[0].data as TransitionAborted).kind).toBe("disposed");
+    });
+  });
+
   describe("disposeFlow while an answer waits its turn", () => {
     it("the box of an answer that waits behind another holder, or behind the starting lock's pending transition, is disposed", async () => {
       const mic = defineMic();
-      const lamp = defineLamp();
+      const lamp = defineLamp("lamp");
       const behind = async (wait: (target: object) => Promise<unknown>) => {
         const { calls, implementation } = controlled<OpenTrack>();
         const target = { mic: blank, lamp: { n: 0 } };
@@ -733,7 +1415,7 @@ describe("work that does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, and a missing row for an outcome with data or a refusal", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, a timedOut answered by the implementation or without a row, off a work, or twice on one work", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/work-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);

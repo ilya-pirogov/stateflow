@@ -70,10 +70,27 @@ export function rejected(): OutcomeSpec<"rejected"> {
   return Object.freeze({ kind: "rejected" });
 }
 
+/** A work's refusal that the engine answers in the implementation's place (see {@link timedOut}). */
+export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
+  readonly timeoutMs: number;
+}
+
+/**
+ * An outcome of kind rejected that the engine answers for a work that has not answered within `ms` of its start: the
+ * outcome folds as an answer of the work would, and the work's signal aborts with a TransitionAborted of kind timeout.
+ * Only a work declares one, at most one each, and its implementation has no factory for it.
+ */
+export function timedOut(ms: number): TimedOutSpec {
+  return Object.freeze({ kind: "rejected", timeoutMs: ms });
+}
+
+/** An outcome other than a timedOut, which only a work declares. */
+type NotTimedOut<K extends OutcomeKind = OutcomeKind, D = unknown> = OutcomeSpec<K, D> & { readonly timeoutMs?: never };
+
 /**
  * A work, a handler that does not hold the target's lock. `args` builds its arguments from the node's committed
  * instance and a reducer's ctx, in reducer scope, so it reads its instance and the snapshot and nothing else, as a
- * reducer does. `outcomes` are what its implementation may answer, by name.
+ * reducer does. `outcomes` are what its implementation may answer, by name, and at most one timedOut.
  */
 export interface WorkSpec<TProps = any, TDefs = any> {
   readonly on: "work";
@@ -107,7 +124,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 export interface CallSpec {
   readonly on: "call";
   readonly args: PassedByCaller<object>;
-  readonly outcomes: Readonly<Record<string, OutcomeSpec<OutcomeKind, undefined>>>;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeKind, undefined>>>;
 }
 
 /**
@@ -142,12 +159,12 @@ export type HandlerSpec<TProps = any, TDefs = any> =
   | {
       readonly on: "enter" | "update" | "transition";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
+      readonly outcomes: Readonly<Record<string, NotTimedOut>>;
     }
   | {
       readonly on: "exit";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, Plain | OutcomeSpec<"rejected">>>;
+      readonly outcomes: Readonly<Record<string, Plain | NotTimedOut<"rejected">>>;
     }
   | {
       readonly on: "commit";
@@ -201,15 +218,19 @@ export interface DelegatingOutcome<Id extends string = string, Name extends stri
   onCommit(...delegates: Array<() => void>): DelegatingOutcome<Id, Name>;
 }
 
-/** Any outcome the declared handler `R` may answer. */
-export type AnswerOf<R> = Outcome<IdOf<R>, keyof OutcomesOf<R> & string>;
+/** The names of the outcomes `O` that an implementation answers: all but a timedOut, which the engine answers. */
+type AnsweredNames<O> = { [N in keyof O]: O[N] extends TimedOutSpec ? never : N }[keyof O] & string;
+
+/** Any outcome an implementation of the declared handler `R` may answer. */
+export type AnswerOf<R> = Outcome<IdOf<R>, AnsweredNames<OutcomesOf<R>>>;
 
 /**
- * The factories by which an implementation of `R` answers, one per declared outcome: `answer.gotStream({ stream })`
- * for one with data, `answer.nothingAsked()` for one without. `reason` is free text the outcome's record carries.
+ * The factories by which an implementation of `R` answers, one per declared outcome but a timedOut:
+ * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. `reason` is free text the
+ * outcome's record carries.
  */
 export type Answers<R extends HandlerRef> = {
-  readonly [N in keyof OutcomesOf<R> & string]: [DataOf<OutcomesOf<R>[N]>] extends [undefined]
+  readonly [N in AnsweredNames<OutcomesOf<R>>]: [DataOf<OutcomesOf<R>[N]>] extends [undefined]
     ? (reason?: string) => AnswerMade<R, N>
     : (data: DataOf<OutcomesOf<R>[N]>, reason?: string) => AnswerMade<R, N>;
 };
@@ -259,7 +280,7 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
  * threw or its promise rejected (`data` is what was thrown), or the engine ended a transition handler's transition
  * without its outcome: a timeout or an abort, whatever it answered, or another handler's refusal before it answered
  * (`data` is the TransitionAborted its signal aborts with); and `dropped`, a node work ended unanswered, as its node
- * left the variant or the flow was disposed (`reason` says which).
+ * left the variant, its arguments changed or the flow was disposed (`reason` says which).
  */
 export interface OutcomeRecord<Name extends string = string, Data = unknown> {
   readonly handler: string;
