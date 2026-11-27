@@ -1,0 +1,510 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  applyFlow,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  FAILURE,
+  type FailureData,
+  HandlerResult,
+  type Items,
+  ignored,
+  lock,
+  ok,
+  ResultKind,
+  rejected,
+  type StateFlowLogEntry,
+  type StateManager,
+  StateResult,
+  stateVar,
+} from "..";
+
+/**
+ * The outcomes of declared synchronous handlers, by kind and moment. An ok outcome with data of an enter or update
+ * handler is a named result of its variant under the outcome's name: the variant's row of that name folds it into the
+ * node in the same step, and every other state with a row of that name takes it there. A rejected outcome refuses the
+ * step, and the failed step's FAILURE row gets its name and its data. An ignored outcome, or an ok one without data,
+ * changes nothing. The send's result records every outcome. Definitions are made inside each test, because defineFlow
+ * binds once per variant.
+ */
+describe("outcomes of declared synchronous handlers", () => {
+  const start = defineSignal("start");
+  const stop = defineSignal("stop");
+  const change = defineSignal<{ volume: number }>("change");
+
+  type StreamProps = { track: string | null; volume: number; applied: number | null };
+  const blank: StreamProps = { track: null, volume: 0, applied: null };
+
+  // Log entries and a work's answer arrive on later microtasks; a timer turn is after all of them.
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+  const variantOf = (instance: object): string => String(stateVar(instance));
+
+  /**
+   * A stream: start enters live, change gives live another instance, stop leaves it, each with failed as its failed.
+   * live declares open (enter), check (enter), apply (update), close (exit), announce (commit) and watch (a work);
+   * failed declares note (enter). `failures` collects what failed's FAILURE row gets.
+   */
+  function defineStream(failures: FailureData[] = []) {
+    const stream = defineState<StreamProps>()
+      .name("stream")
+      .signals({ start, stop, change })
+      .variant("off", { initial: true })
+      .variant("live", {
+        handlers: {
+          open: {
+            on: "enter",
+            args: (s) => ({ volume: s.volume }),
+            outcomes: {
+              opened: ok<{ track: string }>(),
+              none: ignored(),
+              plain: ok(),
+              refused: rejected<{ code: number }>(),
+            },
+          },
+          check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected() } },
+          apply: {
+            on: "update",
+            args: (s) => ({ volume: s.volume }),
+            outcomes: { applied: ok<{ volume: number }>(), skipped: ignored(), ended: rejected() },
+          },
+          close: {
+            on: "exit",
+            args: () => ({}),
+            outcomes: { closed: ok(), left: ignored(), stuck: rejected<{ why: string }>() },
+          },
+          announce: {
+            on: "commit",
+            args: (s) => ({ track: s.track }),
+            outcomes: { announced: ok(), quiet: ignored() },
+          },
+          watch: { on: "work", args: () => ({}), outcomes: { watched: ok() } },
+        },
+      })
+      .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
+      .build();
+    defineFlow(stream.off, { start: (s) => StateResult.ok(stream.live(s), stream.failed(s)) });
+    defineFlow(
+      stream.live,
+      {
+        change: (s, { volume }) => StateResult.ok(stream.live({ ...s, volume }), stream.failed(s)),
+        stop: (s) => StateResult.ok(stream.off(s), stream.failed(s)),
+      },
+      {
+        opened: (s, { track }) => ({ ...s, track }),
+        applied: (s, { volume }) => ({ ...s, applied: volume }),
+      },
+    );
+    defineFlow(
+      stream.failed,
+      {},
+      {
+        [FAILURE]: (s, failure) => {
+          failures.push(failure);
+          return s;
+        },
+      },
+    );
+    return stream;
+  }
+  type Stream = ReturnType<typeof defineStream>;
+
+  function applyStream(stream: Stream, setup: (sm: StateManager) => void, from: StreamProps = blank) {
+    const entries: StateFlowLogEntry[] = [];
+    const target = { stream: from };
+    applyFlow(target, [stream], setup, { logHandlers: [(entry) => entries.push(entry)] });
+    return { target, entries };
+  }
+
+  describe("an ok outcome", () => {
+    it("an enter handler's ok outcome with data folds into its node by the variant's row of its name, in its step: the commit handlers see it folded", () => {
+      const stream = defineStream();
+      const announced: unknown[] = [];
+      const { target } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        sm.addHandler(stream.live.handlers.announce, (args, { answer }) => {
+          announced.push(args);
+          return answer.announced();
+        });
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+
+      expect(target.stream).toMatchObject({ track: "mic" });
+      expect(variantOf(target.stream)).toBe("stream.live");
+      expect(announced).toEqual([{ track: "mic" }]);
+    });
+
+    it("an update handler's ok outcome with data folds likewise", () => {
+      const stream = defineStream();
+      const { target } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.apply, ({ volume }, { answer }) => answer.applied({ volume: volume * 10 }));
+      });
+      dispatch(target, start());
+
+      expect(dispatch(target, change({ volume: 3 })).kind).toBe(ResultKind.OK);
+
+      expect(target.stream).toMatchObject({ volume: 3, applied: 30 });
+    });
+
+    it("an ok outcome without data and an ignored outcome change nothing, at entry, update and exit, and the step commits", async () => {
+      const stream = defineStream();
+      const { target, entries } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.plain());
+        sm.addHandler(stream.live.handlers.check, (_args, { answer }) => answer.fine());
+        sm.addHandler(stream.live.handlers.apply, (_args, { answer }) => answer.skipped("same volume"));
+        sm.addHandler(stream.live.handlers.close, (_args, { answer }) => answer.left());
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+      expect(dispatch(target, change({ volume: 1 })).kind).toBe(ResultKind.OK);
+      expect(dispatch(target, stop()).kind).toBe(ResultKind.OK);
+
+      expect(variantOf(target.stream)).toBe("stream.off");
+      expect(target.stream).toMatchObject({ track: null, volume: 1, applied: null });
+      await tick();
+      expect(
+        entries.flatMap((entry) => entry.handlerResults.map(({ handlerName, result }) => [handlerName, result])),
+      ).toEqual([
+        ["stream.live.open", "OK(plain)"],
+        ["stream.live.check", "OK(fine)"],
+        ["stream.live.apply", "Ignored(skipped): same volume"],
+        ["stream.live.close", "Ignored(left)"],
+      ]);
+    });
+
+    it("a row that folds an outcome into another variant is an Error that refuses the step (SF061)", () => {
+      const stream = defineState<StreamProps>()
+        .name("stream")
+        .signals({ start })
+        .variant("off", { initial: true })
+        .variant("live", {
+          handlers: { open: { on: "enter", args: () => ({}), outcomes: { opened: ok<{ track: string }>() } } },
+        })
+        .build();
+      defineFlow(stream.off, { start: (s) => stream.live(s) });
+      defineFlow(stream.live, {}, { opened: (s, { track }) => stream.off({ ...s, track }) });
+      const target = { stream: blank };
+      applyFlow(target, [stream], (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+      });
+
+      const result = dispatch(target, start());
+
+      expect(result.kind).toBe(ResultKind.Error);
+      expect(result.code).toBe("SF061");
+      expect(variantOf(target.stream)).toBe("stream.off");
+    });
+  });
+
+  describe("a rejected outcome", () => {
+    it("an enter, update or exit handler's rejected outcome refuses the step: the failed its reducer named commits, and its FAILURE row gets kind rejected, the outcome's name, its reason and a frozen copy of its data", () => {
+      const failures: FailureData[] = [];
+      const stream = defineStream(failures);
+      const refusal = { code: 7 };
+      // Each target refuses at the handler it names; every other handler of it answers without refusing.
+      const refusing = (refuse: "open" | "apply" | "close") =>
+        applyStream(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
+            refuse === "open" ? answer.refused(refusal, "the browser refused") : answer.plain(),
+          );
+          sm.addHandler(stream.live.handlers.apply, (_args, { answer }) =>
+            refuse === "apply" ? answer.ended("the track ended") : answer.skipped(),
+          );
+          sm.addHandler(stream.live.handlers.close, (_args, { answer }) =>
+            refuse === "close" ? answer.stuck({ why: "busy" }) : answer.closed(),
+          );
+        }).target;
+
+      const atEntry = refusing("open");
+      const refused = dispatch(atEntry, start());
+      const atUpdate = refusing("apply");
+      dispatch(atUpdate, start());
+      const atExit = refusing("close");
+      dispatch(atExit, start());
+
+      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "the browser refused"]);
+      expect(dispatch(atUpdate, change({ volume: 2 })).kind).toBe(ResultKind.Rejected);
+      // The failed step leaves live too, so close refuses again there. A failed step commits whatever its handlers
+      // answer, and its own refusal makes the send's result an Error.
+      expect(dispatch(atExit, stop()).kind).toBe(ResultKind.Error);
+      expect([atEntry, atUpdate, atExit].map((target) => variantOf(target.stream))).toEqual([
+        "stream.failed",
+        "stream.failed",
+        "stream.failed",
+      ]);
+      expect(failures).toEqual([
+        { kind: "rejected", reason: "the browser refused", error: undefined, outcome: "refused", data: { code: 7 } },
+        { kind: "rejected", reason: "the track ended", error: undefined, outcome: "ended" },
+        { kind: "rejected", reason: undefined, error: undefined, outcome: "stuck", data: { why: "busy" } },
+      ]);
+      expect(failures[0].data).not.toBe(refusal);
+      expect(Object.isFrozen(failures[0].data)).toBe(true);
+    });
+
+    it("a refusal that names no declared outcome gives FAILURE no outcome: a throw is kind error", () => {
+      const failures: FailureData[] = [];
+      const stream = defineStream(failures);
+      const { target } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.open, () => {
+          throw new Error("no device");
+        });
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.Error);
+
+      expect(failures).toHaveLength(1);
+      expect(Object.keys(failures[0]).sort()).toEqual(["error", "kind", "reason"]);
+      expect(failures[0]).toMatchObject({ kind: "error", reason: "no device" });
+    });
+
+    it("of two refusals of one step, the earlier's outcome and data reach FAILURE", () => {
+      const failures: FailureData[] = [];
+      const stream = defineStream(failures);
+      const { target } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.refused({ code: 1 }));
+        sm.addHandler(stream.live.handlers.check, (_args, { answer }) => answer.blown());
+      });
+
+      dispatch(target, start());
+
+      expect(failures).toMatchObject([{ kind: "rejected", outcome: "refused", data: { code: 1 } }]);
+    });
+  });
+
+  describe("a commit handler's outcome", () => {
+    it("is logged by name and refuses nothing", async () => {
+      const stream = defineStream();
+      const { target, entries } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.announce, (_args, { answer }) => answer.quiet("nobody listens"));
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+
+      await tick();
+      expect(entries[0].handlerResults).toEqual([
+        {
+          type: "commit",
+          handlerName: "stream.live.announce",
+          stateName: "stream",
+          result: "Ignored(quiet): nobody listens",
+        },
+      ]);
+    });
+  });
+
+  describe("other states", () => {
+    /** A panel that takes the stream's opened and, were it reached, its refused and none outcomes. */
+    function definePanel(taken: string[]) {
+      const panel = defineState<{ track: string | null }>()
+        .name("panel")
+        .signals({ start })
+        .variant("shown", { initial: true })
+        .build();
+      defineFlow(
+        panel.shown,
+        {},
+        {
+          opened: (p, { track }: { track: string }) => {
+            taken.push("opened");
+            return { ...p, track };
+          },
+          refused: (p) => {
+            taken.push("refused");
+            return p;
+          },
+          none: (p) => {
+            taken.push("none");
+            return p;
+          },
+        },
+      );
+      return panel;
+    }
+
+    it("take an enter handler's ok outcome with data by their row of its name, in the same step", () => {
+      const stream = defineStream();
+      const taken: string[] = [];
+      const panel = definePanel(taken);
+      const target = { stream: blank, panel: { track: null } };
+      applyFlow(target, [stream, panel], (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+
+      expect(taken).toEqual(["opened"]);
+      expect(target.panel).toMatchObject({ track: "mic" });
+    });
+
+    it("never take a rejected or an ignored outcome", () => {
+      const stream = defineStream();
+      const taken: string[] = [];
+      const panel = definePanel(taken);
+      let answerWith: "none" | "refused" = "none";
+      const target = { stream: blank, panel: { track: null } };
+      applyFlow(target, [stream, panel], (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
+          answerWith === "none" ? answer.none() : answer.refused({ code: 1 }),
+        );
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+      dispatch(target, stop());
+      answerWith = "refused";
+      expect(dispatch(target, start()).kind).toBe(ResultKind.Rejected);
+
+      expect(taken).toEqual([]);
+    });
+
+    it("a sibling of the same state does not take a node's outcome: only the node that answered folds it", () => {
+      const stream = defineStream();
+      const desk = defineState<{ streams: Items<Stream> }>()
+        .name("desk")
+        .signals({ start })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(desk.open, {});
+      const target = {
+        desk: { streams: stream.items().with("a", stream.off(blank)).with("b", stream.live(blank)) },
+      };
+      applyFlow(target, [desk], (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+      });
+
+      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
+
+      expect(target.desk.streams.get("a")).toMatchObject({ track: "mic" });
+      expect(target.desk.streams.get("b")).toMatchObject({ track: null });
+    });
+  });
+
+  describe("the records of a send's result", () => {
+    it("the result reports each declared handler's outcome, per node, in the order of the calls, the failed step's handlers and a throw's error included; outcomesOf narrows them to one handler", () => {
+      const stream = defineStream();
+      const thrown = new Error("no device");
+      const answering = (answer: "refuse" | "throw") =>
+        applyStream(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, tools) => {
+            if (answer === "throw") {
+              throw thrown;
+            }
+            return tools.answer.refused({ code: 2 }, "busy");
+          });
+          sm.addHandler(stream.live.handlers.check, (_args, tools) => tools.answer.fine());
+          sm.addHandler(stream.failed.handlers.note, (_args, tools) => tools.answer.noted());
+        }).target;
+
+      const refused = dispatch(answering("refuse"), start());
+      const failed = dispatch(answering("throw"), start());
+
+      expect(refused.outcomes).toEqual([
+        {
+          handler: "stream.live.open",
+          path: "stream",
+          kind: "rejected",
+          name: "refused",
+          reason: "busy",
+          data: { code: 2 },
+        },
+        { handler: "stream.live.check", path: "stream", kind: "ok", name: "fine", reason: undefined, data: undefined },
+        {
+          handler: "stream.failed.note",
+          path: "stream",
+          kind: "ok",
+          name: "noted",
+          reason: undefined,
+          data: undefined,
+        },
+      ]);
+      expect(failed.outcomesOf(stream.live.handlers.open)).toEqual([
+        { handler: "stream.live.open", path: "stream", kind: "error", name: "error", reason: undefined, data: thrown },
+      ]);
+    });
+
+    it("a send that declares a transition reports its temp step's records on its result, and those of an end that ran inside it after them", () => {
+      const job = defineState<{ n: number }>()
+        .name("job")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("running", {
+          transitional: true,
+          handlers: { mark: { on: "enter", args: () => ({}), outcomes: { marked: ok() } } },
+        })
+        .variant("done", {
+          async: true,
+          handlers: { finish: { on: "enter", args: () => ({}), outcomes: { finished: ok() } } },
+        })
+        .variant("failed")
+        .build();
+      defineFlow(job.idle, { start: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) });
+      defineFlow(job.running, {});
+      defineFlow(job.done, {});
+      defineFlow(job.failed, {});
+      // With a transition handler on done the transition waits for its work; with none its end runs inside the send.
+      const sending = (working: boolean) => {
+        const target = { job: { n: 0 } };
+        applyFlow(target, [job], (sm) => {
+          sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.marked());
+          sm.addHandler(job.done.handlers.finish, (_args, { answer }) => answer.finished());
+          if (working) {
+            sm.addTransitionHandler(job.done, async () => HandlerResult.ok());
+          }
+        });
+        return dispatch(target, start());
+      };
+
+      const pending = sending(true);
+      const ended = sending(false);
+
+      expect(pending.kind).toBe(ResultKind.InTransition);
+      expect(pending.outcomes.map(({ name }) => name)).toEqual(["marked"]);
+      expect(ended.kind).toBe(ResultKind.OK);
+      expect(ended.outcomes.map(({ name }) => name)).toEqual(["marked", "finished"]);
+      return pending.done();
+    });
+
+    it("a send whose step started a work reports its handlers' records on its result and on its done(), the work's after them", async () => {
+      const stream = defineStream();
+      const { target } = applyStream(stream, (sm) => {
+        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        sm.addHandler(stream.live.handlers.watch, async (_args, { answer }) => answer.watched());
+      });
+      await using send = await lock(target);
+
+      const result = send(start());
+      const done = await result.done();
+
+      expect(result.outcomes.map(({ name }) => name)).toEqual(["opened"]);
+      expect(done.outcomes.map(({ name }) => name)).toEqual(["opened", "watched"]);
+    });
+  });
+
+  describe("commit delegates", () => {
+    it("the delegates an outcome carries run right after its step commits, before the commit handlers; a refused step drops them", () => {
+      const stream = defineStream();
+      const ran: string[] = [];
+      const checking = (blow: boolean) =>
+        applyStream(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
+            answer.plain().onCommit(
+              () => ran.push("first"),
+              () => ran.push("second"),
+            ),
+          );
+          sm.addHandler(stream.live.handlers.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
+          sm.addHandler(stream.live.handlers.announce, (_args, { answer }) => {
+            ran.push("commit");
+            return answer.announced();
+          });
+        }).target;
+
+      expect(dispatch(checking(true), start()).kind).toBe(ResultKind.Rejected);
+      expect(ran).toEqual([]);
+      expect(dispatch(checking(false), start()).kind).toBe(ResultKind.OK);
+
+      expect(ran).toEqual(["first", "second", "commit"]);
+    });
+  });
+});

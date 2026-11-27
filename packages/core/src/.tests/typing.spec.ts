@@ -55,6 +55,15 @@ describe("typing", () => {
     expect(marked.length).toBeGreaterThan(0);
   }, 60_000); // A program over the package's sources takes the compiler a few seconds.
 
+  it("the fixture of declared exit, update, enter and commit handlers fails to compile exactly on its marked lines", () => {
+    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures/typing-21.ts"));
+
+    const unexpected = [...diagnosed].filter(([line]) => !marked.includes(line));
+    expect(unexpected).toEqual([]);
+    expect([...diagnosed.keys()].sort((a, b) => a - b)).toEqual(marked);
+    expect(marked.length).toBeGreaterThan(0);
+  }, 60_000);
+
   describe("relations that hold", () => {
     const driver = defineState<{ url: string; manifest: string | null }>()
       .name("driver")

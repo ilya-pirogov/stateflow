@@ -37,6 +37,9 @@ export type OutcomeKind = "ok" | "ignored" | "rejected";
 declare const DATA: unique symbol;
 declare const SPEC: unique symbol;
 
+// The key under which an outcome carries its commit delegates (see delegatesOf).
+const DELEGATES = Symbol("DELEGATES");
+
 /** One declared outcome: its kind, and in its type the data it carries, `undefined` for none. */
 export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
   readonly kind: K;
@@ -78,11 +81,44 @@ export interface WorkSpec<TProps = any, TDefs = any> {
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
 
+/** An outcome that carries no data and does not refuse: all a commit handler may answer. */
+type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
+
+/**
+ * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a work), and what
+ * it may answer (`outcomes`). The synchronous moments run inside a step, where a handler of that kind an adder registered
+ * runs (see EnterHandler, StateHandler, CommitHandler):
+ * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
+ *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
+ *   one refuses the step;
+ * - `exit`, before the commit of a step that leaves the variant at a node: a rejected outcome refuses the step, and an
+ *   ok one carries no data, since the node keeps no instance of the variant to fold it into;
+ * - `commit`, right after a step that entered the variant committed: it cannot refuse, so it answers ok or ignored,
+ *   without data.
+ */
+export type HandlerSpec<TProps = any, TDefs = any> =
+  | WorkSpec<TProps, TDefs>
+  | {
+      readonly on: "enter" | "update";
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+      readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
+    }
+  | {
+      readonly on: "exit";
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+      readonly outcomes: Readonly<Record<string, Plain | OutcomeSpec<"rejected">>>;
+    }
+  | {
+      readonly on: "commit";
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+      readonly outcomes: Readonly<Record<string, Plain>>;
+    };
+
 /** A variant's declared handlers, by name. */
-export type HandlerSpecs = Readonly<Record<string, WorkSpec>>;
+export type HandlerSpecs = Readonly<Record<string, HandlerSpec>>;
 
 /** A declared handler as code names it, `state.variant.handlers.<name>`; its id is `<state>.<variant>.<name>`. */
-export interface HandlerRef<Id extends string = string, S extends WorkSpec = WorkSpec> {
+export interface HandlerRef<Id extends string = string, S extends HandlerSpec = HandlerSpec> {
   readonly id: Id;
   /** Type-only: the declaration, which types the handler's implementation and its records. No object holds it at run
    * time and no code outside this module can name its key, so only a ref from a variant's `handlers` has it, and a
@@ -90,8 +126,9 @@ export interface HandlerRef<Id extends string = string, S extends WorkSpec = Wor
   readonly [SPEC]: S;
 }
 
-type SpecOf<R> = R extends HandlerRef<string, infer S> ? S : never;
-type IdOf<R> = R extends HandlerRef<infer Id, WorkSpec> ? Id : never;
+/** The declaration of the declared handler `R`. */
+export type SpecOf<R> = R extends HandlerRef<string, infer S> ? S : never;
+type IdOf<R> = R extends HandlerRef<infer Id, HandlerSpec> ? Id : never;
 type OutcomesOf<R> = SpecOf<R>["outcomes"];
 
 /** The data an outcome declared as `O` carries, `undefined` for none. */
@@ -109,6 +146,18 @@ export interface Outcome<Id extends string = string, Name extends string = strin
   readonly reason: string | undefined;
 }
 
+/** An outcome of an exit, update or enter handler, which runs before its step's commit and so may leave work to it. */
+export interface DelegatingOutcome<Id extends string = string, Name extends string = string> extends Outcome<Id, Name> {
+  /**
+   * This outcome with `delegates` added after the ones it carries. When the step whose handler answered it commits, the
+   * engine calls them right after the commit, before the commit handlers, in the order of the handler calls; a step
+   * that does not commit drops them, whatever the outcome's kind. So a handler that replaces a resource releases the
+   * old one here, and a refused step leaves the world as it leaves the state. A delegate runs and throws as a delegate
+   * of HandlerResult.onCommit does.
+   */
+  onCommit(...delegates: Array<() => void>): DelegatingOutcome<Id, Name>;
+}
+
 /** Any outcome the declared handler `R` may answer. */
 export type AnswerOf<R> = Outcome<IdOf<R>, keyof OutcomesOf<R> & string>;
 
@@ -118,24 +167,43 @@ export type AnswerOf<R> = Outcome<IdOf<R>, keyof OutcomesOf<R> & string>;
  */
 export type Answers<R extends HandlerRef> = {
   readonly [N in keyof OutcomesOf<R> & string]: [DataOf<OutcomesOf<R>[N]>] extends [undefined]
-    ? (reason?: string) => Outcome<IdOf<R>, N>
-    : (data: DataOf<OutcomesOf<R>[N]>, reason?: string) => Outcome<IdOf<R>, N>;
+    ? (reason?: string) => AnswerMade<R, N>
+    : (data: DataOf<OutcomesOf<R>[N]>, reason?: string) => AnswerMade<R, N>;
 };
+
+/** The outcome `N` of `R` as its factory makes it: with commit delegates for a handler that runs before its step's
+ * commit, plain for a commit handler, whose step has committed, and a work, whose answer is a step of its own. */
+type AnswerMade<R, N extends string> =
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" } ? DelegatingOutcome<IdOf<R>, N> : Outcome<IdOf<R>, N>;
 
 /** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes` (see {@link Answers}). */
 export function answersOf(
   id: string,
-  outcomes: WorkSpec["outcomes"],
+  outcomes: HandlerSpec["outcomes"],
 ): Readonly<Record<string, (first?: unknown, second?: unknown) => Outcome>> {
   const answer = (name: string, kind: OutcomeKind) => (first?: unknown, second?: unknown) => {
     // The data of an outcome is an object (ok and rejected type it so), so a string or no first argument is the
     // reason of an outcome that carries no data.
     const [data, reason] = first === undefined || typeof first === "string" ? [undefined, first] : [first, second];
-    return Object.freeze({ handler: id, name, kind, data, reason: reason as string | undefined });
+    return outcome({ handler: id, name, kind, data, reason: reason as string | undefined }, []);
   };
   return Object.freeze(
     Object.fromEntries(Object.entries(outcomes).map(([name, { kind }]) => [name, answer(name, kind)])),
   );
+}
+
+/** A frozen outcome of `fields` that carries `delegates` (see DelegatingOutcome.onCommit and {@link delegatesOf}). */
+function outcome(fields: Outcome, delegates: ReadonlyArray<() => void>): DelegatingOutcome {
+  return Object.freeze({
+    ...fields,
+    [DELEGATES]: delegates,
+    onCommit: (...more: Array<() => void>) => outcome(fields, [...delegates, ...more]),
+  });
+}
+
+/** @internal The commit delegates `answered`, an outcome an answer factory made, carries, in the order they run. */
+export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
+  return (answered as Outcome & { readonly [DELEGATES]: ReadonlyArray<() => void> })[DELEGATES];
 }
 
 /**

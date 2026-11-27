@@ -52,9 +52,10 @@ import { EventEmitter } from "events";
 import { DisposableBox, madeDisposableBoxes } from "./box";
 import {
   type ChangePredicate,
+  type Declared,
+  declaredFor,
   type HandlerRegistry,
   handlersFor,
-  type Implementation,
   type Implementations,
   type Registered,
   type StateManager,
@@ -70,14 +71,7 @@ import {
   type StateFlowLogHandler,
   withGlobalLogHandlers,
 } from "./logger";
-import {
-  answersOf,
-  type HandlerRef,
-  type HandlerSpecs,
-  type Outcome,
-  type OutcomeRecord,
-  type WorkSpec,
-} from "./outcomes";
+import { answersOf, type HandlerRef, type HandlerSpecs, type Outcome, type OutcomeRecord } from "./outcomes";
 import { isInReducer, runInReducer } from "./reducer-scope";
 import {
   type Answer,
@@ -93,7 +87,7 @@ import {
   reducerContext,
   type TreeReducers,
 } from "./reducers";
-import { HandlerResult, mergeResults, Result, ResultCollector, ResultKind, Verdict } from "./result";
+import { HandlerResult, mergeResults, outcomeResult, Result, ResultCollector, ResultKind, Verdict } from "./result";
 import type { Signal } from "./signal";
 import {
   type AnyDefinition,
@@ -516,6 +510,9 @@ type DispatchRun = {
   lockId: symbol | null;
   /** The node works its steps started, which the done() of its result waits for (see awaitNodeWorks). */
   nodeWorks: NodeWork[];
+  /** The records of the outcomes its steps' declared exit, update and enter handlers answered, in the order of their
+   * calls, which the result of its entry reports (see finish). */
+  outcomes: OutcomeRecord[];
 };
 
 /**
@@ -554,9 +551,9 @@ type AnswerMessage = Signal & { readonly [ANSWER]: { work: NodeWork; outcome: Ou
 /** A transition handler called as a transition's work, and the Result it settled to; null until it settles. */
 type WorkCall = { call: HandlerCall; handler: Registered; result: Result | null };
 
-/** A commit delegate (see HandlerResult.onCommit), with the exit, update, enter or transition call and the handler
- * whose result carried it, which the log entry of its throw names. */
-type DelegateCall = { call: HandlerCall; handler: Registered; delegate: () => void };
+/** A commit delegate (see HandlerResult.onCommit), with the exit, update, enter or transition call and the name of
+ * the handler whose result carried it, which the log entry of its throw names. */
+type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
 
 /** A declared transition from its start to its end; see {@link startTransition}. Each transition a dispatch declares
  * has its own: its work, its timer and its signal belong to it alone. */
@@ -1123,13 +1120,15 @@ function newRun(
     aborted,
     lockId,
     nodeWorks: [],
+    outcomes: [],
   };
 }
 
-/** Tags `result` with the run's signal, finishes the run's entry with it and `snapshot`, its final states, tells the
- * taps the step ended (see FlowTap.ended), and returns it. Every entry, a muted one too, ends here. */
+/** Tags `result` with the run's signal and the records of the outcomes its declared handlers answered, finishes the
+ * run's entry with it and `snapshot`, its final states, tells the taps the step ended (see FlowTap.ended), and returns
+ * it. Every entry, a muted one too, ends here. */
 function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Result {
-  const tagged = result.withSignal(run.signal);
+  const tagged = result.withSignal(run.signal).withOutcomes(run.outcomes);
   finishEntry(run.meta, run.collector, snapshot, tagged, run.mute);
   if (taps.size > 0) {
     const { entry } = run.collector;
@@ -1580,6 +1579,7 @@ function runFailedStep(run: DispatchRun, step: Step, refused: Refused, cause: "t
     kind: cause ?? (failure.kind === ResultKind.Rejected ? "rejected" : "error"),
     reason: failure.message ?? failure.error?.message,
     error: failure.error ?? undefined,
+    ...(failure.outcomeName === undefined ? {} : { outcome: failure.outcomeName }),
     ...(failure.data === undefined ? {} : { data: Object.freeze({ ...failure.data }) }),
   });
   const { refusal } = runStep(run, step, { failure: data, named, planned });
@@ -1741,11 +1741,11 @@ function runStep(
     meta.pending.push(...starting);
 
     // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.
-    for (const { call, handler, delegate } of delegates) {
+    for (const { call, name, delegate } of delegates) {
       try {
         delegate();
       } catch (err) {
-        collector.logHandler(call.name, "commit", handler.name, Verdict.error(err));
+        collector.logHandler(call.name, "commit", name, Verdict.error(err));
       }
     }
 
@@ -2040,16 +2040,20 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 }
 
 /**
- * Runs every handler of one phase of a step: the calls in their order (see {@link prepareStep}), each call's
- * handlers in registration order, each logged as a handler result. An update or enter handler gets `signal`, the
- * step's AbortSignal, fifth (see EnterHandler). The named results the handlers return are added to `named`, with
- * their calls, and the commit delegates their results carry, whatever their kind, to `delegates`, in the order of the
- * calls. Returns the merge, in that order, of the failures among their results (a Rejected, or an Error, which a throw
- * becomes; see Result.merge), which refuses the step, or null when none failed. The phase's other handlers run anyway,
- * and an Ignored refuses nothing.
+ * Runs every handler of one phase of a step.
+ * - Order: the calls in their order (see {@link prepareStep}); for each call, its variant's declared handlers of the
+ *   phase in the order it declares them (see {@link callDeclared}), then its added ones in registration order.
+ * - What each gets: an update or enter handler gets `signal`, the step's AbortSignal, an added one fifth (see
+ *   EnterHandler), a declared one in its tools; an exit handler gets none.
+ * - What is collected: each handler's result is logged; a declared one's outcome is recorded in `run.outcomes`; the
+ *   named results, a declared one's ok outcome with data among them, go to `named` with their calls, and the commit
+ *   delegates the results carry, whatever their kind, to `delegates`, in the order of the calls.
+ * - What it returns: the merge, in that order, of the failures among the results (a Rejected, or an Error, which a
+ *   throw becomes; see Result.merge), which refuses the step, or null when none failed. The phase's other handlers run
+ *   anyway, and an Ignored refuses nothing.
  */
 function runPhase(
-  { target, meta, collector }: DispatchRun,
+  run: DispatchRun,
   kind: "exit" | "update" | "enter",
   calls: HandlerCall[],
   snapshot: FlowSnapshot,
@@ -2057,34 +2061,57 @@ function runPhase(
   signal: AbortSignal,
   delegates: DelegateCall[],
 ): Result | null {
+  const { target, meta, collector } = run;
   const results: Result[] = [];
 
-  // An exit handler releases and makes nothing, so it gets no signal (see StateHandler).
-  const fifth = kind === "exit" ? [] : [signal];
+  // An exit handler releases and makes nothing, so it gets no signal (see StateHandler): an added one is called with
+  // no fifth argument at all.
+  const stepSignal = kind === "exit" ? undefined : signal;
+  const fifth = stepSignal === undefined ? [] : [stepSignal];
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
-    for (const handler of handlersFor(meta.handlers, variant, kind)) {
+    // A declared handler's `ref` is its own; an added one has none, and its return is a Result already.
+    const handlers = [
+      ...declaredFor(meta.implementations, variant, kind).map((declared) => ({
+        name: declared.ref.id,
+        ref: declared.ref,
+        invoke: () => callDeclared(declared, call, snapshot, stepSignal),
+      })),
+      ...handlersFor(meta.handlers, variant, kind).map((handler) => ({
+        name: handler.name,
+        ref: null,
+        invoke: () => handler.cb.call(handler.context, call.instance, snapshot, call.prev, call.key, ...fifth),
+      })),
+    ];
+    for (const { name, ref, invoke } of handlers) {
+      let answered: unknown;
       let result: Result;
       try {
-        const returned = handler.cb.call(handler.context, call.instance, snapshot, call.prev, call.key, ...fifth);
-        result = stepResult(returned, handler.name, kind, variant);
+        answered = invoke();
+        // A declared handler's outcome becomes the HandlerResult the step takes; a promise goes on as it is, and
+        // stepResult refuses it.
+        const returned = ref === null || isThenable(answered) ? answered : outcomeResult(answered as Outcome, variant);
+        result = stepResult(returned, name, kind, variant);
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw.
         result = Verdict.error(err);
       }
-      collector.logHandler(call.name, kind, handler.name, result);
+      collector.logHandler(call.name, kind, name, result);
       taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, kind, call, result));
+      if (ref !== null) {
+        run.outcomes.push(stepRecord(ref, call, answered as Outcome, result));
+      }
       if (result instanceof HandlerResult && result.named !== null) {
         named.push({ call, name: result.named.name, data: result.named.data });
       }
       if (result instanceof HandlerResult) {
-        delegates.push(...result.delegates.map((delegate) => ({ call, handler, delegate })));
+        delegates.push(...result.delegates.map((delegate) => ({ call, name, delegate })));
       }
 
       // Tagged so that, when this result refuses the step, the dispatch's result names its handler and the node.
       // A copy is tagged: the handler's own result may be a constant that other handlers return too.
-      results.push(result.copy().withHandlerName(handler.name).withStateUpdating(`${kind} ${call.name}`));
+      results.push(result.copy().withHandlerName(name).withStateUpdating(`${kind} ${call.name}`));
     }
   }
   const failures = results.filter((result) => result.in(ResultKind.Rejected, ResultKind.Error));
@@ -2092,9 +2119,42 @@ function runPhase(
 }
 
 /**
- * Runs the commit handlers of the entered nodes, each on the node as `snapshot`, the committed one, holds it,
- * and logged as a handler result. None can throw out of here: in a declared transition's temp step they run after the
- * transition is pending, where a throw would leave it with no end.
+ * Calls the implementation of `declared` on the node of `call`: with the arguments its builder makes from the node's
+ * instance and a reducer's ctx on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads
+ * the instance and the snapshot and nothing else, as a reducer does; and with the answer factories of its outcomes and
+ * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw of either
+ * goes to the caller.
+ */
+function callDeclared(
+  { ref, spec, implementation }: Declared,
+  call: HandlerCall,
+  snapshot: FlowSnapshot,
+  signal: AbortSignal | undefined,
+): unknown {
+  const parentPath = above(call.path);
+  const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
+  const args = runInReducer(() => spec.args(call.instance, reducerContext(snapshot, parent, call.key)));
+  const answer = answersOf(ref.id, spec.outcomes);
+  return implementation(args, signal === undefined ? { answer } : { answer, signal });
+}
+
+/** The record of `answered`, the outcome the declared handler `ref` answered on the node of `call`, which its step took
+ * as `result`; of kind error when `result` is an Error: the handler or its builder threw, or its answer was refused. */
+function stepRecord(ref: HandlerRef, call: HandlerCall, answered: Outcome, result: Result): OutcomeRecord {
+  const { kind, name, reason, data }: Pick<OutcomeRecord, "kind" | "name" | "reason" | "data"> =
+    result.kind === ResultKind.Error
+      ? { kind: "error", name: "error", reason: undefined, data: result.error }
+      : answered;
+  return Object.freeze({ handler: ref.id, path: call.name, kind, name, reason, data });
+}
+
+/**
+ * Runs the commit handlers of the entered nodes, `calls`, the enter calls of the diff to `snapshot`, the committed
+ * one, so each holds the node as committed: its declared ones in the order its variant declares them, with the
+ * arguments their builders make there (see callDeclared), then its added ones, each logged as a handler result, a
+ * declared one's as the outcome it answered, which is logged only: the send's result records no commit handler's.
+ * None can throw out of here: in a declared transition's temp step they run after the transition is pending, where a
+ * throw would leave it with no end.
  */
 function runCommitHandlers(
   meta: StateFlowMeta,
@@ -2104,23 +2164,38 @@ function runCommitHandlers(
 ): void {
   for (const call of calls) {
     const instance = instanceAt(snapshot, call.path) as StateInstance;
-    for (const handler of handlersFor(meta.handlers, instance[VARIANT], "commit")) {
+    const variant = instance[VARIANT];
+    const handlers = [
+      ...declaredFor(meta.implementations, variant, "commit").map((declared) => ({
+        name: declared.ref.id,
+        ref: declared.ref,
+        invoke: () => callDeclared(declared, call, snapshot, undefined),
+      })),
+      ...handlersFor(meta.handlers, variant, "commit").map((handler) => ({
+        name: handler.name,
+        ref: null,
+        invoke: () => handler.cb.call(handler.context, instance, snapshot, call.prev, call.key),
+      })),
+    ];
+    for (const { name, ref, invoke } of handlers) {
       let result: Result = Verdict.ok();
       try {
-        const returned = handler.cb.call(handler.context, instance, snapshot, call.prev, call.key);
+        const returned = invoke();
         if (isThenable(returned)) {
           // Not awaited: the step's entry may be delivered before the promise settles, so a rejection can no
           // longer be its handler result.
-          const variant = String(call.instance[VARIANT]);
           Promise.resolve(returned).catch((reason: unknown) => {
-            console.error(`[SF/${meta.name}] commit handler ${handler.name} on ${variant} rejected:`, reason);
+            console.error(`[SF/${meta.name}] commit handler ${name} on ${String(variant)} rejected:`, reason);
           });
+        } else if (ref !== null) {
+          // An added commit handler's return is ignored; a declared one's is the outcome the entry logs.
+          result = outcomeResult(returned as Outcome, variant);
         }
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw either.
         result = Verdict.error(err);
       }
-      collector.logHandler(call.name, "commit", handler.name, result);
+      collector.logHandler(call.name, "commit", name, result);
     }
   }
 }
@@ -2162,7 +2237,11 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
     const { to, planned } = plannedEnd(t);
     startWork(t, to, planned);
   }
-  return working.length === 0 ? mergeEnds(endedInSend) : Verdict.pending(ends).withSignal(run.signal);
+  // The send reports the records of the steps it ran: the temp step's, then those of the ends that ran inside it.
+  const records = [...run.outcomes, ...endedInSend.flatMap((end) => end.outcomes)];
+  return (working.length === 0 ? mergeEnds(endedInSend) : Verdict.pending(ends).withSignal(run.signal)).withOutcomes(
+    records,
+  );
 }
 
 /**
@@ -2416,6 +2495,7 @@ function endTransition(
     collector: new ResultCollector(t.run.meta.name, t.run.signal),
     works: t.works,
     committed: undefined,
+    outcomes: [],
   };
   const { target, meta } = run;
   meta.pending.splice(meta.pending.indexOf(t), 1);
@@ -2480,7 +2560,7 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
 
   // Every work settled OK or Ignored, so its result is the HandlerResult its handler returned (see transitionResult).
   const delegates = t.works.flatMap(({ call, handler, result }) =>
-    (result as HandlerResult).delegates.map((delegate) => ({ call, handler, delegate })),
+    (result as HandlerResult).delegates.map((delegate) => ({ call, name: handler.name, delegate })),
   );
   try {
     const stepped = runStep(run, step, { delegates, named, planned: [end.to] });
@@ -2761,30 +2841,20 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
  */
 function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
-    const variant = call.instance[VARIANT];
-    for (const [name, ref] of Object.entries(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
-      const implementation = run.meta.implementations.get(ref);
-      if (implementation !== undefined) {
-        startNodeWork(run, done.to, call, ref, (variant[HANDLERS] as HandlerSpecs)[name], implementation);
-      }
+    for (const declared of declaredFor(run.meta.implementations, call.instance[VARIANT], "work")) {
+      startNodeWork(run, done.to, call, declared);
     }
   }
 }
 
 /**
- * Starts the node work of `ref` on the node of `call`, an enter call of a step that committed `snapshot`: `spec` builds
- * its arguments from the node's committed instance, and `implementation` gets them with the work's signal. Its answer
- * goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed.
+ * Starts the node work `declared` on the node of `call`, an enter call of a step that committed `snapshot`: its
+ * implementation gets the arguments its builder makes from the node's committed instance, with the work's signal (see
+ * callDeclared). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed.
  */
-function startNodeWork(
-  run: DispatchRun,
-  snapshot: FlowSnapshot,
-  call: HandlerCall,
-  ref: HandlerRef,
-  spec: WorkSpec,
-  implementation: Implementation<HandlerRef>,
-): void {
+function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
+  const { ref } = declared;
   const work: NodeWork = {
     ref,
     call,
@@ -2795,13 +2865,12 @@ function startNodeWork(
   };
   meta.nodeWorks.set(nodeWorkKey(call, ref), work);
   run.nodeWorks.push(work);
-  const parentPath = above(call.path);
-  const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
-  const tools = { answer: answersOf(ref.id, spec.outcomes), signal: work.controller.signal };
   let answered: Promise<Outcome>;
   try {
-    const args = runInReducer(() => spec.args(call.instance, reducerContext(snapshot, parent, call.key)));
-    answered = implementation(args, tools);
+    // A work may answer at once (see Implementation); its answer is a step of its own either way.
+    answered = Promise.resolve(
+      callDeclared(declared, call, snapshot, work.controller.signal) as Outcome | Promise<Outcome>,
+    );
   } catch (error) {
     onNodeWorkFailed(meta, work, error);
     return;
@@ -2908,9 +2977,10 @@ function awaitNodeWorks(result: Result, started: readonly NodeWork[]): Result {
   const folds = Promise.all([result.done(), ...started.map((work) => work.fold.promise)]);
   return result.awaiting(
     folds.then(([final, ...folded]) =>
-      mergeResults([final, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes(
-        folded.map((each) => each.record),
-      ),
+      mergeResults([final, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
+        ...final.outcomes,
+        ...folded.map((each) => each.record),
+      ]),
     ),
   );
 }

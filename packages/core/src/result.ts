@@ -23,7 +23,14 @@
  */
 
 import type { StateFlowLogEntry } from "./logger";
-import type { HandlerRef, OutcomeRecord, RecordOf } from "./outcomes";
+import {
+  delegatesOf,
+  type HandlerRef,
+  type HandlerSpec,
+  type Outcome,
+  type OutcomeRecord,
+  type RecordOf,
+} from "./outcomes";
 import type { Signal } from "./signal";
 import { isState, type StateInstance, type StateVariant } from "./state";
 import { DEF, VARIANT, VARIANT_ID } from "./symbols";
@@ -124,11 +131,15 @@ export abstract class Result {
   // sets it on the Verdict it makes, as it sets the signal, handler and state (see #verdictWith).
   #data: Readonly<Record<string, unknown>> | undefined;
 
+  // The name of the declared outcome a handler answered, which this result reports (see `outcomeName`); undefined
+  // otherwise. Not readonly: #verdictWith sets it on the copies it makes.
+  #outcomeName: string | undefined;
+
   // What done() waits for: set only on the result of a send whose end, or the fold of a work its step started, is
   // still to come.
   readonly #pending: Promise<Result> | null;
 
-  // The records of the outcomes of the works a send's step started (see outcomes); set on the result done() resolves to.
+  // The records of the outcomes of the declared handlers a send ran (see outcomes).
   #outcomes: readonly OutcomeRecord[] = [];
 
   // kinds the caller asserted via expect() on an InTransition result.
@@ -148,6 +159,7 @@ export abstract class Result {
     pending: Promise<Result> | null = null,
     code: string | null = null,
     data: Readonly<Record<string, unknown>> | undefined = undefined,
+    outcomeName: string | undefined = undefined,
   ) {
     // `abstract` binds TypeScript callers only; this check also binds a cast and plain JavaScript.
     if (new.target === Result) {
@@ -161,6 +173,7 @@ export abstract class Result {
     this.#pending = pending;
     this.#code = code;
     this.#data = data;
+    this.#outcomeName = outcomeName;
     const now = Date.now();
     this.#timestamps = [now, now];
   }
@@ -225,31 +238,39 @@ export abstract class Result {
   }
 
   /**
-   * The records of the outcomes of the works the send's step started, one per work: on the result done() resolves to,
-   * none on any other. An outcome a work answered gives its kind, name, reason and data; a work that threw gives one of
-   * kind `error`, and one that ended unanswered one of kind `dropped` (see OutcomeRecord).
+   * The records of the outcomes of the declared handlers a send ran, one per handler and node, in the order of the
+   * calls: on the send's own result, those of the exit, update and enter handlers of the steps it ran before it
+   * returned; when its step started works, on the result its done() resolves to, those and then one per work. A
+   * commit handler's outcome is only logged. An outcome gives its kind, name, reason and data; a handler that threw,
+   * or whose answer its step refused, gives one of kind `error`, and a work that ended unanswered one of kind
+   * `dropped` (see OutcomeRecord).
    */
   get outcomes(): readonly OutcomeRecord[] {
     return this.#outcomes;
   }
 
-  /** The records of {@link outcomes} of the declared handler `handler`, one per node it ran on, typed by it. */
-  outcomesOf<R extends HandlerRef>(handler: R): ReadonlyArray<RecordOf<R>> {
+  /** The records of {@link outcomes} of the declared handler `handler`, one per node it ran on, typed by it; a commit
+   * handler, which has none, does not compile. */
+  outcomesOf<R extends HandlerRef<string, Exclude<HandlerSpec, { readonly on: "commit" }>>>(
+    handler: R,
+  ): ReadonlyArray<RecordOf<R>> {
     return this.#outcomes.filter((record) => record.handler === handler.id) as ReadonlyArray<RecordOf<R>>;
   }
 
-  /** @internal Sets the records of the works' outcomes this result reports. */
+  /** @internal Sets the records of the outcomes this result reports (see {@link outcomes}). */
   withOutcomes(records: readonly OutcomeRecord[]): this {
     this.#outcomes = records;
     return this;
   }
 
   /**
-   * @internal A new Verdict of this result's kind, reason, data, signal, handler, state and times, whose done()
-   * resolves to `outcome`: the result of a send whose step started works, which done() waits for.
+   * @internal A new Verdict of this result's kind, reason, data, signal, handler, state, times and records, whose
+   * done() resolves to `final`: the result of a send whose step started works, which done() waits for.
    */
-  awaiting(outcome: Promise<Result>): Verdict {
-    return this.#verdictWith(this.#reason, this.#code, outcome).withTimestamps(...this.#timestamps);
+  awaiting(final: Promise<Result>): Verdict {
+    return this.#verdictWith(this.#reason, this.#code, final)
+      .withTimestamps(...this.#timestamps)
+      .withOutcomes(this.#outcomes);
   }
 
   /**
@@ -259,6 +280,12 @@ export abstract class Result {
    */
   get data(): Readonly<Record<string, unknown>> | undefined {
     return this.#data;
+  }
+
+  /** @internal The name of the declared outcome a handler answered, which this result reports, as `data` is kept: a
+   * copy or a merge keeps the winner's. Undefined for every other result. */
+  get outcomeName(): string | undefined {
+    return this.#outcomeName;
   }
 
   expect(...kinds: ResultKind[]): this {
@@ -391,6 +418,7 @@ export abstract class Result {
   #verdictWith(reason: string | Error, code: string | null, pending: Promise<Result> | null = null): Verdict {
     const verdict = new Verdict(this.kind, reason, pending, code);
     verdict.#data = this.#data;
+    verdict.#outcomeName = this.#outcomeName;
     verdict.#signal = this.#signal;
     verdict.#handler = this.#handler;
     verdict.#state = this.#state;
@@ -573,6 +601,19 @@ export class StateResult extends Result {
 export let namedResult: <TVariantId extends string>(named: NamedData) => HandlerResult<TVariantId>;
 
 /**
+ * The HandlerResult a step takes for `answered`, an outcome a declared exit, update, enter or commit handler of the
+ * variant `variant` answered: of its kind, its reason the message, with its commit delegates. An ok one with data is a
+ * named result of `variant` under the outcome's name, which the variant's row of that name folds, and other states'
+ * rows of that name take, as any named result; a rejected one carries its data as a refusal's (see
+ * HandlerResult.rejected), which the failed step's FAILURE gets, with the outcome's name (see `outcomeName`).
+ * @internal
+ */
+export let outcomeResult: (answered: Outcome, variant: StateVariant) => HandlerResult;
+
+// The result kind of each kind of outcome.
+const KIND_OF_OUTCOME = { ok: ResultKind.OK, ignored: ResultKind.Ignored, rejected: ResultKind.Rejected } as const;
+
+/**
  * What an enter, exit or update handler returns: one of the four plain results, which fit every handler, or a
  * named result of the variant `TVariantId`, which only an enter or an update handler of that variant may return. Any
  * of them, a transition handler's too, may carry commit delegates (see {@link HandlerResult.onCommit}).
@@ -594,16 +635,29 @@ export class HandlerResult<TVariantId extends string = never> extends Result {
     named: NamedData | null = null,
     delegates: ReadonlyArray<() => void> = [],
     data: Readonly<Record<string, unknown>> | undefined = undefined,
+    outcomeName: string | undefined = undefined,
   ) {
-    super(kind, reason, null, null, data);
+    super(kind, reason, null, null, data, outcomeName);
     this.#named = named;
     this.#delegates = delegates;
     Object.freeze(this);
   }
 
-  // Assigns namedResult, declared above this class: the one place that reaches its private constructor.
+  // Assigns namedResult and outcomeResult, declared above this class: the one place that reaches its private
+  // constructor.
   static {
     namedResult = (named) => new HandlerResult(ResultKind.OK, "", named);
+    outcomeResult = (answered, variant) => {
+      const { kind, name, data, reason } = answered;
+      return new HandlerResult(
+        KIND_OF_OUTCOME[kind],
+        reason ?? "",
+        kind === "ok" && data !== undefined ? { variant, name, data } : null,
+        delegatesOf(answered),
+        kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
+        name,
+      );
+    };
   }
 
   /** @internal The variant, result name and data of a named result, read by the engine; null for a plain one. */
@@ -677,12 +731,17 @@ export class HandlerResult<TVariantId extends string = never> extends Result {
       this.#named,
       [...this.#delegates, ...delegates],
       this.data,
+      this.outcomeName,
     );
   }
 
-  /** `OK(loaded)` for a named result, so its handler result in a log entry names it; as any result otherwise. */
+  /** `OK(loaded)` for a named result, and `Rejected(trackEnded): <reason>` for a declared outcome, so its handler
+   * result in a log entry names it; as any result otherwise. */
   [Symbol.toPrimitive](): string {
-    return this.#named !== null ? `OK(${this.#named.name})` : super[Symbol.toPrimitive]();
+    const name = this.#named?.name ?? this.outcomeName;
+    return name === undefined
+      ? super[Symbol.toPrimitive]()
+      : `${ResultKind[this.kind]}(${name})${this.message !== null ? `: ${this.message}` : ""}`;
   }
 }
 

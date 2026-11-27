@@ -4,10 +4,10 @@
  * keyed by the variant object, so a variant of a nested state is registered like a top-level one, and two
  * definitions that share a name never share handlers.
  */
-import type { AnswerOf, Answers, ArgsOf, HandlerRef } from "./outcomes";
+import type { AnswerOf, Answers, ArgsOf, HandlerRef, HandlerSpec, HandlerSpecs, SpecOf } from "./outcomes";
 import { HandlerResult, type Result, Verdict } from "./result";
 import type { AnyVariant, AsyncVariant, FlowSnapshot, InstanceOfVariant, StateVariant, VariantId } from "./state";
-import { IS_ASYNC } from "./symbols";
+import { HANDLERS, IS_ASYNC } from "./symbols";
 import { buildName, isThenable, StateFlowError } from "./utils";
 
 /**
@@ -128,22 +128,80 @@ export type CommitHandler<V> = (
 ) => void;
 
 /**
- * The implementation of the declared work `R` (see `handlers` in the options of a variant), typed from its
- * declaration: it gets the arguments the declaration's builder made, and in `tools` the factories of its outcomes and
- * the work's AbortSignal, and returns a promise of one outcome. The signal aborts when its answer will not be taken: a
- * step left the variant at the node (a TransitionAborted of kind dropped), or disposeFlow ran (kind disposed). Its
- * synchronous part, and the signal's abort listeners when a step leaves the variant, run inside that step, so neither
- * may dispatch to or dispose its own target synchronously: that throws. A throw, or a rejected promise, is recorded as
- * the work's `error` and changes no state.
+ * The implementation of the declared handler `R` (see `handlers` in the options of a variant), typed from its
+ * declaration: it gets the arguments the declaration's builder made, and in `tools` the factories of its outcomes (see
+ * {@link ToolsOf}), and answers one outcome, or a promise of one. How the engine takes the answer is its moment's:
+ * - a work's answer, given at once or by a promise, is a step of its own once it settles. The work's signal aborts
+ *   when its answer will not be taken: a step left the variant at the node (a TransitionAborted of kind dropped), or
+ *   disposeFlow ran (kind disposed). Its synchronous part, and the signal's abort listeners when a step leaves the
+ *   variant, run inside that step. A throw, or a rejected promise, is recorded as the work's `error` and changes no
+ *   state.
+ * - an enter, update or exit handler answers at once, inside its step, before the commit: a promise is an Error that
+ *   refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswersAtOnce}). The step's
+ *   signal, which an enter or update handler gets, aborts when the step does not commit, as an EnterHandler's does.
+ * - a commit handler runs right after the commit and cannot fail the step: a throw is logged as its Error, and a
+ *   promise is not awaited, its rejection reported with console.error, as for a CommitHandler.
+ * Every one of them runs inside a step, so it may not dispatch to or dispose its own target synchronously: that throws.
+ *
+ * It is one function type for every moment, which differ in the tools only, so code generic over a ref can write an
+ * implementation: a return type that depended on the moment would refuse every function while the ref is not known.
  */
 export type Implementation<R extends HandlerRef> = (
   args: ArgsOf<R>,
-  tools: { readonly answer: Answers<R>; readonly signal: AbortSignal },
-) => Promise<AnswerOf<R>>;
+  tools: ToolsOf<R>,
+) => AnswerOf<R> | Promise<AnswerOf<R>>;
 
-/** A target's implementations of declared handlers, by the handler's ref, each as the engine calls it, whatever the
- * declaration it was typed by. */
-export type Implementations = Map<HandlerRef, Implementation<HandlerRef>>;
+/**
+ * What an implementation of `R` gets besides its arguments: `answer`, the factories of its outcomes, and the AbortSignal
+ * of its moment, `signal`, but for an exit and a commit handler, which release and make nothing to release when the
+ * step does not commit, as a StateHandler and a CommitHandler get none.
+ */
+type ToolsOf<R extends HandlerRef> =
+  SpecOf<R> extends { readonly on: "exit" | "commit" }
+    ? { readonly answer: Answers<R> }
+    : { readonly answer: Answers<R>; readonly signal: AbortSignal };
+
+/**
+ * For an exit, update or enter handler `R`, an implementation that answers at once (see {@link Implementation});
+ * nothing for any other. addHandler takes an `Implementation<R> & AnswersAtOnce<R>`: an intersection of two function
+ * types takes only a function that fits both, so for these moments a function that returns a promise does not compile,
+ * while `unknown`, the type every value has, leaves the other moments' implementations as Implementation types them.
+ */
+type AnswersAtOnce<R extends HandlerRef> =
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" }
+    ? (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R>
+    : unknown;
+
+/** An implementation of a declared handler as the engine calls it, whatever the declaration it was typed by. */
+type Untyped = (args: object, tools: object) => unknown;
+
+/** A target's implementations of declared handlers, by the handler's ref. */
+export type Implementations = Map<HandlerRef, Untyped>;
+
+/** A declared handler of a variant that has an implementation on a target: its ref, its declaration, its
+ * implementation. */
+export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Untyped };
+
+/**
+ * The declared handlers of `variant` at the moment `on` that have an implementation among `implementations`, in the
+ * order the variant declares them. A declared handler with no implementation does not run, and none runs while the
+ * handlers-off switch is on (see setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see
+ * mockHandlers).
+ */
+export function declaredFor(
+  implementations: Implementations,
+  variant: StateVariant,
+  on: HandlerSpec["on"],
+): Declared[] {
+  if (handlersDisabled || (on !== "work" && mocks.get(variant)?.[on] !== undefined)) {
+    return [];
+  }
+  return Object.entries(variant[HANDLERS] as HandlerSpecs).flatMap(([name, spec]) => {
+    const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
+    const implementation = implementations.get(ref);
+    return spec.on === on && implementation !== undefined ? [{ ref, spec, implementation }] : [];
+  });
+}
 
 /** What an event or a watch decides on: the flow's committed states after a commit (`cur`) and as of the commit before it (`prev`). */
 export type ChangePredicate<TStates> = (cur: TStates, prev: TStates) => boolean;
@@ -166,9 +224,9 @@ export type EventRegistrar = (
  *
  * In a step, exit handlers run first, then update, then enter, all before the commit. Inside each top-level
  * state's tree, nodes exit children first and later siblings first, and update or enter parents first; the
- * states take their turns in the flow's order, and one variant's handlers run in registration order. So when a
- * node changes variant while a nested state it keeps gets a new instance, that update runs after the node's
- * exit and before its enter. A node that changes only because a nested state in it changed gets no call of its
+ * states take their turns in the flow's order, and one variant's handlers run in the order the variant declares them
+ * (see addHandler), then in the order the adders registered them. So when a node changes variant while a nested state
+ * it keeps gets a new instance, that update runs after the node's exit and before its enter. A node that changes only because a nested state in it changed gets no call of its
  * own.
  *
  * When other states take a named result that an update or enter handler returned, a further round of the same step
@@ -249,10 +307,11 @@ export interface StateManager<TStates = any> {
   /**
    * Registers `implementation` for the declared handler `handler`, `state.variant.handlers.<name>`, typed from its
    * declaration (see {@link Implementation}). It runs for every node of the target's tree whose variant declares the
-   * handler, as the declaration's moment says. A declared handler with no implementation does not run.
+   * handler, as the declaration's moment says: an exit, update, enter or commit handler where a handler of that kind
+   * registered by an adder runs, before those. A declared handler with no implementation does not run.
    * @throws StateFlowError when the handler has an implementation on this target already
    */
-  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
+  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R> & AnswersAtOnce<R>>): void;
 }
 
 /**
@@ -293,8 +352,8 @@ const mocks = new WeakMap<StateVariant, Partial<Record<HandlerKind, Registered>>
  * flow commits without touching the world.
  *
  * The switch is read at every handler call, so it acts on every target, also one set up before it changed.
- * While it is on, no enter, exit, update, transition or commit handler runs, though applyFlow's initializer still
- * registers them all; turned off, those registrations run again. Reducers, the diffs of nested states, commits,
+ * While it is on, no enter, exit, update, transition or commit handler runs, and no declared handler of any moment,
+ * though applyFlow's initializer still registers them all; turned off, those registrations run again. Reducers, the diffs of nested states, commits,
  * observers, `subscribeFlow` subscribers and the log run as usual. A declared transition has no work while it is
  * on unless a transition mock is in force (see {@link mockHandlers}), so its next commits inside the send that
  * declared it, with the props the world would fill left at their defaults, and its abort reducers cannot be reached.
@@ -325,8 +384,8 @@ export function setHandlersDisabled(disabled: boolean): void {
 }
 
 /**
- * Replaces, on every target, all handlers of `variant` of each kind `given` names with that mock, until the
- * returned disposer runs (`using mocks = mockHandlers(...)`). A mock runs whether the handlers-off switch is on or
+ * Replaces, on every target, all handlers of `variant` of each kind `given` names, its declared handlers of that moment
+ * included, with that mock, until the returned disposer runs (`using mocks = mockHandlers(...)`). A mock runs whether the handlers-off switch is on or
  * not, with the arguments the replaced handlers would get, so with the switch off it is a partial mock (one
  * service replaced, the others real) and with it on the only handler that runs. A transition mock gives a
  * transition's work to `variant`, an asynchronous variant, also when no transition handler is registered on it.
@@ -448,7 +507,7 @@ export function stateManager(
           `${handler.id} has an implementation already; a declared handler takes one per target`,
         );
       }
-      implementations.set(handler, implementation as unknown as Implementation<HandlerRef>);
+      implementations.set(handler, implementation as Untyped);
     },
     defineEvent,
   };
