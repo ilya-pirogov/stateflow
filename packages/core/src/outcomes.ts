@@ -95,11 +95,17 @@ type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
  *   ok one carries no data, since the node keeps no instance of the variant to fold it into;
  * - `commit`, right after a step that entered the variant committed: it cannot refuse, so it answers ok or ignored,
  *   without data.
+ *
+ * `transition` declares part of the work of a declared transition whose end enters the variant, which is declared
+ * `{ async: true }`; it runs where a transition handler an adder registered runs (see TransitionHandler), before those,
+ * with arguments built on the end's target. An ok outcome with data folds into the node at the transition's end
+ * through the variant's row of its name, and every other state with a row of that name takes it in the end step; a
+ * rejected outcome ends the transition in its failed, whose FAILURE gets its name and its data.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | WorkSpec<TProps, TDefs>
   | {
-      readonly on: "enter" | "update";
+      readonly on: "enter" | "update" | "transition";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
       readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
     }
@@ -146,7 +152,8 @@ export interface Outcome<Id extends string = string, Name extends string = strin
   readonly reason: string | undefined;
 }
 
-/** An outcome of an exit, update or enter handler, which runs before its step's commit and so may leave work to it. */
+/** An outcome of an exit, update or enter handler, which runs before its step's commit and so may leave work to it, or
+ * of a transition handler, whose delegates run when its transition's end step commits. */
 export interface DelegatingOutcome<Id extends string = string, Name extends string = string> extends Outcome<Id, Name> {
   /**
    * This outcome with `delegates` added after the ones it carries. When the step whose handler answered it commits, the
@@ -171,10 +178,13 @@ export type Answers<R extends HandlerRef> = {
     : (data: DataOf<OutcomesOf<R>[N]>, reason?: string) => AnswerMade<R, N>;
 };
 
-/** The outcome `N` of `R` as its factory makes it: with commit delegates for a handler that runs before its step's
- * commit, plain for a commit handler, whose step has committed, and a work, whose answer is a step of its own. */
+/** The outcome `N` of `R` as its factory makes it: with commit delegates for a handler that runs before the commit of
+ * the step that takes its outcome, plain for a commit handler, whose step has committed, and a work, whose answer is a
+ * step of its own. */
 type AnswerMade<R, N extends string> =
-  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" } ? DelegatingOutcome<IdOf<R>, N> : Outcome<IdOf<R>, N>;
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "transition" }
+    ? DelegatingOutcome<IdOf<R>, N>
+    : Outcome<IdOf<R>, N>;
 
 /** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes` (see {@link Answers}). */
 export function answersOf(
@@ -210,8 +220,10 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
  * One handler's outcome as a send's result reports it (see Result.outcomesOf): the handler's id, the node's path as the
  * log names it, and the outcome's kind, name, reason and data. Two kinds are the engine's, and a record of either is
  * named by its kind, so the name alone tells every record apart: `error`, the implementation or its arguments' builder
- * threw or its promise rejected (`data` is what was thrown); and `dropped`, the work ended unanswered, as its node left
- * the variant or the flow was disposed (`reason` says which).
+ * threw or its promise rejected (`data` is what was thrown), or the engine ended a transition handler's transition
+ * without its outcome: a timeout or an abort, whatever it answered, or another handler's refusal before it answered
+ * (`data` is the TransitionAborted its signal aborts with); and `dropped`, a node work ended unanswered, as its node
+ * left the variant or the flow was disposed (`reason` says which).
  */
 export interface OutcomeRecord<Name extends string = string, Data = unknown> {
   readonly handler: string;

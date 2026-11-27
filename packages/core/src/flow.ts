@@ -57,7 +57,6 @@ import {
   type HandlerRegistry,
   handlersFor,
   type Implementations,
-  type Registered,
   type StateManager,
   stateManager,
   stepResult,
@@ -548,8 +547,21 @@ const ANSWER = Symbol("ANSWER");
  */
 type AnswerMessage = Signal & { readonly [ANSWER]: { work: NodeWork; outcome: Outcome } };
 
-/** A transition handler called as a transition's work, and the Result it settled to; null until it settles. */
-type WorkCall = { call: HandlerCall; handler: Registered; result: Result | null };
+/**
+ * A transition handler as its transition's work calls it, on the node of `call`: its name in the log; the ref of a
+ * declared one, null for one an adder registered; and `invoke`, which calls it on the end's target as planned, with the
+ * transition's signal.
+ */
+type PlannedWork = {
+  call: HandlerCall;
+  name: string;
+  ref: HandlerRef | null;
+  invoke: () => unknown;
+};
+
+/** A transition handler called as a transition's work, the Result it settled to, null until it settles, and the
+ * outcome a declared one answered, which its record reports, null while it has answered none. */
+type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | null };
 
 /** A commit delegate (see HandlerResult.onCommit), with the exit, update, enter or transition call and the name of
  * the handler whose result carried it, which the log entry of its throw names. */
@@ -2217,7 +2229,10 @@ function runCommitHandlers(
  */
 function startTransition(run: DispatchRun, plan: Plan): Result {
   const transitions = plan.reduction.declared.map((declared) => newTransition(run, declared));
-  const ends = Promise.all(transitions.map((t) => t.promise)).then(mergeEnds);
+  // done() reports the records of every end, in the order of the transitions.
+  const ends = Promise.all(transitions.map((t) => t.promise)).then((outcomes) =>
+    mergeEnds(outcomes).withOutcomes(outcomes.flatMap((end) => end.outcomes)),
+  );
   const committed = runTempStep(run, plan, transitions, ends);
   if (committed instanceof Result) {
     return committed;
@@ -2247,23 +2262,37 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
 /**
  * The end of `t` planned from what committed last, the step to next, which changes only its declaring node (see
  * {@link endFace}): its target, and its work, every transition handler of every asynchronous variant its enter calls
- * enter, nested states included. The end that commits is prepared again when it runs (see {@link endTransition}),
+ * enter, nested states included: for each call, its variant's declared ones in the order it declares them, then its
+ * added ones in registration order. The end that commits is prepared again when it runs (see {@link endTransition}),
  * since another transition's end may commit first.
  */
-function plannedEnd(t: Transition): { to: FlowSnapshot; planned: Array<{ call: HandlerCall; handler: Registered }> } {
+function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] } {
   const { target, meta } = t.run;
   const now = prepareSnapshot(target, meta);
   const end = prepareStep(meta, now, endFace(now, t.declared, t.declared.next));
-  // Only an asynchronous variant has transition handlers: addTransitionHandler and mockHandlers refuse any other.
-  const planned = end.enter.flatMap((call) =>
-    handlersFor(meta.handlers, call.instance[VARIANT], "transition").map((handler) => ({ call, handler })),
-  );
+  // Only an asynchronous variant has transition handlers: the build refuses a declared one on any other, and
+  // addTransitionHandler and mockHandlers an added one.
+  const { signal } = t.controller;
+  const planned = end.enter.flatMap((call): PlannedWork[] => [
+    ...declaredFor(meta.implementations, call.instance[VARIANT], "transition").map((declared) => ({
+      call,
+      name: declared.ref.id,
+      ref: declared.ref,
+      invoke: () => callDeclared(declared, call, end.to, signal),
+    })),
+    ...handlersFor(meta.handlers, call.instance[VARIANT], "transition").map((handler) => ({
+      call,
+      name: handler.name,
+      ref: null,
+      invoke: () => handler.cb.call(handler.context, call.instance, end.to, call.prev, call.key, signal),
+    })),
+  ]);
   return { to: end.to, planned };
 }
 
 /**
- * The outcome of a dispatch whose transitions ended in `outcomes`: their merge (see Result.merge). A single end's own
- * Result comes back unchanged, so done() and the tap see the same object.
+ * The outcome of a dispatch whose transitions ended in `outcomes`: their merge (see Result.merge, which carries no
+ * records). A single end's own Result comes back unchanged, so done() and the tap see the same object.
  */
 function mergeEnds(outcomes: readonly Result[]): Result {
   return outcomes.reduce((merged, outcome) => merged.merge(outcome));
@@ -2344,20 +2373,17 @@ function endFace(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance)
 }
 
 /**
- * Starts the work of `t`: each planned transition handler, called with the instance its end enters, `endTo`, the end's
- * target as planned when the work starts (see {@link plannedEnd}), before any fold, the instance it replaces, its key,
- * and the transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to or disposes its own
- * target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends the transition first
- * (see {@link onTimeout}). The signal aborts at every end that commits none of the work's results, and only there: as
- * it aborts, the DisposableBoxes of `endTo` and of the results settled by then are disposed, unless the committed
- * states hold them or the failed end after a refused end step disposed them already (see {@link runFailedStep}), and
- * onWorkSettled disposes those of a result that settles later.
+ * Starts the work of `t`: each planned transition handler, called on `endTo`, the end's target as planned when the
+ * work starts (see {@link plannedEnd}), before any fold: an added one with the instance its end enters, `endTo`, the
+ * instance it replaces and its key, a declared one with the arguments its builder makes there (see callDeclared), each
+ * with the transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to
+ * or disposes its own target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends
+ * the transition first (see {@link onTimeout}). The signal aborts at every end that commits none of the work's
+ * results, and only there: as it aborts, the DisposableBoxes of `endTo` and of the results settled by then are
+ * disposed, unless the committed states hold them or the failed end after a refused end step disposed them already
+ * (see {@link runFailedStep}), and onWorkSettled disposes those of a result that settles later.
  */
-function startWork(
-  t: Transition,
-  endTo: FlowSnapshot,
-  planned: ReadonlyArray<{ call: HandlerCall; handler: Registered }>,
-): void {
+function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly PlannedWork[]): void {
   const { target, meta } = t.run;
   const { timeoutMs } = t.declared.transition;
   const signal = t.controller.signal;
@@ -2371,13 +2397,24 @@ function startWork(
   const settled: Array<Promise<Result>> = [];
   meta.inStep = true;
   try {
-    for (const { call, handler } of planned) {
-      const work: WorkCall = { call, handler, result: null };
+    for (const plannedWork of planned) {
+      const work: WorkCall = { ...plannedWork, result: null, answered: null };
       t.works.push(work);
+      const variant = work.call.instance[VARIANT];
       const result = transitionResult(
-        () => handler.cb.call(handler.context, call.instance, endTo, call.prev, call.key, signal),
-        handler.name,
-        call.instance[VARIANT],
+        () => {
+          const returned = work.invoke();
+          // A declared handler's promised outcome becomes the HandlerResult the end takes, as in a step (see runPhase);
+          // a return that is no promise goes on as it is, and transitionResult refuses it.
+          return work.ref === null || !isThenable(returned)
+            ? returned
+            : Promise.resolve(returned).then((answered) => {
+                work.answered = answered as Outcome;
+                return outcomeResult(work.answered, variant);
+              });
+        },
+        work.name,
+        variant,
       );
       settled.push(
         result.then((r) => {
@@ -2415,7 +2452,7 @@ function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
 
   if (t.dropped) {
     console.error(
-      `[SF/${meta.name}] transition handler ${work.handler.name} on ${work.call.name}: dropped after abort: ${String(result)}`,
+      `[SF/${meta.name}] transition handler ${work.name} on ${work.call.name}: dropped after abort: ${String(result)}`,
     );
     return;
   }
@@ -2425,10 +2462,11 @@ function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
   if (result.in(ResultKind.Rejected, ResultKind.Error)) {
     meta.timers.clearTimeout(t.timer);
     // A tagged copy, so the refusal names its handler and its node; the handler's own result may be a shared constant.
-    const failure = result.copy().withHandlerName(work.handler.name).withStateUpdating(`transition ${work.call.name}`);
-    endTransition(t, failure);
+    const failure = result.copy().withHandlerName(work.name).withStateUpdating(`transition ${work.call.name}`);
+    const reason = transitionFailed(failure);
+    endTransition(t, failure, reason);
     drainQueue(target, meta);
-    t.controller.abort(transitionFailed(failure));
+    t.controller.abort(reason);
     return;
   }
   if (t.works.every((other) => other.result !== null)) {
@@ -2464,7 +2502,7 @@ function onTimeout(t: Transition): void {
     "SF035",
     `${pathName(declared.node.path)} did not reach ${String(declared.next[VARIANT])} within ${declared.transition.timeoutMs} ms`,
   );
-  endTransition(t, Verdict.error(reason), "timeout");
+  endTransition(t, Verdict.error(reason), reason);
   drainQueue(t.run.target, t.run.meta);
   t.controller.abort(reason);
 }
@@ -2472,12 +2510,14 @@ function onTimeout(t: Transition): void {
 /**
  * Ends `t` in an entry of its own, marked final or failed, whose handler results begin with its work's: each work's
  * result, or "unsettled at failure" for one still unsettled when `failure` ends the transition before its whole work
- * settled: another work's refusal, or, with `cause` timeout, the timeout ("unsettled at timeout"). `t` is pending no
- * more from here on. The end is prepared now, from the snapshot committed last: another transition of the dispatch may
- * have ended since `t` started. Without a failure the end reaches next (see {@link reachNext}); a failure, or a
- * refusal on the way to next, takes the node to its failed (see {@link failEnd}), whose FAILURE data takes the timeout
- * as its kind from `cause`. Resolves `t` with the outcome. After an asynchronous end no caller is on the stack, so it
- * never throws: a throw from the failed end's step (a string form that throws while its changes are logged) becomes
+ * settled: another work's refusal, or the timeout ("unsettled at timeout"). `reason`, given only with `failure`, is the
+ * TransitionAborted the work's signal aborts with after this end, of kind failed or timeout. The records of the end's
+ * result begin with those of the declared transition handlers (see {@link workRecords}): with no `reason`, as when the
+ * end step is refused, each one's own outcome. `t` is pending no more from here on. The end is prepared now, from the
+ * snapshot committed last: another transition of the dispatch may have ended since `t` started. Without a failure
+ * the end reaches next (see {@link reachNext}); a failure, or a refusal on the way to next, takes the node to its
+ * failed (see {@link failEnd}), whose FAILURE data takes the timeout as its kind. Resolves `t` with the outcome. After
+ * an asynchronous end no caller is on the stack, so it never throws: a throw from the failed end's step (a string form that throws while its changes are logged) becomes
  * the outcome, and the waiters are released either way. That throw stopped the failed end's commit, and nothing else
  * is left to commit, so the declaring node keeps temp, as the temp step committed it, even when its variant is
  * transitional.
@@ -2488,14 +2528,15 @@ function onTimeout(t: Transition): void {
 function endTransition(
   t: Transition,
   failure: Result | null,
-  cause: "timeout" | null = null,
+  reason: TransitionAborted | null = null,
 ): { outcome: Result; refused: Refused | null } {
+  const cause = reason?.kind === "timeout" ? "timeout" : null;
   const run = {
     ...t.run,
     collector: new ResultCollector(t.run.meta.name, t.run.signal),
     works: t.works,
     committed: undefined,
-    outcomes: [],
+    outcomes: workRecords(t.works, reason),
   };
   const { target, meta } = run;
   meta.pending.splice(meta.pending.indexOf(t), 1);
@@ -2504,7 +2545,7 @@ function endTransition(
     run.collector.logHandler(
       work.call.name,
       "transition",
-      work.handler.name,
+      work.name,
       work.result ?? `unsettled at ${cause ?? "failure"}`,
     );
   }
@@ -2559,8 +2600,8 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
   const step = prepareStep(run.meta, end.from, answered.snapshot);
 
   // Every work settled OK or Ignored, so its result is the HandlerResult its handler returned (see transitionResult).
-  const delegates = t.works.flatMap(({ call, handler, result }) =>
-    (result as HandlerResult).delegates.map((delegate) => ({ call, name: handler.name, delegate })),
+  const delegates = t.works.flatMap(({ call, name, result }) =>
+    (result as HandlerResult).delegates.map((delegate) => ({ call, name, delegate })),
   );
   try {
     const stepped = runStep(run, step, { delegates, named, planned: [end.to] });
@@ -2570,6 +2611,29 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
     // handlers ran: next did not commit, as when a handler refuses.
     return { refusal: Verdict.error(err), named: [], planned: [] };
   }
+}
+
+/**
+ * The records of the declared transition handlers among `works`, in their order, as their transition ends with
+ * `reason`, the TransitionAborted their signal aborts with, null when it does not abort. A handler that answered gives
+ * its own outcome, as an enter handler does in a refused step, so a refusal by another handler leaves it so; one
+ * that has not answered gives a record of kind error carrying `reason`. A timeout or an abort ends the transition
+ * whatever its handlers answered, so then every one gives that record.
+ */
+function workRecords(works: readonly WorkCall[], reason: TransitionAborted | null): OutcomeRecord[] {
+  const endsWhateverAnswered = reason !== null && reason.kind !== "failed";
+  return works.flatMap(({ call, ref, result, answered }) =>
+    ref === null
+      ? []
+      : [
+          stepRecord(
+            ref,
+            call,
+            answered as Outcome,
+            result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
+          ),
+        ],
+  );
 }
 
 /** The named results among the results `works` settled to, in their order, each with its work's call. */
@@ -2681,11 +2745,12 @@ function abortTransition(
   });
   // abort() runs the work's abort listeners inside the call. A send they make queues behind the abort, a second
   // abort meets `aborting`, and a disposeFlow ends the transitions with no step.
+  const reason = new TransitionAborted("aborted", "SF040", `aborted by ${name}`);
   for (const t of aborted) {
-    t.controller.abort(new TransitionAborted("aborted", "SF040", `aborted by ${name}`));
+    t.controller.abort(reason);
   }
 
-  const outcome = Promise.all(waits).then(() => completeAbort(aborted, plan, run));
+  const outcome = Promise.all(waits).then(() => completeAbort(aborted, plan, run, reason));
   return Verdict.pending(outcome).withSignal(signal);
 }
 
@@ -2716,7 +2781,8 @@ function pathsOf(transitions: readonly Transition[]): string {
 
 /**
  * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed: each of
- * `aborted` ends Rejected "aborted by <signal>", the abort's entry lists every work of theirs as dropped, with what it
+ * `aborted` ends Rejected "aborted by <signal>", its declared handlers' records carrying `reason`, the
+ * TransitionAborted its work's signal aborted with (see {@link workRecords}), the abort's entry lists every work of theirs as dropped, with what it
  * settled to or as unsettled, and the abort's own dispatch runs its plan: a step, or new transitions its reducers
  * declared, which join those pending. The plan's answers stay as its reducers gave them when the abort was accepted,
  * and its step is prepared now, from the snapshot committed last (see {@link adoptReduction}): a transition the abort
@@ -2724,7 +2790,12 @@ function pathsOf(transitions: readonly Transition[]): string {
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
-function completeAbort(aborted: readonly Transition[], plan: Plan, run: DispatchRun): Result | Promise<Result> {
+function completeAbort(
+  aborted: readonly Transition[],
+  plan: Plan,
+  run: DispatchRun,
+  reason: TransitionAborted,
+): Result | Promise<Result> {
   const { target, meta, signal } = run;
   meta.aborting = null;
   if (meta.disposed) {
@@ -2737,12 +2808,16 @@ function completeAbort(aborted: readonly Transition[], plan: Plan, run: Dispatch
   }
   for (const t of aborted) {
     meta.pending.splice(meta.pending.indexOf(t), 1);
-    t.resolve(Verdict.rejected("SF040", `aborted by ${signal[Symbol.toStringTag]}`).withSignal(t.run.signal));
+    t.resolve(
+      Verdict.rejected("SF040", `aborted by ${signal[Symbol.toStringTag]}`)
+        .withSignal(t.run.signal)
+        .withOutcomes(workRecords(t.works, reason)),
+    );
     for (const work of t.works) {
       run.collector.logHandler(
         work.call.name,
         "transition",
-        work.handler.name,
+        work.name,
         `dropped after abort: ${work.result ?? "unsettled"}`,
       );
     }

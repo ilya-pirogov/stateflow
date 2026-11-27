@@ -601,10 +601,10 @@ export class StateResult extends Result {
 export let namedResult: <TVariantId extends string>(named: NamedData) => HandlerResult<TVariantId>;
 
 /**
- * The HandlerResult a step takes for `answered`, an outcome a declared exit, update, enter or commit handler of the
- * variant `variant` answered: of its kind, its reason the message, with its commit delegates. An ok one with data is a
- * named result of `variant` under the outcome's name, which the variant's row of that name folds, and other states'
- * rows of that name take, as any named result; a rejected one carries its data as a refusal's (see
+ * The HandlerResult a step takes for `answered`, an outcome a declared exit, update, enter, commit or transition handler
+ * of the variant `variant` answered: of its kind, its reason the message, with its commit delegates. An ok one with
+ * data is a named result of `variant` under the outcome's name, which the variant's row of that name folds, and other
+ * states' rows of that name take, as any named result; a rejected one carries its data as a refusal's (see
  * HandlerResult.rejected), which the failed step's FAILURE gets, with the outcome's name (see `outcomeName`).
  * @internal
  */

@@ -483,5 +483,10 @@
     "message": "<where> answered for a node the waiting abort decides at <path>; two answers would decide one state",
     "cause": "A result reducer, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.",
     "fix": "Fold the result into a node the abort does not decide, or let the abort end that transition too."
+  },
+  "SF100": {
+    "message": "<variant>: its handler <name> is on: \"transition\", but only a variant declared { async: true } has a transition's work",
+    "cause": "A variant not declared { async: true } declares a handler on: \"transition\"; only a declared transition's next enters a variant asynchronously, and its work is that variant's transition handlers.",
+    "fix": "Declare the variant with { async: true }, or declare the handler on: \"enter\"."
   }
 }

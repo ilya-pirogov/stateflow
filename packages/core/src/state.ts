@@ -462,6 +462,8 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, T
    * outcome, or an ok one without data, changes nothing. `on: "commit"` runs where a commit handler runs, before those,
    * with the committed instance and snapshot; its outcome is logged.
    *
+   * `on: "transition"`, only on an asynchronous variant, is part of a declared transition's work (see HandlerSpec).
+   *
    * `{ on: "work", args, outcomes }` declares a node work, which does not hold the target's lock. It starts once a
    * step that enters the variant at a node has committed, still inside that step, so its synchronous part may not
    * dispatch to or dispose the target: `args(instance, ctx)` builds its arguments from the committed instance, in
@@ -559,7 +561,8 @@ class StateBuilder<
    *   `options.transitional` or `options.async`: applyFlow commits the initial variant with no transition. Also when
    *   `options.transitional` and `options.async` are both set: a temp is entered synchronously, an asynchronous
    *   variant only as a transition's next. Also when one name is given twice among `options.results` and the
-   *   outcomes of `options.handlers`: the variant has one row per name.
+   *   outcomes of `options.handlers`: the variant has one row per name. Also when a handler `on: "transition"` sits on
+   *   a variant not declared `{ async: true }`: only an asynchronous entry has a transition's work.
    */
   variant<
     TVariant extends string,
@@ -570,11 +573,14 @@ class StateBuilder<
     variant: TVariant,
     // The mapped type types each handler's `args` by the state while TVariantHandlers is inferred from the object
     // given: inference leaves out a function whose parameters are untyped, so TVariantHandlers alone would type it by
-    // nothing.
+    // nothing. Off an asynchronous variant it also leaves "transition" out of `on`, as the build does (SF100).
     options: VariantOptions<
       TVariantResults,
       TIsAsync,
-      TVariantHandlers & { readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs> }
+      TVariantHandlers & {
+        readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs> &
+          ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<HandlerSpec["on"], "transition"> });
+      }
     > = {},
   ): StateBuilder<
     TProps,
@@ -625,6 +631,13 @@ class StateBuilder<
       throw new StateFlowError(
         "SF097",
         `${variant}: ${repeated} is declared twice among its named results and its handlers' outcomes`,
+      );
+    }
+    const transition = Object.keys(handlers).find((name) => (handlers as HandlerSpecs)[name].on === "transition");
+    if (transition !== undefined && !isAsync) {
+      throw new StateFlowError(
+        "SF100",
+        `${variant}: its handler ${transition} is on: "transition", but only a variant declared { async: true } has a transition's work`,
       );
     }
     self.#variants.push({ name: variant, isInitial, isTransitional, isAsync, results, handlers });
@@ -859,17 +872,17 @@ type OutcomesOn<V, M> = Intersection<
 /** The outcomes the works of the variant `V` declare, by outcome name, of all its works together. */
 type WorkOutcomesOf<V> = OutcomesOn<V, "work">;
 
-/** The outcomes the enter and update handlers of the variant `V` declare, by outcome name. */
-type StepOutcomesOf<V> = OutcomesOn<V, "enter" | "update">;
+/** The outcomes the enter, update and transition handlers of the variant `V` declare, by outcome name. */
+type StepOutcomesOf<V> = OutcomesOn<V, "enter" | "update" | "transition">;
 
-/** The names among the outcomes `O` of an enter or update handler that fold into the node: those of kind ok that carry
- * data, which only a row takes into props. */
+/** The names among the outcomes `O` of an enter, update or transition handler that fold into the node: those of kind ok
+ * that carry data, which only a row takes into props. */
 type Folded<O> = {
   [K in keyof O]: O[K] extends { readonly kind: "ok" } ? ([DataOf<O[K]>] extends [undefined] ? never : K) : never;
 }[keyof O];
 
-/** The rows by which the variant `V` folds the outcomes of its enter and update handlers that carry data (see
- * Folded), each a result reducer of the outcome's data, as for a named result. */
+/** The rows by which the variant `V` folds the outcomes of its enter, update and transition handlers that carry data
+ * (see Folded), each a result reducer of the outcome's data, as for a named result. */
 type FoldRows<V, O = StepOutcomesOf<V>> = {
   readonly [K in keyof O as K extends Folded<O> ? K : never]: ResultReducer<Infer<V>, DataOf<O[K]>, DefsOf<V>>;
 };
@@ -894,8 +907,8 @@ type WorkRows<V, O = WorkOutcomesOf<V>> = {
 } & { readonly [K in keyof O as K extends RowRequired<O> ? never : K]?: WorkRow<V, DataOf<O[K]>> };
 
 /** A reducer for every named result the variant declares, a missing one does not compile; one for FAILURE if the
- * variant takes it; one for each outcome with data of its enter and update handlers (see FoldRows); one for each
- * outcome of its works (see WorkRows); and one for each other state's result it takes. */
+ * variant takes it; one for each outcome with data of its enter, update and transition handlers (see FoldRows); one for
+ * each outcome of its works (see WorkRows); and one for each other state's result it takes. */
 type ResultReducers<V> = {
   readonly [K in keyof ResultFactoriesOf<V>]: ResultReducer<
     Infer<V>,
@@ -937,10 +950,10 @@ type FlowReducers<V> = 0 extends 1 & V
  * answers commit with the step, as a signal's do. A refusal among them refuses the step, an Ignored answers nothing,
  * and a transition or a failed is an Error. applyFlow throws when two definitions it sees declare results of one name.
  *
- * The row of an outcome with data of an enter or update handler (see `handlers` in the options of a variant) is the
- * result reducer of a named result of that name, and folds as one does. The row of a work's outcome decides the
- * outcome's step at the node whose work answered, as a signal's reducer decides, so it may move the node; no other
- * node takes it. With no row, that step is Ignored.
+ * The row of an outcome with data of an enter, update or transition handler (see `handlers` in the options of a
+ * variant) is the result reducer of a named result of that name, and folds as one does. The row of a work's outcome
+ * decides the outcome's step at the node whose work answered, as a signal's reducer decides, so it may move the node;
+ * no other node takes it. With no row, that step is Ignored.
  *
  * Any variant may also take the FAILURE result, without declaring it, with a result reducer keyed by that symbol. A
  * refused step, or the failure of a declared transition, takes nodes to the failed their reducers declared

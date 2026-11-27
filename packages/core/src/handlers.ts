@@ -137,10 +137,13 @@ export type CommitHandler<V> = (
  *   variant, run inside that step. A throw, or a rejected promise, is recorded as the work's `error` and changes no
  *   state.
  * - an enter, update or exit handler answers at once, inside its step, before the commit: a promise is an Error that
- *   refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswersAtOnce}). The step's
+ *   refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswerTiming}). The step's
  *   signal, which an enter or update handler gets, aborts when the step does not commit, as an EnterHandler's does.
  * - a commit handler runs right after the commit and cannot fail the step: a throw is logged as its Error, and a
  *   promise is not awaited, its rejection reported with console.error, as for a CommitHandler.
+ * - a transition handler answers by a promise, as a TransitionHandler does, with the transition's signal, and
+ *   addHandler refuses any other return in its type; a return that is no promise (SF052), a throw or a rejection is
+ *   an Error that ends the transition in its failed.
  * Every one of them runs inside a step, so it may not dispatch to or dispose its own target synchronously: that throws.
  *
  * It is one function type for every moment, which differ in the tools only, so code generic over a ref can write an
@@ -162,15 +165,18 @@ type ToolsOf<R extends HandlerRef> =
     : { readonly answer: Answers<R>; readonly signal: AbortSignal };
 
 /**
- * For an exit, update or enter handler `R`, an implementation that answers at once (see {@link Implementation});
- * nothing for any other. addHandler takes an `Implementation<R> & AnswersAtOnce<R>`: an intersection of two function
- * types takes only a function that fits both, so for these moments a function that returns a promise does not compile,
+ * When the moment of `R` takes its answer (see {@link Implementation}): for an exit, update or enter handler at once,
+ * for a transition handler by a promise; nothing for any other. addHandler takes an `Implementation<R> &
+ * AnswerTiming<R>`: an intersection of two function types takes only a function that fits both, so a function that
+ * returns a promise does not compile for the first three, nor one that returns an outcome for a transition handler,
  * while `unknown`, the type every value has, leaves the other moments' implementations as Implementation types them.
  */
-type AnswersAtOnce<R extends HandlerRef> =
+type AnswerTiming<R extends HandlerRef> =
   SpecOf<R> extends { readonly on: "exit" | "update" | "enter" }
     ? (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R>
-    : unknown;
+    : SpecOf<R> extends { readonly on: "transition" }
+      ? (args: ArgsOf<R>, tools: ToolsOf<R>) => Promise<AnswerOf<R>>
+      : unknown;
 
 /** An implementation of a declared handler as the engine calls it, whatever the declaration it was typed by. */
 type Untyped = (args: object, tools: object) => unknown;
@@ -307,11 +313,11 @@ export interface StateManager<TStates = any> {
   /**
    * Registers `implementation` for the declared handler `handler`, `state.variant.handlers.<name>`, typed from its
    * declaration (see {@link Implementation}). It runs for every node of the target's tree whose variant declares the
-   * handler, as the declaration's moment says: an exit, update, enter or commit handler where a handler of that kind
-   * registered by an adder runs, before those. A declared handler with no implementation does not run.
+   * handler, as the declaration's moment says: an exit, update, enter, commit or transition handler where a handler of
+   * that kind registered by an adder runs, before those. A declared handler with no implementation does not run.
    * @throws StateFlowError when the handler has an implementation on this target already
    */
-  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R> & AnswersAtOnce<R>>): void;
+  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R> & AnswerTiming<R>>): void;
 }
 
 /**
@@ -336,7 +342,7 @@ type HandlerKind = "enter" | "exit" | "update" | "transition" | "commit";
 const HANDLER_KINDS: readonly HandlerKind[] = ["transition", "exit", "update", "enter", "commit"];
 
 /** A registered handler: the callback, the `this` it is called with, and the name its handler results carry. */
-export type Registered = { cb: (...args: any[]) => unknown; context: unknown; name: string };
+type Registered = { cb: (...args: any[]) => unknown; context: unknown; name: string };
 
 /** A target's handlers by variant object and kind, in registration order. */
 export type HandlerRegistry = Map<StateVariant, Partial<Record<HandlerKind, Registered[]>>>;
