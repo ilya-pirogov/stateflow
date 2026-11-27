@@ -493,5 +493,10 @@
     "message": "the arguments of <path>'s work <handler> changed; the work starts again",
     "cause": "The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step gave the work's node another instance of its variant, and the work's builder makes other arguments from it.",
     "fix": "Stop the work on abort and release what it acquired; the work runs again with the new arguments, and the answer of this run will not be taken."
+  },
+  "SF102": {
+    "message": "<variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the state it holds there, or none> there",
+    "cause": "An instance was built whose definition declares what it holds (.holds()), and one of its props holds a nested state or an Items in a prop the declaration leaves out, or of another definition than the one it names there.",
+    "fix": "Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it."
   }
 }

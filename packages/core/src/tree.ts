@@ -8,7 +8,7 @@ import { DisposableBox } from "./box";
 import { definitionOf, type Items, isItems, keyString, replaceItem } from "./collections";
 import type { Answer, Decided } from "./reducers";
 import { type AnyDefinition, type FlowSnapshot, instantiate, isState, type StateInstance } from "./state";
-import { DEF, IS_ASYNC, IS_TRANSITIONAL, VARIANT } from "./symbols";
+import { DEF, HOLDS, IS_ASYNC, IS_TRANSITIONAL, VARIANT } from "./symbols";
 
 /** Where a nested state sits in its parent: held directly in a prop, or under a key of the Items in a prop. */
 export type Position = { readonly prop: string } | { readonly prop: string; readonly key: unknown };
@@ -101,15 +101,17 @@ function heldIn(x: object, prop: string): unknown {
 }
 
 /**
- * The positions of the nested states `x` holds in its own data properties, in the order of its own props, and
- * for an Items prop in the Items' order; none for undefined. Any other prop value is data.
+ * The positions of the nested states `x` holds in its own data properties, and for an Items prop in the Items' order;
+ * none for undefined. Where its definition declares what it holds (see `.holds()`), only the props declared, in the
+ * declaration's order; otherwise every prop, in the order of its own props. Any other prop value is data.
  */
 export function childPositions(x: StateInstance | undefined): Position[] {
   const positions: Position[] = [];
   if (x === undefined) {
     return positions;
   }
-  for (const prop of Object.keys(x)) {
+  const holds = x[VARIANT][DEF][HOLDS];
+  for (const prop of Object.keys(holds ?? x)) {
     const value = heldIn(x, prop);
     if (isState(value)) {
       positions.push({ prop });
@@ -152,20 +154,33 @@ export function heldAt(x: StateInstance | undefined, positions: readonly Positio
 
 /**
  * Adds to `defs` the definition of `x`, of every nested state it holds at any depth, and of every Items it holds,
- * empty or not: the definitions applyFlow sees in an initial instance. A definition a node first holds later, in a
- * position that held none, is not among them.
+ * empty or not, with the definitions each of them declares it holds (see {@link addDeclaredTree}): the definitions
+ * applyFlow sees in an initial instance. A definition a node first holds later, in a position that held none and that
+ * no `.holds()` on the way declares, is not among them.
  */
-export function addHeldDefinitions(x: StateInstance, defs: Set<AnyDefinition>): void {
-  defs.add(x[VARIANT][DEF]);
-  // An empty Items holds no position, so its definition is read from the Items itself.
+export function addFlowDefinitions(x: StateInstance, defs: Set<AnyDefinition>): void {
+  addDeclaredTree(x[VARIANT][DEF], defs);
+  // An empty Items holds no position, so its definition is read from the Items itself; a state that declares what it
+  // holds has named it in `.holds()` already.
   for (const prop of Object.keys(x)) {
     const value = heldIn(x, prop);
     if (isItems(value)) {
-      defs.add(definitionOf(value));
+      addDeclaredTree(definitionOf(value), defs);
     }
   }
   for (const position of childPositions(x)) {
-    addHeldDefinitions(valueAt(x, position) as StateInstance, defs);
+    addFlowDefinitions(valueAt(x, position) as StateInstance, defs);
+  }
+}
+
+/**
+ * Adds to `defs` the definition `def` and those its `.holds()` declares, at any depth. A `.holds()` names only
+ * definitions already built, so the declarations form no cycle.
+ */
+function addDeclaredTree(def: AnyDefinition, defs: Set<AnyDefinition>): void {
+  defs.add(def);
+  for (const held of Object.values(def[HOLDS] ?? {})) {
+    addDeclaredTree(held, defs);
   }
 }
 

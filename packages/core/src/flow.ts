@@ -124,7 +124,7 @@ import { DEF, FAILURE, HANDLERS, MESSAGE_KIND, RESULT_REDUCERS, SIGNAL, VARIANT 
 import {
   type AsynchronousEntry,
   above,
-  addHeldDefinitions,
+  addFlowDefinitions,
   addPlaces,
   adopt,
   compose,
@@ -769,8 +769,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<
  *   initial instance holds a nested state in a transitional variant, which commits only as the temp of a
  *   declared transition, or, unless it was given (see FlowConfig.start), in an asynchronous variant, which a node
  *   enters only as the next of one; or two definitions declare named results of one name: the states, or the nested
- *   states and Items their initial instances hold at any depth (a definition first held later is not seen), since every state with a result reducer of that
- *   name takes such a result
+ *   states and Items their initial instances hold at any depth and those their `.holds()` declare (a definition first held
+ *   later and declared by none is not seen), since every state with a result reducer of that name takes such a result
  *
  * @example
  * ```ts
@@ -878,16 +878,17 @@ export function applyFlow<TStates extends Array<object>>(
 }
 
 /**
- * Adds to `declaring` the names of the named results and of the work outcomes that the definitions `x` holds declare
- * (see {@link addHeldDefinitions}), each with its definition. Every state with a result reducer of a name takes a result
- * of that name, so one definition of a flow declares it, on one variant or several; and a variant's row of a work
- * outcome sits among its result reducers, so no other state's named result may share its name either.
+ * Adds to `declaring` the names of the named results and of the work outcomes declared by the definitions `x` holds
+ * or whose `.holds()` name them (see {@link addFlowDefinitions}), each with its definition. Every state with a result
+ * reducer of a name takes a result of that name, so one definition of a flow declares it, on one variant or several;
+ * and a variant's row of a work outcome sits among its result reducers, so no other state's named result may share its
+ * name either.
  *
  * @throws StateFlowError when `declaring` gives a name to another definition already
  */
 function claimResultNames(x: StateInstance, declaring: Map<string, AnyDefinition>): void {
   const defs = new Set<AnyDefinition>();
-  addHeldDefinitions(x, defs);
+  addFlowDefinitions(x, defs);
   for (const def of defs) {
     // A definition's own enumerable values are its variants.
     const names = Object.values(def).flatMap((variant: StateVariant) => [

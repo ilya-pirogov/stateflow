@@ -30,7 +30,7 @@
  * ```
  */
 
-import { emptyItems, type Items } from "./collections";
+import { definitionOf, emptyItems, type Items, isItems } from "./collections";
 import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs } from "./outcomes";
 import { type HandlerResult, namedResult, type StateResult } from "./result";
 import { sealProps } from "./seal-props";
@@ -40,9 +40,11 @@ import {
   FACTS,
   type FAILURE,
   HANDLERS,
+  HOLDS,
   IS_ASYNC,
   IS_INITIAL,
   IS_TRANSITIONAL,
+  type PARENT,
   PARSER,
   RESULT_REDUCERS,
   SIGNAL_REDUCERS,
@@ -119,10 +121,10 @@ type ResultTypesOf<TResults, TVariant> = TVariant extends keyof TResults
  * props, as a signal reducer's state is), and returns props or an instance of the same variant. A nested element's key
  * is `ctx.key`.
  */
-export type ResultReducer<TProps, TData, TDefs = any> = (
+export type ResultReducer<TProps, TData, TDefs = any, TParent = StateInstance | undefined> = (
   next: TProps,
   data: TData,
-  ctx: ReducerContext<TDefs>,
+  ctx: ReducerContext<TDefs, TParent>,
 ) => TProps | StateInstance<TProps>;
 
 /**
@@ -139,12 +141,24 @@ type OtherResultReducers<V> = {
   readonly [name: string]: (
     state: Infer<V>,
     data: never,
-    ctx: ReducerContext<DefsOf<V>>,
+    ctx: ReducerContext<DefsOf<V>, ParentOf<V>>,
   ) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
 };
 
 /** The flow's definitions a variant's reducers read siblings by (`ctx.read`); `any` when the state declared none. */
 type DefsOf<V> = V extends StateVariant<any, any, any, any, any, any, any, infer D> ? D : any;
+
+/**
+ * What `ctx.parent` is for a state whose parent view is `TParent` (defineState's third type argument, `unknown` when
+ * the state declares none): that view or any instance, or undefined, since a state may be a top-level state, and an
+ * exit handler's builder reads the parent of the snapshot after the step, which may have left it.
+ */
+type CtxParent<TParent> = (unknown extends TParent ? StateInstance : TParent) | undefined;
+
+/** What `ctx.parent` is for the reducers and builders of the variant `V` (see CtxParent). */
+type ParentOf<V> = V extends { readonly [DEF]: { readonly [PARENT]?: readonly [infer P] } }
+  ? CtxParent<P>
+  : StateInstance | undefined;
 
 /**
  * The data of the FAILURE result: what led to the failed step. `kind` says how the failure came about:
@@ -174,6 +188,30 @@ export type FailureData = {
 
 /** The handlers of a variant that declares none. */
 type NoHandlers = Record<never, never>;
+
+/**
+ * Whether a state whose props are `TProps` may declare that its prop `K` holds the definition `D`: when `K` is one of
+ * its props, typed as an instance of `D`, its Items, null or undefined, and `TProps` fit the view of its parent that
+ * `D` declares (see ParentFits). `unknown` when it may; otherwise an object type whose member no definition has, so
+ * the argument of `.holds()` fails to type-check and the member's string shows in the compiler's message.
+ */
+type HoldsFits<TProps, K, D> = K extends keyof TProps
+  ? [TProps[K]] extends [InstanceOf<D> | Items<D, any> | null | undefined]
+    ? ParentFits<TProps, D>
+    : { readonly heldType: "this prop's type is not the held state, its Items or null" }
+  : { readonly heldProp: "this state has no such prop" };
+
+/**
+ * Whether `TProps` fit the view of its parent that `D` declares (see defineState): `unknown` when they do or `D`
+ * declares none; otherwise an object type whose member no definition has, as in HoldsFits.
+ */
+type ParentFits<TProps, D> = D extends { readonly [PARENT]?: readonly [infer P] }
+  ? unknown extends P
+    ? unknown
+    : [TProps] extends [P]
+      ? unknown
+      : { readonly parentView: "this state's props do not fit the view of its parent the held state declares" }
+  : unknown;
 
 /** The handlers the definition's handlers map `THandlers` declares for the variant `TVariant`. */
 type HandlersOf<THandlers, TVariant extends PropertyKey> = THandlers extends {
@@ -215,6 +253,8 @@ export type StateDefinition<
   THandlers = NoHandlers,
   // The facts the state takes, by name (see .facts()).
   TFacts = unknown,
+  // The view of its parent that its reducers and builders read (defineState's third type argument); unknown for none.
+  TParent = unknown,
 > = {
   /** This state's instance in a snapshot, or in the snapshot a reducer's ctx carries: `power(ctx)`. */
   (snapshotOrCtx: unknown): StateInstance<TProps, TVariants, TSignals, TName>;
@@ -224,10 +264,17 @@ export type StateDefinition<
    */
   items<K = string>(options?: {
     key: (item: StateInstance<TProps, TVariants, TSignals>) => K;
-  }): Items<StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts>, K>;
+  }): Items<
+    StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TParent>,
+    K
+  >;
   readonly [Symbol.toStringTag]: TName;
   readonly [SIGNALS]: TSignals;
   readonly [FACTS]: TFacts;
+  /** By prop, the definition whose nested states the prop holds; absent when the state declares nothing it holds. */
+  readonly [HOLDS]?: Readonly<Record<string, AnyDefinition>>;
+  /** Type-only: the parent view (see `TParent`), in a tuple so that inferring it adds no undefined. */
+  readonly [PARENT]?: readonly [TParent];
   readonly [PARSER]: Parser<TProps>;
   readonly [STRING_REPR]: StringRepr<TProps, TVariants, TSignals>;
 } & {
@@ -241,7 +288,8 @@ export type StateDefinition<
     IsAsync<TAsync, K>,
     TDefs,
     HandlersOf<THandlers, K>,
-    TFacts
+    TFacts,
+    TParent
   >;
 };
 
@@ -265,10 +313,14 @@ export type StateVariant<
   THandlers extends HandlerSpecs = NoHandlers,
   // The facts its state takes, by name.
   TFacts = unknown,
+  // The view of its parent that its state declares; unknown for none.
+  TParent = unknown,
 > = {
   readonly [Symbol.toStringTag]: string;
-  // StateDefinition's defaults up to its last parameter, the facts.
-  readonly [DEF]: StateDefinition<TProps, "", TSignals, TName, NoResults, string, any, NoHandlers, TFacts>;
+  // StateDefinition's defaults but for the facts and the parent view.
+  readonly [DEF]: StateDefinition<TProps, "", TSignals, TName, NoResults, string, any, NoHandlers, TFacts, TParent>;
+  // The engine's record of the rows defineFlow gave, read with any parent: the rows' own types (Rows) carry the
+  // parent view, so these leave it out.
   readonly [SIGNAL_REDUCERS]: SignalReducers<TProps, TSignals, TDefs>;
   readonly [RESULT_REDUCERS]: Partial<
     { readonly [K in keyof TResults]: ResultReducer<TProps, TResults[K], TDefs> } & {
@@ -392,7 +444,34 @@ function factory<TProps, TVariants extends PropertyKey, TSignals>(
     );
   }
   sealProps(inst); // deep-freeze plain data / accept immutable-value-like / skip Boxes / verdict on live instances
+  checkHolds(value, inst);
   return instantiate(value, inst) as StateInstance<TProps, TVariants, TSignals>;
+}
+
+/**
+ * Throws when `props`, which `variant`'s parser returned, hold a nested state or an Items where the definition's
+ * `.holds()` does not declare its definition: in a prop it leaves out, or of another definition than the one it names
+ * there. A definition that declares nothing it holds is not checked. An Items is checked by its definition, not item by
+ * item, since with() takes only instances of that definition.
+ */
+function checkHolds(variant: AnyVariant, props: object): void {
+  const holds = variant[DEF][HOLDS];
+  if (holds === undefined) {
+    return;
+  }
+  for (const prop of Object.keys(props)) {
+    // A getter is a value the parser derived; the engine never calls it, so it holds no node.
+    const value: unknown = Object.getOwnPropertyDescriptor(props, prop)?.value;
+    const held = isState(value) ? value[VARIANT][DEF] : isItems(value) ? definitionOf(value) : undefined;
+    const declared = holds[prop];
+    if (held !== undefined && held !== declared) {
+      throw new StateFlowError(
+        "SF102",
+        `${String(variant)}: ${prop} holds ${String(held)}; ` +
+          `${String(variant[DEF])} declares ${declared === undefined ? "none" : String(declared)} there`,
+      );
+    }
+  }
 }
 
 /**
@@ -531,12 +610,16 @@ class StateBuilder<
   THandlers = NoHandlers,
   // The facts the state takes, by name.
   TFacts = unknown,
+  // The view of its parent that its reducers and builders read.
+  TParent = unknown,
 > {
   #signals?: TSignals;
 
   #facts?: TFacts;
 
   readonly #variants: Array<VariantSpec<TVariants>> = [];
+
+  #holds?: Readonly<Record<string, AnyDefinition>>;
 
   #parser: Parser<TProps> = (v: object) => ({ ...v }) as TProps;
 
@@ -546,7 +629,7 @@ class StateBuilder<
 
   name<TNewName extends string>(
     name: TNewName,
-  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers, TFacts, TParent> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -556,7 +639,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TParent
     >;
     self.#name = name;
     return self;
@@ -568,7 +652,7 @@ class StateBuilder<
    */
   signals<TArgSignals>(
     signals: TArgSignals & { readonly [K in keyof TFacts]?: never },
-  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TParent> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -578,7 +662,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TParent
     >;
     self.#signals = signals;
     return self;
@@ -592,7 +677,7 @@ class StateBuilder<
    */
   facts<TArgFacts>(
     facts: TArgFacts & { readonly [K in keyof TSignals]?: never },
-  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TArgFacts> {
+  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TArgFacts, TParent> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -602,7 +687,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TArgFacts
+      TArgFacts,
+      TParent
     >;
     self.#facts = facts;
     return self;
@@ -626,7 +712,7 @@ class StateBuilder<
     TVariant extends string,
     TVariantResults extends ResultTypes = NoResults,
     TIsAsync extends boolean = false,
-    TVariantHandlers extends Readonly<Record<string, HandlerSpec<TProps, TDefs>>> = NoHandlers,
+    TVariantHandlers extends Readonly<Record<string, HandlerSpec<TProps, TDefs, CtxParent<TParent>>>> = NoHandlers,
   >(
     variant: TVariant,
     // The mapped type types each handler's `args` by the state while TVariantHandlers is inferred from the object
@@ -636,7 +722,7 @@ class StateBuilder<
       TVariantResults,
       TIsAsync,
       TVariantHandlers & {
-        readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs> &
+        readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs, CtxParent<TParent>> &
           ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<HandlerSpec["on"], "transition"> });
       }
     > = {},
@@ -651,7 +737,8 @@ class StateBuilder<
     TAsync | ([TIsAsync] extends [true] ? TVariant : never),
     TDefs,
     THandlers & { [P in TVariant]: TVariantHandlers },
-    TFacts
+    TFacts,
+    TParent
   > {
     const self = this as unknown as StateBuilder<
       TProps,
@@ -662,7 +749,8 @@ class StateBuilder<
       TAsync | ([TIsAsync] extends [true] ? TVariant : never),
       TDefs,
       THandlers & { [P in TVariant]: TVariantHandlers },
-      TFacts
+      TFacts,
+      TParent
     >;
     const isInitial = options.initial === true;
     const isTransitional = options.transitional === true;
@@ -697,6 +785,21 @@ class StateBuilder<
     return self;
   }
 
+  /**
+   * The props that hold nested states, each with the state it holds: an instance of that state, null, or its Items
+   * (`state.items()`). It compiles only when each key is a prop typed as that state's instance, its Items, null or
+   * undefined, and, when the held state declares the view of its parent its reducers and builders read
+   * (`defineState<Props, Defs, ParentView>()`), this state's props fit the view. Building an instance checks it: a prop
+   * holds a nested state or an Items only where it is declared here, of the definition named, and an Items is checked
+   * by its definition, not item by item. A state that declares nothing it holds may hold nested states in any prop.
+   */
+  holds<THolds extends Readonly<Record<string, AnyDefinition>>>(
+    holds: THolds & { readonly [K in keyof THolds]: HoldsFits<TProps, K, THolds[K]> },
+  ): this {
+    this.#holds = holds;
+    return this;
+  }
+
   parser(func: (val: object) => TProps): this {
     this.#parser = func;
     return this;
@@ -712,7 +815,7 @@ class StateBuilder<
    *   own method), or a key of the signals or the facts is not the name of the signal or fact listed under it: a
    *   reducer is keyed by the name of the message it takes, so a reducer keyed by that key would never run.
    */
-  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TParent> {
     // A state built without .signals() or .facts() takes none; its rows for them stay empty.
     const signals = this.#signals ?? (Object.freeze({}) as TSignals);
     const facts = this.#facts ?? (Object.freeze({}) as TFacts);
@@ -745,7 +848,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TParent
     >;
     Object.assign(def, Object.fromEntries(this.#variants.map((spec) => this.buildFactories(def, spec))));
 
@@ -765,12 +869,17 @@ class StateBuilder<
         writable: false,
       },
     });
+    if (this.#holds !== undefined) {
+      // checkHolds reads `holds[prop]` for every prop: without a prototype, a prop named like an Object.prototype
+      // member (toString) finds no inherited member there.
+      Object.defineProperty(def, HOLDS, { value: Object.freeze(Object.assign(Object.create(null), this.#holds)) });
+    }
 
     return Object.freeze(def);
   }
 
   private buildFactories(
-    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts>,
+    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TParent>,
     { name: variant, isInitial, isTransitional, isAsync, results, handlers }: VariantSpec<TVariants>,
   ): [PropertyKey, StateVariant<TProps, TVariants, TSignals>] {
     const fn = Object.defineProperties(
@@ -864,10 +973,24 @@ function checkKeys(state: string, kind: "signal" | "fact", messages: unknown): v
 /**
  * Starts a state definition: `defineState<Props>().name("audio").signals(signals).variant("muted").build()`. A second
  * type argument names the flow's definitions by state name (`defineState<Props, PlayerStates>()`, a type-only import),
- * so the state's reducers read siblings by name through `ctx.read` with full types and import no other definition.
+ * so the state's reducers read siblings by name through `ctx.read` with full types and import no other definition. A
+ * third names the part of its parent a nested state's reducers and handlers' builders read through `ctx.parent`
+ * (`defineState<Props, PlayerStates, { volume: number }>()`): a type of its own, since the parent's definition, which
+ * names this one in its `.holds()`, cannot be named here; that `.holds()` compiles only when the parent's props fit it.
  */
-export function defineState<TProps, TDefs = any>(): StateBuilder<TProps, "", unknown, "", NoResults, never, TDefs> {
-  return new StateBuilder<TProps, "", unknown, "", NoResults, never, TDefs>();
+export function defineState<TProps, TDefs = any, TParent = unknown>(): StateBuilder<
+  TProps,
+  "",
+  unknown,
+  "",
+  NoResults,
+  never,
+  TDefs,
+  NoHandlers,
+  unknown,
+  TParent
+> {
+  return new StateBuilder<TProps, "", unknown, "", NoResults, never, TDefs, NoHandlers, unknown, TParent>();
 }
 
 /**
@@ -917,7 +1040,7 @@ export function isIn<I extends StateInstance<any, any, any, any>>(
 type ResultFactoriesOf<V> = V extends { readonly results: infer R } ? R : never;
 
 /** The reducer of the FAILURE result for the variant `V`: it folds what led to a failure into props. */
-type FailureReducer<V> = ResultReducer<Infer<V>, FailureData, DefsOf<V>>;
+type FailureReducer<V> = ResultReducer<Infer<V>, FailureData, DefsOf<V>, ParentOf<V>>;
 
 /** The handlers the variant `V` declares, by name. */
 type HandlersOfVariant<V> = V extends { readonly [HANDLERS]: infer H } ? H : NoHandlers;
@@ -957,7 +1080,12 @@ type Folded<O> = {
 /** The rows by which the variant `V` folds the outcomes of its enter, update and transition handlers that carry data
  * (see Folded), each a result reducer of the outcome's data, as for a named result. */
 type FoldRows<V, O = StepOutcomesOf<V>> = {
-  readonly [K in keyof O as K extends Folded<O> ? K : never]: ResultReducer<Infer<V>, DataOf<O[K]>, DefsOf<V>>;
+  readonly [K in keyof O as K extends Folded<O> ? K : never]: ResultReducer<
+    Infer<V>,
+    DataOf<O[K]>,
+    DefsOf<V>,
+    ParentOf<V>
+  >;
 };
 
 /** The names among the outcomes `O` that need a row: one that carries data, which only a row takes into props, and a
@@ -974,7 +1102,7 @@ type RowRequired<O> = {
 type WorkRow<V, TData> = (
   state: Infer<V>,
   data: TData,
-  ctx: ReducerContext<DefsOf<V>>,
+  ctx: ReducerContext<DefsOf<V>, ParentOf<V>>,
 ) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
 
 /** The rows of the outcomes of the variant's works: required for an outcome that carries data or refuses (see
@@ -990,7 +1118,8 @@ type ResultReducers<V> = {
   readonly [K in keyof ResultFactoriesOf<V>]: ResultReducer<
     Infer<V>,
     ResultFactoriesOf<V>[K] extends (data: infer TData) => unknown ? TData : never,
-    DefsOf<V>
+    DefsOf<V>,
+    ParentOf<V>
   >;
 } & { readonly [FAILURE]?: FailureReducer<V> } & FoldRows<V> &
   WorkRows<V> &
@@ -1010,8 +1139,14 @@ type FlowReducers<V> = 0 extends 1 & V
       ? [results: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V>]
       : [results: ResultReducers<V>]
     : [RequiredResultRows<V>] extends [never]
-      ? [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>, results?: ResultReducers<V>]
-      : [signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>, results: ResultReducers<V>];
+      ? [
+          signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>, ParentOf<V>>,
+          results?: ResultReducers<V>,
+        ]
+      : [
+          signals: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>, ParentOf<V>>,
+          results: ResultReducers<V>,
+        ];
 
 /** The names of the result rows the variant `V` must define: its named results, the outcomes to fold (see FoldRows) and
  * the work outcomes that need a row (see WorkRows). */
@@ -1035,8 +1170,8 @@ type Rows<V> = [
 ] extends [never]
   ? { readonly outcomes: { readonly [FAILURE]: FailureReducer<V> } & OtherResultReducers<V> }
   : {
-      readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>;
-      readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>, CallIdsOf<V>>;
+      readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>, ParentOf<V>>;
+      readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>, CallIdsOf<V>, ParentOf<V>>;
     } & ([RequiredResultRows<V>] extends [never]
       ? { readonly outcomes?: ResultReducers<V> }
       : { readonly outcomes: ResultReducers<V> });

@@ -22,6 +22,7 @@ A signal asks a target to change. The reducers of the variants the target is in 
 - Read only its arguments: the instance, the payload, and `ctx.read("<state>")` for another top-level state. Every reducer of a signal sees the snapshot from before the signal, so their verdicts can merge; a rejection from any of them refuses the dispatch.
 - Never read the clock, randomness or anything outside its arguments, never `deref()` a `Box` (it throws), never dispatch: the same input must give the same answer, which is what lets a test run the logic alone.
 - Put a live resource into props only in a `Box`; props are deep-frozen.
+- Declare the props that hold nested states, `.holds({ <prop>: state })`: each is a prop typed as an instance of that state, null or its Items (or `.holds()` does not compile), and building an instance with a nested state anywhere else throws (SF102), so a tool reads a flow's tree from the definitions. A state that declares nothing it holds may hold one in any prop. A nested state that reads its parent types the part it reads, `defineState<Props, Defs, { volume: number }>()`, and its holder's `.holds()` compiles only when the holder's props fit that view; `ctx.parent` is that view or undefined (at the top level, or in an exit's builder when the parent left in the same step).
 - An entry that waits for the world is declared, never awaited: `StateResult.transition(next, temp, failed, options?)` names all three ends; the variant whose entry waits is marked `{ async: true }`, and its transition handlers do the work. Several reducers of one signal, a parent's and its child's included, may each declare one: each ends on its own, at its next or its failed.
 
 ## What a handler may do
@@ -444,3 +445,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 **SF101** the arguments of <path>'s work <handler> changed; the work starts again
 - Cause: The reason of a work's AbortSignal (TransitionAborted of kind dropped): a step gave the work's node another instance of its variant, and the work's builder makes other arguments from it.
 - Fix: Stop the work on abort and release what it acquired; the work runs again with the new arguments, and the answer of this run will not be taken.
+
+**SF102** <variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the state it holds there, or none> there
+- Cause: An instance was built whose definition declares what it holds (.holds()), and one of its props holds a nested state or an Items in a prop the declaration leaves out, or of another definition than the one it names there.
+- Fix: Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it.
