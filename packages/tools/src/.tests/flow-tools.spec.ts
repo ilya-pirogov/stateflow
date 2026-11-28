@@ -12,16 +12,19 @@ import {
   defineState,
   dispatch,
   type FlowConfig,
-  HandlerResult,
+  type Infer,
   type InstanceOf,
+  type Items,
   lock,
+  ok,
+  ResultKind,
   StateResult,
   watch,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { Player, recordingWorld, Session } from "../../../core/examples/examples";
 import { definitions, subject } from "../../../core/examples/flows";
-import { dryRun, flowReport, handlersOff, printStates, recordSessions, reportChanges, TestClock } from "..";
+import { dryRun, dummies, flowReport, handlersOff, printStates, recordSessions, reportChanges, TestClock } from "..";
 import { compareJson } from "../compare";
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
@@ -87,11 +90,131 @@ describe("the flow report", () => {
   });
 });
 
+/**
+ * The session of the engine's examples (examples.ts) on declared handlers, since dryRun lists only declared handlers
+ * and the examples register theirs with adders: media opens a transport, whose transition handler connects, and holds
+ * a producer per track, whose transition handler produces; leaving open closes the socket,
+ * and leaving active the producer.
+ */
+const declaredTransport = defineState<{ socket: Box<object> | null }>()
+  .name("transport")
+  .variant("closed", { initial: true })
+  .variant("open", {
+    async: true,
+    handlers: {
+      connect: { on: "transition", args: () => ({}), outcomes: { connected: ok<{ socket: Box<object> }>() } },
+      closeSocket: { on: "exit", args: () => ({}), outcomes: { socketClosed: ok() } },
+    },
+  })
+  .stringRepr((t) => (t.socket === null ? "no socket" : "socket"))
+  .build();
+defineFlow(declaredTransport.open, { outcomes: { connected: (t, { socket }) => ({ ...t, socket }) } });
+const declaredProducer = defineState<{ track: Box<{ id: string }> }>()
+  .name("producer")
+  .variant("creating", { transitional: true })
+  .variant("active", {
+    async: true,
+    handlers: {
+      produce: { on: "transition", args: () => ({}), outcomes: { produced: ok() } },
+      closeProducer: { on: "exit", args: () => ({}), outcomes: { producerClosed: ok() } },
+    },
+  })
+  .variant("failed")
+  .build();
+const declaredMedia = defineState<{
+  transport: InstanceOf<typeof declaredTransport>;
+  producers: Items<typeof declaredProducer>;
+}>()
+  .name("media")
+  .signals({ open, addProducer, removeProducer, close })
+  .holds({ transport: declaredTransport, producers: declaredProducer })
+  .variant("idle", { initial: true })
+  .variant("opening", { transitional: true })
+  .variant("active")
+  .build();
+const closedMedia = () =>
+  declaredMedia.idle({ transport: declaredTransport.closed({ socket: null }), producers: declaredProducer.items() });
+defineFlow(declaredMedia.idle, {
+  signals: {
+    open: (s) =>
+      StateResult.transition(
+        declaredMedia.active({ ...s, transport: declaredTransport.open({ socket: null }) }),
+        declaredMedia.opening(s),
+        declaredMedia.idle(s),
+      ),
+  },
+});
+defineFlow(declaredMedia.active, {
+  signals: {
+    addProducer: (s, { key, track }) =>
+      s.producers.has(key)
+        ? StateResult.rejected(`${key} already exists`)
+        : StateResult.transition(
+            declaredMedia.active({ ...s, producers: s.producers.with(key, declaredProducer.active({ track })) }),
+            declaredMedia.active({ ...s, producers: s.producers.with(key, declaredProducer.creating({ track })) }),
+            declaredMedia.active({ ...s, producers: s.producers.with(key, declaredProducer.failed({ track })) }),
+          ),
+    removeProducer: (s, { key }) => declaredMedia.active({ ...s, producers: s.producers.without(key) }),
+    close: closedMedia,
+  },
+});
+/** A session on the declared media, whose implementations record each call of the world in `calls`. */
+class DeclaredSession {
+  readonly media: Infer<typeof declaredMedia> = {
+    transport: declaredTransport.closed({ socket: null }),
+    producers: declaredProducer.items(),
+  };
+
+  constructor(calls: string[], flow: FlowConfig = {}) {
+    applyFlow(
+      this,
+      [declaredMedia],
+      (sm) => {
+        sm.addHandler(declaredTransport.open.handlers.connect, async (_args, { answer }) => {
+          calls.push("connect");
+          return answer.connected({ socket: Box.of({}) });
+        });
+        sm.addHandler(declaredTransport.open.handlers.closeSocket, (_args, { answer }) => {
+          calls.push("close socket");
+          return answer.socketClosed();
+        });
+        sm.addHandler(declaredProducer.active.handlers.produce, async (_args, { answer }) => {
+          calls.push("produce");
+          return answer.produced();
+        });
+        sm.addHandler(declaredProducer.active.handlers.closeProducer, (_args, { answer }) => {
+          calls.push("close producer");
+          return answer.producerClosed();
+        });
+      },
+      flow,
+    );
+  }
+
+  async open(): Promise<void> {
+    await using send = await lock(this);
+    await send(open()).expect(ResultKind.OK).done();
+  }
+
+  async addProducer(key: string): Promise<void> {
+    await using send = await lock(this);
+    await send(addProducer({ key, track: Box.of({ id: key }) }))
+      .expect(ResultKind.OK)
+      .done();
+  }
+
+  async close(): Promise<void> {
+    await using send = await lock(this);
+    await send(close()).expect(ResultKind.OK).done();
+  }
+}
+
 describe("dryRun", () => {
   it("tells what a signal would do in three states of the session, with the real object unchanged and no handler run", async () => {
-    const { world, calls } = recordingWorld();
-    const idle = new Session(world);
-    const transition = await dryRun(idle, open(), definitions, subject.build);
+    const calls: string[] = [];
+    const build = (flow: FlowConfig) => new DeclaredSession(calls, flow);
+    const idle = new DeclaredSession(calls);
+    const transition = await dryRun(idle, open(), build);
     expect(transition).toMatchObject({
       result: { kind: "InTransition", message: null, code: null },
       transition: "temp",
@@ -100,23 +223,18 @@ describe("dryRun", () => {
       fired: [],
     });
     expect(JSON.parse(transition.changes[0]?.next ?? "")).toMatchObject({ $state: "media.opening" });
-    const session = new Session(world);
+    const session = new DeclaredSession(calls);
     await session.open();
-    await session.addProducer("cam", { id: "cam" });
+    await session.addProducer("cam");
     const [before, callsBefore] = [printStates(session), [...calls]];
-    const plain = await dryRun(session, removeProducer({ key: "cam" }), definitions, subject.build);
+    const plain = await dryRun(session, removeProducer({ key: "cam" }), build);
     expect(plain).toMatchObject({
       result: { kind: "OK", message: null, code: null },
       changes: [{ node: "media" }, { node: "media.producers[cam]", next: '{"$undefined":true}' }],
       handlers: [{ variant: "producer.active", kind: "exit", name: "closeProducer" }],
     });
     expect(plain.transition).toBeUndefined();
-    const refused = await dryRun(
-      session,
-      addProducer({ key: "cam", track: Box.of({ id: "cam" }) }),
-      definitions,
-      subject.build,
-    );
+    const refused = await dryRun(session, addProducer({ key: "cam", track: Box.of({ id: "cam" }) }), build);
     expect(refused).toMatchObject({
       result: { kind: "Rejected", message: "cam already exists" },
       changes: [],
@@ -136,7 +254,7 @@ describe("dryRun", () => {
       );
       return target;
     };
-    const answer = await dryRun(watched({ timers: new TestClock() }), open(), definitions, watched);
+    const answer = await dryRun(watched({ timers: new TestClock() }), open(), watched);
     expect(answer.fired).toEqual([{ node: "media", observer: "watch:mediaMoved" }]);
   });
   it("is refused with the reason while a transition is pending", async () => {
@@ -144,41 +262,36 @@ describe("dryRun", () => {
     const playing = player.play("https://example.com/slow").catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 0));
     // The builder is never called: the refusal comes first.
-    await expect(dryRun(player, stop(), definitions, subject.build)).rejects.toThrow(
-      "a transition is pending on the target",
-    );
+    await expect(dryRun(player, stop(), subject.build)).rejects.toThrow("a transition is pending on the target");
     await player.stop();
     await playing;
-    await expect(dryRun(player, stop(), definitions, subject.build)).resolves.toMatchObject({
+    await expect(dryRun(player, stop(), subject.build)).resolves.toMatchObject({
       result: { kind: "Ignored" },
     });
   });
   it("leaves the target's own handlers on while it waits, for the target and for another object", async () => {
-    const { world, calls } = recordingWorld();
-    const [session, other] = [new Session(world), new Session(world)];
+    const calls: string[] = [];
+    const [session, other] = [new DeclaredSession(calls), new DeclaredSession(calls)];
     const opened = (async () => {
       await Promise.resolve();
       await Promise.resolve();
       return other.open();
     })();
-    await Promise.all([dryRun(session, open(), definitions, subject.build), session.open(), opened]);
+    await Promise.all([dryRun(session, open(), (flow) => new DeclaredSession(calls, flow)), session.open(), opened]);
     expect(calls).toEqual(["connect", "connect"]);
     const active = "media.active(transport=transport.open(socket) producers=Items(0){})";
     expect([String(session.media), String(other.media)]).toEqual([active, active]);
   });
   it("lists the handlers the real step calls, in its order: the work's transition handlers and the exits", async () => {
-    const session = new Session(recordingWorld().world);
+    const calls: string[] = [];
+    const build = (flow: FlowConfig) => new DeclaredSession(calls, flow);
+    const session = new DeclaredSession(calls);
     await session.open();
-    const adding = await dryRun(
-      session,
-      addProducer({ key: "cam", track: Box.of({ id: "cam" }) }),
-      definitions,
-      subject.build,
-    );
+    const adding = await dryRun(session, addProducer({ key: "cam", track: Box.of({ id: "cam" }) }), build);
     expect(adding.handlers).toEqual([{ variant: "producer.active", kind: "transition", name: "produce" }]);
-    await session.addProducer("cam", { id: "cam" });
-    await session.addProducer("mic", { id: "mic" });
-    const closing = await dryRun(session, close(), definitions, subject.build);
+    await session.addProducer("cam");
+    await session.addProducer("mic");
+    const closing = await dryRun(session, close(), build);
     const { told, remove } = handledOn(session);
     await session.close();
     remove();
@@ -191,33 +304,40 @@ describe("dryRun", () => {
   });
   it("lists no update handler of a node that changed only because a nested state in it changed", async () => {
     const bump = defineSignal("bump");
-    const kid = defineState<{ n: number }>().name("kid").signals({ bump }).variant("on", { initial: true }).build();
+    const kid = defineState<{ n: number }>()
+      .name("kid")
+      .signals({ bump })
+      .variant("on", {
+        initial: true,
+        handlers: { kidUpdate: { on: "update", args: (k) => ({ n: k.n }), outcomes: { kidUpdated: ok() } } },
+      })
+      .build();
     const mom = defineState<{ kid: InstanceOf<typeof kid> }>()
       .name("mom")
       .signals({ bump })
-      .variant("on", { initial: true })
+      .holds({ kid })
+      .variant("on", {
+        initial: true,
+        handlers: { momUpdate: { on: "update", args: (m) => ({ kid: m.kid }), outcomes: { momUpdated: ok() } } },
+      })
       .build();
-    defineFlow(kid.on, { bump: (s) => kid.on({ n: s.n + 1 }) });
-    defineFlow(mom.on, { bump: () => StateResult.ignored() });
+    defineFlow(kid.on, { signals: { bump: (s) => kid.on({ n: s.n + 1 }) } });
+    defineFlow(mom.on, { signals: { bump: () => StateResult.ignored() } });
     const build = (flow: FlowConfig) => {
       const target = { mom: { kid: kid.on({ n: 0 }) } };
       applyFlow(
         target,
         [mom],
         (sm) => {
-          sm.addUpdateHandler(mom.on, function momUpdate() {
-            return HandlerResult.ok();
-          });
-          sm.addUpdateHandler(kid.on, function kidUpdate() {
-            return HandlerResult.ok();
-          });
+          sm.addHandler(mom.on.handlers.momUpdate, (_args, { answer }) => answer.momUpdated());
+          sm.addHandler(kid.on.handlers.kidUpdate, (_args, { answer }) => answer.kidUpdated());
         },
         flow,
       );
       return target;
     };
     const target = build({});
-    const answer = await dryRun(target, bump(), [mom, kid], build);
+    const answer = await dryRun(target, bump(), build);
     const { told, remove } = handledOn(target);
     {
       await using send = await lock(target);
@@ -230,22 +350,32 @@ describe("dryRun", () => {
   it("answers for the signal alone when the build sends one, a transition included", async () => {
     const go = defineSignal("go");
     const bump = defineSignal("bump");
-    const box = defineState<{ n: number }>().name("goBox").signals({ go }).variant("a", { initial: true }).build();
-    const aux = defineState<{ k: number }>().name("bumpBox").signals({ bump }).variant("on", { initial: true }).build();
-    defineFlow(box.a, { go: (s) => ({ n: s.n + 1 }) });
-    defineFlow(aux.on, { bump: (s) => ({ k: s.k + 1 }) });
+    const box = defineState<{ n: number }>()
+      .name("goBox")
+      .signals({ go })
+      .variant("a", {
+        initial: true,
+        handlers: { goUpdate: { on: "update", args: (s) => ({ n: s.n }), outcomes: { goUpdated: ok() } } },
+      })
+      .build();
+    const aux = defineState<{ k: number }>()
+      .name("bumpBox")
+      .signals({ bump })
+      .variant("on", {
+        initial: true,
+        handlers: { bumpUpdate: { on: "update", args: (s) => ({ k: s.k }), outcomes: { bumpUpdated: ok() } } },
+      })
+      .build();
+    defineFlow(box.a, { signals: { go: (s) => ({ n: s.n + 1 }) } });
+    defineFlow(aux.on, { signals: { bump: (s) => ({ k: s.k + 1 }) } });
     const make = (sendInBuild: boolean) => (flow: FlowConfig) => {
       const target = { goBox: { n: 0 }, bumpBox: { k: 0 } };
       applyFlow(
         target,
         [box, aux],
         (sm) => {
-          sm.addUpdateHandler(box.a, function goUpdate() {
-            return HandlerResult.ok();
-          });
-          sm.addUpdateHandler(aux.on, function bumpUpdate() {
-            return HandlerResult.ok();
-          });
+          sm.addHandler(box.a.handlers.goUpdate, (_args, { answer }) => answer.goUpdated());
+          sm.addHandler(aux.on.handlers.bumpUpdate, (_args, { answer }) => answer.bumpUpdated());
         },
         flow,
       );
@@ -255,15 +385,29 @@ describe("dryRun", () => {
       return target;
     };
     const target = make(false)({});
-    const sending = await dryRun(target, go(), [box, aux], make(true));
+    const sending = await dryRun(target, go(), make(true));
     expect(sending.handlers.map(({ name }) => name)).toEqual(["goUpdate"]);
-    const opening = (flow: FlowConfig & { timers: TestClock }) => {
-      const second = subject.build(flow);
+    const calls: string[] = [];
+    const opening = (flow: FlowConfig) => {
+      const second = new DeclaredSession(calls, flow);
       dispatch(second, open());
       return second;
     };
-    const closing = await dryRun(new Session(recordingWorld().world), close(), definitions, opening);
+    const closing = await dryRun(new DeclaredSession(calls), close(), opening);
     expect(closing.handlers.map(({ name }) => name)).toEqual(["closeSocket"]);
+  });
+  it("is refused when a transition the build declared waits for a work no stand-in answers", async () => {
+    const calls: string[] = [];
+    // The build's own dummies leave the transition handler's call open.
+    const opening = (flow: FlowConfig) => {
+      const second = new DeclaredSession(calls, flow);
+      dummies(second);
+      dispatch(second, open());
+      return second;
+    };
+    await expect(dryRun(new DeclaredSession(calls), close(), opening)).rejects.toThrow(
+      "a transition the build declared is still pending",
+    );
   });
 });
 

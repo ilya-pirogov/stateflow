@@ -12,8 +12,8 @@ import { describe, expect, it } from "vitest";
 import { dryRun, startCoverage } from "..";
 
 /**
- * The tools that read listHandlers on a flow that declares its handlers: they mock and count the registrations of the
- * adders, and a declared handler is none.
+ * The tools on a flow that declares its handlers: dryRun lists the declared handlers a step calls, and coverage counts
+ * only the registrations of the adders, of which a declared handler is none.
  */
 describe("tools on a flow that declares its handlers", () => {
   const start = defineSignal("start");
@@ -42,10 +42,17 @@ describe("tools on a flow that declares its handlers", () => {
     return target;
   };
 
-  it("dryRun answers for a flow that declares a work, and lists none of its declared handlers", async () => {
-    const answer = await dryRun(build({}), start(), [ticker], build);
+  it("dryRun answers for a flow that declares a work, and lists the declared handlers its step calls", async () => {
+    const answer = await dryRun(build({}), start(), build);
 
-    expect(answer).toMatchObject({ result: { kind: "OK" }, changes: [{ node: "ticker" }], handlers: [] });
+    expect(answer).toMatchObject({
+      result: { kind: "OK" },
+      changes: [{ node: "ticker" }],
+      handlers: [
+        { variant: "ticker.on", kind: "enter", name: "show" },
+        { variant: "ticker.on", kind: "background", name: "watch" },
+      ],
+    });
   });
 
   it("coverage adds no refusal item for a declared handler", () => {

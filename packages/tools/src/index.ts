@@ -1,4 +1,5 @@
-import { DisposableBox, lock, type Result, type Signal, setHandlersDisabled } from "@state-flow/core";
+import { DisposableBox, lock, type Result, type Signal } from "@state-flow/core";
+import { doNothingOn, onFirstDispatch } from "./dummies";
 
 export { checkAbort } from "./abort";
 export { coverageGate, startCoverage } from "./coverage";
@@ -134,24 +135,36 @@ export function neverAnswers(
   });
 }
 
-// The handlersOff scopes that are open: handlers come back on only when the last one ends. A set, not a count, so
-// that ending a scope twice takes nothing away from another scope.
+// The handlersOff scopes that are open, and the stand-ins they set: every target sent to while one is open keeps its
+// stand-in until the last of them ends. A set, not a count, so that ending a scope twice takes nothing away from
+// another scope. The first scope opened while none is replaces the stack, so the one it starts with is never used.
 const openScopes = new Set<Disposable>();
+let standIns = new DisposableStack();
 
 /**
- * Switches every handler off until the scope ends; while several scopes are open, handlers stay off until the last of
- * them ends, in whatever order they end. Ending a scope twice changes nothing. Open it with `using`: a scope a failed
- * test left open keeps handlers off for the tests after it.
+ * Turns off the declared handlers, not those an adder registered, which keep running. Until the scope ends, each
+ * target sent to stands in for every declared handler from its first send on (see replaceHandlers): each answers
+ * noOutcome, so no implementation runs and a declared handler needs none. A target that already has a stand-in, a
+ * test's dummies, keeps it. While several scopes are open, the stand-ins stay until the last of them ends, in whatever
+ * order they end. Ending a scope twice changes nothing. Open it with `using`: a scope a failed test left open keeps
+ * the stand-ins for the tests after it. A declared transition ends a turn after its send, once its work's stand-in
+ * answered, not inside it.
  */
 export function handlersOff(): Disposable {
   const scope: Disposable = {
     [Symbol.dispose]: () => {
       openScopes.delete(scope);
-      setHandlersDisabled(openScopes.size > 0);
+      if (openScopes.size === 0) {
+        standIns.dispose();
+      }
     },
   };
+  if (openScopes.size === 0) {
+    const opened = new DisposableStack();
+    onFirstDispatch(opened, (target) => opened.use(doNothingOn(target)));
+    standIns = opened;
+  }
   openScopes.add(scope);
-  setHandlersDisabled(true);
   return scope;
 }
 

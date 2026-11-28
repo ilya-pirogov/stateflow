@@ -64,7 +64,7 @@ switch (command) {
     });
     // a factory made here gives the signal its name, by which its reducers are found
     const signal = defineSignal<Record<string, unknown>>(third)(parsePrint(fourth, definitions));
-    answer = await dryRun(target, signal, definitions, subject.build);
+    answer = await dryRun(target, signal, subject.build);
     break;
   }
   case "walk": {

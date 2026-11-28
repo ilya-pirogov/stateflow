@@ -1,6 +1,17 @@
-import { applyFlow, defineFlow, defineSignal, defineState, HandlerResult, lock } from "@state-flow/core";
+import {
+  applyFlow,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  lock,
+  ok,
+  StateResult,
+  stateVar,
+  sync,
+} from "@state-flow/core";
 import { expect, it, vi } from "vitest";
-import { handlersOff, standIn, TestClock } from "..";
+import { dryRun, dummies, handlersOff, standIn, TestClock } from "..";
 
 it("standIn boxes the value itself: its class, methods and getters stay", () => {
   class Socket {
@@ -48,26 +59,26 @@ it("idle drains whether the runner's fake timers were switched on before or afte
     vi.useRealTimers();
   }
 });
-/** A lamp whose enter handler touches the world when it turns on: `world` shows whether handlers ran. */
+/** A lamp whose declared enter handler touches the world when it turns on: `world` shows whether it ran. */
 function lampWithWorld() {
   const toggle = defineSignal("toggle");
   const lamp = defineState<{ n: number }>()
     .name("lamp")
     .signals({ toggle })
     .variant("off", { initial: true })
-    .variant("on")
+    .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
     .build();
-  defineFlow(lamp.off, { toggle: (s) => lamp.on(s) });
-  defineFlow(lamp.on, { toggle: (s) => lamp.off(s) });
+  defineFlow(lamp.off, { signals: { toggle: (s) => lamp.on(s) } });
+  defineFlow(lamp.on, { signals: { toggle: (s) => lamp.off(s) } });
   const world: string[] = [];
   const target = { lamp: { n: 0 } };
   applyFlow(target, [lamp], (sm) =>
-    sm.addEnterHandler(lamp.on, () => {
+    sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
       world.push("light on");
-      return HandlerResult.ok();
+      return answer.lit();
     }),
   );
-  return { target, toggle, world };
+  return { lamp, target, toggle, world };
 }
 
 it("a nested handlersOff scope's end keeps handlers off until the outer scope ends", async () => {
@@ -112,6 +123,57 @@ it("ending a handlersOff scope twice changes nothing: the outer scope and later 
     await send(toggle()).done(); // on
   }
   expect(world).toEqual(["light on"]);
+});
+it("handlersOff keeps a target's own stand-in: its dummies answer inside the scope and stay in force after it", async () => {
+  const { lamp, target, toggle, world } = lampWithWorld();
+  using stub = dummies(target);
+  {
+    using _off = handlersOff();
+    await using send = await lock(target);
+    await send(toggle()).done(); // on
+  }
+  await using send = await lock(target);
+  await send(toggle()).done(); // off
+  await send(toggle()).done(); // on
+  expect([stub.calls(lamp.on.handlers.light).length, world]).toEqual([2, []]);
+});
+it("a dryRun inside handlersOff leaves its stand-ins: a target both send to runs no implementation after it", async () => {
+  const { target, toggle, world } = lampWithWorld();
+  using _off = handlersOff();
+  dispatch(target, toggle()); // on
+  await dryRun(target, toggle(), () => {
+    dispatch(target, toggle()); // off
+    return lampWithWorld().target;
+  });
+  dispatch(target, toggle()); // on
+  expect(world).toEqual([]);
+});
+it("under handlersOff a declared transition's work answers noOutcome, so it ends a turn after its send", async () => {
+  const go = defineSignal("go");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", {
+      async: true,
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+    })
+    .build();
+  defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  const world: string[] = [];
+  const target = { job: { n: 0 } };
+  applyFlow(target, [job], (sm) =>
+    sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+      world.push("worked");
+      return answer.did();
+    }),
+  );
+  using _off = handlersOff();
+  dispatch(target, go());
+  expect(String(stateVar(target.job))).toBe("job.waiting");
+  await sync(target);
+  expect([String(stateVar(target.job)), world]).toEqual(["job.done", []]);
 });
 it("a timer that throws rejects advance; time stays at its due time and later timers wait for the next call", async () => {
   const clock = new TestClock();

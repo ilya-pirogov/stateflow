@@ -143,6 +143,29 @@ it("passes a pure reducer whose caller reads the clock between two dispatches of
   };
   expect(await checkPurity(run)).toBeNull();
 });
+it("passes a flow whose declared handler reads the clock: every declared handler stands in", async () => {
+  const stamp = defineSignal("stamp");
+  const stamped = defineState<{ at: number }>()
+    .name("stamped")
+    .signals({ stamp })
+    .variant("idle", { initial: true })
+    .variant("on", {
+      handlers: { readClock: { on: "enter", args: () => ({}), outcomes: { readAt: ok<{ at: number }>() } } },
+    })
+    .build();
+  defineFlow(stamped.idle, { signals: { stamp: (s) => stamped.on(s) } });
+  defineFlow(stamped.on, { outcomes: { readAt: (s, { at }) => ({ ...s, at }) } });
+  // Were the implementation to run, the second take would fold another time.
+  const run = async () => {
+    const target = { stamped: { at: 0 } };
+    applyFlow(target, [stamped], (sm) =>
+      sm.addHandler(stamped.on.handlers.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
+    );
+    await using send = await lock(target);
+    await send(stamp()).done();
+  };
+  expect(await checkPurity(run)).toBeNull();
+});
 // Every item takes tick; only item b's reducer reads the clock, and the holder has no reducer for it.
 const itemSignals = { tick: defineSignal("tick") };
 const item = defineState<{ n: number }>().name("item").signals(itemSignals).variant("on").build();
@@ -170,11 +193,12 @@ it("names the nested node whose reducer answered differently, not its parent", a
   };
   expect(await checkPurity(run)).toEqual({ state: "holder.items[b]", signal: "tick" });
 });
-it("passes every reducer the examples' scenarios reach, with handlers off and with mocks for the world", async () => {
+it("passes every reducer the examples' scenarios reach, on a recording world and with mocks for the world", async () => {
   for (const run of scenarios) {
     expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
   }
-  // With mocks the transitions have work, so the scenarios also reach loaded, opened, created, driver.failed's FAILURE
+  // The examples' handlers are added ones, which run in both takes on the recording world above. With mocks the
+  // transitions answer as scripted, so the scenarios also reach loaded, opened, created, driver.failed's FAILURE
   // reducer (a missing manifest, a timeout), driver.activating's stop and media.active's close as abort reducers. The
   // clock is varied in the FAILURE reducer on the missing manifest's end, not on the timeout's. No scenario reaches driver.failed's play, producer.active's resume, producer.failed's FAILURE, media.opening's close.
   using _driver = mockHandlers(driverState.active, {

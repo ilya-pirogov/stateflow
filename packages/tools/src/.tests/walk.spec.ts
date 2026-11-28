@@ -12,6 +12,7 @@ import {
   type Items,
   lock,
   mockHandlers,
+  ok,
   ResultKind,
   SIGNALS,
   StateResult,
@@ -19,7 +20,7 @@ import {
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import { media, producer, transport } from "../../../core/examples/examples";
-import { neverAnswers, standIn, type TestClock, type WalkSubject, walk, walkPath } from "..";
+import { dummies, neverAnswers, standIn, type TestClock, type WalkSubject, walk, walkPath } from "..";
 
 // A feed loads a url, takes the world's parts for it, and holds the world's connection in a DisposableBox. A mistake is
 // planted in a feed of its own, as a variant takes one flow: "merge" adds parts where it should replace them, "stale"
@@ -376,6 +377,90 @@ it("takes a world's failure, a timeout included, as the application's path, not 
     // The feed's default timeout is 500 ms.
     expect((await walk({ ...feedSubject("none"), stepTime: 500 }, bfs(2))).failure).toBeNull();
   }
+});
+
+it("stands in for every declared handler of the objects it builds: no implementation runs", async () => {
+  const go = defineSignal("go");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", {
+      async: true,
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+    })
+    .build();
+  defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  const world: string[] = [];
+  const subject: WalkSubject<{ job: Infer<typeof job> }> = {
+    build(flow) {
+      const target = { job: { n: 0 } };
+      applyFlow(
+        target,
+        [job],
+        (sm) =>
+          sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+            world.push("work");
+            return answer.did();
+          }),
+        flow,
+      );
+      return target;
+    },
+    actions: {
+      go: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(go()).done();
+        },
+      },
+    },
+    invariants: {},
+    stepTime: 0,
+  };
+  // idle, then done, once the work's stand-in answered
+  expect(await walk(subject, bfs(2))).toMatchObject({ failure: null, states: 2 });
+  expect(world).toEqual([]);
+});
+
+it("answers the handlers its subject scripts through dummies: a scripted answer folds, an open call does not settle", async () => {
+  const go = defineSignal("go");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", {
+      async: true,
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok<{ v: number }>() } } },
+    })
+    .build();
+  defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  defineFlow(job.done, { outcomes: { did: (s, { v }) => ({ ...s, n: v }) } });
+  const subjectOf = (scripted: boolean): WalkSubject<{ job: Infer<typeof job> }> => ({
+    build(flow) {
+      const target = { job: { n: 0 } };
+      applyFlow(target, [job], () => {}, flow);
+      const stub = dummies(target);
+      if (scripted) {
+        stub.answer(job.done.handlers.work, (_args, answer) => answer.did({ v: 7 }));
+      }
+      return target;
+    },
+    actions: {
+      go: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(go()).done();
+        },
+      },
+    },
+    invariants: { "done holds the work's answer": (t) => String(stateVar(t.job)) !== "job.done" || t.job.n === 7 },
+    stepTime: 0,
+  });
+  expect(await walk(subjectOf(true), bfs(2))).toMatchObject({ failure: null, states: 2 });
+  expect(await walk(subjectOf(false), bfs(2))).toMatchObject({ failure: { check: "settles", path: ["go"] } });
 });
 
 // A task whose failed end reads the refusal's data, which a refusal with no data lacks, and whose poke is a muted

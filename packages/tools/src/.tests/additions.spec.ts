@@ -87,7 +87,7 @@ it("dryRun asks a product that has no implementation of its declared handlers ye
     return target;
   };
 
-  expect(await dryRun(build({}), flick(), [lamp], build)).toMatchObject({
+  expect(await dryRun(build({}), flick(), build)).toMatchObject({
     result: { kind: "OK" },
     changes: [{ node: "lamp" }],
   });

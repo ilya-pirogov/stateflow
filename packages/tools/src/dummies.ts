@@ -4,6 +4,7 @@ import {
   DisposableBox,
   type HandlerRef,
   type Implementation,
+  listHandlers,
   noOutcome,
   replaceHandlers,
 } from "@state-flow/core";
@@ -100,19 +101,32 @@ export function answersLater(on: string): boolean {
 }
 
 /**
- * Until `scope` ends, calls `use` once for each target that a dispatch is sent to, before the dispatch checks that the
- * target's declared handlers are set (see addFlowTap), and keeps what it returns in `scope`: so the targets a build
- * makes and sends to stand in from their first send.
+ * Until `scope` ends, calls `onFirst` once for each target that a dispatch is sent to, before the dispatch checks that
+ * the target's declared handlers are set (see addFlowTap): so the targets a build makes and sends to can stand in from
+ * their first send. `scope` holds only the tap; what `onFirst` sets is the caller's to keep and end.
  */
-export function onFirstDispatch(scope: DisposableStack, use: (target: object) => Disposable): void {
+export function onFirstDispatch(scope: DisposableStack, onFirst: (target: object) => void): void {
   const seen = new Set<object>();
   const dispatched = (target: object) => {
     if (!seen.has(target)) {
       seen.add(target);
-      scope.use(use(target));
+      onFirst(target);
     }
   };
   scope.defer(addFlowTap({ dispatched, handled() {}, ended() {} }));
+}
+
+/**
+ * Stands in for every declared handler of `target` (see replaceHandlers) by one that does nothing: it answers
+ * noOutcome, by a promise at the moments that answer by one. Returns what ends it; or undefined, changing nothing, when
+ * a stand-in is already in force on `target`, a test's dummies for example: the engine keeps one stand-in per target,
+ * and a second would replace the first.
+ */
+export function doNothingOn(target: object): Disposable | undefined {
+  if (listHandlers(target).some((entry) => "set" in entry && entry.set === "stand-in")) {
+    return undefined;
+  }
+  return replaceHandlers(target, (_handler, { on }) => (answersLater(on) ? async () => noOutcome : () => noOutcome));
 }
 
 /**

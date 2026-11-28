@@ -15,11 +15,12 @@ import {
   replaceHandlers,
   type StateInstance,
   type StateVariant,
+  setHandlersDisabled,
   settled,
   sync,
 } from "@state-flow/core";
 import { answersLater, type Factories, onFirstDispatch } from "./dummies";
-import { handlersOff, TestClock } from "./index";
+import { TestClock } from "./index";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
 
 /**
@@ -101,11 +102,12 @@ export async function replay(
   const backgroundCalls = new Map<string, OpenBackgroundCall>();
   using world = new DisposableStack();
   if (declared) {
-    onFirstDispatch(world, (target) => answerFromRecord(target, queues, backgroundCalls, named));
+    onFirstDispatch(world, (target) => world.use(answerFromRecord(target, queues, backgroundCalls, named)));
   } else {
     // A flow whose handlers an adder registered: the switch stops them, and a mock replaces those of each variant and
     // kind the record calls. The switch stops declared handlers too, so it serves only a flow that declares none.
-    world.use(handlersOff());
+    setHandlersDisabled(true);
+    world.defer(() => setHandlersDisabled(false));
     // A flow that declares no handler records no declared handler's outcome.
     for (const queue of queues.values() as Iterable<Array<[Call & { outcome: AddedOutcome }, Promise<void>]>>) {
       // a queue holds at least the call that made it
@@ -129,7 +131,7 @@ export async function replay(
   using recording = recordSessions();
   const clock = new TestClock();
   const target = build({ start, timers: clock });
-  // disposed when this returns, before the stack undoes what it took before this line: handlersOff, or stand-ins
+  // disposed when this returns, before the stack undoes what it took before this line: the switch, or stand-ins
   world.defer(() => disposeFlow(target));
   const made = (JSON.parse(recording.record(target)) as Recorded).steps.length;
   for (const step of steps.slice(0, made)) {
@@ -207,7 +209,7 @@ async function settle(clock: TestClock, ended: Promise<void>): Promise<void> {
  * each variant by its id "<state>.<variant>", since a definition's own enumerable values are its variants and the
  * string form of each is that name or id. The function it returns throws for a name that none of them has.
  */
-export function namesOf(definitions: readonly object[]): (name: string) => any {
+function namesOf(definitions: readonly object[]): (name: string) => any {
   const byName = new Map<string, unknown>(
     definitions
       .flatMap((definition) => [definition, ...Object.values(definition)])

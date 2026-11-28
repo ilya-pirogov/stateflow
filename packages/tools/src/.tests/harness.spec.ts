@@ -7,12 +7,13 @@ import {
   type Infer,
   mockHandlers,
   SIGNALS,
+  setHandlersDisabled,
   stateVar,
   type TransitionHandler,
 } from "@state-flow/core";
 import { describe, expect, it, vi } from "vitest";
 import { driverState, type Manifest, media, producer, transport } from "../../../core/examples/examples";
-import { handlersOff, neverAnswers, recordEvents, standIn, TestClock } from "..";
+import { neverAnswers, recordEvents, standIn, TestClock } from "..";
 
 // The examples' signals, as their definitions carry them.
 const { play } = driverState[SIGNALS];
@@ -27,7 +28,10 @@ class SessionTarget extends EventEmitter {
 }
 describe("harness", () => {
   it("drives a player and a session on one clock, handlers off, with scripted, refused and silent answers", async () => {
-    using _off = handlersOff();
+    // The examples' handlers are registered by adders, which only the engine's switch stops.
+    using off = new DisposableStack();
+    setHandlersDisabled(true);
+    off.defer(() => setHandlersDisabled(false));
     const clock = new TestClock();
     const worldCalls: string[] = [];
     // The player's world answers in turn: it refuses, never answers, then gives a manifest.

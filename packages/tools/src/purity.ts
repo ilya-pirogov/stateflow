@@ -8,12 +8,13 @@ type Taken = { signal: string; print: string; states: Map<string, string> };
 /** How much later the second take's clock reads inside a step. */
 const LATER = 90_061_001;
 /**
- * Runs `run` twice with every handler off and names the first step whose reducers answered differently the second
- * time: `state` the first node whose committed instance differs, children before their parents, by path as the log
- * names it, and `signal` the name of the step's signal; null when all committed alike. `run` builds its objects anew,
- * so while earlier steps committed alike, the k-th step of each take starts from the same states. Steps are the tap's
- * `ended` tellings on any target, in order; a node commits alike when its instance prints alike (printValue), so a
- * new Box or collection of the same content is no difference.
+ * Runs `run` twice, every declared handler standing in (handlersOff), and names the first step whose reducers
+ * answered differently the second time: `state` the first node whose committed instance differs, children before
+ * their parents, by path as the log names it, and `signal` the name of the step's signal; null when all committed
+ * alike. `run` builds its objects anew, so while earlier steps committed alike, the k-th step of each take starts from
+ * the same states. A handler an adder registered runs in both takes, so its read of the clock inside a step names
+ * that step too. Steps are the tap's `ended` tellings on any target, in order; a node commits alike when its
+ * instance prints alike (printValue), so a new Box or collection of the same content is no difference.
  * Until it returns it replaces Date.now, performance.now and Math.random. The engine runs a step's reducers in the
  * same synchronous run of code as the tap's `dispatched` (a dispatch) or `handled` (a work's answer, before the end it
  * makes); from such a telling to the step's `ended` or the end of that run of code, the second take reads LATER ms

@@ -115,7 +115,7 @@ export function inertStates(states: WalkStart): WalkStart {
 }
 
 /**
- * One step: a new object started from `start` with handlers off, `action` applied, and the checks walk's doc names.
+ * One step: a new object started from `start` under handlersOff, `action` applied, and the checks walk's doc names.
  * Returns the state reached or the failure.
  */
 async function step<T extends object>(
@@ -127,7 +127,8 @@ async function step<T extends object>(
   using _off = handlersOff();
   try {
     const clock = new TestClock();
-    // The errors handlers gave: with handlers off a handler that ran is a mock, and its Error is the world's answer.
+    // The errors handlers gave, the world's answers: a mock's, a dummy's or an added handler's; a declared handler
+    // that stands in for handlersOff gives none.
     const worlds = new WeakSet<Error>();
     // The targets a step of which ended in an Error of the engine's or a reducer's own: neither one a handler gave nor
     // a TransitionAborted, the timeout of a world that stayed silent. By target: the tap hears every flow of the page,
@@ -216,22 +217,25 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Walks `subject` with every handler off: breadth first to `options.depth` actions, then `options.runs` random runs of
- * `options.runLength` actions each from the first state; it stops at the first failure.
+ * Walks `subject` with every declared handler standing in (handlersOff): breadth first to `options.depth` actions, then
+ * `options.runs` random runs of `options.runLength` actions each from the first state; it stops at the first failure.
+ * An object whose build gives it dummies (see dummies) keeps them, so its handlers answer as the subject scripts them;
+ * a handler an adder registered runs as it would.
  *
  * A step builds a new object from the states it starts from, on a TestClock of its own at time 0, each DisposableBox
  * of them holding a stand-in of its value (see withInertBoxes); computes the action's signal, for a fact; starts the
  * action (a fact's signal is sent under one lock, twice, or once when it is stale, each send awaited to its end);
  * moves the clock `subject.stepTime` ms (TestClock.advance); and checks, in this order, naming the first that
  * fails:
- * - "settles": the action ended and `settled()` resolved. With handlers off a transition has no work and ends inside
- *   its send, so only a transition mock that does not answer keeps one pending: it fails here, or, when its timeout
- *   falls within `stepTime`, ends at it (SF035) as a world's failure;
+ * - "settles": the action ended and `settled()` resolved. A declared transition's stand-in answers at once, so the
+ *   transition ends a turn after its send; only a work that does not answer, a call the dummies leave open, a mock's
+ *   or an added handler's, keeps one pending: it fails here, or, when its timeout falls within `stepTime`, ends at it
+ *   (SF035) as a world's failure;
  * - "throws only a refusal": the action threw nothing but expect()'s refusal, a StateFlowError of code SF066;
  * - "no engine Error": no step of the object, a muted one and one made while it was built included, ended in an Error
- *   of the engine's or a reducer's own. With handlers off only a mock runs, so an Error a handler gave is the world's
- *   answer, and a TransitionAborted is the timeout of a world that stayed silent: an object handles both. An Error
- *   that merges a handler's with a reducer's counts, and so do two handlers' Errors merged in one step;
+ *   of the engine's or a reducer's own. Only a dummy, a mock or an added handler gives an Error, and that Error is the
+ *   world's answer, and a TransitionAborted is the timeout of a world that stayed silent: an object handles both. An
+ *   Error that merges a handler's with a reducer's counts, and so do two handlers' Errors merged in one step;
  * - "a repeated or stale fact changes nothing": the last telling, a fact's second or a stale fact's only one,
  *   committed nothing: no step of the object that ended between that send and the end its `done()` awaits, a
  *   transition's end included, lists a change (FlowTapStep.changes);
