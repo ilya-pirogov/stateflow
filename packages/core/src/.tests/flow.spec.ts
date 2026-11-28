@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, type MockedFunction, vi } from "vitest";
 
-import { applyFlow, dispatch, lock, observe } from "../flow";
-import { HandlerResult, ResultKind, StateResult } from "../result";
+import { applyFlow, dispatch, listen, lock, observe, settled } from "../flow";
+import { ok } from "../outcomes";
+import { ResultKind, StateResult } from "../result";
 import { defineSignal } from "../signal";
 import { defineFlow, defineState, isState } from "../state";
 
@@ -82,14 +83,16 @@ describe("State Flow System", () => {
 
     it("a variant's reducers are defined once: a second defineFlow for it throws", () => {
       defineFlow(testState.initial, {
-        next: (state: any, signal: any) => testState.running({ counter: signal.value }),
-        reset: () => testState.initial({ counter: 0 }),
+        signals: {
+          next: (state: any, signal: any) => testState.running({ counter: signal.value }),
+          reset: () => testState.initial({ counter: 0 }),
+        },
       });
 
       // Verify reducers are frozen after definition
       expect(() =>
         defineFlow(testState.initial, {
-          next: () => testState.running({ counter: 0 }),
+          signals: { next: () => testState.running({ counter: 0 }) },
         }),
       ).toThrow("Flow is already defined");
     });
@@ -112,32 +115,44 @@ describe("State Flow System", () => {
       testState = defineState<{ counter: number }>()
         .name("test")
         .signals(signals)
-        .variant("initial", { initial: true })
-        .variant("running")
+        .variant("initial", {
+          initial: true,
+          handlers: { left: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
+        })
+        .variant("running", {
+          handlers: {
+            entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } },
+            updated: { on: "update", args: (s) => ({ counter: s.counter }), outcomes: { updated: ok() } },
+          },
+        })
         .build();
 
       context = {
         test: { counter: 0 },
       };
 
-      enterSpy = vi.fn(() => HandlerResult.ok());
-      exitSpy = vi.fn(() => HandlerResult.ok());
-      updateSpy = vi.fn(() => HandlerResult.ok());
+      enterSpy = vi.fn((_args: unknown, { answer }: any) => answer.entered());
+      exitSpy = vi.fn((_args: unknown, { answer }: any) => answer.left());
+      updateSpy = vi.fn((_args: unknown, { answer }: any) => answer.updated());
 
       defineFlow(testState.initial, {
-        next: (state: any, signal: any) => testState.running({ counter: signal.value }),
-        reset: () => testState.initial({ counter: 0 }),
+        signals: {
+          next: (state: any, signal: any) => testState.running({ counter: signal.value }),
+          reset: () => testState.initial({ counter: 0 }),
+        },
       });
 
       defineFlow(testState.running, {
-        next: (state: any, signal: any) => ({ counter: state.counter + signal.value }),
-        reset: () => testState.initial({ counter: 0 }),
+        signals: {
+          next: (state: any, signal: any) => ({ counter: state.counter + signal.value }),
+          reset: () => testState.initial({ counter: 0 }),
+        },
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addEnterHandler(testState.running, enterSpy);
-        sm.addExitHandler(testState.initial, exitSpy);
-        sm.addUpdateHandler(testState.running, updateSpy);
+        sm.addHandler(testState.running.handlers.entered, enterSpy);
+        sm.addHandler(testState.initial.handlers.left, exitSpy);
+        sm.addHandler(testState.running.handlers.updated, updateSpy);
       });
     });
 
@@ -185,7 +200,10 @@ describe("State Flow System", () => {
         .signals(signals)
         .variant("idle", { initial: true })
         .variant("loading")
-        .variant("done", { async: true })
+        .variant("done", {
+          async: true,
+          handlers: { work: { on: "transition", args: (s) => ({ delay: s.delay }), outcomes: { worked: ok() } } },
+        })
         .variant("failed")
         .build();
 
@@ -195,18 +213,20 @@ describe("State Flow System", () => {
 
       // The reducer declares the transition: loading commits at once, done or failed when the work ends.
       defineFlow(testState.idle, {
-        async: (state: any, signal: any) =>
-          StateResult.transition(
-            testState.done({ delay: signal.delay }),
-            testState.loading({ delay: signal.delay }),
-            testState.failed({ delay: signal.delay }),
-          ),
+        signals: {
+          async: (state: any, signal: any) =>
+            StateResult.transition(
+              testState.done({ delay: signal.delay }),
+              testState.loading({ delay: signal.delay }),
+              testState.failed({ delay: signal.delay }),
+            ),
+        },
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addTransitionHandler(testState.done, async (state: any) => {
-          await new Promise((resolve) => setTimeout(resolve, state.delay));
-          return HandlerResult.ok();
+        sm.addHandler(testState.done.handlers.work, async ({ delay }: any, { answer }: any) => {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          return answer.worked();
         });
       });
     });
@@ -247,6 +267,10 @@ describe("State Flow System", () => {
     });
   });
 
+  /**
+   * A state's declared events, which listeners hear on a later turn of the flow's timers, and the observers of the
+   * older API.
+   */
   describe("State Observation", () => {
     let context: any;
     let testState: any;
@@ -262,6 +286,8 @@ describe("State Flow System", () => {
         .name("test")
         .signals(signals)
         .variant("active", { initial: true })
+        // The instance a commit gave the state.
+        .events({ changed: (before, after) => (after !== before ? after : undefined) })
         .build();
 
       context = {
@@ -269,147 +295,257 @@ describe("State Flow System", () => {
       };
 
       defineFlow(testState.active, {
-        update: (state: any, signal: any) => ({ value: signal.value }),
+        signals: { update: (state: any, signal: any) => ({ value: signal.value }) },
       });
 
       applyFlow(context, [testState], () => {});
       observerSpy = vi.fn();
     });
 
-    it("should notify observers of state changes", async () => {
-      using _ = observe(context, [testState.active], observerSpy);
+    it("a listener hears the event a commit decides", async () => {
+      using _ = listen(context, testState.events.changed, observerSpy);
 
       dispatch(context, signals.update({ value: 1 }));
-      await new Promise((resolve) => setTimeout(resolve, 1));
+      await settled(context);
       expect(observerSpy).toHaveBeenCalledOnce();
       expect((observerSpy.mock.calls[0][0] as any).value).toBe(1);
     });
 
-    it("should stop notifying after disposal", () => {
-      const subscription = observe(
-        context,
-        [testState.active],
-        observerSpy,
-        (prev: any, curr: any) => prev.value !== curr.value,
-      );
+    it("a listener hears nothing once it is disposed", async () => {
+      const subscription = listen(context, testState.events.changed, observerSpy);
 
       subscription[Symbol.dispose]();
       dispatch(context, signals.update({ value: 1 }));
+      await settled(context);
       expect(observerSpy).not.toHaveBeenCalled();
     });
 
-    it("disposing an observer stops only that observer: another observe() with the same callback on the same variant is still told", async () => {
-      const first = observe(context, [testState.active], observerSpy);
-      using _second = observe(context, [testState.active], observerSpy);
+    it("disposing a listener stops only that one: another listen() of the same function to the same event is still told", async () => {
+      const first = listen(context, testState.events.changed, observerSpy);
+      using _second = listen(context, testState.events.changed, observerSpy);
 
       first[Symbol.dispose]();
       dispatch(context, signals.update({ value: 1 }));
-      await new Promise((resolve) => setTimeout(resolve, 1));
+      await settled(context);
 
       expect(observerSpy).toHaveBeenCalledOnce();
     });
 
-    it("one observe() takes the variants of several top-level states and is told of each change", async () => {
+    it("events are decided after every state of the commit is set: one state's builder reads the other state's new instance on the target", () => {
       const ping = defineSignal("ping");
-      const left = defineState<{ n: number }>().name("left").signals({ ping }).variant("a", { initial: true }).build();
-      const right = defineState<{ m: number }>()
-        .name("right")
+      const seen: string[] = [];
+      const left = defineState<{ n: number }>()
+        .name("left")
         .signals({ ping })
         .variant("a", { initial: true })
+        .events({
+          pinged: () => {
+            seen.push(String(target.right));
+            return undefined;
+          },
+        })
         .build();
-      defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
-      defineFlow(right.a, { ping: (s) => ({ m: s.m + 1 }) });
-      const target = { left: { n: 0 }, right: { m: 0 } };
-      applyFlow(target, [left, right], () => {});
-      const seen: string[] = [];
-      using _ = observe(target, [left.a, right.a], (state) => {
-        seen.push(String(state));
-      });
-
-      dispatch(target, ping());
-      await new Promise((resolve) => setTimeout(resolve, 1));
-
-      expect(seen).toEqual(["left.a(n=1)", "right.a(m=1)"]);
-    });
-
-    it("should only notify when compare function returns true", async () => {
-      using _ = observe(context, [testState.active], observerSpy, (prev: any, curr: any) => prev.value > curr.value);
-
-      dispatch(context, signals.update({ value: 1 })); // 0 -> 1
-      dispatch(context, signals.update({ value: 0 })); // 1 -> 0
-      await new Promise((resolve) => setTimeout(resolve, 1));
-
-      expect(observerSpy).toHaveBeenCalledOnce();
-      expect((observerSpy.mock.calls[0][0] as any).value).toBe(0);
-    });
-
-    it("observers are told after every state of the commit is set: a compare on one state reads the other state's new instance on the target", () => {
-      const ping = defineSignal("ping");
-      const left = defineState<{ n: number }>().name("left").signals({ ping }).variant("a", { initial: true }).build();
       const right = defineState<{ n: number }>()
         .name("right")
         .signals({ ping })
         .variant("a", { initial: true })
         .build();
-      defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
-      defineFlow(right.a, { ping: (s) => ({ n: s.n + 1 }) });
+      defineFlow(left.a, { signals: { ping: (s) => ({ n: s.n + 1 }) } });
+      defineFlow(right.a, { signals: { ping: (s) => ({ n: s.n + 1 }) } });
       const target = { left: { n: 0 }, right: { n: 0 } };
       applyFlow(target, [left, right], () => {});
-      const seen: string[] = [];
-      using _ = observe(
-        target,
-        [left.a],
-        () => {},
-        () => {
-          seen.push(String(target.right));
-          return true;
-        },
-      );
 
       dispatch(target, ping());
 
       expect(seen).toEqual(["right.a(n=1)"]);
     });
 
-    it("an observer whose callback throws breaks nothing: the other observers are still told, and console.error reports it", async () => {
+    it("a listener whose callback throws breaks nothing: the other listeners are still told, and console.error reports it", async () => {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       try {
         const thrown = new Error("callback boom");
-        using _failing = observe(context, [testState.active], function failing() {
+        using _failing = listen(context, testState.events.changed, function failing() {
           throw thrown;
         });
-        using _ = observe(context, [testState.active], observerSpy);
+        using _ = listen(context, testState.events.changed, observerSpy);
 
         expect(dispatch(context, signals.update({ value: 1 })).kind).toBe(ResultKind.OK);
-        await new Promise((resolve) => setTimeout(resolve, 1));
+        await settled(context);
 
         expect(observerSpy).toHaveBeenCalledOnce();
-        expect(error).toHaveBeenCalledWith("[SF/Object] observer failing on test.active threw:", thrown);
+        expect(error).toHaveBeenCalledWith("[SF/Object] a listener of test.changed threw:", thrown);
       } finally {
         error.mockRestore();
       }
     });
 
-    it("takes a nested state's variant, which fires with the node's path, and a variant of a state outside the flow, which never fires", async () => {
-      const part = defineState<{ n: number }>().name("part").variant("on", { initial: true }).build();
-      const outside = defineState<{ n: number }>().name("outside").variant("on", { initial: true }).build();
+    it("hears a nested state's event, with the node's path, and never an event of a state outside the flow", async () => {
+      const part = defineState<{ n: number }>()
+        .name("part")
+        .variant("on", { initial: true })
+        .events({ changed: (before, after) => (after !== before ? after : undefined) })
+        .build();
+      const outside = defineState<{ n: number }>()
+        .name("outside")
+        .variant("on", { initial: true })
+        .events({ changed: (before, after) => (after !== before ? after : undefined) })
+        .build();
       const holder = defineState<{ part: ReturnType<typeof part.on> }>()
         .name("holder")
         .signals(signals)
+        .holds({ part })
         .variant("x", { initial: true })
         .build();
-      defineFlow(holder.x, { update: (_h: unknown, signal: any) => ({ part: part.on({ n: signal.value }) }) });
+      defineFlow(holder.x, {
+        signals: { update: (_h: unknown, signal: any) => ({ part: part.on({ n: signal.value }) }) },
+      });
       const target = { holder: { part: part.on({ n: 0 }) } };
       applyFlow(target, [holder], () => {});
 
-      using _nested = observe(target, [part.on], observerSpy);
-      // Cast, as a loosely typed target would pass it: the variant's type refuses it. At run time a nested state that
-      // no node holds yet cannot be told from it, so observe() takes it.
-      using _outside = observe(target, [outside.on] as never, observerSpy);
+      using _nested = listen(target, part.events.changed, observerSpy);
+      using _outside = listen(target, outside.events.changed, observerSpy);
 
       dispatch(target, signals.update({ value: 1 }));
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      expect(observerSpy.mock.calls).toEqual([[target.holder.part, "holder.part"]]);
+      await settled(target);
+      expect(observerSpy.mock.calls).toEqual([[target.holder.part, { path: "holder.part", key: undefined }]]);
+    });
+
+    /** The observers of the older API, which a state's declared events replace. */
+    describe("observe()", () => {
+      it("should stop notifying after disposal", () => {
+        const subscription = observe(
+          context,
+          [testState.active],
+          observerSpy,
+          (prev: any, curr: any) => prev.value !== curr.value,
+        );
+
+        subscription[Symbol.dispose]();
+        dispatch(context, signals.update({ value: 1 }));
+        expect(observerSpy).not.toHaveBeenCalled();
+      });
+
+      it("disposing an observer stops only that observer: another observe() with the same callback on the same variant is still told", async () => {
+        const first = observe(context, [testState.active], observerSpy);
+        using _second = observe(context, [testState.active], observerSpy);
+
+        first[Symbol.dispose]();
+        dispatch(context, signals.update({ value: 1 }));
+        await new Promise((resolve) => setTimeout(resolve, 1));
+
+        expect(observerSpy).toHaveBeenCalledOnce();
+      });
+
+      it("one observe() takes the variants of several top-level states and is told of each change", async () => {
+        const ping = defineSignal("ping");
+        const left = defineState<{ n: number }>()
+          .name("left")
+          .signals({ ping })
+          .variant("a", { initial: true })
+          .build();
+        const right = defineState<{ m: number }>()
+          .name("right")
+          .signals({ ping })
+          .variant("a", { initial: true })
+          .build();
+        defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
+        defineFlow(right.a, { ping: (s) => ({ m: s.m + 1 }) });
+        const target = { left: { n: 0 }, right: { m: 0 } };
+        applyFlow(target, [left, right], () => {});
+        const seen: string[] = [];
+        using _ = observe(target, [left.a, right.a], (state) => {
+          seen.push(String(state));
+        });
+
+        dispatch(target, ping());
+        await new Promise((resolve) => setTimeout(resolve, 1));
+
+        expect(seen).toEqual(["left.a(n=1)", "right.a(m=1)"]);
+      });
+
+      it("should only notify when compare function returns true", async () => {
+        using _ = observe(context, [testState.active], observerSpy, (prev: any, curr: any) => prev.value > curr.value);
+
+        dispatch(context, signals.update({ value: 1 })); // 0 -> 1
+        dispatch(context, signals.update({ value: 0 })); // 1 -> 0
+        await new Promise((resolve) => setTimeout(resolve, 1));
+
+        expect(observerSpy).toHaveBeenCalledOnce();
+        expect((observerSpy.mock.calls[0][0] as any).value).toBe(0);
+      });
+
+      it("observers are told after every state of the commit is set: a compare on one state reads the other state's new instance on the target", () => {
+        const ping = defineSignal("ping");
+        const left = defineState<{ n: number }>()
+          .name("left")
+          .signals({ ping })
+          .variant("a", { initial: true })
+          .build();
+        const right = defineState<{ n: number }>()
+          .name("right")
+          .signals({ ping })
+          .variant("a", { initial: true })
+          .build();
+        defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
+        defineFlow(right.a, { ping: (s) => ({ n: s.n + 1 }) });
+        const target = { left: { n: 0 }, right: { n: 0 } };
+        applyFlow(target, [left, right], () => {});
+        const seen: string[] = [];
+        using _ = observe(
+          target,
+          [left.a],
+          () => {},
+          () => {
+            seen.push(String(target.right));
+            return true;
+          },
+        );
+
+        dispatch(target, ping());
+
+        expect(seen).toEqual(["right.a(n=1)"]);
+      });
+
+      it("an observer whose callback throws breaks nothing: the other observers are still told, and console.error reports it", async () => {
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+          const thrown = new Error("callback boom");
+          using _failing = observe(context, [testState.active], function failing() {
+            throw thrown;
+          });
+          using _ = observe(context, [testState.active], observerSpy);
+
+          expect(dispatch(context, signals.update({ value: 1 })).kind).toBe(ResultKind.OK);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+
+          expect(observerSpy).toHaveBeenCalledOnce();
+          expect(error).toHaveBeenCalledWith("[SF/Object] observer failing on test.active threw:", thrown);
+        } finally {
+          error.mockRestore();
+        }
+      });
+
+      it("takes a nested state's variant, which fires with the node's path, and a variant of a state outside the flow, which never fires", async () => {
+        const part = defineState<{ n: number }>().name("part").variant("on", { initial: true }).build();
+        const outside = defineState<{ n: number }>().name("outside").variant("on", { initial: true }).build();
+        const holder = defineState<{ part: ReturnType<typeof part.on> }>()
+          .name("holder")
+          .signals(signals)
+          .variant("x", { initial: true })
+          .build();
+        defineFlow(holder.x, { update: (_h: unknown, signal: any) => ({ part: part.on({ n: signal.value }) }) });
+        const target = { holder: { part: part.on({ n: 0 }) } };
+        applyFlow(target, [holder], () => {});
+
+        using _nested = observe(target, [part.on], observerSpy);
+        // Cast, as a loosely typed target would pass it: the variant's type refuses it. At run time a nested state that
+        // no node holds yet cannot be told from it, so observe() takes it.
+        using _outside = observe(target, [outside.on] as never, observerSpy);
+
+        dispatch(target, signals.update({ value: 1 }));
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        expect(observerSpy.mock.calls).toEqual([[target.holder.part, "holder.part"]]);
+      });
     });
   });
 
@@ -464,13 +600,17 @@ describe("State Flow System", () => {
       context = { test: { counter: 0 } };
 
       defineFlow(testState.initial, {
-        next: (state: any, signal: any) => testState.running({ counter: signal.value }),
-        reset: () => testState.initial({ counter: 0 }),
+        signals: {
+          next: (state: any, signal: any) => testState.running({ counter: signal.value }),
+          reset: () => testState.initial({ counter: 0 }),
+        },
       });
 
       defineFlow(testState.running, {
-        next: (state: any, signal: any) => ({ counter: state.counter + signal.value }),
-        reset: () => testState.initial({ counter: 0 }),
+        signals: {
+          next: (state: any, signal: any) => ({ counter: state.counter + signal.value }),
+          reset: () => testState.initial({ counter: 0 }),
+        },
       });
 
       applyFlow(context, [testState], () => {});
@@ -585,25 +725,30 @@ describe("State Flow System", () => {
         .signals(signals)
         .variant("idle", { initial: true })
         .variant("loading")
-        .variant("loaded", { async: true })
+        .variant("loaded", {
+          async: true,
+          handlers: { load: { on: "transition", args: (s) => ({ delay: s.delay }), outcomes: { loaded: ok() } } },
+        })
         .variant("failed")
         .build();
 
       context = { test: { delay: 0 } };
 
       defineFlow(testState.idle, {
-        start: (state: any, signal: any) =>
-          StateResult.transition(
-            testState.loaded({ delay: signal.delay }),
-            testState.loading({ delay: signal.delay }),
-            testState.failed({ delay: signal.delay }),
-          ),
+        signals: {
+          start: (state: any, signal: any) =>
+            StateResult.transition(
+              testState.loaded({ delay: signal.delay }),
+              testState.loading({ delay: signal.delay }),
+              testState.failed({ delay: signal.delay }),
+            ),
+        },
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addTransitionHandler(testState.loaded, async (state: any) => {
-          await new Promise((resolve) => setTimeout(resolve, state.delay));
-          return HandlerResult.ok();
+        sm.addHandler(testState.loaded.handlers.load, async ({ delay }: any, { answer }: any) => {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          return answer.loaded();
         });
       });
     });

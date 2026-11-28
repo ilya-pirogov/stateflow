@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type Answers,
   addFlowTap,
   applyFlow,
   defineFlow,
@@ -8,13 +9,15 @@ import {
   defineState,
   dispatch,
   type FlowTap,
-  HandlerResult,
   lock,
+  ok,
   ResultKind,
+  rejected,
   type StateInstance,
-  type StateManager,
   StateResult,
 } from "..";
+// An implementation's answer, a type the package does not export.
+import type { AnswerOf } from "../outcomes";
 
 /**
  * A tap is told, inside the step, the signal of each dispatch that reaches its reducers and what every handler call
@@ -27,41 +30,96 @@ describe("addFlowTap", () => {
   const start = defineSignal("start");
   const slow = defineSignal("slow");
 
+  /** A light whose start and slow declare a transition into ready, whose work is its transition handler prepare. */
   const light = defineState<{ n: number }>()
     .name("light")
     .signals({ toggle, bump, start, slow })
     .variant("off", { initial: true })
     .variant("on")
     .variant("busy")
-    .variant("ready", { async: true })
+    .variant("ready", {
+      async: true,
+      handlers: { prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok() } } },
+    })
     .variant("failed")
     .build();
   defineFlow(light.off, {
-    toggle: (s) => light.on({ n: s.n + 1 }),
-    start: (s) => StateResult.transition(light.ready({ n: s.n + 1 }), light.busy(s), light.failed(s)),
-    slow: (s) => StateResult.transition(light.ready({ n: s.n + 1 }), light.busy(s), light.failed(s), { timeoutMs: 1 }),
+    signals: {
+      toggle: (s) => light.on({ n: s.n + 1 }),
+      start: (s) => StateResult.transition(light.ready({ n: s.n + 1 }), light.busy(s), light.failed(s)),
+      slow: (s) =>
+        StateResult.transition(light.ready({ n: s.n + 1 }), light.busy(s), light.failed(s), { timeoutMs: 1 }),
+    },
   });
-  defineFlow(light.on, { bump: (s) => ({ n: s.n + 1 }) });
+  defineFlow(light.on, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
   // An abort of the transition, sent while busy, goes back to off.
-  defineFlow(light.busy, { bump: (s) => light.off(s), toggle: (s) => light.on(s) });
-  defineFlow(light.ready, { toggle: (s) => light.on(s) });
+  defineFlow(light.busy, { signals: { bump: (s) => light.off(s), toggle: (s) => light.on(s) } });
+  defineFlow(light.ready, { signals: { toggle: (s) => light.on(s) } });
 
-  /** A work that settles with what `settle` is given. */
-  function deferredWork(): { work: () => Promise<HandlerResult>; settle: (result: HandlerResult) => void } {
-    let settle: (result: HandlerResult) => void = () => {};
-    const promise = new Promise<HandlerResult>((resolve) => {
+  /**
+   * A light that also declares the enter handler `light` on `on` and the enter handler `note` on `failed`. Named light
+   * too, so the tap's lines read as the plain light's. A tap is told of every handler that runs, so the cases that pin
+   * what it is told of the signals alone run on the light above, which enters on and failed with no handler.
+   */
+  const handled = defineState<{ n: number }>()
+    .name("light")
+    .signals({ toggle, bump, start })
+    .variant("off", { initial: true })
+    .variant("on", {
+      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } } },
+    })
+    .variant("busy")
+    .variant("ready", {
+      async: true,
+      handlers: {
+        prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok(), unprepared: rejected("no") } },
+      },
+    })
+    .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
+    .build();
+  defineFlow(handled.off, {
+    signals: {
+      toggle: (s) => handled.on({ n: s.n + 1 }),
+      start: (s) => StateResult.transition(handled.ready({ n: s.n + 1 }), handled.busy(s), handled.failed(s)),
+    },
+  });
+
+  type PrepareRef = typeof light.ready.handlers.prepare;
+  /** An implementation of prepare, the whole work of light's transition, as addHandler takes it: one that answers by a
+   * promise. */
+  type Prepare = (
+    args: object,
+    tools: { answer: Answers<PrepareRef>; signal: AbortSignal },
+  ) => Promise<AnswerOf<PrepareRef>>;
+
+  /** A work that answers prepared once `settle` is called. */
+  function deferredWork(): { work: Prepare; settle: () => void } {
+    let settle: () => void = () => {};
+    const settled = new Promise<void>((resolve) => {
       settle = resolve;
     });
-    return { work: () => promise, settle: (result) => settle(result) };
+    return { work: (_args, { answer }) => settled.then(() => answer.prepared()), settle: () => settle() };
   }
 
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   type Target = { light: StateInstance<{ n: number }> };
 
-  function make(init: (sm: StateManager) => void = () => {}): Target {
+  /** A target of light, with `prepare` as its work: by default one that never answers, for a case that starts none. */
+  function make(prepare: Prepare = () => new Promise(() => {})): Target {
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], init);
+    applyFlow(target, [light], (sm) => sm.addHandler(light.ready.handlers.prepare, prepare));
+    return target as unknown as Target;
+  }
+
+  /** A target of handled whose handlers answer `lightAnswer`, `prepareAnswer` and noted. */
+  function makeHandled(lightAnswer: "lit" | "dark", prepareAnswer: "prepared" | "unprepared" = "prepared"): Target {
+    const target = { light: { n: 0 } };
+    applyFlow(target, [handled], (sm) => {
+      sm.addHandler(handled.on.handlers.light, (_args, { answer }) => answer[lightAnswer]());
+      sm.addHandler(handled.ready.handlers.prepare, async (_args, { answer }) => answer[prepareAnswer]());
+      sm.addHandler(handled.failed.handlers.note, (_args, { answer }) => answer.noted());
+    });
     return target as unknown as Target;
   }
 
@@ -91,7 +149,7 @@ describe("addFlowTap", () => {
   });
 
   it("tells the signal and each handler's result, inside the step, before the commit", () => {
-    const target = make((sm) => sm.addEnterHandler(light.on, () => HandlerResult.ok()));
+    const target = makeHandled("lit");
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
@@ -114,7 +172,7 @@ describe("addFlowTap", () => {
 
   it("reports a tap's throw on console.error, and the step and the other taps go on", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const target = make((sm) => sm.addEnterHandler(light.on, () => HandlerResult.ok()));
+    const target = makeHandled("lit");
     const boom = new Error("boom");
     const thrower: FlowTap = {
       dispatched: () => {
@@ -138,7 +196,7 @@ describe("addFlowTap", () => {
   });
 
   it("tells a handler's refusal, and a dispatch the reducers ignore", () => {
-    const target = make((sm) => sm.addEnterHandler(light.on, () => HandlerResult.rejected("no")));
+    const target = makeHandled("dark");
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
@@ -163,7 +221,7 @@ describe("addFlowTap", () => {
   });
 
   it("tells a transition handler's result when its work settles, before the end commits", async () => {
-    const target = make((sm) => sm.addTransitionHandler(light.ready, async () => HandlerResult.ok()));
+    const target = make(async (_args, { answer }) => answer.prepared());
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
@@ -176,7 +234,7 @@ describe("addFlowTap", () => {
 
   it("tells a send queued behind a transition when it runs, after the transition's end", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(light.ready, work));
+    const target = make(work);
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
     await using send = await lock(target);
@@ -184,7 +242,7 @@ describe("addFlowTap", () => {
     send(start());
     send(toggle());
     expect(told).toEqual(["start at light.off(n=0)"]);
-    settle(HandlerResult.ok());
+    settle();
     await tick();
 
     expect(told).toEqual([
@@ -196,13 +254,13 @@ describe("addFlowTap", () => {
 
   it("tells an abort when it is sent, then the work's result, which the abort drops", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(light.ready, work));
+    const target = make(work);
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
     dispatch(target, start());
     dispatch(target, bump(), { abort: true });
-    settle(HandlerResult.ok());
+    settle();
     await tick();
 
     expect(told).toEqual([
@@ -214,10 +272,7 @@ describe("addFlowTap", () => {
   });
 
   it("tells a failed step in order: the signal, the work's refusal, then the failed end's handlers, before it commits", async () => {
-    const target = make((sm) => {
-      sm.addTransitionHandler(light.ready, async () => HandlerResult.rejected("no"));
-      sm.addEnterHandler(light.failed, () => HandlerResult.ok());
-    });
+    const target = makeHandled("lit", "unprepared");
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
@@ -234,7 +289,7 @@ describe("addFlowTap", () => {
 
   it("refuses a dispatch from a tap as from a handler, so no other step runs inside the one it is told of", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const target = make((sm) => sm.addTransitionHandler(light.ready, deferredWork().work));
+    const target = make(deferredWork().work);
     removers.push(
       addFlowTap({
         dispatched: (_t, signal) => {
@@ -284,14 +339,14 @@ describe("addFlowTap", () => {
 
   it("tells a late answer, one that settles after a timeout ended its transition, after the failed end committed", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(light.ready, work));
+    const target = make(work);
     const told: string[] = [];
     removers.push(addFlowTap(recording(target, told)));
 
     dispatch(target, slow());
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(String(target.light)).toBe("light.failed(n=0)");
-    settle(HandlerResult.ok());
+    settle();
     await tick();
 
     expect(told).toEqual(["slow at light.off(n=0)", `transition light ${ResultKind.OK} at light.failed(n=0)`]);
@@ -299,7 +354,7 @@ describe("addFlowTap", () => {
 
   it("reports a tap's throw when it is told a work's result, and the transition still reaches its end", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const target = make((sm) => sm.addTransitionHandler(light.ready, async () => HandlerResult.ok()));
+    const target = make(async (_args, { answer }) => answer.prepared());
     const boom = new Error("boom");
     removers.push(
       addFlowTap({
@@ -346,7 +401,7 @@ describe("addFlowTap", () => {
   it("refuses a send from a tap told of a queued send while the queue drains, and the queued send still commits", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(light.ready, work));
+    const target = make(work);
     await using send = await lock(target);
     removers.push(
       addFlowTap({
@@ -362,7 +417,7 @@ describe("addFlowTap", () => {
 
     send(start());
     const queued = send(toggle());
-    settle(HandlerResult.ok());
+    settle();
 
     expect((await queued.done()).kind).toBe(ResultKind.OK);
     expect(String(target.light)).toBe("light.on(n=1)");

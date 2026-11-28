@@ -36,11 +36,13 @@ describe("lock(target, label) — dispatch context capture", () => {
     .build();
 
   defineFlow(s.idle, {
-    go: (state) => s.active({ n: state.n + 1 }),
+    signals: { go: (state) => s.active({ n: state.n + 1 }) },
   });
   defineFlow(s.active, {
-    go: (state) => ({ n: state.n + 1 }),
-    finish: (state) => s.idle(state),
+    signals: {
+      go: (state) => ({ n: state.n + 1 }),
+      finish: (state) => s.idle(state),
+    },
   });
 
   let app: { dcx: { n: number } };

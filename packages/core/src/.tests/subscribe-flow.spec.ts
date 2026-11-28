@@ -15,10 +15,10 @@ const light = defineState<{ n: number }>()
   .build();
 
 defineFlow(light.off, {
-  toggle: (s: { n: number }) => light.on({ n: s.n + 1 }),
+  signals: { toggle: (s: { n: number }) => light.on({ n: s.n + 1 }) },
 });
 defineFlow(light.on, {
-  toggle: (s: { n: number }) => light.off({ n: s.n + 1 }),
+  signals: { toggle: (s: { n: number }) => light.off({ n: s.n + 1 }) },
 });
 
 type FlowTarget = { light: unknown };

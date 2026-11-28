@@ -8,14 +8,13 @@ import {
   dispatch,
   disposeFlow,
   type FlowChange,
-  type HandlerResult,
+  listen,
   lock,
-  observe,
+  ok,
   StateFlowError,
   StateResult,
   settled,
   subscribeFlow,
-  watch,
 } from "..";
 
 /**
@@ -25,26 +24,36 @@ import {
  */
 describe("settled", () => {
   const signals = { bump: defineSignal("bump"), load: defineSignal("load") };
-  const cnt = defineState<{ n: number }>().name("cnt").signals(signals).variant("only", { initial: true }).build();
-  defineFlow(cnt.only, { bump: (s) => ({ n: s.n + 1 }) });
+  const cnt = defineState<{ n: number }>()
+    .name("cnt")
+    .signals(signals)
+    .variant("only", { initial: true })
+    .events({
+      // The n a commit gave the counter.
+      bumped: (before, after) => (after !== before ? after?.n : undefined),
+      // The counter's first bump.
+      first: (before, after) => (before?.n === 0 && after?.n === 1 ? after.n : undefined),
+    })
+    .build();
+  defineFlow(cnt.only, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
 
-  /** A job whose load is a declared transition. */
+  /** A job whose load is a declared transition; its work is the transition handler `fetch` of `loaded`. */
   const job = defineState<Record<string, never>>()
     .name("job")
     .signals(signals)
     .variant("idle", { initial: true })
     .variant("loading")
-    .variant("loaded", { async: true })
+    .variant("loaded", {
+      async: true,
+      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
+    })
     .build();
-  defineFlow(job.idle, { load: (s) => StateResult.transition(job.loaded(s), job.loading(s), job.idle(s)) });
+  defineFlow(job.idle, {
+    signals: { load: (s) => StateResult.transition(job.loaded(s), job.loading(s), job.idle(s)) },
+  });
 
-  /** A target that records what its events emit. */
   class Target {
     cnt = { n: 0 };
-    readonly emitted: unknown[][] = [];
-    emit(...args: unknown[]): void {
-      this.emitted.push(args);
-    }
   }
 
   const tick = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -56,23 +65,19 @@ describe("settled", () => {
   }
 
   /**
-   * Watches the first bump: the callback takes the lock, holds it for a few ms of the clock, which a single timer turn
-   * does not cover, and bumps again inside it.
+   * Listens to the first bump: the listener takes the lock, holds it for a few ms of the clock, which a single timer
+   * turn does not cover, and bumps again inside it.
    */
   function bumpAgainOnFirst(target: Target, steps: string[]): void {
-    watch(
-      target,
-      (cur, prev) => cur.cnt.n === 1 && prev.cnt.n === 0,
-      async () => {
-        await using send = await lock(target);
-        await tick(5);
-        send(signals.bump());
-        steps.push("sent");
-      },
-    );
+    listen(target, cnt.events.first, async () => {
+      await using send = await lock(target);
+      await tick(5);
+      send(signals.bump());
+      steps.push("sent");
+    });
   }
 
-  it("a watch callback that takes the lock and sends is complete when settled resolves", async () => {
+  it("a listener that takes the lock and sends is complete when settled resolves", async () => {
     const target = new Target();
     applyFlow(target, [cnt], () => {});
     const steps: string[] = [];
@@ -85,13 +90,13 @@ describe("settled", () => {
     expect(target.cnt.n).toBe(2);
   });
 
-  it("a subscriber's change and an observer's callback set before the call have run when settled resolves", async () => {
+  it("a subscriber's change and a listener's payload set before the call have run when settled resolves", async () => {
     const target = new Target();
     applyFlow(target, [cnt], () => {});
     const seen: FlowChange[] = [];
     const observed: number[] = [];
     using _sub = subscribeFlow(target, (change) => seen.push(change));
-    using _observer = observe(target, [cnt.only], (state) => observed.push(state.n));
+    using _listener = listen(target, cnt.events.bumped, (n) => observed.push(n));
 
     await bump(target);
     expect(seen).toEqual([]);
@@ -113,19 +118,16 @@ describe("settled", () => {
     await bump(target);
     await settled(target);
 
-    // The second change is set by the watch's send, after settled's first wait for the deliveries ended.
+    // The second change is set by the listener's send, after settled's first wait for the deliveries ended.
     expect(seen).toEqual([1, 2]);
   });
 
   it("after disposeFlow the deliveries set before it have run, and settled resolves without taking the lock", async () => {
     const target = new Target();
-    applyFlow(target, [cnt], (sm) => {
-      sm.defineEvent(
-        "grew",
-        (cur, prev) => cur.cnt.n > prev.cnt.n,
-        (cur) => cur.cnt.n,
-      );
-    });
+    applyFlow(target, [cnt], () => {});
+    // disposeFlow drops a listener's pending payload, so a subscriber stands for a delivery that still arrives.
+    const seen: string[] = [];
+    subscribeFlow(target, (change) => seen.push(String(change.next)));
 
     // The holder keeps the lock past settled, which a disposed flow cannot hand to anyone.
     const send = await lock(target);
@@ -133,7 +135,7 @@ describe("settled", () => {
     disposeFlow(target);
 
     await settled(target);
-    expect(target.emitted).toEqual([["grew", 1]]);
+    expect(seen).toEqual(["cnt.only(n=1)"]);
 
     await send[Symbol.asyncDispose]();
   });
@@ -153,7 +155,7 @@ describe("settled", () => {
     // A bare dispatch starts a transition no lock holds; the lock settled takes waits for it to end.
     const loading = { job: {} };
     applyFlow(loading, [job], (sm) => {
-      sm.addTransitionHandler(job.loaded, () => new Promise<HandlerResult>(() => {}));
+      sm.addHandler(job.loaded.handlers.fetch, () => new Promise(() => {}));
     });
     dispatch(loading, signals.load());
 

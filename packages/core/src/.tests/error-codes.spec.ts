@@ -4,20 +4,25 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
+  type Answers,
   applyFlow,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
+  type HandlerRef,
   lock,
+  ok,
   ResultKind,
+  rejected,
   type StateFlowLogEntry,
   StateResult,
   TransitionAborted,
 } from "..";
 import errorCodes from "../error-codes.json";
+// An implementation's answer, a type the package does not export.
+import type { AnswerOf } from "../outcomes";
 
 const codes = errorCodes as Record<string, { message: string; cause: string; fix: string }>;
 
@@ -120,25 +125,100 @@ describe("error codes", () => {
     .variant("on", { async: true })
     .build();
   defineFlow(lamp.off, {
-    go: (s) => StateResult.transition(lamp.on(s), lamp.warming(s), lamp.off(s)),
-    refuse: () => StateResult.rejected("not now"),
+    signals: {
+      go: (s) => StateResult.transition(lamp.on(s), lamp.warming(s), lamp.off(s)),
+      refuse: () => StateResult.rejected("not now"),
+    },
   });
   defineFlow(lamp.warming, {
     // A reducer that returns a promise is an engine error (SF059).
-    stop: (() => Promise.resolve()) as never,
+    signals: { stop: (() => Promise.resolve()) as never },
   });
   defineFlow(lamp.on, {});
+
+  /** A fresh lamp, which declares no handler, and the entries it logs. */
+  function newLamp() {
+    const entries: StateFlowLogEntry[] = [];
+    const target = { lamp: { n: 0 } };
+    applyFlow(target, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+    return { target, entries };
+  }
+
+  /**
+   * A lamp that declares handlers: the enter handlers `first` and `second` on `warming`, and the transition handlers
+   * `work` and `check` on `on`. Named lamp too, so the messages read as the plain lamp's.
+   */
+  const wired = defineState<{ n: number }>()
+    .name("lamp")
+    .signals({ go, stop, refuse })
+    .variant("off", { initial: true })
+    .variant("warming", {
+      transitional: true,
+      handlers: {
+        first: { on: "enter", args: () => ({}), outcomes: { warmed: ok() } },
+        second: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
+      },
+    })
+    .variant("on", {
+      async: true,
+      handlers: {
+        work: { on: "transition", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("no power") } },
+        check: { on: "transition", args: () => ({}), outcomes: { checked: ok() } },
+      },
+    })
+    .build();
+  defineFlow(wired.off, {
+    signals: {
+      go: (s) => StateResult.transition(wired.on(s), wired.warming(s), wired.off(s)),
+      refuse: () => StateResult.rejected("not now"),
+    },
+  });
+  defineFlow(wired.warming, { signals: { stop: (() => Promise.resolve()) as never } });
+  defineFlow(wired.on, {});
+
+  // An implementation as addHandler takes it: an enter handler answers at once, a transition handler by a promise.
+  type Tools<R extends HandlerRef> = { answer: Answers<R>; signal: AbortSignal };
+  type Enter<R extends HandlerRef> = (args: object, tools: Tools<R>) => AnswerOf<R>;
+  type Work<R extends HandlerRef> = (args: object, tools: Tools<R>) => Promise<AnswerOf<R>>;
+  const { first, second } = wired.warming.handlers;
+  const { work, check } = wired.on.handlers;
+
+  /** A fresh wired lamp with the implementations `given`, each other handler answering its ok outcome, and the entries
+   * it logs. */
+  function newWired(
+    given: {
+      first?: Enter<typeof first>;
+      second?: Enter<typeof second>;
+      work?: Work<typeof work>;
+      check?: Work<typeof check>;
+    } = {},
+  ) {
+    const entries: StateFlowLogEntry[] = [];
+    const target = { lamp: { n: 0 } };
+    applyFlow(
+      target,
+      [wired],
+      (sm) => {
+        sm.addHandler(first, given.first ?? ((_args, { answer }) => answer.warmed()));
+        sm.addHandler(second, given.second ?? ((_args, { answer }) => answer.glowed()));
+        sm.addHandler(work, given.work ?? (async (_args, { answer }) => answer.lit()));
+        sm.addHandler(check, given.check ?? (async (_args, { answer }) => answer.checked()));
+      },
+      { logHandlers: [(entry) => entries.push(entry)] },
+    );
+    return { target, entries };
+  }
+
+  /** An enter handler that answers with something no answer factory made, an engine error (SF053). */
+  const notAnOutcome = (() => "not an outcome") as never;
 
   /** A transition handler that returns no promise, an engine error (SF052). */
   const noPromise = (() => "no promise") as never;
 
-  /** A fresh lamp whose handlers `init` registers, and the entries it logs. */
-  function newLamp(init: Parameters<typeof applyFlow>[2] = () => {}) {
-    const entries: StateFlowLogEntry[] = [];
-    const target = { lamp: { n: 0 } };
-    applyFlow(target, [lamp], init, { logHandlers: [(entry) => entries.push(entry)] });
-    return { target, entries };
-  }
+  /** An enter handler that throws an Error the engine did not raise. */
+  const noBulb = (): never => {
+    throw new Error("no bulb");
+  };
 
   it("a refusal the engine writes keeps its text and names its code on the result; one a reducer writes has none", async () => {
     const { target } = newLamp();
@@ -161,16 +241,16 @@ describe("error codes", () => {
     const { target } = newLamp();
     const ignored = dispatch(target, stop());
 
-    expect(ignored.merge(HandlerResult.ignored("later")).code).toBe("SF064");
-    expect(HandlerResult.ignored("earlier").merge(ignored).code).toBe("SF064");
-    expect(ignored.merge(HandlerResult.rejected("no")).code).toBeNull();
+    expect(ignored.merge(StateResult.ignored("later")).code).toBe("SF064");
+    expect(StateResult.ignored("earlier").merge(ignored).code).toBe("SF064");
+    expect(ignored.merge(StateResult.rejected("no")).code).toBeNull();
   });
 
   it("a merge of two Errors keeps the earlier error's code, whose message leads the merged one", async () => {
     // Two states whose reducers both return a promise: the dispatch merges two engine errors (SF059 each).
     const [left, right] = ["left", "right"].map((name) => {
       const state = defineState<{ n: number }>().name(name).signals({ stop }).variant("off", { initial: true }).build();
-      defineFlow(state.off, { stop: (() => Promise.resolve()) as never });
+      defineFlow(state.off, { signals: { stop: (() => Promise.resolve()) as never } });
       return state;
     });
     const entries: StateFlowLogEntry[] = [];
@@ -186,10 +266,7 @@ describe("error codes", () => {
   });
 
   it("a merge of an uncoded Error and a later engine error names the engine's code", () => {
-    const { target } = newLamp((sm) => {
-      sm.addEnterHandler(lamp.warming, () => HandlerResult.error(new Error("no bulb")));
-      sm.addEnterHandler(lamp.warming, (() => "not a result") as never);
-    });
+    const { target } = newWired({ first: noBulb, second: notAnOutcome });
     const merged = dispatch(target, go());
 
     expect(merged.code).toBe("SF053");
@@ -223,12 +300,8 @@ describe("error codes", () => {
   });
 
   it("an Error result's code is its error's code when the engine raised it, and null for any other error", () => {
-    const coded = newLamp((sm) => sm.addTransitionHandler(lamp.on, noPromise));
-    const plain = newLamp((sm) =>
-      sm.addEnterHandler(lamp.warming, () => {
-        throw new Error("no bulb");
-      }),
-    );
+    const coded = newWired({ work: noPromise });
+    const plain = newWired({ first: noBulb });
 
     expect(dispatch(plain.target, go()).code).toBeNull();
     return dispatch(coded.target, go())
@@ -236,12 +309,12 @@ describe("error codes", () => {
       .then((final) => {
         expect(final.kind).toBe(ResultKind.Error);
         expect(final.code).toBe("SF052");
-        expect(final.error?.message).toBe(`Transition handler 'noPromise' returned no promise${suffix("SF052")}`);
+        expect(final.error?.message).toBe(`Transition handler 'lamp.on.work' returned no promise${suffix("SF052")}`);
       });
   });
 
   it("expect() throws with its own code; the error of the result it refused, when it has one, is the cause", () => {
-    const { target } = newLamp((sm) => sm.addEnterHandler(lamp.warming, (() => "not a result") as never));
+    const { target } = newWired({ first: notAnOutcome });
     const ignored = dispatch(target, stop());
     const refused = dispatch(target, refuse());
     const failed = dispatch(target, go());
@@ -265,7 +338,7 @@ describe("error codes", () => {
   });
 
   it("a deferred expect() throws with its own code, the final result's error its cause", async () => {
-    const { target } = newLamp((sm) => sm.addTransitionHandler(lamp.on, noPromise));
+    const { target } = newWired({ work: noPromise });
 
     const thrown = await dispatch(target, go())
       .expect(ResultKind.OK)
@@ -280,20 +353,20 @@ describe("error codes", () => {
 
   it("a transition that failed aborts its work with its own code, whatever the refusal's", async () => {
     const reasons: unknown[] = [];
-    const coded = newLamp((sm) => {
-      sm.addTransitionHandler(lamp.on, async (_s, _snapshot, _prev, _key, signal) => {
+    const coded = newWired({
+      work: async (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => reasons.push(signal.reason));
-        return HandlerResult.ok();
-      });
-      sm.addTransitionHandler(lamp.on, noPromise);
+        return answer.lit();
+      },
+      check: noPromise,
     });
     await dispatch(coded.target, go()).done();
 
-    const plain = newLamp((sm) => {
-      sm.addTransitionHandler(lamp.on, async (_s, _snapshot, _prev, _key, signal) => {
+    const plain = newWired({
+      work: async (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => reasons.push(signal.reason));
-        return HandlerResult.rejected("no power");
-      });
+        return answer.unpowered();
+      },
     });
     await dispatch(plain.target, go()).done();
 
@@ -304,7 +377,7 @@ describe("error codes", () => {
   });
 
   it("an abort whose reducer fails is refused with its own code, the reducer's error its cause", async () => {
-    const { target } = newLamp((sm) => sm.addTransitionHandler(lamp.on, () => new Promise(() => {})));
+    const { target } = newWired({ work: () => new Promise(() => {}) });
     dispatch(target, go());
 
     const result = dispatch(target, stop(), { abort: true });
@@ -325,16 +398,19 @@ describe("error codes", () => {
       .signals({ go, quiet })
       .variant("off", { initial: true })
       .variant("warming", { transitional: true })
-      .variant("on", { async: true })
+      .variant("on", {
+        async: true,
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { lit: ok() } } },
+      })
       .build();
-    defineFlow(bulb.off, { go: (s) => StateResult.transition(bulb.on(s), bulb.warming(s), bulb.off(s)) });
-    defineFlow(bulb.warming, { quiet: (s) => bulb.off(s) });
+    defineFlow(bulb.off, { signals: { go: (s) => StateResult.transition(bulb.on(s), bulb.warming(s), bulb.off(s)) } });
+    defineFlow(bulb.warming, { signals: { quiet: (s) => bulb.off(s) } });
     defineFlow(bulb.on, {});
     const target = { bulb: { n: 0 } };
     applyFlow(target, [bulb], (sm) =>
-      sm.addTransitionHandler(bulb.on, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(bulb.on.handlers.work, (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => reasons.push(signal.reason));
-        return Promise.resolve(HandlerResult.ok());
+        return Promise.resolve(answer.lit());
       }),
     );
     const started = dispatch(target, go());
@@ -348,11 +424,7 @@ describe("error codes", () => {
   });
 
   it("a log entry's data names the result's code, null where there is none", async () => {
-    const { target, entries } = newLamp((sm) => {
-      sm.addEnterHandler(lamp.warming, () => HandlerResult.error(new Error("no bulb")));
-      const notAResult = (() => "not a result") as never;
-      sm.addEnterHandler(lamp.warming, notAResult);
-    });
+    const { target, entries } = newWired({ first: noBulb, second: notAnOutcome });
     dispatch(target, stop());
     dispatch(target, refuse());
     dispatch(target, go());
@@ -369,7 +441,7 @@ describe("error codes", () => {
           { name: "Error", message: "no bulb" },
           {
             name: "StateFlowError",
-            message: `Handler 'notAResult' did not answer with one of its outcomes${suffix("SF053")}`,
+            message: `Handler 'lamp.warming.second' did not answer with one of its outcomes${suffix("SF053")}`,
           },
         ],
       },

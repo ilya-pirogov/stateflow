@@ -9,9 +9,9 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
   lock,
   observe,
+  ok,
   ResultKind,
   type StateFlowLogEntry,
   type StateInstance,
@@ -54,8 +54,21 @@ describe("dispatch guards", () => {
       .variant("off", { initial: true })
       .variant("on")
       .build();
-    defineFlow(light.off, { toggle: (s) => light.on({ n: s.n + 1 }) });
-    defineFlow(light.on, { toggle: (s) => light.off(s) });
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    defineFlow(light.on, { signals: { toggle: (s) => light.off(s) } });
+    return light;
+  };
+
+  /** A light whose entry into on runs its enter handler entered. */
+  const defineEnteredLight = () => {
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on", { handlers: { entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } } } })
+      .build();
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    defineFlow(light.on, { signals: { toggle: (s) => light.off(s) } });
     return light;
   };
 
@@ -66,21 +79,28 @@ describe("dispatch guards", () => {
       .signals({ start, bump, restart, quick, breakIt, poke })
       .variant("idle", { initial: true })
       .variant("running")
-      .variant("done", { async: true })
+      .variant("done", {
+        async: true,
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+      })
       .variant("failed")
       .variant("broken")
       .build();
     defineFlow(job.idle, {
-      start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
-      poke: (s) => ({ n: s.n + 1 }),
+      signals: {
+        start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
+        poke: (s) => ({ n: s.n + 1 }),
+      },
     });
     defineFlow(job.done, {
-      bump: (s) => ({ n: s.n + 1 }),
-      restart: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
-      // To its own variant with its own instance as temp, done is updated and nothing enters it: the transition has
-      // no work, and it ends inside the dispatch that declares it.
-      quick: (s, _signal, ctx) => StateResult.transition(job.done({ n: s.n + 5 }), job(ctx), job.failed(s)),
-      breakIt: (s) => job.broken(s),
+      signals: {
+        bump: (s) => ({ n: s.n + 1 }),
+        restart: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
+        // To its own variant with its own instance as temp, done is updated and nothing enters it: the transition has
+        // no work, and it ends inside the dispatch that declares it.
+        quick: (s, _signal, ctx) => StateResult.transition(job.done({ n: s.n + 5 }), job(ctx), job.failed(s)),
+        breakIt: (s) => job.broken(s),
+      },
     });
     return job;
   };
@@ -94,9 +114,9 @@ describe("dispatch guards", () => {
       target,
       [job],
       (sm) =>
-        sm.addTransitionHandler(job.done, async () => {
+        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
           await sleep(100);
-          return HandlerResult.ok();
+          return answer.worked();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -104,16 +124,16 @@ describe("dispatch guards", () => {
   }
 
   it("a handler's synchronous dispatch to its own target throws; the handler's result in the log entry carries the Error, which refuses the outer dispatch", async () => {
-    const light = defineLight();
+    const light = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     applyFlow(
       target,
       [light],
       (sm) =>
-        sm.addEnterHandler(light.on, function redispatch() {
+        sm.addHandler(light.on.handlers.entered, (_args, { answer }) => {
           dispatch(target, toggle());
-          return HandlerResult.ok();
+          return answer.entered();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -130,7 +150,7 @@ describe("dispatch guards", () => {
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
         type: "enter",
-        handlerName: "redispatch",
+        handlerName: "light.on.entered",
         result:
           "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
       }),
@@ -138,7 +158,7 @@ describe("dispatch guards", () => {
   });
 
   it("the lock holder's send from a handler inside the target's own step throws; the handler's result in the log entry carries the Error, which refuses the outer send", async () => {
-    const light = defineLight();
+    const light = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     let send: DispatchFn | undefined;
@@ -146,9 +166,9 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) =>
-        sm.addEnterHandler(light.on, function resend() {
+        sm.addHandler(light.on.handlers.entered, (_args, { answer }) => {
           send?.(toggle());
-          return HandlerResult.ok();
+          return answer.entered();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -167,7 +187,7 @@ describe("dispatch guards", () => {
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
         type: "enter",
-        handlerName: "resend",
+        handlerName: "light.on.entered",
         result:
           "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
       }),
@@ -248,7 +268,7 @@ describe("dispatch guards", () => {
         return `n=${s.n}`;
       })
       .build();
-    defineFlow(light.off, { toggle: (s) => light.on({ n: s.n + 1 }) });
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 12 } };
     applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
@@ -321,7 +341,19 @@ describe("dispatch guards", () => {
   });
 
   it("disposeFlow from a handler inside the target's own step throws StateFlowError; the handler's result in the log entry carries it, the other handlers of its phase still run, and the dispatch is refused", async () => {
-    const light = defineLight();
+    // A light whose entry into on runs two enter handlers, disposer and then later.
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on", {
+        handlers: {
+          disposer: { on: "enter", args: () => ({}), outcomes: { disposed: ok() } },
+          later: { on: "enter", args: () => ({}), outcomes: { ran: ok() } },
+        },
+      })
+      .build();
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
     const entries: StateFlowLogEntry[] = [];
     let laterRan = false;
     const target = { light: { n: 0 } };
@@ -329,13 +361,13 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) => {
-        sm.addEnterHandler(light.on, function disposer() {
+        sm.addHandler(light.on.handlers.disposer, (_args, { answer }) => {
           disposeFlow(target);
-          return HandlerResult.ok();
+          return answer.disposed();
         });
-        sm.addEnterHandler(light.on, function later() {
+        sm.addHandler(light.on.handlers.later, (_args, { answer }) => {
           laterRan = true;
-          return HandlerResult.ok();
+          return answer.ran();
         });
       },
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -352,11 +384,11 @@ describe("dispatch guards", () => {
     await flush();
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
-        handlerName: "disposer",
+        handlerName: "light.on.disposer",
         result:
           "StateFlowError: Cannot dispose Object from inside its own dispatch [SF043] Dispose after the dispatch returns.",
       }),
-      expect.objectContaining({ handlerName: "later", result: "OK" }),
+      expect.objectContaining({ handlerName: "light.on.later", result: "OK(ran)" }),
     ]);
   });
 
@@ -375,9 +407,9 @@ describe("dispatch guards", () => {
       const job = defineJob();
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addTransitionHandler(job.done, () => {
+        sm.addHandler(job.done.handlers.work, (_args, { answer }) => {
           act(target);
-          return Promise.resolve(HandlerResult.ok());
+          return Promise.resolve(answer.worked());
         }),
       );
 
@@ -427,7 +459,10 @@ describe("dispatch guards", () => {
       .signals({ start, bump, breakIt })
       .variant("idle", { initial: true })
       .variant("running")
-      .variant("done", { async: true })
+      .variant("done", {
+        async: true,
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+      })
       .variant("failed")
       .variant("broken")
       .stringRepr((s) => {
@@ -437,13 +472,15 @@ describe("dispatch guards", () => {
         return `n=${s.n}`;
       })
       .build();
-    defineFlow(job.idle, { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) });
-    defineFlow(job.done, { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) });
+    defineFlow(job.idle, {
+      signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
+    });
+    defineFlow(job.done, { signals: { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) } });
     const target = { job: { n: 0 } };
     applyFlow(target, [job], (sm) =>
-      sm.addTransitionHandler(job.done, async () => {
+      sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
         await sleep(100);
-        return HandlerResult.ok();
+        return answer.worked();
       }),
     );
     const holder = await lock(target);

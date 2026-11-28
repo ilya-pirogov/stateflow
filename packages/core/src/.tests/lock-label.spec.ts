@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applyFlow, defineFlow, defineSignal, defineState, lock, setConsoleLogSilenced } from "..";
+import { applyFlow, defineFlow, defineSignal, defineState, lock, ok, setConsoleLogSilenced } from "..";
 import type { StateFlowLogEntry } from "../logger";
-import { HandlerResult, StateResult } from "../result";
+import { StateResult } from "../result";
 
 /**
  * `lock(target, label)` — an optional label adds one outer console-group level so all the
@@ -30,18 +30,26 @@ describe("lock(target, label) — grouped logging", () => {
     .variant("idle", { initial: true })
     .variant("active")
     .variant("loading")
-    .variant("loaded", { async: true })
+    .variant("loaded", {
+      async: true,
+      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
+    })
     .variant("failed")
     .build();
 
   defineFlow(s.idle, {
-    go: (state) => s.active({ n: state.n + 1 }),
-    // A declared transition: loading commits at once, loaded when its work, loaded's transition handler, returns OK.
-    load: (state) => StateResult.transition(s.loaded(state), s.loading(state), s.failed(state), { timeoutMs: 1000 }),
+    signals: {
+      go: (state) => s.active({ n: state.n + 1 }),
+      // A declared transition: loading commits at once, and loaded when the transition handler `fetch` of loaded
+      // answers fetched.
+      load: (state) => StateResult.transition(s.loaded(state), s.loading(state), s.failed(state), { timeoutMs: 1000 }),
+    },
   });
   defineFlow(s.active, {
-    go: (state) => ({ n: state.n + 1 }),
-    finish: (state) => s.idle(state),
+    signals: {
+      go: (state) => ({ n: state.n + 1 }),
+      finish: (state) => s.idle(state),
+    },
   });
   defineFlow(s.loading, {});
 
@@ -78,9 +86,9 @@ describe("lock(target, label) — grouped logging", () => {
       app,
       [s],
       (sm) => {
-        sm.addTransitionHandler(s.loaded, async () => {
+        sm.addHandler(s.loaded.handlers.fetch, async (_args, { answer }) => {
           await Promise.resolve();
-          return HandlerResult.ok();
+          return answer.fetched();
         });
       },
       { logHandlers: [handler] },
@@ -172,7 +180,7 @@ describe("lock(target, label) — grouped logging", () => {
       // Decides nothing at n = 2, so a release after two sends decides no event.
       .events({ counted: (before, after) => (before?.n !== after?.n && after?.n !== 2 ? after?.n : undefined) })
       .build();
-    defineFlow(counter.idle, { go: (state) => ({ n: state.n + 1 }) });
+    defineFlow(counter.idle, { signals: { go: (state) => ({ n: state.n + 1 }) } });
 
     let counting: { counter: { n: number } };
 
