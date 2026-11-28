@@ -4,10 +4,9 @@
  * What the rules cannot see:
  * - An engine function is seen only when called by its own bare name, so an import under another name and a namespace
  *   call (`sf.dispatch(...)`) are not seen.
- * - Another library's function of an engine function's name (a two-argument `dispatch`, a `lock`, a `defineFlow`, a
- *   method named like a handler adder) is checked as the engine's.
+ * - Another library's function of an engine function's name (a two-argument `dispatch`, a `lock`, a `defineFlow`) is
+ *   checked as the engine's.
  * - A local function named `lock` or `dispatch` is checked as the engine's.
- * - unnamed-handler judges only a function written in the call, so a handler passed through a variable is not seen.
  * - clock-in-reducer reads only defineFlow's arguments, so a reducer kept in a const and named there is not seen.
  * - catch-around-lock does not see a lock inside a function the try only calls, since whether its refusal reaches the
  *   catch is data flow; nor a catch on the lock's own promise chain (`lock(t).then(...).catch(...)`).
@@ -66,27 +65,6 @@ function calls(node: ts.Node, ...names: string[]): boolean {
 // defineFlow and defineSignal (their extension cut, as an import names them); a node it matches is a finding at that
 // node's first line.
 const rules = [
-  {
-    name: "unnamed-handler",
-    fix: "Register a named function (a declaration, a named function expression or a const holding it), so the log names the handler.",
-    // The engine names a handler by its function's name (utils.ts buildName); an arrow or anonymous function has
-    // none, in parentheses or under a cast too. An adder is matched by its name, called as a method or destructured,
-    // so another API's method of that name (a router's addEnterHandler) is reported too: only types tell them apart.
-    matches: (node: ts.Node) => {
-      if (!ts.isCallExpression(node) || node.arguments[1] === undefined) {
-        return false;
-      }
-      let handler = node.arguments[1];
-      while (ts.isParenthesizedExpression(handler) || ts.isAsExpression(handler) || ts.isSatisfiesExpression(handler)) {
-        handler = handler.expression;
-      }
-      return (
-        /(^|\.)add(Enter|Exit|Update|Transition|Commit)Handler$/.test(node.expression.getText()) &&
-        (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) &&
-        handler.name === undefined
-      );
-    },
-  },
   {
     name: "catch-around-lock",
     fix: "Take the lock outside any try with a catch: a refused lock or send is the caller's error, and await using releases the lock.",

@@ -10,7 +10,9 @@ const task = defineState<{ title: string }>()
   .variant("running", { initial: true })
   .variant("done")
   .build();
-defineFlow(task.running, { finish: (t, { key }, ctx) => (ctx.key === key ? task.done(t) : StateResult.ignored()) });
+defineFlow(task.running, {
+  signals: { finish: (t, { key }, ctx) => (ctx.key === key ? task.done(t) : StateResult.ignored()) },
+});
 const boardSignals = {
   load: defineSignal("load"),
   cancel: defineSignal("cancel"),
@@ -23,10 +25,12 @@ const board = defineState<{ tasks: Items<typeof task> }>()
   .variant("loading", { transitional: true })
   .variant("ready", { async: true })
   .build();
-defineFlow(board.idle, { load: (s) => StateResult.transition(board.ready(s), board.loading(s), board.idle(s)) });
-defineFlow(board.loading, { cancel: (s) => board.idle(s) });
+defineFlow(board.idle, {
+  signals: { load: (s) => StateResult.transition(board.ready(s), board.loading(s), board.idle(s)) },
+});
+defineFlow(board.loading, { signals: { cancel: (s) => board.idle(s) } });
 defineFlow(board.ready, {
-  add: (s, { key }) => board.ready({ ...s, tasks: s.tasks.with(key, task.running({ title: key })) }),
+  signals: { add: (s, { key }) => board.ready({ ...s, tasks: s.tasks.with(key, task.running({ title: key })) }) },
 });
 
 it("tables every signal against every variant of its definition, as data and as Markdown", () => {

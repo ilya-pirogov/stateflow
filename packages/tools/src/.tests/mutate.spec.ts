@@ -14,7 +14,7 @@ const flow = `import { defineFlow, defineSignal, defineState } from "${engine}";
 export const signals = { dim: defineSignal<{ by: number }>("dim"), boost: defineSignal<{ by: number }>("boost") };
 export const light = defineState<{ level: number }>().name("light").signals(signals).variant("on", { initial: true }).build();
 function boost(s: { level: number }, { by }: { by: number }) { return { level: s.level + by > 10 ? 10 : s.level + by }; }
-defineFlow(light.on, { dim: (s, { by }) => ({ level: s.level > by ? s.level - by : 0 }), boost });
+defineFlow(light.on, { signals: { dim: (s, { by }) => ({ level: s.level > by ? s.level - by : 0 }), boost } });
 `;
 const spec = `import { applyFlow, dispatch } from "${engine}";
 import { expect, it } from "vitest";
@@ -63,8 +63,8 @@ describe.runIf(process.features.typescript)("the mutation command", () => {
       mutants: [
         { line: 4, column: 80, original: "s.level + by > 10", replacement: "true", exitCode: 0, outcome: "survived" },
         { line: 4, column: 80, original: "s.level + by > 10", replacement: "false", exitCode: 0, outcome: "survived" },
-        { line: 5, column: 54, original: "s.level > by", replacement: "true", exitCode: 1, outcome: "killed" },
-        { line: 5, column: 54, original: "s.level > by", replacement: "false", exitCode: 1, outcome: "killed" },
+        { line: 5, column: 65, original: "s.level > by", replacement: "true", exitCode: 1, outcome: "killed" },
+        { line: 5, column: 65, original: "s.level > by", replacement: "false", exitCode: 1, outcome: "killed" },
       ],
     });
     expect(readFileSync(join(dir, "light.ts"), "utf8")).toBe(flow);
@@ -130,12 +130,12 @@ describe.runIf(process.features.typescript)("the mutation command", () => {
     writeFileSync(
       join(dir, "branches.mjs"),
       `import { defineFlow } from "x";
-defineFlow(a.on, {
+defineFlow(a.on, { signals: {
   go(s, p) { if (p.flag ?? true) { return { n: 1 }; } return { n: 2 }; },
   add: (s, p) => p.ok && { ...s, n: 1 },
   pick: (s, p) => (p.ok ? (p.ok ? 1 : 2) : 3),
   ...shared,
-});
+} });
 const shared = { dim: (s, { by }) => ({ ...s, level: levelOf(by) }) };
 function levelOf(raw) { return typeof raw === "number" ? raw : 0; }
 `,

@@ -12,35 +12,6 @@ function found(text: string): Array<[rule: string, line: number]> {
   return checkSources([["a.ts", text]]).map((f) => [f.rule, f.line]);
 }
 
-describe("unnamed-handler", () => {
-  it("finds an arrow and an anonymous function registered as handlers, wrapped or destructured too", () => {
-    const text = `
-sm.addEnterHandler(state.on, () => world.light(true));
-sm.addTransitionHandler(state.loading, async function (next) { return load(next); });
-sm.addEnterHandler(state.on, ((x) => x));
-sm.addEnterHandler(state.on, (() => go()) as never);
-applyFlow(target, [state], ({ addExitHandler }) => addExitHandler(state.on, () => go()));`;
-    expect(found(text)).toEqual([
-      ["unnamed-handler", 2],
-      ["unnamed-handler", 3],
-      ["unnamed-handler", 4],
-      ["unnamed-handler", 5],
-      ["unnamed-handler", 6],
-    ]);
-  });
-
-  it("passes a declaration, a const, a named function expression and a bound method", () => {
-    const text = `
-function onEnter() {}
-const onExit = () => {};
-sm.addEnterHandler(state.on, onEnter);
-sm.addExitHandler(state.on, onExit);
-sm.addUpdateHandler(state.on, function onUpdate() {});
-sm.addCommitHandler(state.on, this.onCommit.bind(this));`;
-    expect(found(text)).toEqual([]);
-  });
-});
-
 describe("catch-around-lock", () => {
   it("finds a lock taken in the statements of a try block that has a catch", () => {
     const text = `
@@ -84,7 +55,7 @@ describe("bare-dispatch", () => {
 dispatch(target, signals.play());
 dispatch(target, signals.stop(), { abort: false });
 applyFlow(target, [state], (sm) => {
-  sm.addEnterHandler(state.on, function redispatch() { dispatch(target, signals.next()); });
+  sm.addHandler(state.on.handlers.redispatch, () => { dispatch(target, signals.next()); });
   setTimeout(() => dispatch(target, signals.tick()), 10);
 });
 class Driver { constructor(player) { dispatch(player, signals.driverReady()); } }
@@ -131,13 +102,13 @@ dispatch({ type: "inc" });`;
 describe("clock-in-reducer", () => {
   it("finds Date.now, performance.now, globalThis.Date.now and new Date() in a reducer written in defineFlow", () => {
     const text = `
-defineFlow(state.idle, {
+defineFlow(state.idle, { signals: {
   seen: (s) => state.ready({ ...s, at: Date.now() }),
   timed: (s) => state.ready({ ...s, at: performance.now(), day: new Date() }),
   global: (s) => state.ready({ ...s, at: globalThis.Date.now() }),
   optional: (s) => state.ready({ ...s, at: performance?.now(), day: Date . now() }),
   window: (s) => state.ready({ ...s, at: window.Date.now(), day: self.performance.now() }),
-});`;
+} });`;
     expect(found(text)).toEqual([
       ["clock-in-reducer", 3],
       ["clock-in-reducer", 4],
@@ -153,7 +124,7 @@ defineFlow(state.idle, {
   it("passes a clock read outside defineFlow and a new Date of a given time in a reducer", () => {
     const text = `
 const sent = signals.seen({ at: Date.now() });
-defineFlow(state.idle, { seen: (s, sig) => state.ready({ ...s, day: new Date(sig.at) }) });`;
+defineFlow(state.idle, { signals: { seen: (s, sig) => state.ready({ ...s, day: new Date(sig.at) }) } });`;
     expect(found(text)).toEqual([]);
   });
 });
@@ -176,14 +147,14 @@ describe("import-in-state-file", () => {
   });
 
   it("passes the engine, a relative path and a type-only import, and a file that defines no states", () => {
-    const states = `import { defineFlow, defineState } from "@state-flow/core";\nimport { signals } from "./signals";\nimport { track } from "../track/state";\nimport type { Device } from "device-sdk";\ndefineFlow(state.idle, { play: (s) => s });`;
-    const world = `import { Device } from "device-sdk";\napplyFlow(this, [state], (sm) => sm.addEnterHandler(state.on, function on() { new Device(); }));`;
+    const states = `import { defineFlow, defineState } from "@state-flow/core";\nimport { signals } from "./signals";\nimport { track } from "../track/state";\nimport type { Device } from "device-sdk";\ndefineFlow(state.idle, { signals: { play: (s) => s } });`;
+    const world = `import { Device } from "device-sdk";\napplyFlow(this, [state], (sm) => sm.addHandler(state.on.handlers.open, () => new Device()));`;
     expect([found(states), found(world)]).toEqual([[], []]);
   });
 
   it("passes a file of handlers that declares its own signals, and a state file that imports them from it", () => {
-    const handlers = `import { applyFlow, defineSignal } from "@state-flow/core";\nimport { Device } from "device-sdk";\nexport const signals = { play: defineSignal("play") };\napplyFlow(this, [state], (sm) => sm.addEnterHandler(state.on, function on() { new Device(); }));`;
-    const state = `import { signals } from "./handlers";\nexport const s = defineFlow(t.on, { play: (x) => x });`;
+    const handlers = `import { applyFlow, defineSignal } from "@state-flow/core";\nimport { Device } from "device-sdk";\nexport const signals = { play: defineSignal("play") };\napplyFlow(this, [state], (sm) => sm.addHandler(state.on.handlers.open, () => new Device()));`;
+    const state = `import { signals } from "./handlers";\nexport const s = defineFlow(t.on, { signals: { play: (x) => x } });`;
     expect(
       checkSources([
         ["handlers.ts", handlers],
@@ -193,7 +164,7 @@ describe("import-in-state-file", () => {
   });
 
   it("names each finding's file as it was given", () => {
-    const text = "sm.addEnterHandler(state.on, () => {});\n";
+    const text = "dispatch(target, signals.play());\n";
     const files = checkSources([
       ["./a/../b.ts", text],
       ["a\\b.ts", text],
@@ -232,19 +203,19 @@ describe("the command", () => {
   const a = join(dir, "a.ts");
   const b = join(dir, "b.tsx");
   const clean = join(dir, "clean.ts");
-  writeFileSync(a, "sm.addEnterHandler(state.on, () => {});\n");
+  writeFileSync(a, "defineFlow(state.idle, { signals: { seen: (s) => ({ ...s, at: Date.now() }) } });\n");
   writeFileSync(b, "dispatch(target, signals.play());\n");
   writeFileSync(clean, "const x = 1;\n");
 
   // Node runs a TypeScript file as it is from 22.18; the gate also runs on Node versions that cannot.
   const command = fileURLToPath(new URL("../check-rules.ts", import.meta.url));
   it.runIf(process.features.typescript)("prints each finding of the files given and exits with 1, 0 on none", () => {
-    const [first] = checkSources([[a, "sm.addEnterHandler(state.on, () => {});\n"]]);
-    const [second] = checkSources([[b, "dispatch(target, signals.play());\n"]]);
+    const [first] = checkSources([[a, readFileSync(a, "utf8")]]);
+    const [second] = checkSources([[b, readFileSync(b, "utf8")]]);
     expect(() => execFileSync(process.execPath, [command, a, b], { encoding: "utf8" })).toThrow(
       expect.objectContaining({
         status: 1,
-        stdout: `${a}:1 unnamed-handler: ${first?.fix}\n${b}:1 bare-dispatch: ${second?.fix}\n`,
+        stdout: `${a}:1 clock-in-reducer: ${first?.fix}\n${b}:1 bare-dispatch: ${second?.fix}\n`,
       }),
     );
     expect(execFileSync(process.execPath, [command, clean], { encoding: "utf8" })).toBe("");

@@ -1,13 +1,16 @@
 import {
   applyFlow,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
+  type Implementation,
   type Items,
   lock,
+  ok,
+  rejected,
   StateResult,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
@@ -21,7 +24,7 @@ import {
   runSessionExample,
   transport,
 } from "../../../core/examples/examples";
-import { coverageGate, neverAnswers, startCoverage, TestClock } from "..";
+import { coverageGate, startCoverage, TestClock } from "..";
 
 const PLAYER = [
   "variant driver.idle",
@@ -79,14 +82,29 @@ const job = defineState<{ n: number }>()
   .signals(jobSignals)
   .variant("idle", { initial: true })
   .variant("starting", { transitional: true })
-  .variant("running", { async: true })
+  .variant("running", {
+    async: true,
+    handlers: {
+      work: { on: "transition", args: () => ({}), outcomes: { started: ok(), refused: rejected("no") } },
+      noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } },
+    },
+  })
   .variant("failed")
   .build();
 defineFlow(job.idle, {
-  start: (s) => StateResult.transition(job.running(s), job.starting(s), job.failed(s), { timeoutMs: 100 }),
+  signals: {
+    start: (s) => StateResult.transition(job.running(s), job.starting(s), job.failed(s), { timeoutMs: 100 }),
+  },
 });
-defineFlow(job.starting, { back: (s) => job.idle(s) });
-type Work = (...args: Parameters<typeof neverAnswers>) => Promise<HandlerResult>;
+defineFlow(job.starting, { signals: { back: (s) => job.idle(s) } });
+type WorkImplementation = Implementation<typeof job.running.handlers.work>;
+/** An implementation of the job's work narrowed to the promise a transition handler answers by. */
+type Work = (...args: Parameters<WorkImplementation>) => Promise<Awaited<ReturnType<WorkImplementation>>>;
+/** A work for a world that never answers: it rejects once its signal aborts, with the abort's reason. */
+const answersOnlyItsAbort: Work = (_args, { signal }) =>
+  new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 /**
  * A job on `clock` whose start waits for `work`. Every Job is a flow of one name. Its commit handler is no item: the
  * tap is not told of one.
@@ -98,8 +116,8 @@ class Job {
       this,
       [job],
       (sm) => {
-        sm.addTransitionHandler(job.running, work);
-        sm.addCommitHandler(job.running, () => {});
+        sm.addHandler(job.running.handlers.work, work);
+        sm.addHandler(job.running.handlers.noteRunning, (_args, { answer }) => answer.noted());
       },
       { timers: clock },
     );
@@ -108,15 +126,15 @@ class Job {
 it("takes no work that gives back its abort's reason, on an abort, a timeout or disposeFlow, as a refusal", async () => {
   const clock = new TestClock();
   using coverage = startCoverage([job]);
-  const aborted = new Job(clock, neverAnswers);
+  const aborted = new Job(clock, answersOnlyItsAbort);
   const starting = clock.send(aborted, jobSignals.start());
   await clock.idle();
   await dispatch(aborted, jobSignals.back(), { abort: true }).done();
   await starting;
-  const timing = clock.send(new Job(clock, neverAnswers), jobSignals.start());
+  const timing = clock.send(new Job(clock, answersOnlyItsAbort), jobSignals.start());
   await clock.advance(100);
   await timing;
-  const disposed = new Job(clock, neverAnswers);
+  const disposed = new Job(clock, answersOnlyItsAbort);
   const pending = clock.send(disposed, jobSignals.start());
   await clock.idle();
   disposeFlow(disposed);
@@ -135,9 +153,9 @@ it("counts one target's refusal while another target of its flow name waits for 
   let refuse = () => {};
   const refusing = new Job(
     clock,
-    () =>
+    (_args, { answer }) =>
       new Promise((resolve) => {
-        refuse = () => resolve(HandlerResult.rejected("no"));
+        refuse = () => resolve(answer.refused());
       }),
   );
   // A work that never answers, not even its abort: the abort waits for the transition's deadline.
@@ -159,15 +177,15 @@ it("lets a loop run scenarios until the level is reached", async () => {
   const clock = new TestClock();
   using coverage = startCoverage([job]);
   const scenarios = [
-    () => clock.send(new Job(clock, async () => HandlerResult.ok()), jobSignals.start()),
-    () => clock.send(new Job(clock, async () => HandlerResult.rejected("no")), jobSignals.start()),
+    () => clock.send(new Job(clock, async (_args, { answer }) => answer.started()), jobSignals.start()),
+    () => clock.send(new Job(clock, async (_args, { answer }) => answer.refused()), jobSignals.start()),
     async () => {
-      const timing = clock.send(new Job(clock, neverAnswers), jobSignals.start());
+      const timing = clock.send(new Job(clock, answersOnlyItsAbort), jobSignals.start());
       await clock.advance(100);
       await timing;
     },
     async () => {
-      const aborted = new Job(clock, neverAnswers);
+      const aborted = new Job(clock, answersOnlyItsAbort);
       const starting = clock.send(aborted, jobSignals.start());
       await clock.idle();
       await dispatch(aborted, jobSignals.back(), { abort: true }).done();
@@ -186,8 +204,8 @@ it("counts a refusal of a work's own reason, given to its abort, as a refusal", 
   using coverage = startCoverage([job]);
   const aborted = new Job(
     clock,
-    (_next, _snapshot, _prev, _key, signal) =>
-      new Promise((resolve) => signal.addEventListener("abort", () => resolve(HandlerResult.rejected("cancelled")))),
+    (_args, { answer, signal }) =>
+      new Promise((resolve) => signal.addEventListener("abort", () => resolve(answer.refused()))),
   );
   const starting = clock.send(aborted, jobSignals.start());
   await clock.idle();
@@ -208,7 +226,9 @@ it("makes a collection's phases items when an item held from the start only upda
     .signals(bump)
     .variant("t", { initial: true })
     .build();
-  defineFlow(tree.t, { bump: (s, { key }) => tree.t({ leaves: s.leaves.with(key, leaf.a({ v: 1 })) }) });
+  defineFlow(tree.t, {
+    signals: { bump: (s, { key }) => tree.t({ leaves: s.leaves.with(key, leaf.a({ v: 1 })) }) },
+  });
   using coverage = startCoverage([tree, leaf]);
   // A collection of a definition that is not named has no phases.
   using treeAlone = startCoverage([tree]);
@@ -227,4 +247,56 @@ it("makes a collection's phases items when an item held from the start only upda
     "phase tree.leaves[] left",
   ]);
   expect(treeAlone.report().missing).toEqual([]);
+});
+it("measures a definition .holds() declares without its being named", async () => {
+  const leaf = defineState<{ v: number }>().name("leaf").variant("a", { initial: true }).variant("b").build();
+  const bump = { bump: defineSignal<{ key: string }>("bump") };
+  const tree = defineState<{ leaves: Items<typeof leaf> }>()
+    .name("tree")
+    .signals(bump)
+    .holds({ leaves: leaf })
+    .variant("t", { initial: true })
+    .build();
+  defineFlow(tree.t, {
+    signals: { bump: (s, { key }) => tree.t({ leaves: s.leaves.with(key, leaf.a({ v: 1 })) }) },
+  });
+  using coverage = startCoverage([tree]);
+  const target = { tree: { leaves: leaf.items() } };
+  applyFlow(target, [tree], () => {}, {
+    start: { tree: tree.t({ leaves: leaf.items().with("k", leaf.a({ v: 0 })) }) },
+  });
+  {
+    await using send = await lock(target);
+    await send(bump.bump({ key: "k" })).done();
+  }
+  expect(coverage.report()).toEqual({
+    level: 3 / 7,
+    reached: ["variant tree.t", "signal tree.t bump", "variant leaf.a"],
+    missing: [
+      "variant leaf.b",
+      "phase tree.leaves[] entered",
+      "phase tree.leaves[] changed",
+      "phase tree.leaves[] left",
+    ],
+  });
+});
+it("makes an item of each fact a variant has a reducer for, reached when the fact is sent while a node is in it", async () => {
+  const toggle = defineSignal("toggle");
+  const burnedOut = defineFact("burnedOut");
+  const lamp = defineState<{ hours: number }>()
+    .name("lamp")
+    .signals({ toggle })
+    .facts({ burnedOut })
+    .variant("on", { initial: true })
+    .variant("dark")
+    .build();
+  defineFlow(lamp.on, { signals: { toggle: (s) => lamp.dark(s) }, facts: { burnedOut: (s) => lamp.dark(s) } });
+  defineFlow(lamp.dark, {});
+  using coverage = startCoverage([lamp]);
+  const target = { lamp: lamp.on({ hours: 0 }) };
+  applyFlow(target, [lamp], () => {});
+  expect(coverage.report().missing).toContain("fact lamp.on burnedOut");
+  await dispatch(target, burnedOut()).done();
+  expect(coverage.report().reached).toContain("fact lamp.on burnedOut");
+  expect(coverage.report().missing).toEqual(["signal lamp.on toggle"]);
 });

@@ -13,7 +13,7 @@ import { dryRun, startCoverage } from "..";
 
 /**
  * The tools on a flow that declares its handlers: dryRun lists the declared handlers a step calls, and coverage counts
- * only the registrations of the adders, of which a declared handler is none.
+ * a refusal of each declared handler that runs inside a step.
  */
 describe("tools on a flow that declares its handlers", () => {
   const start = defineSignal("start");
@@ -55,10 +55,10 @@ describe("tools on a flow that declares its handlers", () => {
     });
   });
 
-  it("coverage adds no refusal item for a declared handler", () => {
+  it("coverage adds a refusal item for a declared handler that runs inside a step, none for a background one", () => {
     using coverage = startCoverage([ticker]);
     dispatch(build({}), start());
 
-    expect(coverage.report().missing.filter((item) => item.startsWith("refusal"))).toEqual([]);
+    expect(coverage.report().missing.filter((item) => item.startsWith("refusal"))).toEqual(["refusal ticker.on enter"]);
   });
 });

@@ -51,7 +51,7 @@ function heldEqual(make: () => { [key: string]: unknown }): boolean {
     .signals({ go })
     .variant("x", { initial: true })
     .build();
-  defineFlow(def.x, { go: () => make() });
+  defineFlow(def.x, { signals: { go: () => make() } });
   const made = { s: make() };
   applyFlow(made, [def], () => {}, { equalAnswers: "value" });
   const before = made.s;

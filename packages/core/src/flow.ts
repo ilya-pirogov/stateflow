@@ -208,7 +208,8 @@ export type FlowTap = {
    * `result.named`, the data a refusal carries in `result.data`. `call.name` is the node's path as the log names it,
    * `call.instance` the instance the handler got; every handler of one call is told with the same `call` object, and
    * another call has another.
-   * A commit handler is not told: it runs after the commit, and what it gives changes no state.
+   * A commit handler is not told: it runs after the commit, and what it gives changes no state. Nor is a background
+   * handler: it runs outside every step, and its answer comes to `dispatched` as a message of kind outcome.
    */
   handled(
     target: object,
