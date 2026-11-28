@@ -25,15 +25,15 @@ interface OpenCall<R extends HandlerRef> {
 }
 
 /**
- * The dummies of one target: one for every handler its flow declares, registered or not, which records each call and
- * answers as the test scripts it. So a product with no real handler yet runs on them, and a product with real handlers
- * runs none of them. Make them before the target's first send, which checks that every declared handler is set.
- * Unscripted, a handler that runs inside its step does nothing: the step goes on, and its result records no outcome of
- * the handler (see noOutcome). A transition or a background handler leaves its call open until the test resolves it
- * (`pending`). A script that throws is a handler that threw. The engine checks an answer as it checks an
- * implementation's.
+ * What `dummies(target)` returns, the dummies of one target: one for every handler its flow declares, registered or
+ * not, which records each call and answers as the test scripts it. So a product with no real handler yet runs on them,
+ * and a product with real handlers runs none of them. Make them before the target's first send, which checks that
+ * every declared handler is set. Unscripted, a handler that runs inside its step does nothing: the step goes on, and
+ * its result records no outcome of the handler (see noOutcome). A transition or a background handler leaves its call
+ * open until the test resolves it (`pending`). A script that throws is a handler that threw. The engine checks an
+ * answer as it checks an implementation's.
  */
-interface Dummies extends Disposable {
+export interface Dummies extends Disposable {
   /** From now on `handler` answers what `script` picks with its outcome factories; a transition or a background
    * handler answers what the script picks without waiting for the test, so `pending` does not list its call. */
   answer<R extends HandlerRef>(handler: R, script: (args: ArgsOf<R>, answer: Answers<R>) => AnswerOf<R>): void;

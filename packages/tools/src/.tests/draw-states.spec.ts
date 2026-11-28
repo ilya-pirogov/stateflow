@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { door, gate, hatch, lift, valve } from "./draw-states-door";
+import { door, gate, hatch, lamp, lift, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -29,9 +29,9 @@ const core = fileURLToPath(new URL("../../../core/tsconfig.json", import.meta.ur
 
 describe("drawStates", () => {
   // The door shows each rule once: shut's open is a transition, the row's move to temp, then from temp its end and
-  // its failed end; open's close is StateResult.ok with a failed end; shut's kick only refuses and stays, jammed's kick
-  // may return props and so stays beside its move; open's kick is also a row of shopDoor, another definition of the
-  // name, so it is not read.
+  // its failed end; open's close is StateResult.ok with a failed end; shut's kick only refuses and draws no arrow,
+  // jammed's kick may return props and so stays beside its move; open's kick is also a row of shopDoor, another
+  // definition of the name, so it is not read.
   it("draws what listStates lists, and each row by the factories of its state's variants that its code calls, labelled with the row", () => {
     expect(drawStates([door], { tsconfig: tools })).toBe(`stateDiagram-v2
   state door {
@@ -43,7 +43,6 @@ describe("drawStates", () => {
     door.opening --> door.open: open
     door.shut --> door.opening: open
     door.opening --> door.jammed: open (failed end)
-    door.shut --> door.shut: kick
     door.shut --> door.shut: knocked
     door.open --> door.shut: close
     door.open --> door.jammed: close (failed end)
@@ -134,6 +133,25 @@ describe("drawStates", () => {
     valve.shut --> valve.shut: hold
     valve.shut --> valve.stuck: hold (failed end)
   }
+`);
+  });
+
+  it("draws an instance a row answers but did not build, bare or through StateResult.ok, as staying, and a row whose return type is any as not read", () => {
+    const file = fileURLToPath(new URL("./draw-states-door.ts", import.meta.url));
+    const lines = readFileSync(file, "utf8").split("\n");
+    const flick = lines.indexOf("      flick: () => kept(),") + 1;
+    const dim = lines.indexOf("      dim: () => StateResult.ok(kept()),") + 1;
+    expect(drawStates([lamp], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state lamp {
+    state "on" as lamp.on
+    [*] --> lamp.on
+    lamp.on --> lamp.on: flick
+    lamp.on --> lamp.on: dim
+    lamp.on --> lamp?: parse
+  }
+%% not followed in lamp.on flick: ${file}:${flick} kept
+%% not followed in lamp.on dim: ${file}:${dim} kept
+%% not read, drawn to lamp?: lamp.on parse
 `);
   });
 

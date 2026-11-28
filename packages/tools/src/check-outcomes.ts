@@ -21,8 +21,8 @@ interface OutcomeFinding {
   readonly registered: string;
   /**
    * The calls in the walked bodies that reach no function body in the sources, so may answer what was not seen, each
-   * as `<file>:<line> <callee>`; empty when it followed every one. A call of a library's function is not listed: it
-   * cannot name the handler's outcomes.
+   * as `<file>:<line> <callee>`; empty when it followed every one. A call of a library's or the engine's function is
+   * not listed: the check reads the engine's answers by their calls, and nothing else there answers for the handler.
    */
   readonly unfollowed: readonly string[];
 }
@@ -33,9 +33,9 @@ interface OutcomeFinding {
  * compile. In the program's own sources (its files but declaration files and those of packages, found through
  * node_modules) it takes each implementation given as the second argument of an `addHandler` call, reads the handler
  * from the type of the first argument, and walks the implementation's body and the body of every function a walked
- * body calls that is declared in the sources. An outcome counts as answered when a walked body calls one of that
- * handler's answer factories, `answer.gotStream(...)`, or the factory itself handed to a helper. Each registration is
- * checked on its own, so two implementations of one handler are each reported.
+ * body calls that is declared in the sources, the engine's own excepted. An outcome counts as answered when a walked
+ * body calls one of that handler's answer factories, `answer.gotStream(...)`, or the factory itself handed to a helper.
+ * Each registration is checked on its own, so two implementations of one handler are each reported.
  */
 export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFinding[] {
   const program = compile(options.tsconfig);
@@ -69,7 +69,7 @@ export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFi
     const [id, declaration] = checker.getTypeArguments(ref as ts.TypeReference);
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
-    const sites = walkCalls(program, call.arguments[1], (node) => {
+    const sites = walkCalls(program, call, call.arguments[1], (node) => {
       const outcome = made(node);
       if (outcome !== undefined && checker.isTypeAssignableTo(id, propertyType(outcome, "handler"))) {
         found.add((propertyType(outcome, "name") as ts.StringLiteralType).value);

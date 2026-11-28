@@ -29,10 +29,15 @@ export const door = defineState()
 
 /**
  * checkOutcomes over a program of door.ts and `files`, by name, written to a folder of their own, with the folder cut
- * from the paths it reports. The tsconfig names the files `include` matches. The engine is reached through the
- * folder's node_modules, as a package is, so the program takes it as a library.
+ * from the paths it reports. The tsconfig names the files `include` matches. `engine` is the file its paths map
+ * `@state-flow/core` to: by default through the folder's node_modules, as a package is reached, so the program takes
+ * the engine as a library; the engine's real path makes the engine one of the program's own sources.
  */
-function check(files: Record<string, string>, include = ["*.ts"]) {
+function check(
+  files: Record<string, string>,
+  include = ["*.ts"],
+  engine = "./node_modules/@state-flow/core/src/index.ts",
+) {
   const folder = mkdtempSync(join(tmpdir(), "outcomes-"));
   mkdirSync(join(folder, "node_modules/@state-flow"), { recursive: true });
   symlinkSync(core, join(folder, "node_modules/@state-flow/core"));
@@ -41,7 +46,10 @@ function check(files: Record<string, string>, include = ["*.ts"]) {
     compilerOptions: {
       typeRoots: [types],
       types: ["node"],
-      paths: { "@state-flow/core": ["./node_modules/@state-flow/core/src/index.ts"] },
+      paths: { "@state-flow/core": [engine] },
+      // With the inherited outDir, TypeScript refuses a source outside the tsconfig's folder, such as the engine's
+      // real path.
+      rootDir: "/",
     },
     include,
   };
@@ -181,6 +189,26 @@ export function setup(sm: StateManager, decide: (answer: LatchAnswers) => Return
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
         unfollowed: [`${lineOf("setup.ts", setup, "decide(answer)")} decide`],
+      },
+    ]);
+  });
+
+  it("does not walk the engine's functions, so lists none of their calls, in a program that maps the engine to its source", () => {
+    const setup = `${imports}import { listStates } from "@state-flow/core";
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    listStates([door]);
+    return answer.done();
+  });
+}
+`;
+    expect(check({ "setup.ts": setup }, ["*.ts"], join(core, "src/index.ts"))).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
       },
     ]);
   });

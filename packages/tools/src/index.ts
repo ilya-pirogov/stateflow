@@ -6,7 +6,7 @@ export { checkOutcomes } from "./check-outcomes";
 export { coverageGate, startCoverage } from "./coverage";
 export { drawStates } from "./draw-states";
 export { dryRun } from "./dry-run";
-export { dummies, standInBox } from "./dummies";
+export { type Dummies, dummies, standInBox } from "./dummies";
 export { printStates, printValue } from "./print";
 export { checkPurity } from "./purity";
 export { recordSessions } from "./recorder";

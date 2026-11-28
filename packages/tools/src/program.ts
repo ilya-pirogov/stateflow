@@ -53,23 +53,32 @@ export function compile(tsconfig: string): Program {
   };
 }
 
+/** The folder of the file `node` is in, as the program names it: TypeScript writes every path with "/". */
+function folderOf(node: ts.Node): string {
+  const file = node.getSourceFile().fileName;
+  return file.slice(0, file.lastIndexOf("/"));
+}
+
 /**
  * Walks the function `start` is or names, and every function of the program's own sources that a walked body calls by
  * name, each body once, at the first call that reaches it. `stopAt` is told every call in the walked bodies, those in
  * functions written inside them included, whether or not such a function is ever called, with the calls that led to
  * the body it is in, outermost first (none in `start`'s own); it returns true for a call the walk stops at, the check's
- * own (an answer, a factory), which is not followed. A call of a library's function is not followed either. Returns
- * what it could not follow to a body in the sources: `start`, or a call's callee, that names a parameter, a field, a
- * method of an interface, an overloaded function, `make()()` or `fn.bind(this)`. What a walked body only hands on
- * (`.then(finish)`) or constructs is not walked.
+ * own (an answer, a factory), which is not followed. A call of a library's function is not followed either, nor one of
+ * the engine's: `engineCall` is any call of an engine function that the checker resolves, and the folder of the file
+ * that declares that function is the engine's source. Returns what it could not follow to a body in the sources:
+ * `start`, or a call's callee, that names a parameter, a field, a method of an interface, an overloaded function,
+ * `make()()` or `fn.bind(this)`. What a walked body only hands on (`.then(finish)`) or constructs is not walked.
  */
 export function walkCalls(
   { checker, sources }: Program,
+  engineCall: ts.CallExpression,
   start: ts.Node,
   stopAt: (call: ts.CallExpression, through: readonly ts.CallExpression[]) => boolean,
 ): ts.Node[] {
   const unfollowed: ts.Node[] = [];
   const walked = new Set<ts.Node>();
+  const engineFolder = folderOf(checker.getResolvedSignature(engineCall)?.declaration as ts.Node);
 
   /**
    * What `site` names: the declaration of its name, or the function a variable, property or parameter of that name is
@@ -93,11 +102,16 @@ export function walkCalls(
 
   /**
    * Visits the body of the function `site` names, reached through the calls `through`, or lists `site` when what it
-   * names is in the sources and is no function with a body there. A library's function is skipped.
+   * names is in the sources and is no function with a body there. A library's function is skipped, and so is the
+   * engine's: a program whose paths map the engine to its source holds the engine among its sources, and the callbacks
+   * and parameters the engine's own bodies call would otherwise be listed as not followed in every walk.
    */
   function enter(site: ts.Node, through: readonly ts.CallExpression[]): void {
     const declaration = declarationOf(site);
-    if (declaration !== undefined && !sources.has(declaration.getSourceFile())) {
+    if (
+      declaration !== undefined &&
+      (!sources.has(declaration.getSourceFile()) || folderOf(declaration) === engineFolder)
+    ) {
       return;
     }
     const body =

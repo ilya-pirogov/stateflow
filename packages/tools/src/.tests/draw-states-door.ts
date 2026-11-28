@@ -9,7 +9,8 @@
  * this door's open does. The gate is lowered through a helper, and its down's rows are written outside defineFlow's
  * call. The hatch shuts through a callback handed to a helper, which the program cannot follow, and opens by a row a
  * call returns. The lift goes up or down by one of two transitions, its up built by a helper; the valve keeps its own
- * instance, `valve(ctx)`.
+ * instance, `valve(ctx)`. The lamp's rows answer an instance they are handed, bare or through `StateResult.ok`, and
+ * one row's return type is any.
  */
 import {
   defineFact,
@@ -153,3 +154,27 @@ defineFlow(valve.shut, {
     hold: (v, _signal, ctx) => StateResult.ok(valve(ctx), valve.stuck(v)),
   },
 });
+
+const lampSignals = { flick: defineSignal("flick"), dim: defineSignal("dim"), parse: defineSignal("parse") };
+
+export const lamp = defineState<{ watts: number }>()
+  .name("lamp")
+  .signals(lampSignals)
+  .variant("on", { initial: true })
+  .build();
+
+/** The lamp's rows, handed the instance they answer by `kept`, a parameter the program cannot follow. */
+function lampRows(kept: () => InstanceOf<typeof lamp>) {
+  return {
+    signals: {
+      flick: () => kept(),
+      dim: () => StateResult.ok(kept()),
+      parse: () => JSON.parse('{ "watts": 40 }'),
+    },
+  };
+}
+
+defineFlow(
+  lamp.on,
+  lampRows(() => lamp.on({ watts: 60 })),
+);
