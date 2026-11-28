@@ -6,12 +6,12 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
   type InstanceOf,
   type Items,
+  ok,
+  rejected,
   type StateManager,
   StateResult,
-  type StateVariant,
 } from "..";
 
 /**
@@ -24,20 +24,34 @@ import {
 describe("a failed that holds the instance the step before it entered or updated", () => {
   const switchOn = defineSignal("switchOn");
 
-  /** A lamp, and a room that holds one; their reducers are left to the test. */
+  /**
+   * A lamp, whose on declares the enter handler light and the update handler dim, and a room that holds one, whose
+   * dimming and lit declare the enter handler power, which may refuse with noPower; their reducers are left to the
+   * test.
+   */
   function defineRoom() {
     const lamp = defineState<{ watts: number }>()
       .name("lamp")
       .signals({ switchOn })
       .variant("off", { initial: true })
-      .variant("on")
+      .variant("on", {
+        handlers: {
+          light: { on: "enter", args: (l) => ({ watts: l.watts }), outcomes: { lit: ok() } },
+          dim: { on: "update", args: (l) => ({ watts: l.watts }), outcomes: { dimmed: ok() } },
+        },
+      })
       .build();
+    const power = {
+      on: "enter",
+      args: () => ({}),
+      outcomes: { powered: ok(), noPower: rejected("no power") },
+    } as const;
     const room = defineState<{ lamp: InstanceOf<typeof lamp> }>()
       .name("room")
       .signals({ switchOn })
       .variant("dark", { initial: true })
-      .variant("dimming", { transitional: true })
-      .variant("lit")
+      .variant("dimming", { transitional: true, handlers: { power } })
+      .variant("lit", { handlers: { power } })
       .variant("broken")
       .build();
 
@@ -49,43 +63,53 @@ describe("a failed that holds the instance the step before it entered or updated
 
   /**
    * Registers handlers that write what they do to `world`: lamp.on's enter handler switches the bulb on, and its update
-   * handler sets the bulb's watts, each undone when its step's signal aborts; the enter handler of `refusing` refuses,
-   * so a step into that variant never commits.
+   * handler sets the bulb's watts from those of `held`, the lamp the target holds, which is the one before the step
+   * since a handler runs before its step commits; each is undone when its step's signal aborts.
    */
-  function switchBulb(sm: StateManager, { lamp }: Room, refusing: StateVariant, world: string[]): void {
-    sm.addEnterHandler(lamp.on, ({ watts }, _snapshot, _prev, _key, signal) => {
+  function switchBulb(sm: StateManager, { lamp }: Room, world: string[], held: () => Lamp): void {
+    sm.addHandler(lamp.on.handlers.light, ({ watts }, { answer, signal }) => {
       world.push(`on ${watts}`);
       signal.addEventListener("abort", () => world.push(`off ${watts}`));
 
-      return HandlerResult.ok();
+      return answer.lit();
     });
 
-    sm.addUpdateHandler(lamp.on, ({ watts }, _snapshot, prev, _key, signal) => {
-      world.push(`${prev.watts} to ${watts}`);
-      signal.addEventListener("abort", () => world.push(`${watts} back to ${prev.watts}`));
+    sm.addHandler(lamp.on.handlers.dim, ({ watts }, { answer, signal }) => {
+      const before = held().watts;
+      world.push(`${before} to ${watts}`);
+      signal.addEventListener("abort", () => world.push(`${watts} back to ${before}`));
 
-      return HandlerResult.ok();
-    });
-
-    sm.addEnterHandler(refusing, () => {
-      world.push("no power");
-      return HandlerResult.rejected("no power");
+      return answer.dimmed();
     });
   }
 
-  /** A room target that holds `held` as its lamp, with the handlers of switchBulb. */
-  function makeRoom(made: Room, held: Lamp, refusing: StateVariant, world: string[]): RoomTarget {
+  /** A room target that holds `held` as its lamp, with the handlers of switchBulb; the room's power refuses in
+   * `refusing`, so a step into that variant never commits. */
+  function makeRoom(made: Room, held: Lamp, refusing: "dimming" | "lit", world: string[]): RoomTarget {
     const target = { room: { lamp: held } };
-    applyFlow(target, [made.room], (sm) => switchBulb(sm, made, refusing, world));
+    const typed = target as unknown as RoomTarget;
+    applyFlow(target, [made.room], (sm) => {
+      switchBulb(sm, made, world, () => typed.room.lamp);
+      for (const name of ["dimming", "lit"] as const) {
+        sm.addHandler(made.room[name].handlers.power, (_args, { answer }) => {
+          if (name !== refusing) {
+            return answer.powered();
+          }
+          world.push("no power");
+          return answer.noPower();
+        });
+      }
+    });
 
-    return target as unknown as RoomTarget;
+    return typed;
   }
 
   /** What a case defines: the lamp the room holds before the signal, the lamp both steps hold, and the room variant
    * whose enter handler refuses. */
-  type Case = { held: Lamp; shared: Lamp; refusing: StateVariant };
+  type Case = { held: Lamp; shared: Lamp; refusing: "dimming" | "lit" };
 
-  // The bulb goes on, off again as the refused step's signal aborts, and on once more in the failed step.
+  // The room refuses first (a parent enters before its child), then the bulb goes on, off again as the refused step's
+  // signal aborts, and on once more in the failed step.
   const onOffOn = ["no power", "on 60", "off 60", "on 60"];
 
   it.each<[string, (made: Room) => Case, string[], string]>([
@@ -93,9 +117,11 @@ describe("a failed that holds the instance the step before it entered or updated
       "ok(next, failed) whose next and failed hold one new lamp: the failed step enters it again",
       ({ lamp, room }) => {
         const on = lamp.on({ watts: 60 });
-        defineFlow(room.dark, { switchOn: () => StateResult.ok(room.lit({ lamp: on }), room.broken({ lamp: on })) });
+        defineFlow(room.dark, {
+          signals: { switchOn: () => StateResult.ok(room.lit({ lamp: on }), room.broken({ lamp: on })) },
+        });
 
-        return { held: lamp.off({ watts: 0 }), shared: on, refusing: room.lit };
+        return { held: lamp.off({ watts: 0 }), shared: on, refusing: "lit" };
       },
       onOffOn,
       "room.broken(lamp=lamp.on(watts=60))",
@@ -105,10 +131,10 @@ describe("a failed that holds the instance the step before it entered or updated
       ({ lamp, room }) => {
         const brighter = lamp.on({ watts: 100 });
         defineFlow(room.dark, {
-          switchOn: () => StateResult.ok(room.lit({ lamp: brighter }), room.broken({ lamp: brighter })),
+          signals: { switchOn: () => StateResult.ok(room.lit({ lamp: brighter }), room.broken({ lamp: brighter })) },
         });
 
-        return { held: lamp.on({ watts: 60 }), shared: brighter, refusing: room.lit };
+        return { held: lamp.on({ watts: 60 }), shared: brighter, refusing: "lit" };
       },
       // Updates run before enters, so the room's refusal comes second.
       ["60 to 100", "no power", "100 back to 60", "60 to 100"],
@@ -119,15 +145,17 @@ describe("a failed that holds the instance the step before it entered or updated
       ({ lamp, room }) => {
         const on = lamp.on({ watts: 60 });
         defineFlow(room.dark, {
-          switchOn: () =>
-            StateResult.transition(
-              room.lit({ lamp: lamp.on({ watts: 60 }) }),
-              room.dimming({ lamp: on }),
-              room.broken({ lamp: on }),
-            ),
+          signals: {
+            switchOn: () =>
+              StateResult.transition(
+                room.lit({ lamp: lamp.on({ watts: 60 }) }),
+                room.dimming({ lamp: on }),
+                room.broken({ lamp: on }),
+              ),
+          },
         });
 
-        return { held: lamp.off({ watts: 0 }), shared: on, refusing: room.dimming };
+        return { held: lamp.off({ watts: 0 }), shared: on, refusing: "dimming" };
       },
       onOffOn,
       "room.broken(lamp=lamp.on(watts=60))",
@@ -137,10 +165,12 @@ describe("a failed that holds the instance the step before it entered or updated
       ({ lamp, room }) => {
         const on = lamp.on({ watts: 60 });
         defineFlow(room.dark, {
-          switchOn: (s) => StateResult.transition(room.lit({ lamp: on }), room.dimming(s), room.broken({ lamp: on })),
+          signals: {
+            switchOn: (s) => StateResult.transition(room.lit({ lamp: on }), room.dimming(s), room.broken({ lamp: on })),
+          },
         });
 
-        return { held: lamp.off({ watts: 0 }), shared: on, refusing: room.lit };
+        return { held: lamp.off({ watts: 0 }), shared: on, refusing: "lit" };
       },
       onOffOn,
       "room.broken(lamp=lamp.on(watts=60))",
@@ -149,12 +179,14 @@ describe("a failed that holds the instance the step before it entered or updated
       "a transition whose temp swaps out the lamp the room holds while next and failed keep it, its end step refused: the failed end enters it again",
       ({ lamp, room }) => {
         defineFlow(room.dark, {
-          switchOn: (s) =>
-            StateResult.transition(room.lit(s), room.dimming({ lamp: lamp.off({ watts: 1 }) }), room.broken(s)),
+          signals: {
+            switchOn: (s) =>
+              StateResult.transition(room.lit(s), room.dimming({ lamp: lamp.off({ watts: 1 }) }), room.broken(s)),
+          },
         });
         const held = lamp.on({ watts: 60 });
 
-        return { held, shared: held, refusing: room.lit };
+        return { held, shared: held, refusing: "lit" };
       },
       onOffOn,
       "room.broken(lamp=lamp.on(watts=60))",
@@ -179,20 +211,29 @@ describe("a failed that holds the instance the step before it entered or updated
     const made = defineRoom();
     const { lamp } = made;
     const on = lamp.on({ watts: 60 });
-    defineFlow(lamp.off, { switchOn: () => StateResult.ok(on, on) });
+    defineFlow(lamp.off, { signals: { switchOn: () => StateResult.ok(on, on) } });
 
     // A fuse, another state, blows on the same signal, and its enter handler refuses.
     const fuse = defineState<{ amps: number }>()
       .name("fuse")
       .signals({ switchOn })
       .variant("whole", { initial: true })
-      .variant("blown")
+      .variant("blown", {
+        handlers: { blow: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+      })
       .build();
-    defineFlow(fuse.whole, { switchOn: (f) => fuse.blown(f) });
+    defineFlow(fuse.whole, { signals: { switchOn: (f) => fuse.blown(f) } });
 
     const world: string[] = [];
     const target = { lamp: { watts: 0 }, fuse: { amps: 10 } };
-    applyFlow(target, [lamp, fuse], (sm) => switchBulb(sm, made, fuse.blown, world));
+    const typed = target as unknown as { lamp: Lamp };
+    applyFlow(target, [lamp, fuse], (sm) => {
+      switchBulb(sm, made, world, () => typed.lamp);
+      sm.addHandler(fuse.blown.handlers.blow, (_args, { answer }) => {
+        world.push("no power");
+        return answer.noPower();
+      });
+    });
 
     const result = dispatch(target, switchOn());
 
@@ -206,27 +247,37 @@ describe("a failed that holds the instance the step before it entered or updated
 
   it("an element that next and failed hold under the same key of an Items: the failed step enters it again under that key", () => {
     const add = defineSignal("add");
-    const el = defineState<{ n: number }>().name("el").variant("on", { initial: true }).build();
+    const el = defineState<{ n: number }>()
+      .name("el")
+      .variant("on", {
+        initial: true,
+        handlers: { arrive: { on: "enter", args: (_s, ctx) => ({ key: ctx.key }), outcomes: { arrived: ok() } } },
+      })
+      .build();
     const host = defineState<{ els: Items<typeof el> }>()
       .name("host")
       .signals({ add })
       .variant("idle", { initial: true })
-      .variant("busy")
+      .variant("busy", {
+        handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { busy: rejected("busy") } } },
+      })
       .build();
     const shared = el.on({ n: 1 });
     defineFlow(host.idle, {
-      add: (h) =>
-        StateResult.ok(host.busy({ els: h.els.with("a", shared) }), host.idle({ els: h.els.with("a", shared) })),
+      signals: {
+        add: (h) =>
+          StateResult.ok(host.busy({ els: h.els.with("a", shared) }), host.idle({ els: h.els.with("a", shared) })),
+      },
     });
 
     const entered: unknown[] = [];
     const target = { host: { els: el.items() } };
     applyFlow(target, [host], (sm) => {
-      sm.addEnterHandler(el.on, (_s, _snapshot, _prev, key) => {
+      sm.addHandler(el.on.handlers.arrive, ({ key }, { answer }) => {
         entered.push(key);
-        return HandlerResult.ok();
+        return answer.arrived();
       });
-      sm.addEnterHandler(host.busy, () => HandlerResult.rejected("busy"));
+      sm.addHandler(host.busy.handlers.occupy, (_args, { answer }) => answer.busy());
     });
 
     const result = dispatch(target, add());
@@ -240,10 +291,10 @@ describe("a failed that holds the instance the step before it entered or updated
   it("a failed that keeps the committed instance where the step keeps it too: the failed step commits it with no call", () => {
     const made = defineRoom();
     const { lamp, room } = made;
-    defineFlow(room.dark, { switchOn: (s) => StateResult.ok(room.lit(s), room.broken(s)) });
+    defineFlow(room.dark, { signals: { switchOn: (s) => StateResult.ok(room.lit(s), room.broken(s)) } });
 
     const world: string[] = [];
-    const target = makeRoom(made, lamp.off({ watts: 0 }), room.lit, world);
+    const target = makeRoom(made, lamp.off({ watts: 0 }), "lit", world);
     const committed = target.room.lamp;
 
     const result = dispatch(target, switchOn());
@@ -259,12 +310,14 @@ describe("a failed that holds the instance the step before it entered or updated
     const made = defineRoom();
     const { lamp, room } = made;
     defineFlow(room.dark, {
-      switchOn: () =>
-        StateResult.ok(room.lit({ lamp: lamp.on({ watts: 60 }) }), room.broken({ lamp: lamp.on({ watts: 40 }) })),
+      signals: {
+        switchOn: () =>
+          StateResult.ok(room.lit({ lamp: lamp.on({ watts: 60 }) }), room.broken({ lamp: lamp.on({ watts: 40 }) })),
+      },
     });
 
     const world: string[] = [];
-    const target = makeRoom(made, lamp.off({ watts: 0 }), room.lit, world);
+    const target = makeRoom(made, lamp.off({ watts: 0 }), "lit", world);
 
     const result = dispatch(target, switchOn());
 
