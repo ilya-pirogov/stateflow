@@ -10,6 +10,7 @@ import {
   FAILURE,
   HandlerResult,
   type Infer,
+  type InstanceOf,
   type Items,
   lock,
   mockHandlers,
@@ -17,6 +18,7 @@ import {
   ResultKind,
   rejected,
   SIGNALS,
+  type Signal,
   StateResult,
   stateVar,
   timedOut,
@@ -639,4 +641,165 @@ it("tells each DisposableBox of a sample, at any depth of its plain data, in a b
 it("tells apart a state where a call is open by its print, its open calls and its running actions, so it reaches a fixed point", async () => {
   // plug from warming changes nothing while the first plug still waits for the fold, and reaches the same state.
   expect(await walk(lampSubject(lampSamples), bfs(12))).toMatchObject({ failure: null, fixedPoint: true });
+});
+
+it("answers a background outcome that only another state has a row for, and asks a sample for it", async () => {
+  // The heater's own variant has no row for hot; the alarm's row takes it, as a row takes another state's outcome.
+  const start = defineSignal("start");
+  const heater = defineState<{ n: number }>()
+    .name("heater")
+    .signals({ start })
+    .variant("idle", { initial: true })
+    .variant("warming", { handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok() } } } })
+    .build();
+  const alarm = defineState<{ n: number }>()
+    .name("alarm")
+    // Unused, but defineFlow's type asks a state that takes no signal for a FAILURE row.
+    .signals({ hush: defineSignal("hush") })
+    .variant("quiet", { initial: true })
+    .variant("ringing")
+    .build();
+  defineFlow(heater.idle, { signals: { start: (s) => heater.warming(s) } });
+  defineFlow(alarm.quiet, { outcomes: { hot: (s) => alarm.ringing(s) } });
+  const subject: WalkSubject<{ heater: Infer<typeof heater>; alarm: Infer<typeof alarm> }> = {
+    build(flow) {
+      const target = { heater: { n: 0 }, alarm: { n: 0 } };
+      applyFlow(target, [heater, alarm], () => {}, flow);
+      return target;
+    },
+    definitions: [heater, alarm],
+    actions: {
+      start: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(start()).expect(ResultKind.OK);
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: { hot: undefined } },
+    invariants: { "the alarm stays quiet": (t) => String(stateVar(t.alarm)) === "alarm.quiet" },
+    stepTime: 0,
+  };
+  const { failure } = await walk(subject, bfs(3));
+  expect(failure).toEqual({ check: "the alarm stays quiet", path: ["start", "heater.warming.warm:hot at heater"] });
+  expect(await walkPath(subject, failure?.path ?? [])).toEqual(failure);
+  await expect(walk({ ...subject, samples: { facts: {}, outcomes: {} } }, bfs(3))).rejects.toThrow(
+    "walk: the subject gives no sample for the outcome hot",
+  );
+});
+
+it("answers no background outcome that only another variant of the handler's own state has a row for", async () => {
+  // Both variants declare poll; only live has a row for tick. paused's poll stays unanswered, as the engine runs no
+  // row of the meter's own state but the node's own variant's: pause reaches paused, and nothing more.
+  const go = defineSignal("go");
+  const pause = defineSignal("pause");
+  const poll = { on: "background", args: () => ({}), outcomes: { tick: ok() } } as const;
+  const meter = defineState<{ n: number }>()
+    .name("meter")
+    .signals({ go, pause })
+    .variant("live", { initial: true, handlers: { poll } })
+    .variant("paused", { handlers: { poll } })
+    .build();
+  defineFlow(meter.live, { signals: { pause: (m) => meter.paused(m) }, outcomes: { tick: (m) => ({ n: m.n + 1 }) } });
+  defineFlow(meter.paused, { signals: { go: (m) => meter.live(m) } });
+  const subject: WalkSubject<{ meter: Infer<typeof meter> }> = {
+    build(flow) {
+      const target = { meter: { n: 0 } };
+      applyFlow(target, [meter], () => {}, flow);
+      return target;
+    },
+    definitions: [meter],
+    actions: {
+      pause: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(pause()).expect(ResultKind.OK);
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: { tick: undefined } },
+    invariants: {},
+    stepTime: 0,
+  };
+  // The first state, live at rest, and paused.
+  expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, fixedPoint: true, states: 2 });
+});
+
+it("takes an action named as a declared fact as that fact's move: no move of its own, no sample, and a path that fails alike", async () => {
+  const subject = lampSubject({ facts: { fitted: lampSamples.facts.fitted }, outcomes: lampSamples.outcomes });
+  subject.actions = { ...subject.actions, mains: { fact: () => lampFacts.mains({ volts: 110 }) } };
+  // The first state, then plug and mains, one move by that name.
+  expect(await walk(subject, bfs(1))).toMatchObject({ failure: null, steps: 3 });
+  subject.invariants = { "never 110 volts": (t) => t.lamp.volts !== 110 };
+  const { failure } = await walk(subject, bfs(2));
+  expect(failure).toEqual({ check: "never 110 volts", path: ["mains"] });
+  expect(await walkPath(subject, failure?.path ?? [])).toEqual(failure);
+});
+
+// A desk that holds a bulb, a nested state, or none: fit puts in a bulb that warms in the background, unfit takes it
+// out. flick is a fact of the bulb's.
+const deskSignals = { fit: defineSignal("fit"), unfit: defineSignal("unfit") };
+const bulb = defineState<{ flickered: boolean }>()
+  .name("bulb")
+  .facts({ flick: defineFact("flick") })
+  .variant("warming", {
+    initial: true,
+    handlers: { warm: { on: "background", args: () => ({}), outcomes: { lit: ok() } } },
+  })
+  .variant("on")
+  .build();
+defineFlow(bulb.warming, {
+  facts: { flick: (b) => ({ ...b, flickered: true }) },
+  outcomes: { lit: (b) => bulb.on(b) },
+});
+const desk = defineState<{ bulb: InstanceOf<typeof bulb> | null }>()
+  .name("desk")
+  .signals(deskSignals)
+  .holds({ bulb })
+  .variant("on", { initial: true })
+  .build();
+defineFlow(desk.on, {
+  signals: {
+    fit: (d) => (d.bulb === null ? { ...d, bulb: bulb.warming({ flickered: false }) } : StateResult.ignored("a bulb")),
+    unfit: (d) => (d.bulb === null ? StateResult.ignored("no bulb") : { ...d, bulb: null }),
+  },
+});
+function deskSubject(withDummies: boolean, samples: WalkSamples): WalkSubject<{ desk: Infer<typeof desk> }> {
+  // Awaits done() with the lock released, as the lamp's plug does, so the desk takes facts while the bulb warms.
+  const sendAndRelease = (signal: () => Signal) => async (t: { desk: Infer<typeof desk> }) => {
+    const send = await lock(t);
+    const done = send(signal()).done();
+    await send[Symbol.asyncDispose]();
+    await done;
+  };
+  return {
+    build(flow) {
+      const target = { desk: { bulb: null } };
+      applyFlow(target, [desk], () => {}, { ...flow, equalAnswers: "value" });
+      if (withDummies) {
+        dummies(target);
+      }
+      return target;
+    },
+    definitions: [desk],
+    actions: { fit: { call: sendAndRelease(deskSignals.fit) }, unfit: { call: sendAndRelease(deskSignals.unfit) } },
+    samples,
+    invariants: {},
+    stepTime: 0,
+  };
+}
+
+it("moves by no fact and answers no call of a node that is empty or becomes empty", async () => {
+  // From the empty desk, fit and unfit alone: no flick, as no bulb is there. From the warming bulb, whose call is open,
+  // fit, unfit, flick and lit. unfit drops the call, and the desk it leaves is the empty desk again, with no call open.
+  // States: empty, warming, warming flickered, on.
+  const samples = { facts: { flick: undefined }, outcomes: { lit: undefined } };
+  expect(await walk(deskSubject(false, samples), bfs(2))).toMatchObject({ failure: null, states: 4, steps: 7 });
+});
+
+it("asks for its samples while the subject's dummies stand in, though it answers none of their calls", async () => {
+  // The walk checks the samples from the definitions, before it builds the object that gets its dummies.
+  await expect(walk(deskSubject(true, { facts: {}, outcomes: {} }), bfs(2))).rejects.toThrow(
+    "walk: the subject gives no sample for the fact flick, the outcome lit",
+  );
 });

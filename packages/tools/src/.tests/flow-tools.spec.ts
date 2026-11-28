@@ -7,6 +7,7 @@ import {
   addFlowTap,
   applyFlow,
   Box,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
@@ -15,10 +16,13 @@ import {
   type Infer,
   type InstanceOf,
   type Items,
+  ignored,
+  isIn,
   lock,
   ok,
   ResultKind,
   StateResult,
+  timedOut,
   watch,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
@@ -76,6 +80,7 @@ describe("the flow report", () => {
         "lamp.off initial",
         "lamp.off reducer toggle",
         "lamp.on",
+        "lamp.on reducer dimmed",
         "lamp.on reducer toggle",
         "lamp.on result dimmed",
         "",
@@ -87,6 +92,51 @@ describe("the flow report", () => {
       added: ["lamp.on result dimmed"],
       removed: ["lamp.on result bright"],
     });
+  });
+  it("lists a variant's rows of facts and outcomes, its handlers with their moments and their outcomes with their kinds, and a definition's events and what its props hold", () => {
+    const plug = defineSignal("plug");
+    const bulb = defineState<{ watts: number }>().name("bulb").variant("off", { initial: true }).build();
+    const lamp = defineState<{ volts: number; bulb: InstanceOf<typeof bulb> | null }>()
+      .name("lamp")
+      .signals({ plug })
+      .facts({ mains: defineFact<{ volts: number }>("mains") })
+      .holds({ bulb })
+      .variant("off", { initial: true })
+      .variant("warming", {
+        handlers: {
+          glow: { on: "enter", args: () => ({}), outcomes: { glowing: ok(), dim: ignored() } },
+          warm: { on: "background", args: () => ({}), outcomes: { lit: ok(), cold: timedOut(1000) } },
+        },
+      })
+      .events({ plugged: (before, after) => (isIn(after, "warming") && !isIn(before, "warming") ? {} : undefined) })
+      .build();
+    defineFlow(lamp.off, {
+      signals: { plug: (s) => lamp.warming(s) },
+      facts: { mains: (s, { volts }) => ({ ...s, volts }) },
+    });
+    defineFlow(lamp.warming, { outcomes: { lit: (s) => lamp.off(s), cold: (s) => lamp.off(s) } });
+    expect(flowReport([lamp])).toBe(
+      [
+        "bulb.off",
+        "bulb.off initial",
+        "lamp event plugged",
+        "lamp holds bulb bulb",
+        "lamp.off",
+        "lamp.off initial",
+        "lamp.off reducer mains",
+        "lamp.off reducer plug",
+        "lamp.warming",
+        "lamp.warming handler glow enter",
+        "lamp.warming handler warm background",
+        "lamp.warming reducer cold",
+        "lamp.warming reducer lit",
+        "lamp.warming.glow outcome dim ignored",
+        "lamp.warming.glow outcome glowing ok",
+        "lamp.warming.warm outcome cold rejected timedOut 1000",
+        "lamp.warming.warm outcome lit ok",
+        "",
+      ].join("\n"),
+    );
   });
 });
 

@@ -166,8 +166,9 @@ describe("work that does not hold the lock", () => {
       resolve: (outcome: Awaited<ReturnType<Implementation<R>>>) => void;
       fail: (error: unknown) => void;
     }> = [];
-    const implementation: Implementation<R> = (args, tools) =>
-      new Promise((resolve, fail) => {
+    // Typed by its parts: while R is a type parameter, Implementation<R> does not know the moment and takes no function.
+    const implementation = (args: Parameters<Implementation<R>>[0], tools: Parameters<Implementation<R>>[1]) =>
+      new Promise<Awaited<ReturnType<Implementation<R>>>>((resolve, fail) => {
         calls.push({ args, tools, resolve, fail });
       });
     return { calls, implementation };

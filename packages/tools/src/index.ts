@@ -1,4 +1,4 @@
-import { DisposableBox, listen, lock, type Result, type Signal } from "@state-flow/core";
+import { DisposableBox, type EventRef, listen, lock, type Result, type Signal } from "@state-flow/core";
 import { doNothingOn, onFirstDispatch } from "./dummies";
 
 export { checkAbort } from "./abort";
@@ -169,9 +169,6 @@ export function handlersOff(): Disposable {
   openScopes.add(scope);
   return scope;
 }
-
-/** A declared event, `state.events.<name>`: the type listen() takes, which core does not export. */
-type EventRef = Parameters<typeof listen>[1];
 
 /**
  * Each payload the flow of `target` delivers for the declared `events`, as `[the event's id, payload]`, in the order

@@ -1,5 +1,5 @@
 import { isIn, lock, ResultKind, settled } from "@state-flow/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { Microphone } from "../../../core/examples/microphone/microphone";
 import {
   microphoneFacts,
@@ -97,6 +97,12 @@ describe("the microphone, on its dummies", () => {
     await expect(mic.open(true)).rejects.toBe(thrown);
     expect(isIn(mic.microphone, "live")).toBe(true);
     expect(mic.microphone.stream).toBe(null);
+  });
+
+  it("open resolves, by its type, to the name of an outcome of openStream or to dropped, never to error, which it throws", () => {
+    expectTypeOf<Awaited<ReturnType<Microphone["open"]>>>().toEqualTypeOf<
+      "gotStream" | "gotFallbackStream" | "nothingAsked" | "refused" | "dropped"
+    >();
   });
 
   it("the browser answers after the app closed the microphone: the answer is dropped and its stream stopped", async () => {

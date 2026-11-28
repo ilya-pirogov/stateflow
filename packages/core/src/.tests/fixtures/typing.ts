@@ -11,6 +11,7 @@ import {
   FAILURE,
   type FailureData,
   HandlerResult,
+  type Implementation,
   type InstanceOf,
   type Items,
   ignored,
@@ -18,6 +19,7 @@ import {
   noOutcome,
   observe,
   ok,
+  passedByCaller,
   type Result,
   rejected,
   type StateDefinition,
@@ -81,6 +83,41 @@ sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.stuck({ w
 sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.dark().onCommit(() => {}));
 // A commit handler's outcome carries no commit delegate: its step has committed already.
 sm.addHandler(lamp.on.handlers.announce, (_args, { answer }) => answer.quiet().onCommit(() => {})); // EXPECT ERROR
+
+export const kettle = defineState<{ cups: number }>()
+  .name("kettle")
+  .variant("cold", {
+    initial: true,
+    handlers: { pour: { on: "call", args: passedByCaller<{ cups: number }>(), outcomes: { poured: ok() } } },
+  })
+  .variant("boiling", {
+    async: true,
+    handlers: { heat: { on: "transition", args: () => ({}), outcomes: { hot: ok() } } },
+  })
+  .variant("hot", { handlers: { whistle: { on: "background", args: () => ({}), outcomes: { whistled: ok() } } } })
+  .build();
+
+// The exported type annotates an implementation of every moment, as addHandler takes it: one that answers at once for
+// an enter, update, exit or call handler, by a promise for a transition handler, either way for a commit or a
+// background handler.
+const light: Implementation<typeof lamp.on.handlers.light> = (_args, { answer }) => answer.lit({ watts: 1 });
+const follow: Implementation<typeof lamp.on.handlers.follow> = (_args, { answer }) => answer.followed();
+const release: Implementation<typeof lamp.off.handlers.release> = (_args, { answer }) => answer.released();
+const pour: Implementation<typeof kettle.cold.handlers.pour> = (_args, { answer }) => answer.poured();
+const heat: Implementation<typeof kettle.boiling.handlers.heat> = async (_args, { answer }) => answer.hot();
+const announce: Implementation<typeof lamp.on.handlers.announce> = async (_args, { answer }) => answer.announced();
+const whistle: Implementation<typeof kettle.hot.handlers.whistle> = (_args, { answer }) => answer.whistled();
+sm.addHandler(lamp.on.handlers.light, light);
+sm.addHandler(lamp.on.handlers.follow, follow);
+sm.addHandler(lamp.off.handlers.release, release);
+sm.addHandler(kettle.cold.handlers.pour, pour);
+sm.addHandler(kettle.boiling.handlers.heat, heat);
+sm.addHandler(lamp.on.handlers.announce, announce);
+sm.addHandler(kettle.hot.handlers.whistle, whistle);
+// An enter handler that answers by a promise is refused where it is written, as is a transition handler that answers
+// at once.
+export const lateLight: Implementation<typeof lamp.on.handlers.light> = async (_a, { answer }) => answer.dark(); // EXPECT ERROR
+export const quickHeat: Implementation<typeof kettle.boiling.handlers.heat> = (_a, { answer }) => answer.hot(); // EXPECT ERROR
 
 const p = defineState<{ n: number }>().name("probe");
 // An exit handler declares no ok outcome with data: the node it leaves holds no instance to fold it into.

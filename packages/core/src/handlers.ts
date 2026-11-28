@@ -130,32 +130,35 @@ export type CommitHandler<V> = (
 /**
  * The implementation of the declared handler `R` (see `handlers` in the options of a variant), typed from its
  * declaration: it gets the arguments the declaration's builder made, and in `tools` the factories of its outcomes (see
- * {@link ToolsOf}), and answers one outcome, or a promise of one. How the engine takes the answer is its moment's:
- * - a background handler's answer, given at once or by a promise, is a step of its own once it settles. Its signal
+ * {@link ToolsOf}), and answers one outcome, at once or by a promise as its moment says:
+ * - an enter, update, exit or call handler answers at once, inside its step, before the commit; a promise does not
+ *   compile, and one that reaches the engine anyway is an Error that refuses the step, as a throw is. The step's
+ *   signal, which an enter, update or call handler gets, aborts when the step does not commit, as an EnterHandler's
+ *   does.
+ * - a transition handler answers by a promise, as a TransitionHandler does, with the transition's signal; any other
+ *   return does not compile, and one that reaches the engine anyway (SF052), a throw or a rejection is an Error that
+ *   ends the transition in its failed.
+ * - a background handler answers at once or by a promise; its answer is a step of its own once it settles. Its signal
  *   aborts when its answer will not be taken: a step left the variant at the node (a TransitionAborted of kind
  *   dropped), or disposeFlow ran (kind disposed). Its synchronous part, and the signal's abort listeners when a step
  *   leaves the variant, run inside that step. A throw, or a rejected promise, is recorded as its `error` and changes no
  *   state.
- * - an enter, update, exit or call handler answers at once, inside its step, before the commit: a promise is an Error
- *   that refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswerTiming}). The step's
- *   signal, which an enter, update or call handler gets, aborts when the step does not commit, as an EnterHandler's
- *   does.
- * - a commit handler runs right after the commit and cannot fail the step: a throw is logged as its Error, and a
- *   promise is not awaited, its rejection reported with console.error, as for a CommitHandler.
- * - a transition handler answers by a promise, as a TransitionHandler does, with the transition's signal, and
- *   addHandler refuses any other return in its type; a return that is no promise (SF052), a throw or a rejection is
- *   an Error that ends the transition in its failed.
+ * - a commit handler runs right after the commit, may return a promise, and cannot fail the step: a throw is logged as
+ *   its Error, and a promise is not awaited, its rejection reported with console.error, as for a CommitHandler.
  * Every one of them runs inside a step, so it may not dispatch to or dispose its own target synchronously: that throws.
  * At every moment, an answer that no answer factory made is an Error (SF053) and counts as a throw of that moment; a
  * commit handler's promise is not awaited, so what it settles to is not checked.
  *
- * It is one function type for every moment, which differ in the tools only, so code generic over a ref can write an
- * implementation: a return type that depended on the moment would refuse every function while the ref is not known.
+ * While `R` is a type parameter the moment is not known, so no function is assignable to the type: code generic over a
+ * ref types its function by the parts every moment shares, `Parameters<Implementation<R>>` and
+ * `Awaited<ReturnType<Implementation<R>>>`.
  */
-export type Implementation<R extends HandlerRef> = (
-  args: ArgsOf<R>,
-  tools: ToolsOf<R>,
-) => AnswerOf<R> | Promise<AnswerOf<R>>;
+export type Implementation<R extends HandlerRef> =
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "call" }
+    ? (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R>
+    : SpecOf<R> extends { readonly on: "transition" }
+      ? (args: ArgsOf<R>, tools: ToolsOf<R>) => Promise<AnswerOf<R>>
+      : (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R> | Promise<AnswerOf<R>>;
 
 /**
  * What an implementation of `R` gets besides its arguments: `answer`, the factories of its outcomes, and the AbortSignal
@@ -166,20 +169,6 @@ type ToolsOf<R extends HandlerRef> =
   SpecOf<R> extends { readonly on: "exit" | "commit" }
     ? { readonly answer: Answers<R> }
     : { readonly answer: Answers<R>; readonly signal: AbortSignal };
-
-/**
- * When the moment of `R` takes its answer (see {@link Implementation}): for an exit, update, enter or call handler at
- * once, for a transition handler by a promise; nothing for any other. addHandler takes an `Implementation<R> &
- * AnswerTiming<R>`: an intersection of two function types takes only a function that fits both, so a function that
- * returns a promise does not compile for the first four, nor one that returns an outcome for a transition handler,
- * while `unknown`, the type every value has, leaves the other moments' implementations as Implementation types them.
- */
-type AnswerTiming<R extends HandlerRef> =
-  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "call" }
-    ? (args: ArgsOf<R>, tools: ToolsOf<R>) => AnswerOf<R>
-    : SpecOf<R> extends { readonly on: "transition" }
-      ? (args: ArgsOf<R>, tools: ToolsOf<R>) => Promise<AnswerOf<R>>
-      : unknown;
 
 /** An implementation of a declared handler as the engine calls it, whatever the declaration it was typed by. */
 type Untyped = (args: object, tools: object) => unknown;
@@ -333,7 +322,7 @@ export interface StateManager<TStates = any> {
    * throws, naming each handler that has none (see dispatch).
    * @throws StateFlowError when the handler has an implementation on this target already
    */
-  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R> & AnswerTiming<R>>): void;
+  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
 }
 
 /**

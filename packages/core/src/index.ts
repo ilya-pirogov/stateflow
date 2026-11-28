@@ -82,6 +82,7 @@ export {
 export {
   defineFlow,
   defineState,
+  EventRef,
   FailureData,
   FlowSnapshot,
   InstanceOf,

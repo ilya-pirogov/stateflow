@@ -313,18 +313,23 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
 
 /**
  * One handler's outcome as a send's result reports it (see Result.outcomesOf): the handler's id, the node's path as the
- * log names it, and the outcome's kind, name, reason and data. Two kinds are the engine's, and a record of either is
- * named by its kind, so the name alone tells every record apart: `error`, the implementation or its arguments' builder
- * threw or its promise rejected (`data` is what was thrown), or the engine ended a transition handler's transition
- * without its outcome: a timeout or an abort, whatever it answered, or another handler's refusal before it answered
- * (`data` is the TransitionAborted its signal aborts with); and `dropped`, a background handler ended unanswered, as
- * its node left the variant, its arguments changed or the flow was disposed (`reason` says which). A record of a
- * declared outcome carries the reason its declaration gives.
+ * log names it, and the outcome's kind, name, reason and data. A record of a declared outcome has the kind and the
+ * reason its declaration gives. Two records are the engine's: their name and kind are both `error`, or both `dropped`.
+ * No declaration has those kinds, so test the kind, not the name, which a declaration may give an outcome too.
+ * - `error`: the implementation or its arguments' builder threw or its promise rejected (`data` is what was thrown), or
+ *   the engine ended a transition handler's transition without its outcome: a timeout or an abort, whatever it
+ *   answered, or another handler's refusal before it answered (`data` is the TransitionAborted its signal aborts with).
+ * - `dropped`: a background handler ended unanswered, as its node left the variant, its arguments changed or the flow
+ *   was disposed (`reason` says which).
  */
-export interface OutcomeRecord<Name extends string = string, Data = unknown> {
+export interface OutcomeRecord<
+  Name extends string = string,
+  Data = unknown,
+  Kind extends OutcomeKind | "error" | "dropped" = OutcomeKind | "error" | "dropped",
+> {
   readonly handler: string;
   readonly path: string;
-  readonly kind: OutcomeKind | "error" | "dropped";
+  readonly kind: Kind;
   readonly name: Name;
   readonly reason: string | undefined;
   readonly data: Data;
@@ -332,6 +337,8 @@ export interface OutcomeRecord<Name extends string = string, Data = unknown> {
 
 /** Any record of the declared handler `R`: of one of its outcomes, typed by it, or the engine's `error` or `dropped`. */
 export type RecordOf<R> =
-  | { [N in keyof OutcomesOf<R> & string]: OutcomeRecord<N, DataOf<OutcomesOf<R>[N]>> }[keyof OutcomesOf<R> & string]
-  | OutcomeRecord<"error", unknown>
-  | OutcomeRecord<"dropped", undefined>;
+  | {
+      [N in keyof OutcomesOf<R> & string]: OutcomeRecord<N, DataOf<OutcomesOf<R>[N]>, OutcomesOf<R>[N]["kind"]>;
+    }[keyof OutcomesOf<R> & string]
+  | OutcomeRecord<"error", unknown, "error">
+  | OutcomeRecord<"dropped", undefined, "dropped">;

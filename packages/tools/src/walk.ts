@@ -38,14 +38,17 @@ type WalkStart = Record<string, StateInstance>;
  * from a call's own code counts as the object's. Only the walk moves the clock: an action whose world answers later
  * sets a timer on the flow's timers, which the builder got, and never waits on the clock itself (advance, idle, send),
  * or its step may be checked before it ended and fail "settles". A fact the definitions declare (defineFact) needs no
- * action: the walk tells it with its sample (see WalkSamples).
+ * action: the walk tells it with its sample (see WalkSamples). An action named after a declared fact is that fact's
+ * move instead, so a name in a path is one move: the walk makes no move of its own for the fact and needs no sample of
+ * it.
  */
 type WalkAction<T> = { call(object: T): unknown; stale?: never } | { fact(object: T): Signal | null; stale?: boolean };
 
 /**
  * The payloads the walk tells and answers with, by name: one per fact that a variant of the definitions has a row
- * for, and one per outcome of a background handler that its variant has a row for; undefined for one that carries
- * nothing. A timedOut needs none, as the walk advances the clock to it. The walk refuses to start while one is missing.
+ * for, and one per outcome of a background handler that its own variant or another state has a row for; undefined
+ * for one that carries nothing. A fact an action is named after needs none, nor does a timedOut, as the walk advances
+ * the clock to it. The walk refuses to start while one is missing.
  */
 export interface WalkSamples {
   readonly facts: Readonly<Record<string, object | undefined>>;
@@ -84,9 +87,12 @@ type ListedOutcome = { name: string; timeoutMs?: number };
 
 /** What the walk takes from a subject's definitions (see listedOf). */
 interface Listed {
-  /** The facts each variant has a row for, by its id "<state>.<variant>". */
+  /** The facts each variant has a row for, except those an action is named after, by its id "<state>.<variant>". */
   facts: Map<string, string[]>;
-  /** The outcomes the walk answers each background handler with, by its id; one that has none is not here. */
+  /**
+   * The outcomes the walk answers each background handler with, by its id: those its own variant or another state has
+   * a row for, the rows the engine runs for it. One that has none is not here.
+   */
   outcomes: Map<string, ListedOutcome[]>;
 }
 
@@ -189,22 +195,23 @@ function inertPayload(value: unknown): unknown {
   return withInertBoxes(value);
 }
 
-/**
- * What the walk takes from `definitions` (see listStates): the facts each variant has a row for, and the outcomes it
- * answers each background handler with, those its own variant has a row for.
- */
-function listedOf(definitions: WalkSubject<object>["definitions"]): Listed {
+/** What the walk takes from the subject's definitions (see listStates and Listed). */
+function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): Listed {
   const variants = listStates(definitions).flatMap((state) =>
-    state.variants.map((variant) => ({ ...variant, id: `${state.name}.${variant.name}` })),
+    state.variants.map((variant) => ({ ...variant, state: state.name, id: `${state.name}.${variant.name}` })),
   );
   const outcomes = variants
-    .flatMap(({ handlers, outcomeRows }) =>
-      handlers
+    .flatMap((own) => {
+      // The answering node is in its handler's variant, and no other node of its state takes the outcome.
+      const others = variants.filter(({ state }) => state !== own.state);
+      const rows = new Set([own, ...others].flatMap(({ outcomeRows }) => outcomeRows));
+      return own.handlers
         .filter(({ on }) => on === "background")
-        .map(({ id, outcomes }) => [id, outcomes.filter(({ name }) => outcomeRows.includes(name))] as const),
-    )
+        .map(({ id, outcomes }) => [id, outcomes.filter(({ name }) => rows.has(name))] as const);
+    })
     .filter(([, answered]) => answered.length > 0);
-  return { facts: new Map(variants.map(({ id, facts }) => [id, facts])), outcomes: new Map(outcomes) };
+  const facts = variants.map(({ id, facts }) => [id, facts.filter((fact) => !Object.hasOwn(actions, fact))] as const);
+  return { facts: new Map(facts), outcomes: new Map(outcomes) };
 }
 
 /**
@@ -480,18 +487,19 @@ function mulberry32(seed: number): () => number {
  * Walks `subject` with every declared handler of its objects standing in (see replaceHandlers): breadth first to
  * `options.depth` moves, then `options.runs` random runs of `options.runLength` moves each from the first state; it
  * stops at the first failure. Before the first step it reads the subject's definitions (see listStates) and throws an
- * Error naming each fact and each background outcome it moves by that `subject.samples` has no sample for.
+ * Error naming each fact and each background outcome it moves by that `subject.samples` has no sample for. It asks
+ * for them even when the build gives the object dummies, which answer no call with them: it reads the definitions
+ * before it builds an object.
  *
  * The moves from a state, in this order: the subject's actions; each fact that a variant of its states has a row for,
  * nested states' included, once, in the order of the nodes and of their rows, named by the fact's name and told with
- * its sample as a fact action is told; and, while a background handler's call is open, each outcome of it that its own
- * variant has a row for, named "<handler id>:<outcome> at <node path>". The walk does not answer an outcome that only
- * another state has a row for, though that row would take it; a handler whose variant has a row for none of its
- * outcomes answers noOutcome at once. Every other declared handler stands in by doing nothing (noOutcome): one inside
- * a step, and a transition's, whose transition so ends a turn after its send. An object whose build gives it dummies
- * (see dummies) keeps them, so its handlers answer as the subject scripts them, its background ones included; a
- * handler an adder registered runs as it would. The stand-ins are those of the object and of the targets its build
- * sends to: another target the object sends to keeps its handlers.
+ * its sample as a fact action is told, except a fact an action is named after; and, while a background handler's call
+ * is open, each outcome of it that its own variant or another state has a row for, named
+ * "<handler id>:<outcome> at <node path>". Every other declared handler stands in by doing nothing (noOutcome): one
+ * inside a step, a transition's, whose transition so ends a turn after its send, and a background one whose outcomes
+ * no row takes. An object whose build gives it dummies (see dummies) keeps them, so its handlers answer as the subject
+ * scripts them, its background ones included; a handler an adder registered runs as it would. The stand-ins are those
+ * of the object and of the targets its build sends to: another target the object sends to keeps its handlers.
  *
  * A step builds a new object from the states it starts from, on a TestClock of its own at time 0, each DisposableBox of
  * them holding a stand-in of its value (see withInertBoxes), and takes its moves in order, moving the clock
@@ -534,7 +542,9 @@ function mulberry32(seed: number): () => number {
  * so an action that changes such a value itself, outside a handler, changes it for all of them, and its path may not
  * fail alone; and the engine never disposes a value a step started with, only one the step itself boxed. A stand-in
  * is made per DisposableBox, so a value the states hold both in one and elsewhere is one number in the print of the
- * step that boxed it and two in every later step's, and `states` counts both prints.
+ * step that boxed it and two in every later step's, and `states` counts both prints. A running action is told by its
+ * name alone, so two states whose running actions share their names count as one, though they may go on differently;
+ * and while a call is open the "settles" check waits for the next state at rest (see "settles" above).
  *
  * The order, for an implementation that must take the same steps given the same subject and seed. States at rest are
  * told apart by their canonical print (docs/canonical-print.md); a state where a call is open, by its print, the calls
@@ -556,7 +566,7 @@ export async function walk<T extends object>(
   subject: WalkSubject<T>,
   options: { depth: number; runs: number; runLength: number; seed: number },
 ) {
-  const listed = listedOf(subject.definitions);
+  const listed = listedOf(subject);
   checkSamples(listed, subject.samples);
   const seed = options.seed >>> 0; // ToUint32
   const report = {
@@ -619,14 +629,14 @@ export async function walk<T extends object>(
 
 /**
  * Runs `path`, names of moves (see walk), alone from the first state, each step as the walk takes it; returns the
- * first failure, or null. A name that is both an action's and a fact's names the action.
+ * first failure, or null.
  * @throws Error as walk does when a sample is missing
  */
 export async function walkPath<T extends object>(
   subject: WalkSubject<T>,
   path: readonly string[],
 ): Promise<WalkFailure | null> {
-  const listed = listedOf(subject.definitions);
+  const listed = listedOf(subject);
   checkSamples(listed, subject.samples);
   let result = await step(subject, listed, {}, [nothing], []);
   for (const name of path) {
