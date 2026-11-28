@@ -870,128 +870,40 @@ describe("work that does not hold the lock", () => {
       }
     });
 
-    it("a work that answered starts again when a step gives its node other arguments than its last start's, and not for the same ones", async () => {
-      const mic = defineMic();
-      const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
-      const opened = dispatch(target, open());
-      calls[0].resolve(calls[0].tools.answer.alreadyOpen());
-      await opened.done();
+    it("a work that answered or threw does not start again while its node stays in the variant, though a step changes its arguments", async () => {
+      for (const end of ["answered", "threw"] as const) {
+        const mic = defineMic();
+        const { calls, implementation } = controlled<OpenTrack>();
+        const { target } = applyMic(mic, implementation);
+        const opened = dispatch(target, open());
+        if (end === "answered") {
+          calls[0].resolve(calls[0].tools.answer.alreadyOpen());
+        } else {
+          calls[0].fail(new Error("no device"));
+        }
+        await opened.done();
 
-      dispatch(target, relabel({ label: "renamed" }));
-      expect(calls).toHaveLength(1);
-      const constrained = dispatch(target, constrain({ constraints: "hd" }));
-      calls[1].resolve(calls[1].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
-      const done = await constrained.done();
+        dispatch(target, constrain({ constraints: "hd" }));
 
-      expect(calls.map((call) => call.args)).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
-      expect(calls[0].tools.signal.aborted).toBe(false);
-      expect(variantOf(target.mic)).toBe("mic.streaming");
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
+        expect(calls, end).toHaveLength(1);
+        expect(variantOf(target.mic), end).toBe("mic.live");
+        expect(target.mic.constraints, end).toBe("hd");
+      }
     });
 
-    it("a work that threw starts again when a step gives its node other arguments than its last start's, and not for the same ones", async () => {
-      const mic = defineMic();
-      const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
-      const opened = dispatch(target, open());
-      calls[0].fail(new Error("no device"));
-      await opened.done();
-
-      dispatch(target, relabel({ label: "renamed" }));
-      expect(calls).toHaveLength(1);
-      dispatch(target, constrain({ constraints: "hd" }));
-
-      expect(calls.map((call) => call.args)).toEqual([{ constraints: "default" }, { constraints: "hd" }]);
-    });
-
-    it("a work whose builder threw at its start starts again on the next step that gives its node another instance", async () => {
-      const set = defineSignal<{ v: number }>("set");
-      const job = defineState<{ v: number }>()
-        .name("job")
-        .signals({ open, set })
-        .variant("idle", { initial: true })
-        .variant("busy", {
-          handlers: {
-            run: {
-              on: "work",
-              args: ({ v }) => {
-                if (v < 0) {
-                  throw new Error("negative");
-                }
-                return { v };
-              },
-              outcomes: { finished: ok() },
-            },
-          },
-        })
-        .build();
-      defineFlow(job.idle, { open: (j) => job.busy(j) });
-      defineFlow(job.busy, { set: (j, { v }) => ({ ...j, v }) });
-      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
-      const target = { job: { v: -1 } };
-      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
-      const started = dispatch(target, open());
-      expect((await started.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([
-        { kind: "error", data: new Error("negative") },
-      ]);
-
-      dispatch(target, set({ v: 2 }));
-
-      expect(calls.map((call) => call.args)).toEqual([{ v: 2 }]);
-    });
-
-    it("a work whose builder reads another state starts again when a step at its node finds other arguments than its last start's, though that state changed in an earlier step that did not touch the node", async () => {
-      const rename = defineSignal<{ name: string }>("rename");
-      const touch = defineSignal("touch");
-      const lobby = defineState<{ name: string }>()
-        .name("lobby")
-        .signals({ rename })
-        .variant("open", { initial: true })
-        .build();
-      defineFlow(lobby.open, { rename: (_l, { name }) => ({ name }) });
-      const call = defineState<{ n: number }, { lobby: typeof lobby }>()
-        .name("call")
-        .signals({ open, touch })
-        .variant("idle", { initial: true })
-        .variant("joined", {
-          handlers: {
-            join: { on: "work", args: (_c, ctx) => ({ room: ctx.read("lobby").name }), outcomes: { entered: ok() } },
-          },
-        })
-        .build();
-      defineFlow(call.idle, { open: (c) => call.joined(c) });
-      defineFlow(call.joined, { touch: (c) => ({ n: c.n + 1 }) });
-      const { calls, implementation } = controlled<typeof call.joined.handlers.join>();
-      const target = { lobby: { name: "a" }, call: { n: 0 } };
-      applyFlow(target, [lobby, call], (sm) => sm.addHandler(call.joined.handlers.join, implementation));
-      const opened = dispatch(target, open());
-      calls[0].resolve(calls[0].tools.answer.entered());
-      await opened.done();
-
-      dispatch(target, rename({ name: "b" }));
-      expect(calls).toHaveLength(1);
-      // The instance before this step and the new one both read lobby b: only the last start read lobby a.
-      dispatch(target, touch());
-
-      expect(calls.map((each) => each.args)).toEqual([{ room: "a" }, { room: "b" }]);
-    });
-
-    it("the step of a work's own answer starts the work again when the outcome's row keeps the variant and gives other arguments", async () => {
+    it("the step of a work's own answer does not start it again when the outcome's row keeps the variant and changes the arguments", async () => {
       const job = defineState<{ tries: number }>()
         .name("job")
         .signals({ open })
         .variant("idle", { initial: true })
         .variant("busy", {
           handlers: {
-            run: { on: "work", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored(), finished: ok() } },
+            run: { on: "work", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored() } },
           },
         })
-        .variant("done")
         .build();
       defineFlow(job.idle, { open: (j) => job.busy(j) });
-      defineFlow(job.busy, {}, { retry: (j) => ({ tries: j.tries + 1 }), finished: (j) => job.done(j) });
-      defineFlow(job.done, {});
+      defineFlow(job.busy, {}, { retry: (j) => ({ tries: j.tries + 1 }) });
       const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
       const target = { job: { tries: 0 } };
       applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
@@ -999,11 +911,9 @@ describe("work that does not hold the lock", () => {
 
       calls[0].resolve(calls[0].tools.answer.retry());
       await tick();
-      calls[1].resolve(calls[1].tools.answer.finished());
-      await tick();
 
-      expect(calls.map((each) => each.args)).toEqual([{ tries: 0 }, { tries: 1 }]);
-      expect(String(target.job)).toBe("job.done(tries=1)");
+      expect(calls).toHaveLength(1);
+      expect(String(target.job)).toBe("job.busy(tries=1)");
     });
   });
 

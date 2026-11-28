@@ -101,17 +101,15 @@ function heldIn(x: object, prop: string): unknown {
 }
 
 /**
- * The positions of the nested states `x` holds in its own data properties, and for an Items prop in the Items' order;
- * none for undefined. Where its definition declares what it holds (see `.holds()`), only the props declared, in the
- * declaration's order; otherwise every prop, in the order of its own props. Any other prop value is data.
+ * The positions of the nested states `x` holds in its own data properties, in the order of its own props, and
+ * for an Items prop in the Items' order; none for undefined. Any other prop value is data.
  */
 export function childPositions(x: StateInstance | undefined): Position[] {
   const positions: Position[] = [];
   if (x === undefined) {
     return positions;
   }
-  const holds = x[VARIANT][DEF][HOLDS];
-  for (const prop of Object.keys(holds ?? x)) {
+  for (const prop of Object.keys(x)) {
     const value = heldIn(x, prop);
     if (isState(value)) {
       positions.push({ prop });
@@ -174,13 +172,16 @@ export function addFlowDefinitions(x: StateInstance, defs: Set<AnyDefinition>): 
 }
 
 /**
- * Adds to `defs` the definition `def` and those its `.holds()` declares, at any depth. A `.holds()` names only
- * definitions already built, so the declarations form no cycle.
+ * Adds to `defs` the definition `def` and those its `.holds()` declares, at any depth, each once. A state may hold
+ * itself, directly or through other states, so the walk stops at a definition already added.
  */
 function addDeclaredTree(def: AnyDefinition, defs: Set<AnyDefinition>): void {
+  if (defs.has(def)) {
+    return;
+  }
   defs.add(def);
   for (const held of Object.values(def[HOLDS] ?? {})) {
-    addDeclaredTree(held, defs);
+    addDeclaredTree(held(), defs);
   }
 }
 

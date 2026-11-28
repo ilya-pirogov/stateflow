@@ -31,15 +31,9 @@ export const FAILURE = Symbol("FAILURE");
  * object holds it at run time.
  */
 export const VARIANT_ID = Symbol.for("VARIANT_ID");
-/** On a definition that declares what it holds: by prop, the definition whose nested states the prop holds (see
- * `.holds()`). */
+/** On a definition that declares what it holds: by prop, a function that returns the definition whose nested states
+ * the prop holds (see `.holds()`). */
 export const HOLDS = Symbol.for("HOLDS");
-/**
- * Type-only: the key of the optional member that carries, in a definition's type, the view of its parent that its
- * reducers and builders read (defineState's third type argument), which a holder's `.holds()` checks. No object holds
- * it at run time.
- */
-export const PARENT = Symbol.for("PARENT");
 /** On a variant: the declarations of its handlers, by name (see `handlers` in the options of a variant). */
 export const HANDLERS = Symbol.for("HANDLERS");
 /** On an Items: its brand, by which the engine finds the nested states a prop holds by key. */

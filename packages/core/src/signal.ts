@@ -150,13 +150,10 @@ function defineMessage<TArgs extends Record<string, unknown> | void>(
  * snapshot the step started from. A nested state reads its parent through `parent`. It is frozen, so a write to it
  * fails: in strict-mode code, which modules and classes are, it throws, and the throw is the reducer's Error.
  */
-export interface ReducerContext<TDefs = any, TParent = StateInstance | undefined> {
-  /**
-   * The parent's instance in the reducer's snapshot; undefined at the top level, and for an exit handler's builder
-   * when the parent left in the same step. Typed as the view of its parent the state declares, or undefined, when it
-   * declares one (`defineState<Props, Defs, ParentView>()`): a holder's `.holds()` checks that its props fit that view.
-   */
-  readonly parent: TParent;
+export interface ReducerContext<TDefs = any> {
+  /** The parent's instance in the reducer's snapshot; undefined at the top level, and for an exit handler's builder
+   * when the parent left in the same step. */
+  readonly parent: StateInstance | undefined;
   /** This state's key in its parent's Items; undefined at the top level and for a single nested state. */
   readonly key: unknown;
   /**
@@ -170,20 +167,12 @@ export interface ReducerContext<TDefs = any, TParent = StateInstance | undefined
 
 /** A signal reducer: what `state`, the instance the signal reaches (typed as its props), becomes, or the call of its
  * variant it asks for, one of `TCallId` (see StateResult.call). */
-export type SignalReducer<
-  TProps = unknown,
-  TArgs = unknown,
-  TDefs = any,
-  TCallId extends string = never,
-  TParent = StateInstance | undefined,
-> = (state: TProps, signal: TArgs, ctx: ReducerContext<TDefs, TParent>) => ReducerReturn<TProps, TCallId>;
+export type SignalReducer<TProps = unknown, TArgs = unknown, TDefs = any, TCallId extends string = never> = (
+  state: TProps,
+  signal: TArgs,
+  ctx: ReducerContext<TDefs>,
+) => ReducerReturn<TProps, TCallId>;
 
-export type SignalReducers<
-  TProps,
-  TSignals,
-  TDefs = any,
-  TCallId extends string = never,
-  TParent = StateInstance | undefined,
-> = Partial<{
-  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs, TCallId, TParent>;
+export type SignalReducers<TProps, TSignals, TDefs = any, TCallId extends string = never> = Partial<{
+  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs, TCallId>;
 }>;

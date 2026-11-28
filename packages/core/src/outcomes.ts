@@ -90,9 +90,9 @@ export function timedOut(ms: number): TimedOutSpec {
  * instance and a reducer's ctx, in reducer scope, so it reads its instance and the snapshot and nothing else, as a
  * reducer does. `outcomes` are what its implementation may answer, by name, and a timedOut that the engine answers.
  */
-export interface WorkSpec<TProps = any, TDefs = any, TParent = any> {
+export interface WorkSpec<TProps = any, TDefs = any> {
   readonly on: "work";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs, TParent>) => object;
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
 
@@ -151,22 +151,22 @@ export interface CallSpec {
  *
  * `call` declares a handler a row runs by answering `StateResult.call`; see {@link CallSpec}.
  */
-export type HandlerSpec<TProps = any, TDefs = any, TParent = any> =
-  | WorkSpec<TProps, TDefs, TParent>
+export type HandlerSpec<TProps = any, TDefs = any> =
+  | WorkSpec<TProps, TDefs>
   | CallSpec
   | {
       readonly on: "enter" | "update" | "transition";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs, TParent>) => object;
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
       readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
     }
   | {
       readonly on: "exit";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs, TParent>) => object;
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
       readonly outcomes: Readonly<Record<string, Plain | OutcomeSpec<"rejected">>>;
     }
   | {
       readonly on: "commit";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs, TParent>) => object;
+      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
       readonly outcomes: Readonly<Record<string, Plain>>;
     };
 

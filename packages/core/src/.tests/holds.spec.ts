@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   applyFlow,
@@ -11,11 +11,9 @@ import {
   dispatch,
   type InstanceOf,
   type Items,
-  ok,
   ResultKind,
+  type StateDefinition,
   type StateFlowLogEntry,
-  type StateInstance,
-  type StateManager,
   stateVar,
 } from "..";
 import errorCodes from "../error-codes.json";
@@ -23,9 +21,8 @@ import errorCodes from "../error-codes.json";
 /**
  * Nested states declared: `.holds({ <prop>: state })` names the props that hold nested states and the state each
  * holds, an instance of it, null, or its Items. Building an instance checks it, by the held instance's or the Items'
- * definition, never item by item, and the engine finds the nodes in the declared props only. A nested state may
- * declare the view of its parent its reducers read through `ctx.parent`, which a holder's `.holds()` checks its props
- * against. Definitions with reducers are made inside each test, because defineFlow binds once per variant.
+ * definition, never item by item. A state that holds itself names itself by a function. Definitions with reducers are
+ * made inside each test, because defineFlow binds once per variant.
  */
 describe("nested states declared", () => {
   const suffix = (code: string): string => ` [${code}] ${(errorCodes as Record<string, { fix: string }>)[code].fix}`;
@@ -153,7 +150,7 @@ describe("nested states declared", () => {
     expect(target.team.lead).toBeUndefined();
   });
 
-  it("the nodes of a declaring state come in the order of its declaration, not of its props", async () => {
+  it("the nodes of a declaring state come in the order of its props, not of its declaration", async () => {
     const member = defineMember();
     type Member = InstanceOf<typeof member>;
     const pair = defineState<{ first: Member; second: Member }>()
@@ -168,7 +165,7 @@ describe("nested states declared", () => {
     dispatch(target, promote());
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(entries[0].stateChanges.map((change) => change.stateName)).toEqual(["pair", "pair.second", "pair.first"]);
+    expect(entries[0].stateChanges.map((change) => change.stateName)).toEqual(["pair", "pair.first", "pair.second"]);
   });
 
   it("applyFlow claims the result names of the states a declaration names, held or not: a clash throws SF014", () => {
@@ -191,105 +188,73 @@ describe("nested states declared", () => {
     );
   });
 
-  describe("the parent view", () => {
-    it("a nested state's ctx.parent is the view of its parent it declares, or undefined, and the parent instance at run time; a state that declares none reads any instance or none", () => {
-      const meter = defineState<{ level: number }, any, { readonly volume: number }>()
-        .name("meter")
-        .signals({ promote })
-        .variant("on", { initial: true })
-        .build();
-      defineFlow(meter.on, {
-        promote: (m, _payload, ctx) => {
-          expectTypeOf(ctx.parent).toEqualTypeOf<{ readonly volume: number } | undefined>();
-          return { ...m, level: ctx.parent?.volume ?? -1 };
-        },
-      });
-      const mixer = defineState<{ volume: number; meter: InstanceOf<typeof meter> }>()
-        .name("mixer")
-        .signals({ promote })
-        .holds({ meter })
-        .variant("on", { initial: true })
-        .build();
-      defineFlow(mixer.on, {
-        promote: (m, _payload, ctx) => {
-          expectTypeOf(ctx.parent).toEqualTypeOf<StateInstance | undefined>();
-          return m;
-        },
-      });
-      const target = { mixer: { volume: 0.5, meter: meter.on({ level: 0 }) } };
-      applyFlow(target, [mixer], () => {});
+  it("a state that holds Items of itself names itself by a function: its tree builds, passes the check, and applyFlow's walk of its declared tree ends", () => {
+    // A definition whose props name it cannot be inferred from its own initializer, so its type is written out.
+    interface Folder {
+      folders: Items<FolderDefinition, number>;
+    }
+    type FolderDefinition = StateDefinition<Folder, "waiting" | "active", { promote: typeof promote }, "folder">;
+    const folder: FolderDefinition = defineState<Folder>()
+      .name("folder")
+      .signals({ promote })
+      .holds({ folders: () => folder })
+      .variant("waiting", { initial: true, results: { loaded: (data) => data as Folder } })
+      .variant("active")
+      .build();
+    defineFlow(folder.waiting, { promote: (f) => folder.active(f) });
+    defineFlow(folder.active, {});
+    const driver = defineState<{ url: string }>()
+      .name("driver")
+      .variant("idle", { initial: true, results: { loaded: (data) => data as { url: string } } })
+      .build();
+    const leaf = folder.waiting({ folders: folder.items<number>() });
+    const target = {
+      folder: {
+        folders: folder.items<number>().with(1, folder.waiting({ folders: folder.items<number>().with(2, leaf) })),
+      },
+    };
+    applyFlow(target, [folder], () => {});
 
-      dispatch(target, promote());
-
-      expect(target.mixer.meter.level).toBe(0.5);
-    });
-
-    it("ctx.parent is undefined at the top level, and in an exit handler's builder when the parent left in the same step", () => {
-      const drop = defineSignal("drop");
-      const meter = defineState<{ level: number }, any, { readonly volume: number }>()
-        .name("meter")
-        .signals({ promote })
-        .variant("on", {
-          initial: true,
-          handlers: {
-            release: { on: "exit", args: (_m, ctx) => ({ volume: ctx.parent?.volume }), outcomes: { released: ok() } },
-          },
-        })
-        .variant("off")
-        .build();
-      defineFlow(meter.on, { promote: (m, _payload, ctx) => meter.off({ ...m, level: ctx.parent?.volume ?? -1 }) });
-      defineFlow(meter.off, {});
-      const mixer = defineState<{ volume: number; meter: InstanceOf<typeof meter> }>()
-        .name("mixer")
-        .holds({ meter })
-        .variant("on", { initial: true })
-        .build();
-      const desk = defineState<{ mixer: InstanceOf<typeof mixer> | null }>()
-        .name("desk")
-        .signals({ drop })
-        .holds({ mixer })
-        .variant("open", { initial: true })
-        .build();
-      defineFlow(desk.open, { drop: (d) => ({ ...d, mixer: null }) });
-      const released: unknown[] = [];
-      const setup = (sm: StateManager) =>
-        sm.addHandler(meter.on.handlers.release, (args, { answer }) => {
-          released.push(args.volume);
-          return answer.released();
-        });
-
-      const alone = { meter: { level: 0 } };
-      applyFlow(alone, [meter], setup);
-      expect(dispatch(alone, promote()).kind).toBe(ResultKind.OK);
-      expect(alone.meter.level).toBe(-1);
-
-      const held = { desk: { mixer: mixer.on({ volume: 0.5, meter: meter.on({ level: 0 }) }) } };
-      applyFlow(held, [desk], setup);
-      expect(dispatch(held, drop()).kind).toBe(ResultKind.OK);
-      expect(released).toEqual([undefined, undefined]);
-    });
-
-    it("the compile fixture fails exactly on its marked lines: a holder whose props do not fit the view its held state declares, or a handler's builder that reads what the view lacks", () => {
-      const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-      const file = join(repo, "src/.tests/fixtures/holds-typing.ts");
-      const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
-      const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, repo);
-      const program = ts.createProgram([file], options);
-      const source = program.getSourceFile(file);
-      if (source === undefined) {
-        throw new Error(`the compiler did not read ${file}`);
-      }
-      const diagnosed = new Map<number, string>();
-      for (const diagnostic of ts.getPreEmitDiagnostics(program, source)) {
-        const line = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1;
-        diagnosed.set(line, ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
-      }
-      const marked = source.text.split("\n").flatMap((text, i) => (/\/\/ EXPECT ERROR\s*$/.test(text) ? [i + 1] : []));
-
-      // The messages of unmarked lines show in the failure, so a wrong typing is readable from it.
-      expect([...diagnosed].filter(([line]) => !marked.includes(line))).toEqual([]);
-      expect([...diagnosed.keys()].sort((a, b) => a - b)).toEqual(marked);
-      expect(marked.length).toBeGreaterThan(0);
-    }, 60_000); // A program over the package's sources takes the compiler a few seconds.
+    expect(dispatch(target, promote()).kind).toBe(ResultKind.OK);
+    expect(String(stateVar(target.folder.folders.get(1)?.folders.get(2)))).toBe("folder.active");
+    // The clash with the folder's result shows that applyFlow walked the folder's declared tree, and returned.
+    expect(() =>
+      applyFlow({ folder: { folders: folder.items<number>() }, driver: { url: "" } }, [folder, driver], () => {}),
+    ).toThrow("folder and driver both declare a result named loaded");
   });
+
+  it("a function in .holds() is called only for a prop that holds a nested state: a holder built before the state it returns exists may hold null there", () => {
+    const tree = defineState<{ child: InstanceOf<typeof node> | null }>()
+      .name("tree")
+      .holds({ child: () => node })
+      .variant("on", { initial: true })
+      .build();
+
+    expect(tree.on({ child: null }).child).toBeNull();
+    const node = defineState<{ id: number }>().name("node").variant("on", { initial: true }).build();
+    expect(tree.on({ child: node.on({ id: 1 }) }).child?.id).toBe(1);
+  });
+
+  it("the compile fixture fails exactly on its marked lines: a prop the state lacks, one typed as data, as another state's instance or as another state's Items, whether the state is named or returned by a function", () => {
+    const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
+    const file = join(repo, "src/.tests/fixtures/holds-typing.ts");
+    const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
+    const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, repo);
+    const program = ts.createProgram([file], options);
+    const source = program.getSourceFile(file);
+    if (source === undefined) {
+      throw new Error(`the compiler did not read ${file}`);
+    }
+    const diagnosed = new Map<number, string>();
+    for (const diagnostic of ts.getPreEmitDiagnostics(program, source)) {
+      const line = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1;
+      diagnosed.set(line, ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    }
+    const marked = source.text.split("\n").flatMap((text, i) => (/\/\/ EXPECT ERROR\s*$/.test(text) ? [i + 1] : []));
+
+    // The messages of unmarked lines show in the failure, so a wrong typing is readable from it.
+    expect([...diagnosed].filter(([line]) => !marked.includes(line))).toEqual([]);
+    expect([...diagnosed.keys()].sort((a, b) => a - b)).toEqual(marked);
+    expect(marked.length).toBeGreaterThan(0);
+  }, 60_000); // A program over the package's sources takes the compiler a few seconds.
 });
