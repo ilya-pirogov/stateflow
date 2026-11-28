@@ -1,0 +1,242 @@
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { checkOutcomes } from "../check-outcomes.ts";
+
+const core = fileURLToPath(new URL("../../../core/", import.meta.url));
+const types = fileURLToPath(new URL("../../../../node_modules/@types/", import.meta.url));
+
+/**
+ * The door every fixture registers handlers of: two entry handlers that both declare `done`, and a background one
+ * with a timedOut.
+ */
+const door = `import { defineState, ignored, ok, rejected, timedOut } from "@state-flow/core";
+
+export const door = defineState()
+  .name("door")
+  .variant("shut", { initial: true })
+  .variant("open", {
+    handlers: {
+      latch: { on: "enter", args: () => ({}), outcomes: { done: ok(), jammed: rejected() } },
+      release: { on: "enter", args: () => ({}), outcomes: { done: ok(), stuck: ignored() } },
+      sense: { on: "background", args: () => ({}), outcomes: { seen: ok(), late: timedOut(100) } },
+    },
+  })
+  .build();
+`;
+
+/**
+ * checkOutcomes over a program of door.ts and `files`, by name, written to a folder of their own, with the folder cut
+ * from the paths it reports. The tsconfig names the files `include` matches. The engine is reached through the
+ * folder's node_modules, as a package is, so the program takes it as a library.
+ */
+function check(files: Record<string, string>, include = ["*.ts"]) {
+  const folder = mkdtempSync(join(tmpdir(), "outcomes-"));
+  mkdirSync(join(folder, "node_modules/@state-flow"), { recursive: true });
+  symlinkSync(core, join(folder, "node_modules/@state-flow/core"));
+  const tsconfig = {
+    extends: join(core, "tsconfig.json"),
+    compilerOptions: {
+      typeRoots: [types],
+      types: ["node"],
+      paths: { "@state-flow/core": ["./node_modules/@state-flow/core/src/index.ts"] },
+    },
+    include,
+  };
+  writeFileSync(join(folder, "tsconfig.json"), JSON.stringify(tsconfig));
+  for (const [name, text] of Object.entries({ "door.ts": door, ...files })) {
+    writeFileSync(join(folder, name), text);
+  }
+  return JSON.parse(
+    JSON.stringify(checkOutcomes({ tsconfig: join(folder, "tsconfig.json") })).replaceAll(`${folder}/`, ""),
+  );
+}
+
+/** `<file>:<line>` of the first line of `text` that holds `part`. */
+function lineOf(file: string, text: string, part: string): string {
+  return `${file}:${text.split("\n").findIndex((line) => line.includes(part)) + 1}`;
+}
+
+const imports = `import type { Answers, Implementation, StateManager } from "@state-flow/core";
+import { door } from "./door";
+
+type LatchAnswers = Answers<typeof door.open.handlers.latch>;
+`;
+
+describe("checkOutcomes", () => {
+  it("finds an outcome answered in a function written in the implementation that only a library calls", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve().then(() => answer.seen()));
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([]);
+  });
+
+  it("finds an outcome answered in a helper the implementation calls, given the outcome's factory", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => confirm(answer.seen));
+}
+
+async function confirm(seen: Answers<typeof door.open.handlers.sense>["seen"]) {
+  await Promise.resolve();
+  return seen();
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([]);
+  });
+
+  it("finds outcomes answered in a helper given answer, in files the program imports but the tsconfig does not name", () => {
+    const settle = `import type { Answers } from "@state-flow/core";
+import type { door } from "./door";
+
+export function settle(answer: Answers<typeof door.open.handlers.latch>, ready: boolean) {
+  return ready ? answer.done() : answer.jammed();
+}
+`;
+    const latch = `import type { Answers } from "@state-flow/core";
+import type { door } from "./door";
+import { settle } from "./settle";
+
+export function latchDoor(_args: object, { answer }: { answer: Answers<typeof door.open.handlers.latch> }) {
+  return settle(answer, true);
+}
+`;
+    const setup = `${imports}import { latchDoor } from "./latch";
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, latchDoor);
+}
+`;
+    expect(check({ "settle.ts": settle, "latch.ts": latch, "setup.ts": setup }, ["setup.ts"])).toEqual([]);
+  });
+
+  it("walks an implementation given by a name annotated with Implementation", () => {
+    const setup = `${imports}
+const senseDoor: Implementation<typeof door.open.handlers.sense> = async (_args, { answer }) => answer.seen();
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, senseDoor);
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([]);
+  });
+
+  it("reports an outcome no walked body answers, not a timedOut, and not an answer in a test or bench file", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => answer.done());
+  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => answer.seen());
+}
+`;
+    const test = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => answer.jammed());
+}
+`;
+    expect(check({ "setup.ts": setup, "setup.spec.ts": test, "setup.bench.ts": test })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "latch,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("does not count a call of a function typed to return the outcome that never answers it", () => {
+    const setup = `${imports}
+function refuse(_answer: LatchAnswers): ReturnType<LatchAnswers["jammed"]> {
+  throw new Error("not written yet");
+}
+
+export function setup(sm: StateManager, ready: boolean) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (ready ? answer.done() : refuse(answer)));
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("lists beside a missing outcome the call of a parameter it could not follow, and not Math.random, a library's", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager, decide: (answer: LatchAnswers) => ReturnType<LatchAnswers["jammed"]>) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) =>
+    Math.random() > 0.5 ? answer.done() : decide(answer),
+  );
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "decide(answer)")} decide`],
+      },
+    ]);
+  });
+
+  it("walks a recursive helper once", () => {
+    const setup = `${imports}
+type LatchAnswer = ReturnType<LatchAnswers["done"]> | ReturnType<LatchAnswers["jammed"]>;
+
+function retry(answer: LatchAnswers, n: number): LatchAnswer {
+  return n === 0 ? answer.jammed() : Math.random() > 0.5 ? answer.done() : retry(answer, n - 1);
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => retry(answer, 3));
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([]);
+  });
+
+  it("counts an outcome for its own handler only: another handler's outcome of the same name does not count", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : answer.jammed()));
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => answer.stuck());
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.release",
+        outcome: "done",
+        registered: lineOf("setup.ts", setup, "release,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("checks an implementation registered for a ref chosen at run time against each handler it may be", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager, first: boolean) {
+  sm.addHandler(first ? door.open.handlers.latch : door.open.handlers.release, (_args, { answer }) => answer.done());
+}
+`;
+    const registered = lineOf("setup.ts", setup, "sm.addHandler");
+    expect(check({ "setup.ts": setup })).toEqual([
+      { handler: "door.open.latch", outcome: "jammed", registered, unfollowed: [] },
+      { handler: "door.open.release", outcome: "stuck", registered, unfollowed: [] },
+    ]);
+  });
+
+  it("throws over a program that does not compile", () => {
+    const setup = `${imports}import { missing } from "./missing";
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => missing(answer));
+}
+`;
+    expect(() => check({ "setup.ts": setup })).toThrow(/Cannot find module '\.\/missing'/);
+  });
+});

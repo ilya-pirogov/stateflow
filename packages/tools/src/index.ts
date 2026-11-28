@@ -2,6 +2,7 @@ import { DisposableBox, listen, lock, type Result, type Signal } from "@state-fl
 import { doNothingOn, onFirstDispatch } from "./dummies";
 
 export { checkAbort } from "./abort";
+export { checkOutcomes } from "./check-outcomes";
 export { coverageGate, startCoverage } from "./coverage";
 export { dryRun } from "./dry-run";
 export { dummies, standInBox } from "./dummies";
