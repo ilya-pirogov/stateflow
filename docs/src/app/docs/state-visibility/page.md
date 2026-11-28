@@ -173,7 +173,7 @@ The console handler is silent under vitest; `setConsoleLogSilenced(false)` turns
 [SF/Object] switchOn{} - Rejected: the bulb is out
   State: lamp.off(watts=60) => lamp.on(watts=60)
   	enter lamp.on.light() => Rejected(burntOut): the bulb is out
-
+  
   Final States:
   	lamp: lamp.off(watts=60)
 ```

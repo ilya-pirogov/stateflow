@@ -520,7 +520,9 @@ const player = new MediaPlayer(elementHandlers(video));
 using onLoaded = listen(player, playbackState.events.loaded, ({ duration }) => console.log(`loaded, ${duration}s`));
 using onFailed = listen(player, playbackState.events.failed, ({ reason }) => console.error("playback failed:", reason));
 
-// Load, then play, under one lock: the second send queues behind the first one's transition.
+// Load, then play, under one lock: the second send queues behind the first one's transition. onLoaded hears nothing
+// of these two sends: an event is decided from the states before and after, at the lock's release and at a transition's temp step,
+// and ready is entered and left between two of those. To hear loaded, send load under a lock of its own.
 async function loadAndPlay(url: string): Promise<void> {
   await using send = await lock(player);
   await send(mediaSignals.load({ url })).expect(ResultKind.OK).done();

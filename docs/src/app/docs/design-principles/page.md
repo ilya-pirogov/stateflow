@@ -49,17 +49,34 @@ const userState = defineState<{ id: string; email: string }>()
   .variant("authenticated")
   .build();
 
+// A login the rows cannot accept is refused, with the reason.
+defineFlow(userState.guest, {
+  signals: {
+    login: (s, { email, password }) => {
+      if (!email.includes("@")) {
+        return StateResult.rejected("invalid email");
+      }
+      if (password.length < 8) {
+        return StateResult.rejected("the password needs 8 characters");
+      }
+      return userState.authenticated({ ...s, email });
+    },
+  },
+});
+
 const site = { user: { id: "", email: "" } };
 applyFlow(site, [userState], () => {});
 
+await using send = await lock(site);
+let refusal = "";
 try {
-  await using send = await lock(site);
-  await send(userSignals.login({ email, password })).expect(ResultKind.OK).done();
+  await send(userSignals.login({ email: "alice", password: "a long password" })).expect(ResultKind.OK).done();
 } catch (error) {
-  // The message names the signal, the result's kind and its reason, such as
-  // "[SF] Signal 'login{...}' was rejected: Message: invalid email" (see the rows under Fail Fast).
-  console.warn(`login not accepted: ${error}`);
+  refusal = (error as Error).message;
 }
+// The message names the signal, the result's kind and its reason.
+refusal;
+// "[SF] Signal 'login{email=alice password='a long password'}' was rejected: Message: invalid email [SF066] Handle the outcome the message names, or list its kind in expect()."
 ```
 
 ### 3. Visibility
@@ -239,22 +256,10 @@ using started = listen(screen, mediaState.events.started, ({ position }) => upda
 
 ### Fail Fast
 
-A misuse fails at once, with a message that names it: a second `defineFlow` for a variant throws, a send with a declared handler left unimplemented throws, an answer that breaks a rule of the plan is an Error before any handler runs, and a refusal says why:
+A misuse fails at once, with a message that names it: a second `defineFlow` for a variant throws, a send with a declared handler left unimplemented throws, an answer that breaks a rule of the plan is an Error before any handler runs, and a refusal says why, as the login rows under Explicit Feedback show:
 
 ```typescript
-defineFlow(userState.guest, {
-  signals: {
-    login: (s, { email, password }) => {
-      if (!email.includes("@")) {
-        return StateResult.rejected("invalid email");
-      }
-      if (password.length < 8) {
-        return StateResult.rejected("the password needs 8 characters");
-      }
-      return userState.authenticated({ ...s, email });
-    },
-  },
-});
+// A second defineFlow of the guest variant defined under Explicit Feedback:
 // defineFlow(userState.guest, { ... }); // throws: Flow is already defined: user.guest [SF093] Call defineFlow once per variant, with all its reducers.
 ```
 

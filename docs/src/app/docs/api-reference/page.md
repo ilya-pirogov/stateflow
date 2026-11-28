@@ -574,7 +574,7 @@ The target holds each state's initial props under the state's name, or an instan
 taken; `applyFlow` replaces them with an instance of the initial variant built from those props, or with the instance
 `start` gives under the state's name. No handler runs for it, and its nested
 states enter nothing. The order of `states` is the order in which the rows run and the states' handlers take their
-turns in each phase.
+turns at each moment.
 
 `applyFlow` throws for an argument that is not a state definition, a state whose props the target lacks, an initial
 instance that holds a transitional variant at any depth, or an asynchronous one unless `start` gave it, and two
@@ -682,7 +682,7 @@ A step runs in this order:
    (or whose builder throws) are aborted and start again, and those of the variants it entered start.
 
 An exit, update, enter or call handler's rejected outcome, or its throw, refuses the step. The other handlers of its
-phase still run, their refusals merge in the order they were called, and nothing after the phase runs: the step's
+moment still run, their refusals merge in the order they were called, and nothing after that moment runs: the step's
 commit delegates are dropped. Without a failed declared, nothing commits and the result is the merged refusal; with
 one, the node goes to its failed (see [Failed](#failed)). An ignored outcome refuses nothing.
 
@@ -1214,7 +1214,7 @@ outcome a result reports (a merge keeps the winning result's), and is undefined 
 except that two Ignored join their messages, and two Errors become one Error whose `error` is an `AggregateError`
 of both and whose message joins theirs (`"a; b"`). The new result keeps the winner's `data`, so an Error that wins
 carries none. Merging a pending result throws. The engine merges the verdicts of the rows of one message, and the
-refusals of the handlers of one phase, in the order they ran.
+refusals of the handlers of one moment, in the order they ran.
 
 String forms: `OK`, `Ignored: <message>`, `Rejected: <message>`, and the error's own string for an Error.
 
@@ -1352,7 +1352,7 @@ For `StateResult.ok(next, failed?)`:
   release that must happen once waits in a [commit delegate](#commit-delegates) or a
   [DisposableBox](#disposable-box). The refused step's enter and update handlers release what they made when its
   AbortSignal aborts, before the step into failed makes its calls.
-- The step into failed is a floor: its own handlers cannot stop its commit. When they refuse, failed commits anyway,
+- The step into failed always commits: its own handlers cannot stop it. When they refuse, failed commits anyway,
   and the result is an Error, also when an exit that refused the step refuses again there. A row that fails there,
   `[FAILURE]` included, is skipped, and its Error joins the result.
 
@@ -2273,7 +2273,7 @@ function parsePrint(print: string, definitions: readonly object[]): any
 `recordSessions()` records the session of every flow of the page from the engine's tap until its scope ends;
 `record(target)` gives one target's session as text. `replay` runs a record again on the object `build` returns,
 answering each declared handler from the record, a background handler's call by its node and a timedOut by moving the
-clock, and lists every difference from the recorded session; an empty list means none. A background answer of a work
-the build itself started is not replayed. `printStates(target)` and `printValue(value)` write the canonical print of a
+clock, and lists every difference from the recorded session; an empty list means none. A background handler started
+by a send made inside `build` is not answered from the record. `printStates(target)` and `printValue(value)` write the canonical print of a
 target's states or of a value, in which states the engine holds equal print alike; `parsePrint` reads one back as a
 flow takes it, each boxed value a new stand-in.

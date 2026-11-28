@@ -7,6 +7,146 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+A state now says what its handlers are. A variant declares each handler by name, with the moment it runs at, the
+arguments it gets and the outcomes it may answer; an implementation is registered by that name and typed from the
+declaration, and the engine refuses a target's first send while a declared handler has none. So the whole logic of a
+product is written, and tested on generated dummies, before any real handler exists. Events, the facts the world
+reports and the nested states a state may hold are declared in the state file too.
+
+### Removed (breaking)
+
+- `StateManager.addEnterHandler`, `addExitHandler`, `addUpdateHandler`, `addTransitionHandler` and `addCommitHandler`,
+  with the types `EnterHandler`, `StateHandler`, `UpdateHandler`, `TransitionHandler` and `CommitHandler` and the
+  arguments they were given (the instance, the snapshot, the instance before the step, the key). A variant declares
+  its handlers (`handlers`, see Added) and `sm.addHandler(state.variant.handlers.<name>, implementation)` registers
+  one; an implementation gets the arguments its declaration's builder makes, which reads the instance and a reducer's
+  `ctx`.
+- Named results: the variant option `results`, `variant.results.<name>(data)` and their parsers, and the factories of
+  `HandlerResult` (`ok`, `ignored`, `rejected`, `error`). A handler answers one of its declared outcomes through the
+  factories it is given, `answer.<outcome>(data)`, whose type is the outcome's data; a commit delegate is
+  `answer.<outcome>(data).onCommit(release)`. `HandlerResult` stays exported as the result a handler's outcome
+  becomes.
+- The positional form `defineFlow(variant, signalReducers, resultReducers)`. `defineFlow(variant, { signals, facts,
+  outcomes })` is the one form; a state with nothing to take needs no call.
+- `mockHandlers`, `HandlerMocks` and `setHandlersDisabled`, the page-wide mocks and switch. A test stands in for the
+  handlers of one target with `replaceHandlers` or the tools' `dummies` (see Added).
+- `observe`, `watch`, `ChangePredicate` and `StateManager.defineEvent` with the target's `emit` it called, the
+  dependency on `events`, the log entry's `observers` and the tap step's `fired`. A state declares its events and a
+  listener hears one with `listen` (see Added); the entry and the tap step list the events a step decided under
+  `events`.
+- The refusal of a second transition declared in one dispatch (SF055): every node may declare one (see Changed).
+- A nested state in a prop that no `.holds()` declares: it throws SF102 when the instance is built, also in a state
+  with no `.holds()` (see Changed).
+- `StateSignal`: its members are now `Signal`'s own.
+- The error codes SF013, SF047, SF048, SF049, SF051, SF054 and SF055, with what raised them.
+- Tools: `standIn(value)`, which `standInBox(name)` replaces, and `neverAnswers`, which an unscripted dummy's open call
+  replaces.
+
+### Changed (breaking)
+
+- A declared update handler runs only when its arguments changed: when what its builder makes from the new instance
+  differs from what it makes from the instance before, in a key or a key's value by `Object.is`. A change only in what
+  the builder reads through `ctx` runs nothing.
+- A nested state sits only in a prop that `.holds({ <prop>: state })` declares, as an instance of that state, null or
+  its `Items`. `applyFlow` reads every definition those declarations name, at any depth, and throws when two of them
+  declare one outcome name (SF014), whether or not a node holds them yet.
+- Events are decided at delivery points, not after every commit: at a lock's release, for every commit made while it
+  was held or being taken; at once after a commit made with no lock held; and at a declared transition's temp step.
+  Each compares the states of the last delivery point with the committed ones, so a node changed twice under one lock
+  tells once. A release that decided events writes a log entry of its own, whose `messageKind` is `release`.
+- Several reducers of one dispatch, a parent's and its child's included, may each declare a transition. Each has its
+  own work, timeout and AbortSignal and ends at its own end; an end is prepared from the states committed just before
+  it, and the dispatch's `done()` resolves after the last one, to the merge of their results. An abort ends the
+  transitions of the pending nodes its reducers answer for (SF098 when it answers for none), and an end may not decide
+  a node a waiting abort decides (SF099). A log entry's `aborted` is a list of paths.
+- `listHandlers(target)` lists the declared handlers of every definition the target's flow may hold, each with its
+  variant, its moment as `kind`, its name and `set`: `"implementation"`, `"stand-in"` or null.
+- `listStates(definitions)` also lists the definitions their `.holds()` declare, and per definition its facts, the
+  state each prop holds and its events; per variant its rows by group (`signals`, `facts`, `outcomeRows`) and its
+  declared handlers with their ids, moments and outcomes, a `timedOut` with its deadline.
+- The tap's `handled` is told call handlers too, with `kind` `call`; a background handler's answer comes to
+  `dispatched` as a message of kind `outcome`.
+- `isIn` narrows the instance's type where it answers true, and takes undefined, answering false for it.
+- Reworded messages: SF001 names a listener of an event where it named an observer, SF014 and SF062 name an outcome
+  and its row, SF050 names a call handler too, SF053 reads "did not answer with one of its outcomes", SF056 names a
+  call among what a row of another state's outcome may not answer, SF065 says a handler answers an outcome, and SF092
+  names the kind of the message, since it is raised for `.facts()` too.
+- Tools: `handlersOff()` no longer turns a switch: until its scope ends, every target sent to stands in for its
+  declared handlers, each answering `noOutcome`, and a target with dummies keeps them. `dryRun(target, signal, build)`
+  takes no definitions, lists the declared handlers its step would call, and lists under `fired` the declared events
+  the step would decide. `checkPurity` runs on the same stand-ins; `walk` too, but it holds a background handler's call
+  open for its answer moves (see below).
+- Tools: `recordEvents(target, ...events)` takes declared events (`state.events.<name>`) and records each payload the
+  target delivers as `[the event's id, payload]`; it no longer takes event names on an emitter.
+- Tools: a walk's subject gives `samples`, a payload per fact and per background outcome by name; the walk moves by
+  every fact a current variant has a row for and every outcome of an open background call that a row takes, and
+  refuses to start while a sample is missing.
+- Tools: a session record names the outcome each declared handler answered, with its data, and holds no `fired`;
+  `replay` answers every declared handler from the record, a background handler's call by its node and a `timedOut` by
+  moving the clock.
+- Tools: `flowReport` lists per variant a line for each row, each declared handler with its moment and each of its
+  outcomes with its kind, and per definition its events and what its props hold; the `result` lines go. Coverage
+  measures the definitions that `.holds()` declares too, and counts a refusal item for each moment but commit and
+  background at which a variant declares a handler, and an item for each fact a variant has a row for. The list of
+  effects reads `addHandler` registrations, and the rule `unnamed-handler` goes: a declared handler is named by its
+  declaration.
+
+### Changed
+
+- `dispatch()` is no longer marked deprecated: it sends without a lock, for a synchronous teardown, a send before any
+  lock, and an abort of a transition another caller's lock holds.
+- The shipped `agent-guide.md` teaches declared handlers, their outcomes and events, and testing on the tools'
+  dummies.
+
+### Added
+
+- Declared handlers: `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `on` is the moment: `enter`,
+  `update`, `exit` and `call` run inside the step before its commit, `commit` right after it, `transition` (only on an
+  `{ async: true }` variant) as the work of a declared transition, and `background` with the lock free. `args` builds
+  the handler's arguments from the node's instance and a reducer's `ctx`, under a row's rules. `state.variant.handlers.<name>` is the handler's
+  ref (`HandlerRef`), its id `<state>.<variant>.<name>`. `sm.addHandler(ref, implementation)` registers it once per
+  target (SF094), typed by `Implementation<typeof ref>`; the target's first send throws naming each declared handler
+  that has none (SF103).
+- Outcomes: `ok`, `ignored` and `rejected`, each with the reason it means and the type of its data
+  (`rejected<{ name: string }>("the browser refused")`), and `timedOut(ms)`, which the engine answers for a background
+  handler that has not answered in time (SF100). An ok outcome with data folds into its node by the variant's row of
+  its name, under `outcomes`; other states take an outcome by a row of its name. A rejected outcome of an exit,
+  update, enter or call handler refuses its step, a transition handler's ends the transition in its failed, and the
+  failed step's `FAILURE` gets its name as `outcome` and its data; a background handler's is decided by its row. A value no answer factory made is an Error at
+  every moment (SF053). Two handlers of one variant may not declare one outcome name (SF097). `Answers` types the
+  factories.
+- Background handlers (`on: "background"`): work that does not hold the lock. It starts once the step that entered its
+  variant committed; its answer is a step of its own, which the variant's row of the outcome decides and which may move
+  the node. Leaving the variant aborts it (`TransitionAborted` of kind `dropped`, SF096), a step that changes its
+  arguments while it runs starts it again (SF101), and an answer that comes after its run ended is dropped with its
+  boxes (SF095). `done()` of the send that started it resolves once its answer folded.
+- Calls: a row answers `StateResult.call(state.variant.handlers.<name>, args)` for a handler declared
+  `{ on: "call", args: passedByCaller<Args>(), outcomes }` on its own variant; the node stays as it is and the call runs
+  in the step after the enter handlers. Its outcomes carry no data; a rejected one refuses the step.
+- Facts: `defineFact` beside `defineSignal`, `.facts()` beside `.signals()`, and a variant's fact rows under `facts`.
+  The engine reduces a fact as a signal; a log entry's `messageKind` says which it took (`signal`, `fact`, `outcome`
+  for a background handler's answer, or `release`). `Message` and `MessageKind` are exported.
+- `.holds({ <prop>: state })` declares the props that hold nested states; a state that holds itself names it by a
+  function, `() => folder`.
+- Declared events: `.events({ <name>: (before, after, ctx) => payload | undefined })`, and
+  `listen(target, state.events.<name>, (payload, { path, key }) => ...)`, which returns a Disposable. A nested state's
+  events run once per node that changed. `EventRef` types an event.
+- `Result.outcomes` and `Result.outcomesOf(ref)`: the records (`OutcomeRecord`) of the outcomes a send's handlers
+  answered, with the engine's records of kind `error` and `dropped`; `Result.outcomeName`, the declared outcome a
+  result reports.
+- `replaceHandlers(target, standIn)` stands in for every declared handler of one target until disposed, and
+  `noOutcome` is what a stand-in answers to let a handler do nothing.
+- Tools: `dummies(target)` stands in for every declared handler of a target with a dummy that records its calls
+  (`calls`) and answers what a test scripts (`answer`); unscripted, a handler inside its step does nothing and a
+  transition or background handler leaves its call open (`pending`). `standInBox(name)` is a `DisposableBox` that
+  counts its disposals. The type `Dummies` is exported.
+- Tools: `checkOutcomes({ tsconfig })` lists every declared outcome that no implementation answers, a `timedOut` aside,
+  with the calls its walk of the code could not follow.
+- Tools: `drawStates(definitions, { tsconfig })` draws a Mermaid state diagram from the source: each definition's
+  variants, an arrow per move a row's code makes, transitions through their temporary variants, and notes with the
+  declared handlers, outcomes, events and nested states.
+- Tools: the type `WalkSamples`.
+
 ## [2.0.2] - 2026-11-19
 
 ### Changed
