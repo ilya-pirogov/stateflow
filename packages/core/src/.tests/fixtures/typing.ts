@@ -15,6 +15,7 @@ import {
   type Items,
   ignored,
   mockHandlers,
+  noOutcome,
   observe,
   ok,
   type Result,
@@ -72,6 +73,8 @@ sm.addHandler(lamp.off.handlers.release, (_args, { signal }) => signal as never)
 sm.addHandler(lamp.on.handlers.announce, (_args, { signal }) => signal as never); // EXPECT ERROR
 // Another handler's outcome is not this one's.
 sm.addHandler(lamp.on.handlers.follow, () => dark); // EXPECT ERROR
+// noOutcome is a stand-in's answer, never an implementation's.
+sm.addHandler(lamp.on.handlers.light, () => noOutcome); // EXPECT ERROR
 // A refusal's data is of the declared type.
 sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.stuck({ why: 1 })); // EXPECT ERROR
 // A commit delegate keeps the outcome's type.

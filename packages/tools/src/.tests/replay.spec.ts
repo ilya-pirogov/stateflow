@@ -21,6 +21,7 @@ import {
   ResultKind,
   rejected,
   StateResult,
+  timedOut,
   watch,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
@@ -299,6 +300,47 @@ function potOf(flow: FlowConfig): { pot: { n: number } } {
     (sm) => sm.addHandler(pot.hot.handlers.cool, async (_args, { answer }) => answer.cooled({ n: ++calls })),
     flow,
   );
+  return target;
+}
+// A tray of cups by key: each cup put on it is hot and cools down in the background, its answer a step of its own.
+const cup = defineState<{ key: string; n: number }>()
+  .name("cup")
+  .variant("hot", {
+    initial: true,
+    handlers: {
+      cool: { on: "background", args: (c) => ({ key: c.key }), outcomes: { cupCooled: ok<{ n: number }>() } },
+    },
+  })
+  .variant("cold")
+  .build();
+defineFlow(cup.hot, { outcomes: { cupCooled: (c, { n }) => cup.cold({ ...c, n }) } });
+const tray = defineState<{ cups: Items<typeof cup> }>()
+  .name("tray")
+  .signals({ put })
+  .holds({ cups: cup })
+  .variant("on", { initial: true })
+  .build();
+defineFlow(tray.on, { signals: { put: (s, { key }) => ({ cups: s.cups.with(key, cup.hot({ key, n: 0 })) }) } });
+// A kiln that, once lit, waits in the background for a reading that never comes, until its timedOut after a minute.
+const light = defineSignal("light");
+const minute = 60_000;
+const kiln = defineState<{ n: number }>()
+  .name("kiln")
+  .signals({ light })
+  .variant("off", { initial: true })
+  .variant("lit", {
+    handlers: {
+      read: { on: "background", args: () => ({}), outcomes: { reading: ok(), late: timedOut(minute) } },
+    },
+  })
+  .variant("cold")
+  .build();
+defineFlow(kiln.off, { signals: { light: (s) => kiln.lit(s) } });
+defineFlow(kiln.lit, { outcomes: { late: (s) => kiln.cold({ n: s.n + 1 }) } });
+/** A target of `kiln` on the flow config `flow`, whose reading never comes. */
+function kilnOf(flow: FlowConfig): { kiln: { n: number } } {
+  const target = { kiln: { n: 0 } };
+  applyFlow(target, [kiln], (sm) => sm.addHandler(kiln.lit.handlers.read, neverAnswering), flow);
   return target;
 }
 /** Runs `scenario` and returns the first target the engine was told a dispatch of meanwhile. */
@@ -702,6 +744,98 @@ describe("recordSessions and replay", () => {
     const record = recording.record(target);
     expect(record).toContain('"signal":"pot.hot.cool:cooled"');
     expect(await replay(record, [pot], potOf)).toMatchObject({ differences: [] });
+  });
+  it("replays a background handler's answer on the node the record names, though the nodes answered in the reverse of the order they started in", async () => {
+    const answers = new Map<string, () => void>();
+    let answered = 0;
+    const trayOf = (flow: FlowConfig) => {
+      const target = { tray: { cups: cup.items() } };
+      applyFlow(
+        target,
+        [tray],
+        (sm) =>
+          sm.addHandler(
+            cup.hot.handlers.cool,
+            ({ key }, { answer }) =>
+              new Promise((resolve) => answers.set(key, () => resolve(answer.cupCooled({ n: ++answered })))),
+          ),
+        flow,
+      );
+      return target;
+    };
+    using recording = recordSessions();
+    const target = trayOf({});
+    dispatch(target, put({ key: "a" }));
+    dispatch(target, put({ key: "b" }));
+    answers.get("b")?.();
+    await turn(); // b's answer folded
+    answers.get("a")?.();
+    await turn();
+    const record = recording.record(target);
+    expect(JSON.parse(record).steps.map((step: { payload: { path?: string } }) => step.payload.path)).toEqual([
+      undefined,
+      undefined,
+      "tray.cups[b]",
+      "tray.cups[a]",
+    ]);
+    expect(await replay(record, [tray, cup], trayOf)).toMatchObject({ differences: [] });
+  });
+  it("replays a background handler's timedOut by moving its clock until the engine answers it", async () => {
+    const clock = new TestClock();
+    using recording = recordSessions();
+    const target = kilnOf({ timers: clock });
+    dispatch(target, light());
+    await clock.advance(minute);
+    expect(target.kiln.n).toBe(1);
+    const record = recording.record(target);
+    expect(record).toContain('"signal":"kiln.lit.read:late"');
+    let replayClock: TestClock | undefined;
+    const { differences } = await replay(record, [kiln], (flow) => {
+      replayClock = flow.timers;
+      return kilnOf(flow);
+    });
+    expect(differences).toEqual([]);
+    expect(replayClock?.now).toBe(minute);
+  });
+  it("leaves a background handler's answer that no open call on its node takes to the differences, with its clock still", async () => {
+    // The record starts with the kiln lit, so the replay starts it lit, and no work runs for a start.
+    let answerReading: (() => void) | undefined;
+    const readingKilnOf = (flow: FlowConfig) => {
+      const target = { kiln: { n: 0 } };
+      applyFlow(
+        target,
+        [kiln],
+        (sm) =>
+          sm.addHandler(
+            kiln.lit.handlers.read,
+            (_args, { answer }) => new Promise((resolve) => (answerReading = () => resolve(answer.reading()))),
+          ),
+        flow,
+      );
+      return target;
+    };
+    const target = readingKilnOf({});
+    dispatch(target, light());
+    using recording = recordSessions();
+    answerReading?.();
+    await turn();
+    const record = recording.record(target);
+    expect(record).toContain('"signal":"kiln.lit.read:reading"');
+    // A heartbeat the object keeps on its timers: a replay that moved its clock looking for the step would run it.
+    let beats = 0;
+    const { differences } = await replay(record, [kiln], (flow) => {
+      const beat = () => {
+        beats += 1;
+        if (beats < 100) {
+          flow.timers.setTimeout(beat, 1000);
+        }
+      };
+      flow.timers.setTimeout(beat, 1000);
+      return readingKilnOf(flow);
+    });
+    expect(beats).toBe(0);
+    expect(differences).toHaveLength(1);
+    expect(differences[0]).toMatch(/^step 0:/);
   });
   it("refuses a record in which a handler an adder registered answered, when the definitions declare handlers", async () => {
     const mixed = (flow: FlowConfig) => {

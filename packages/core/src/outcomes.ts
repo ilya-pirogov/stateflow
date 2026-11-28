@@ -252,17 +252,20 @@ type AnswerMade<R, N extends string> =
     ? DelegatingOutcome<IdOf<R>, N>
     : Outcome<IdOf<R>, N>;
 
-/** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes` (see {@link Answers}). */
+/** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes`: one per outcome but a
+ * timedOut, which the engine answers (see {@link Answers}). */
 export function answersOf(
   id: string,
   outcomes: HandlerSpec["outcomes"],
 ): Readonly<Record<string, (data?: unknown) => Outcome>> {
   return Object.freeze(
     Object.fromEntries(
-      Object.entries(outcomes).map(([name, { kind, reason }]) => [
-        name,
-        (data?: unknown) => outcome({ handler: id, name, kind, data, reason }, []),
-      ]),
+      Object.entries(outcomes)
+        .filter(([, spec]) => !("timeoutMs" in spec))
+        .map(([name, { kind, reason }]) => [
+          name,
+          (data?: unknown) => outcome({ handler: id, name, kind, data, reason }, []),
+        ]),
     ),
   );
 }
@@ -290,6 +293,18 @@ export function checkedOutcome(returned: unknown, id: string): Outcome {
   }
   return answered;
 }
+
+// Type-only key: no object holds it at run time.
+declare const NO_OUTCOME: unique symbol;
+
+// noOutcome is built as a factory's outcome is, with no delegates, so checkedOutcome takes it; with no name and no
+// data, outcomeResult makes it a plain OK, so a step that takes it needs no case of its own.
+/**
+ * What a stand-in set through replaceHandlers answers to let its handler do nothing: an ok that names no outcome, so
+ * the step goes on, nothing folds and no result records it. Its type is no handler's outcome, so no implementation
+ * that addHandler takes can return it.
+ */
+export const noOutcome = Object.freeze({ kind: "ok", [DELEGATES]: [] }) as unknown as { readonly [NO_OUTCOME]: true };
 
 /** @internal The commit delegates `answered`, an outcome an answer factory made, carries, in the order they run. */
 export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {

@@ -79,6 +79,7 @@ import {
   type HandlerRef,
   type HandlerSpec,
   type HandlerSpecs,
+  noOutcome,
   type Outcome,
   type OutcomeRecord,
   type TimedOutSpec,
@@ -176,8 +177,8 @@ const disposedValues = new WeakSet<object>();
  * abort's own `ended` lists the works it dropped unsettled. A transition pending when its flow is disposed gets no
  * end. A dispatch that throws is outside this: once it was told `dispatched`, only a declared handler with nothing set
  * (SF103), a string form, an Error's getter or a flow timer that throws makes it throw, and it is then told its
- * `ended`, with the Error, only when the throw came from its step. A tap added or removed between a step's `dispatched` and its `ended` gets only the one told
- * while it was there.
+ * `ended`, with the Error, only when the throw came from its step. A tap added or removed between a step's
+ * `dispatched` and its `ended` gets only the one told while it was there.
  * The order of the tellings, for one target:
  * - a plain step, one its reducers refuse or ignore, and one a handler refuses whose failed step commits:
  *   `dispatched`, then `handled` for each handler of the step and of its failed step, then `ended`;
@@ -276,8 +277,8 @@ export function addFlowTap(tap: FlowTap): () => void {
 /**
  * The handlers of `target`, as plain data JSON.stringify writes as it is: first every handler its flow declares, then
  * every one an adder registered. Each entry has its variant as "<state>.<variant>", its kind (the moment it runs at:
- * enter, exit, update, transition, commit, and for a declared handler also work or call) and its name: a declared
- * handler's declared name, or the name an added handler's results carry in the log.
+ * enter, exit, update, transition, commit, and for a declared handler also background or call) and its name: a
+ * declared handler's declared name, or the name an added handler's results carry in the log.
  *
  * The declared handlers are those of every definition the target's states hold or whose `.holds()` name them, at any
  * depth (see addFlowDefinitions), in pre-order, each definition's variants in its keys' order and each variant's
@@ -361,11 +362,11 @@ function checkHandlersSet(target: object, meta: StateFlowMeta): void {
 /**
  * Replaces every declared handler of `target`'s flow, registered or not, with what `standIn` gives for it, until the
  * returned Disposable is disposed: each time the engine would call a handler's implementation, it calls
- * `standIn(handler, on, timers)`, with the moment the handler is declared at and the flow's timers, and calls the
- * function that returns as it would call the implementation. It is how a test tool
- * runs a product's logic with no real handler, or with every real one replaced, on one target: other targets keep
- * theirs. Handlers an adder registered keep running, and the handlers-off switch and a mock in force still stop
- * declared handlers (see setHandlersDisabled and mockHandlers).
+ * `standIn(handler, { on, path })`, with the moment the handler is declared at and the path of the node it runs on,
+ * and calls the function that returns as it would call the implementation. A stand-in that answers {@link noOutcome}
+ * lets the handler do nothing. It is how a test tool runs a product's logic with no real handler, or with every real
+ * one replaced, on one target: other targets keep theirs. Handlers an adder registered keep running, and the
+ * handlers-off switch and a mock in force still stop declared handlers (see setHandlersDisabled and mockHandlers).
  *
  * While it is in force every declared handler counts as set. Its dispose puts the implementations back and makes the
  * target's next send check again that every declared handler has one (see dispatch); what is already under way, a
@@ -671,9 +672,9 @@ type NodeWork = {
   fold: { promise: Promise<Folded>; resolve: (folded: Folded) => void };
 };
 
-/** What became of a node work, for the done() of the send that started it: its record, and its answer's step's
- * result, null when no step was made of the answer. */
-type Folded = { record: OutcomeRecord; result: Result | null };
+/** What became of a node work, for the done() of the send that started it: its record, or none when it answered
+ * noOutcome, and its answer's step's result, null when no step was made of the answer. */
+type Folded = { records: OutcomeRecord[]; result: Result | null };
 
 /** The key under which a node work's answer travels in its message (see answerMessage). */
 const ANSWER = Symbol("ANSWER");
@@ -2293,7 +2294,7 @@ function runPhase(
     const { asked } = call;
     // A declared handler's `ref` is its own; an added one has none, and its return is a Result already.
     const handlers = [
-      ...declaredFor(meta, variant, kind)
+      ...declaredFor(meta, variant, kind, call.name)
         .filter((declared) => asked === undefined || declared.ref === asked.handler)
         .map((declared) => ({
           name: declared.ref.id,
@@ -2336,7 +2337,7 @@ function runPhase(
       collector.logHandler(call.name, kind, name, result);
       taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, kind, call, result));
       if (ref !== null) {
-        run.outcomes.push(stepRecord(ref, call, answered as Outcome, result));
+        run.outcomes.push(...stepRecords(ref, call, answered as Outcome, result));
       }
       if (result instanceof HandlerResult && result.named !== null) {
         named.push({ call, name: result.named.name, data: result.named.data });
@@ -2393,13 +2394,18 @@ function callDeclared({ ref, spec, implementation }: Declared, args: object, sig
 }
 
 /** The record of `answered`, the outcome the declared handler `ref` answered on the node of `call`, which its step took
- * as `result`; of kind error when `result` is an Error: the handler or its builder threw, or its answer was refused. */
-function stepRecord(ref: HandlerRef, call: HandlerCall, answered: Outcome, result: Result): OutcomeRecord {
+ * as `result`, in a list of none or one: one of kind error when `result` is an Error (the handler or its builder threw,
+ * or its answer was refused), none for {@link noOutcome}, which names no outcome, and otherwise one of the outcome. */
+function stepRecords(ref: HandlerRef, call: HandlerCall, answered: Outcome, result: Result): OutcomeRecord[] {
+  // noOutcome is typed apart from every outcome, so no implementation can return it; hence the cast.
+  if (result.kind !== ResultKind.Error && (answered as unknown) === noOutcome) {
+    return [];
+  }
   const { kind, name, reason, data }: Pick<OutcomeRecord, "kind" | "name" | "reason" | "data"> =
     result.kind === ResultKind.Error
       ? { kind: "error", name: "error", reason: undefined, data: result.error }
       : answered;
-  return Object.freeze({ handler: ref.id, path: call.name, kind, name, reason, data });
+  return [Object.freeze({ handler: ref.id, path: call.name, kind, name, reason, data })];
 }
 
 /**
@@ -2420,7 +2426,7 @@ function runCommitHandlers(
     const instance = instanceAt(snapshot, call.path) as StateInstance;
     const variant = instance[VARIANT];
     const handlers = [
-      ...declaredFor(meta, variant, "commit").map((declared) => ({
+      ...declaredFor(meta, variant, "commit", call.name).map((declared) => ({
         name: declared.ref.id,
         ref: declared.ref,
         invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined),
@@ -2517,7 +2523,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
   // addTransitionHandler and mockHandlers an added one.
   const { signal } = t.controller;
   const planned = end.enter.flatMap((call): PlannedWork[] => [
-    ...declaredFor(meta, call.instance[VARIANT], "transition").map((declared) => ({
+    ...declaredFor(meta, call.instance[VARIANT], "transition", call.name).map((declared) => ({
       call,
       name: declared.ref.id,
       ref: declared.ref,
@@ -2870,14 +2876,12 @@ function workRecords(works: readonly WorkCall[], reason: TransitionAborted | nul
   return works.flatMap(({ call, ref, result, answered }) =>
     ref === null
       ? []
-      : [
-          stepRecord(
-            ref,
-            call,
-            answered as Outcome,
-            result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
-          ),
-        ],
+      : stepRecords(
+          ref,
+          call,
+          answered as Outcome,
+          result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
+        ),
   );
 }
 
@@ -3170,7 +3174,7 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
 function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
   const { meta } = run;
   for (const call of done.update) {
-    for (const declared of declaredFor(meta, call.instance[VARIANT], "background")) {
+    for (const declared of declaredFor(meta, call.instance[VARIANT], "background", call.name)) {
       const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
       if (running !== undefined && argsChanged(declared, call, done)) {
         const reason = `the arguments of ${call.name}'s background handler ${declared.ref.id} changed; the handler starts again`;
@@ -3200,7 +3204,7 @@ function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean
  */
 function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
-    for (const declared of declaredFor(run.meta, call.instance[VARIANT], "background")) {
+    for (const declared of declaredFor(run.meta, call.instance[VARIANT], "background", call.name)) {
       startNodeWork(run, done.to, call, declared);
     }
   }
@@ -3252,8 +3256,8 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
 
 /**
  * Takes `outcome`, the answer of the node work `work`: one after the work's signal aborted (it ended, or its timedOut
- * answered) is dropped, and its DisposableBoxes are disposed; any other becomes a step of its own (see
- * answerNodeWork).
+ * answered) is dropped, and its DisposableBoxes are disposed; {@link noOutcome} ends the work with no step and no
+ * record; any other becomes a step of its own (see answerNodeWork).
  */
 function onNodeWorkAnswered(target: object, meta: StateFlowMeta, work: NodeWork, outcome: Outcome): void {
   if (work.controller.signal.aborted) {
@@ -3261,6 +3265,12 @@ function onNodeWorkAnswered(target: object, meta: StateFlowMeta, work: NodeWork,
     return;
   }
   meta.timers.clearTimeout(work.timer);
+  // noOutcome is typed apart from every outcome, so no implementation can return it; hence the cast.
+  if ((outcome as unknown) === noOutcome) {
+    meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
+    work.fold.resolve({ records: [], result: null });
+    return;
+  }
   answerNodeWork(target, meta, work, outcome);
 }
 
@@ -3297,7 +3307,7 @@ function answerNodeWork(target: object, meta: StateFlowMeta, work: NodeWork, out
     .then((result) => {
       disposeAnswer(target, meta, work, outcome);
       // A deferred resolves once: when the work ended meanwhile, done() keeps the dropped record endNodeWork gave it.
-      work.fold.resolve({ record: recordOf(work, { kind, name, reason, data }), result });
+      work.fold.resolve({ records: [recordOf(work, { kind, name, reason, data })], result });
     });
 }
 
@@ -3345,7 +3355,7 @@ function onNodeWorkFailed(meta: StateFlowMeta, work: NodeWork, error: unknown): 
   meta.timers.clearTimeout(work.timer);
   meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
   const failed = recordOf(work, { kind: "error", name: "error", reason: undefined, data: error });
-  work.fold.resolve({ record: failed, result: null });
+  work.fold.resolve({ records: [failed], result: null });
 }
 
 /**
@@ -3356,7 +3366,7 @@ function endNodeWork(meta: StateFlowMeta, work: NodeWork, reason: TransitionAbor
   meta.timers.clearTimeout(work.timer);
   meta.nodeWorks.delete(nodeWorkKey(work.call, work.ref));
   const dropped = recordOf(work, { kind: "dropped", name: "dropped", reason: reason.message, data: undefined });
-  work.fold.resolve({ record: dropped, result: null });
+  work.fold.resolve({ records: [dropped], result: null });
   work.controller.abort(reason);
 }
 
@@ -3378,7 +3388,7 @@ function awaitNodeWorks(result: Result, started: readonly NodeWork[]): Result {
     folds.then(([final, ...folded]) =>
       mergeResults([final, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
         ...final.outcomes,
-        ...folded.flatMap((each) => [each.record, ...(each.result?.outcomes ?? [])]),
+        ...folded.flatMap((each) => [...each.records, ...(each.result?.outcomes ?? [])]),
       ]),
     ),
   );

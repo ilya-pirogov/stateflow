@@ -4,7 +4,6 @@
  * keyed by the variant object, so a variant of a nested state is registered like a top-level one, and two
  * definitions that share a name never share handlers.
  */
-import type { FlowConfig } from "./flow";
 import type { AnswerOf, Answers, ArgsOf, HandlerRef, HandlerSpec, HandlerSpecs, SpecOf } from "./outcomes";
 import { HandlerResult, type Result, Verdict } from "./result";
 import type { AnyVariant, AsyncVariant, FlowSnapshot, InstanceOfVariant, StateVariant, VariantId } from "./state";
@@ -189,33 +188,26 @@ type Untyped = (args: object, tools: object) => unknown;
 export type Implementations = Map<HandlerRef, Untyped>;
 
 /** What stands in for every declared handler of a target while replaceHandlers is in force: the function the engine
- * calls in place of the handler `handler`, declared at the moment `on`, as it would call an implementation. `timers`
- * are the flow's (see FlowConfig.timers), on which a stand-in that answers later keeps the flow's time. */
-export type StandIn = (
-  handler: HandlerRef,
-  on: HandlerSpec["on"],
-  timers: NonNullable<FlowConfig["timers"]>,
-) => Untyped;
+ * calls in place of the handler `handler` in one call of it, as it would call an implementation. `at` says the moment
+ * the handler is declared at and the path of the node it runs on, as the log and the outcome records name it. */
+export type StandIn = (handler: HandlerRef, at: { readonly on: HandlerSpec["on"]; readonly path: string }) => Untyped;
 
 /** A declared handler of a variant that runs on a target: its ref, its declaration, and what runs for it, the
  * target's stand-in or its implementation. */
 export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Untyped };
 
 /**
- * The declared handlers of `variant` at the moment `on` that run on a target, in the order the variant declares them,
- * each with what runs for it: while the target's stand-in is in force, a call of what the stand-in gives for it at
- * that moment; otherwise the implementation its setup registered. One with neither does not run: a handler an adder
- * registered serves its moment instead (see listHandlers). None runs while the handlers-off switch is on (see
- * setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see mockHandlers).
+ * The declared handlers of `variant` at the moment `on` that run on a target's node at `path` (the path as the log
+ * names it, a HandlerCall's `name`), in the order the variant declares them, each with what runs for it: while the target's stand-in is in force, a call of what the stand-in gives
+ * for it at that moment on that node; otherwise the implementation its setup registered. One with neither does not
+ * run: a handler an adder registered serves its moment instead (see listHandlers). None runs while the handlers-off
+ * switch is on (see setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see mockHandlers).
  */
 export function declaredFor(
-  sources: {
-    readonly implementations: Implementations;
-    readonly standIn: StandIn | null;
-    readonly timers: NonNullable<FlowConfig["timers"]>;
-  },
+  sources: { readonly implementations: Implementations; readonly standIn: StandIn | null },
   variant: StateVariant,
   on: HandlerSpec["on"],
+  path: string,
 ): Declared[] {
   if (handlersDisabled || mocks.get(variant)?.[on] !== undefined) {
     return [];
@@ -226,9 +218,7 @@ export function declaredFor(
     .flatMap(([name, spec]) => {
       const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
       const implementation: Untyped | undefined =
-        standIn === null
-          ? sources.implementations.get(ref)
-          : (args, tools) => standIn(ref, on, sources.timers)(args, tools);
+        standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref, { on, path })(args, tools);
       return implementation === undefined ? [] : [{ ref, spec, implementation }];
     });
 }

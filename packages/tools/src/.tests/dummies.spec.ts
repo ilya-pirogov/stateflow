@@ -5,17 +5,15 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  type FlowConfig,
   ignored,
   isIn,
   ok,
   ResultKind,
   rejected,
   StateResult,
-  settled,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
-import { dummies, standInBox, TestClock } from "..";
+import { dummies, standInBox } from "..";
 
 /**
  * The dummies of a target: one for every handler its flow declares, so a product written before its handlers runs on
@@ -44,9 +42,6 @@ describe("dummies", () => {
         cool: { on: "background", args: (k) => ({ temp: k.temp }), outcomes: { cooled: ok<{ temp: number }>() } },
       },
     })
-    .events({
-      boiled: (before, after) => (isIn(after, "hot") && !isIn(before, "hot") ? { temp: after.temp } : undefined),
-    })
     .build();
   defineFlow(kettle.cold, {
     signals: {
@@ -59,15 +54,15 @@ describe("dummies", () => {
   });
   const { boil, beep, cool } = kettle.hot.handlers;
 
-  /** A kettle at 20 degrees whose flow registers no handler, on `timers`. */
-  function kettleOn(timers?: FlowConfig["timers"], lid: DisposableBox<Lid> | null = null) {
+  /** A kettle at 20 degrees, holding `lid`, whose flow registers no handler. */
+  function kettleOn(lid: DisposableBox<Lid> | null = null) {
     const target = { kettle: kettle.cold({ temp: 20, lid }) };
     // a log handler that writes nothing keeps the console's default out
-    applyFlow(target, [kettle], () => {}, { timers, logHandlers: [() => {}] });
+    applyFlow(target, [kettle], () => {}, { logHandlers: [() => {}] });
     return target;
   }
 
-  it("unscripted, a handler inside its step answers its first outcome, and a transition's call stays open until resolved", async () => {
+  it("unscripted, a handler inside its step does nothing: the step goes on and records no outcome of it; a transition's or a background handler's call stays open until resolved", async () => {
     const k = kettleOn();
     using world = dummies(k);
 
@@ -78,10 +73,15 @@ describe("dummies", () => {
     const ended = await boiling.done();
 
     expect([isIn(k.kettle, "hot"), k.kettle.temp]).toEqual([true, 100]);
-    expect(ended.outcomesOf(beep).map(({ name }) => name)).toEqual(["beeped"]);
+    expect(ended.outcomesOf(beep)).toEqual([]);
     expect(world.calls(beep)).toEqual([{}]);
     expect(world.pending(boil)).toEqual([]);
     expect(world.pending(cool).map(({ args }) => args)).toEqual([{ temp: 100 }]);
+
+    world.pending(cool)[0]?.resolve((answer) => answer.cooled({ temp: 30 }));
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the answer folds as a step of its own
+    expect([isIn(k.kettle, "cold"), k.kettle.temp]).toEqual([true, 30]);
+    expect(world.pending(cool)).toEqual([]);
   });
 
   it("a script answers any outcome its handler declares, from the next call on", async () => {
@@ -101,31 +101,13 @@ describe("dummies", () => {
     expect(world.calls(boil)).toEqual([{ from: 20 }, { from: 20 }]);
   });
 
-  it("an answer afterMs later comes on the flow's timers, and advance resolves once the flow took it", async () => {
-    const clock = new TestClock();
-    const k = kettleOn(clock);
-    using world = dummies(k);
-    world.answer(boil, (_args, answer) => answer.boiled({ temp: 100 }), { afterMs: 40 });
-
-    dispatch(k, signals.boil());
-    await clock.advance(39);
-    expect(isIn(k.kettle, "heating")).toBe(true);
-    await clock.advance(1);
-    expect([isIn(k.kettle, "hot"), k.kettle.temp]).toEqual([true, 100]);
-  });
-
-  it("a script that answers never leaves the call open, and resolving it answers then", async () => {
-    const clock = new TestClock();
-    const k = kettleOn(clock);
+  it("a script of a background handler answers at once: its answer is a step of its own", async () => {
+    const k = kettleOn();
     using world = dummies(k);
     world.answer(boil, (_args, answer) => answer.boiled({ temp: 100 }));
-    world.answer(cool, ({ temp }, answer) => (temp > 50 ? world.never : answer.cooled({ temp })));
-    await dispatch(k, signals.boil()).done();
+    world.answer(cool, ({ temp }, answer) => answer.cooled({ temp: temp - 70 }));
 
-    const [cooling] = world.pending(cool);
-    expect(cooling?.args).toEqual({ temp: 100 });
-    cooling?.resolve((answer) => answer.cooled({ temp: 30 }));
-    await clock.idle();
+    await dispatch(k, signals.boil()).done();
 
     expect([isIn(k.kettle, "cold"), k.kettle.temp]).toEqual([true, 30]);
     expect(world.pending(cool)).toEqual([]);
@@ -159,18 +141,6 @@ describe("dummies", () => {
     expect(ended.outcomesOf(boil)).toMatchObject([{ name: "error", data: thrown }]);
   });
 
-  it("hear lists each payload of a declared event delivered on the target from the call on", async () => {
-    const k = kettleOn();
-    using world = dummies(k);
-    world.answer(boil, (_args, answer) => answer.boiled({ temp: 100 }));
-    const boiled = world.hear(kettle.events.boiled);
-
-    await dispatch(k, signals.boil()).done();
-    await settled(k);
-
-    expect(boiled).toEqual([{ temp: 100 }]);
-  });
-
   it("stands in on its own target only: another of the same flow still needs its handlers set", () => {
     const k = kettleOn();
     const other = kettleOn();
@@ -190,25 +160,9 @@ describe("dummies", () => {
     expect(() => dispatch(k, signals.dropLid())).toThrow("[SF103]");
   });
 
-  it("log holds the entries written after the dummies were made, of every flow of the page", async () => {
-    const clock = new TestClock();
-    const earlier = kettleOn(clock);
-    using _earlier = dummies(earlier);
-    dispatch(earlier, signals.dropLid());
-    await clock.idle();
-    const k = kettleOn(clock);
-    using world = dummies(k);
-
-    dispatch(k, signals.dropLid());
-    dispatch(earlier, signals.boil());
-    await clock.idle();
-
-    expect(world.log.map(({ signal }) => signal)).toEqual(["dropLid{}", "boil{}"]);
-  });
-
   it("standInBox stands for a world object a state holds and counts how often the engine disposed it", () => {
     const lid = standInBox<Lid>("lid");
-    const k = kettleOn(undefined, lid);
+    const k = kettleOn(lid);
     using _world = dummies(k);
 
     dispatch(k, signals.dropLid());

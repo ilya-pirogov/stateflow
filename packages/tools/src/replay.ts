@@ -11,13 +11,14 @@ import {
   listStates,
   lock,
   mockHandlers,
+  noOutcome,
   replaceHandlers,
   type StateInstance,
   type StateVariant,
   settled,
   sync,
 } from "@state-flow/core";
-import { answersLater, firstOutcome, onFirstDispatch } from "./dummies";
+import { answersLater, type Factories, onFirstDispatch } from "./dummies";
 import { handlersOff, TestClock } from "./index";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
 
@@ -67,8 +68,9 @@ export async function replay(
   if (recorded.cannotReplay !== null) {
     throw new Error(`replay: cannot replay this record: ${recorded.cannotReplay}`);
   }
-  const declared = declaresHandlers(definitions);
-  if (declared && answeredByAdded(recorded)) {
+  const moments = declaredMoments(definitions);
+  const declared = moments.size > 0;
+  if (declared && answeredByAdded(recorded, moments)) {
     throw new Error(
       "replay: cannot replay this record: a handler an adder registered answered in it, beside declared ones",
     );
@@ -94,9 +96,9 @@ export async function replay(
     }
     return { abort: step.abort, signal: step.signal, payload: decode(step.payload, named, standIns), markSent };
   });
-  // The open calls of each background handler, by its id, oldest first: each takes the answer of the record's step
-  // that holds it when the replay reaches that step.
-  const backgroundCalls = new Map<string, Array<(outcome: string, data: unknown) => void>>();
+  // The open call of each background handler on each node, by `<handler id> at <path>`: it takes the answer of the
+  // record's step that names them when the replay reaches that step.
+  const backgroundCalls = new Map<string, OpenBackgroundCall>();
   using world = new DisposableStack();
   if (declared) {
     onFirstDispatch(world, (target) => answerFromRecord(target, queues, backgroundCalls, named));
@@ -144,10 +146,27 @@ export async function replay(
       // An abort was sent while the transition it aborts was pending: only what is due now runs before it, the
       // answers given to the step before it among them.
       await (step.abort ? clock.idle() : settle(clock, sync(target)));
-      const { handler, outcome, data } = step.payload as { handler?: string; outcome?: string; data?: unknown };
+      const { handler, path, outcome, data } = step.payload as {
+        handler?: string;
+        path?: string;
+        outcome?: string;
+        data?: unknown;
+      };
       if (step.signal === `${handler}:${outcome}`) {
-        // A background handler's answer, a step of its own: the handler's oldest open call answers it now.
-        backgroundCalls.get(handler as string)?.shift()?.(outcome as string, data);
+        // A background handler's answer, a step of its own: its open call on the node the step names answers it now.
+        // With no call open there, the replay went another way, and the step is left to the differences.
+        const call = backgroundCalls.get(`${handler} at ${path}`);
+        backgroundCalls.delete(`${handler} at ${path}`);
+        const factory = call?.answer[outcome as string];
+        if (factory !== undefined) {
+          call?.settle(factory(data));
+        } else if (call !== undefined) {
+          // A timedOut, the one outcome with no factory (see the engine's Answers): the engine answers it on the work's
+          // own timer and aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
+          for (let due = clock.nextDue; !call.signal.aborted && due !== undefined; due = clock.nextDue) {
+            await clock.advance(due - clock.now);
+          }
+        }
       } else {
         // a factory made here gives the signal its name, by which its reducers are found
         send(defineSignal<Record<string, unknown>>(step.signal)(step.payload as Step["payload"]), {
@@ -265,53 +284,67 @@ function decode(value: unknown, named: (name: string) => any, standIns: Map<numb
     Object.entries(x).map(([key, held]) => [key.startsWith("$$") ? key.slice(1) : key, decode(held, named, standIns)]),
   );
 }
-/** Whether a definition of `definitions`, or one their `.holds()` name, declares a handler (see listStates). */
-function declaresHandlers(definitions: readonly object[]): boolean {
-  return listStates(definitions as Parameters<typeof listStates>[0]).some((definition) =>
-    definition.variants.some((variant) => variant.handlers.length > 0),
+/** Each moment and variant at which a definition of `definitions`, or one their `.holds()` name, declares a handler
+ * (see listStates), as `<moment> <state>.<variant>`. */
+function declaredMoments(definitions: readonly object[]): Set<string> {
+  return new Set(
+    listStates(definitions as Parameters<typeof listStates>[0]).flatMap((definition) =>
+      definition.variants.flatMap((variant) =>
+        variant.handlers.map(({ on }) => `${on} ${definition.name}.${variant.name}`),
+      ),
+    ),
   );
 }
-/** Whether a call of `recorded` has an outcome that only a handler an adder registered gives: OK or Ignored (null), a
- * named result or a refusal with a message. */
-function answeredByAdded(recorded: Recorded): boolean {
+/** Whether a call of `recorded` has an outcome that only a handler an adder registered gives: a named result, a
+ * refusal with a message, or OK or Ignored (null) at a variant and moment where `moments` lists no declared handler,
+ * since null is also what a declared handler gives that answered noOutcome. */
+function answeredByAdded(recorded: Recorded, moments: Set<string>): boolean {
   return recorded.steps.some((step) =>
-    step.calls.some(({ outcome }) => outcome === null || "named" in outcome || "rejected" in outcome),
+    step.calls.some(({ kind, variant, outcome }) =>
+      outcome === null ? !moments.has(`${kind} ${variant}`) : "named" in outcome || "rejected" in outcome,
+    ),
   );
 }
+/** A background handler's call the replay has not answered yet: its answer factories, its work's signal, and
+ * `settle`, which answers it. */
+type OpenBackgroundCall = { answer: Factories; signal: AbortSignal; settle: (answered: unknown) => void };
 /**
  * Stands in for every handler `target`'s flow declares (see replaceHandlers), answering from the record, as the mocks
  * of replay answer an added handler: the n-th call of a variant and moment gets the n-th outcome recorded for them, by
- * the outcome's name, and a transition handler's only once the replay sent the step its recorded call is in. A call
- * with none left answers as an unscripted dummy does (see dummies): the replay went another way than the session. A
- * background handler's call waits in `backgroundCalls` for the step that holds its answer.
+ * the outcome's name, null as noOutcome, and a transition handler's only once the replay sent the step its recorded
+ * call is in. A call with none left answers as an unscripted dummy does (see dummies): the replay went another way
+ * than the session. A background handler's call waits in `backgroundCalls`, under its handler and node, for the step
+ * that holds its answer; a later call of it on the node takes the place of one whose work the engine dropped.
  */
 function answerFromRecord(
   target: object,
   queues: Map<string, Array<[Call, Promise<void>]>>,
-  backgroundCalls: Map<string, Array<(outcome: string, data: unknown) => void>>,
+  backgroundCalls: Map<string, OpenBackgroundCall>,
   named: (name: string) => any,
 ): Disposable {
-  return replaceHandlers(target, (handler, on) => (_args, tools) => {
-    const { answer } = tools as { readonly answer: Readonly<Record<string, (data?: unknown) => unknown>> };
+  return replaceHandlers(target, (handler, { on, path }) => (_args, tools) => {
+    const { answer } = tools as { readonly answer: Factories };
     if (on === "background") {
-      return new Promise((settle) => {
-        const calls = backgroundCalls.get(handler.id) ?? [];
-        calls.push((outcome, data) => settle((answer[outcome] as (data: unknown) => unknown)(data)));
-        backgroundCalls.set(handler.id, calls);
-      });
+      const { signal } = tools as { readonly signal: AbortSignal };
+      return new Promise((settle) => backgroundCalls.set(`${handler.id} at ${path}`, { answer, signal, settle }));
     }
     // A handler's id is "<state>.<variant>.<name>", and a call is recorded under its variant's.
     const variant = handler.id.slice(0, handler.id.lastIndexOf("."));
     const next = queues.get(`${on} ${variant}`)?.shift();
     if (next === undefined) {
-      return answersLater(on) ? new Promise(() => {}) : firstOutcome(answer);
+      return answersLater(on) ? new Promise(() => {}) : noOutcome;
     }
     const [{ outcome }, sent] = next;
-    // The outcome a declared handler answered, by its name; an Error or an unsettled work as an added handler's.
-    const given = () =>
-      outcome !== null && "outcome" in outcome
+    // The outcome a declared handler answered, by its name, or none; an Error or an unsettled work as an added
+    // handler's.
+    const given = () => {
+      if (outcome === null) {
+        return noOutcome;
+      }
+      return "outcome" in outcome
         ? (answer[outcome.outcome] as (data: unknown) => unknown)(outcome.data)
         : answerOf(named(variant), outcome);
+    };
     return on === "transition" ? sent.then(given) : given();
   });
 }

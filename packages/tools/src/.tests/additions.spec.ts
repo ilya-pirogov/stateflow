@@ -5,6 +5,7 @@ import {
   defineSignal,
   defineState,
   type FlowConfig,
+  listen,
   ok,
   ResultKind,
   StateResult,
@@ -42,8 +43,9 @@ it("send resolves with the end, a refusal included, once the deliveries ran; on 
   const target = { job: { n: 0 } };
   applyFlow(target, [job], () => {}, { timers: clock });
   // Unscripted, the work never answers.
-  using world = dummies(target);
-  const events = world.hear(job.events.job);
+  using _world = dummies(target);
+  const events: string[] = [];
+  listen(target, job.events.job, (event) => events.push(event));
   expect((await clock.send(target, signals.stop())).kind).toBe(ResultKind.Rejected);
   let ended = false;
   const going = clock.send(target, signals.go()).then((result) => {

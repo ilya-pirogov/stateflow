@@ -14,8 +14,8 @@ import { printValue, statesOf } from "./print";
 
 /**
  * One call of a step on one node. Its outcome is the name and data of the outcome a declared handler answered; null
- * for OK and Ignored of a handler an adder registered, which change nothing; and `unsettled` for a transition's work
- * that had not settled when its transition ended or was dropped.
+ * for OK and Ignored of a handler an adder registered, and for a declared handler that answered noOutcome, which change
+ * nothing; and `unsettled` for a transition's work that had not settled when its transition ended or was dropped.
  */
 export type Call = {
   kind: string;
