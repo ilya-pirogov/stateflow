@@ -186,6 +186,7 @@ describe("declared transition handlers", () => {
             signals.push(signal);
             return HandlerResult.ok();
           });
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -218,6 +219,7 @@ describe("declared transition handlers", () => {
             shown.push(args);
             return answer.shown();
           });
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
         });
 
         const r = dispatch(target, start());
@@ -246,6 +248,8 @@ describe("declared transition handlers", () => {
             sm.addHandler(flow.job.ready.handlers.load, async (_args, { answer }) =>
               answered === "cached" ? answer.cached() : answer.skipped("nothing new"),
             );
+            sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+            sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
           });
 
           expect((await dispatch(target, start()).done()).kind, `${keys} ${answered}`).toBe(ResultKind.OK);
@@ -257,7 +261,13 @@ describe("declared transition handlers", () => {
           expect(
             entries.flatMap((entry) => entry.handlerResults.map(({ result }) => result)),
             `${keys} ${answered}`,
-          ).toEqual(keys.map(() => (answered === "cached" ? "OK(cached)" : "Ignored(skipped): nothing new")));
+          ).toEqual(
+            keys.flatMap(() => [
+              answered === "cached" ? "OK(cached)" : "Ignored(skipped): nothing new",
+              "OK(probed)",
+              "OK(shown)",
+            ]),
+          );
         }
       }
     });
@@ -277,6 +287,8 @@ describe("declared transition handlers", () => {
               ? answerAfter(5, signal, () => answer.refused({ status: 503 }, "busy"))
               : answerAfter(20, signal, () => answer.loaded({ size: 2 }));
           });
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -308,6 +320,8 @@ describe("declared transition handlers", () => {
               // The type refuses an outcome given at once; the cast stands for code the compiler does not check.
               return fault === "no promise" ? (answer.cached() as never) : Promise.reject(new Error("no network"));
             });
+            sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+            sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
           });
 
           const outcome = await dispatch(target, start()).done();
@@ -335,6 +349,7 @@ describe("declared transition handlers", () => {
               ? answerAfter(20, signal, () => answer.loaded({ size: 1 }))
               : answerAfter(10, signal, () => answer.cached("fresh")),
           );
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
           sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
@@ -348,6 +363,14 @@ describe("declared transition handlers", () => {
         ];
         const records = keys.flatMap((key, i) => [
           { handler: "job.ready.load", path: `desk.jobs[${key}]`, ...loads[i] },
+          {
+            handler: "job.ready.probe",
+            path: `desk.jobs[${key}]`,
+            kind: "ok",
+            name: "probed",
+            reason: undefined,
+            data: undefined,
+          },
           {
             handler: "job.ready.show",
             path: `desk.jobs[${key}]`,
@@ -369,6 +392,7 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.probe, (_args, { answer, signal }) =>
             answerAfter(1000, signal, () => answer.probed()),
           );
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -401,6 +425,7 @@ describe("declared transition handlers", () => {
             signals.push(signal);
             return answerAfter(1000, signal, () => answer.probed());
           });
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -432,6 +457,7 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.probe, (_args, { answer, signal }) =>
             answerAfter(5, signal, () => answer.lost()),
           );
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -459,6 +485,7 @@ describe("declared transition handlers", () => {
             answerAfter(1000, signal, () => answer.cached()),
           );
           sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -495,6 +522,7 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.show, ({ key }, { answer }) =>
             key === "b" ? answer.blocked() : answer.shown().onCommit(() => ran.push(`show ${key}`)),
           );
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
         });
 
         await dispatch(target, start()).done();
@@ -513,6 +541,8 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) =>
             answerAfter(key === first ? 10 : 20, signal, () => answer.loaded({ size: sizeOf(key) })),
           );
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());

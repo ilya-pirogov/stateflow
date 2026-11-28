@@ -8,6 +8,7 @@ import {
   dispatch,
   FAILURE,
   type FailureData,
+  type HandlerRef,
   HandlerResult,
   type Items,
   ignored,
@@ -110,10 +111,45 @@ describe("outcomes of declared synchronous handlers", () => {
   }
   type Stream = ReturnType<typeof defineStream>;
 
+  /**
+   * `setup`, followed by a default for every handler of `stream` it leaves unregistered, since the target's first send
+   * needs each: an enter, update, exit or commit handler answers an outcome that changes nothing (open none, check
+   * fine, apply skipped, close closed, announce announced, note noted), and the work never answers. `setup` registers
+   * through a copy of `sm` that notes each handler it registers, since a handler is registered once.
+   */
+  function withTheRest(stream: Stream, setup: (sm: StateManager) => void) {
+    return (sm: StateManager) => {
+      const registered = new Set<HandlerRef>();
+      setup({
+        ...sm,
+        addHandler: (handler: HandlerRef, implementation: never) => {
+          registered.add(handler);
+          sm.addHandler(handler, implementation);
+        },
+      } as StateManager);
+      const { open, check, apply, close, announce, watch } = stream.live.handlers;
+      const { note } = stream.failed.handlers;
+      const defaults: Array<[HandlerRef, () => void]> = [
+        [open, () => sm.addHandler(open, (_args, { answer }) => answer.none())],
+        [check, () => sm.addHandler(check, (_args, { answer }) => answer.fine())],
+        [apply, () => sm.addHandler(apply, (_args, { answer }) => answer.skipped())],
+        [close, () => sm.addHandler(close, (_args, { answer }) => answer.closed())],
+        [announce, () => sm.addHandler(announce, (_args, { answer }) => answer.announced())],
+        [watch, () => sm.addHandler(watch, () => new Promise<never>(() => {}))],
+        [note, () => sm.addHandler(note, (_args, { answer }) => answer.noted())],
+      ];
+      for (const [handler, register] of defaults) {
+        if (!registered.has(handler)) {
+          register();
+        }
+      }
+    };
+  }
+
   function applyStream(stream: Stream, setup: (sm: StateManager) => void, from: StreamProps = blank) {
     const entries: StateFlowLogEntry[] = [];
     const target = { stream: from };
-    applyFlow(target, [stream], setup, { logHandlers: [(entry) => entries.push(entry)] });
+    applyFlow(target, [stream], withTheRest(stream, setup), { logHandlers: [(entry) => entries.push(entry)] });
     return { target, entries };
   }
 
@@ -169,6 +205,8 @@ describe("outcomes of declared synchronous handlers", () => {
       ).toEqual([
         ["stream.live.open", "OK(plain)"],
         ["stream.live.check", "OK(fine)"],
+        // announce's default (see withTheRest).
+        ["stream.live.announce", "OK(announced)"],
         ["stream.live.apply", "Ignored(skipped): same volume"],
         ["stream.live.close", "Ignored(left)"],
       ]);
@@ -283,7 +321,10 @@ describe("outcomes of declared synchronous handlers", () => {
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
 
       await tick();
+      // open's and check's defaults (see withTheRest), then the case's own.
       expect(entries[0].handlerResults).toEqual([
+        { type: "enter", handlerName: "stream.live.open", stateName: "stream", result: "Ignored(none)" },
+        { type: "enter", handlerName: "stream.live.check", stateName: "stream", result: "OK(fine)" },
         {
           type: "commit",
           handlerName: "stream.live.announce",
@@ -328,9 +369,13 @@ describe("outcomes of declared synchronous handlers", () => {
       const taken: string[] = [];
       const panel = definePanel(taken);
       const target = { stream: blank, panel: { track: null } };
-      applyFlow(target, [stream, panel], (sm) => {
-        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
-      });
+      applyFlow(
+        target,
+        [stream, panel],
+        withTheRest(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        }),
+      );
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
 
@@ -344,11 +389,15 @@ describe("outcomes of declared synchronous handlers", () => {
       const panel = definePanel(taken);
       let answerWith: "none" | "refused" = "none";
       const target = { stream: blank, panel: { track: null } };
-      applyFlow(target, [stream, panel], (sm) => {
-        sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
-          answerWith === "none" ? answer.none() : answer.refused({ code: 1 }),
-        );
-      });
+      applyFlow(
+        target,
+        [stream, panel],
+        withTheRest(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
+            answerWith === "none" ? answer.none() : answer.refused({ code: 1 }),
+          );
+        }),
+      );
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
       dispatch(target, stop());
@@ -369,9 +418,13 @@ describe("outcomes of declared synchronous handlers", () => {
       const target = {
         desk: { streams: stream.items().with("a", stream.off(blank)).with("b", stream.live(blank)) },
       };
-      applyFlow(target, [desk], (sm) => {
-        sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
-      });
+      applyFlow(
+        target,
+        [desk],
+        withTheRest(stream, (sm) => {
+          sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        }),
+      );
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
 
@@ -476,8 +529,9 @@ describe("outcomes of declared synchronous handlers", () => {
       const result = send(start());
       const done = await result.done();
 
-      expect(result.outcomes.map(({ name }) => name)).toEqual(["opened"]);
-      expect(done.outcomes.map(({ name }) => name)).toEqual(["opened", "watched"]);
+      // fine is check's default (see withTheRest).
+      expect(result.outcomes.map(({ name }) => name)).toEqual(["opened", "fine"]);
+      expect(done.outcomes.map(({ name }) => name)).toEqual(["opened", "fine", "watched"]);
     });
   });
 

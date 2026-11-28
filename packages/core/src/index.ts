@@ -22,6 +22,7 @@ export {
   listHandlers,
   lock,
   observe,
+  replaceHandlers,
   settled,
   subscribeFlow,
   sync,

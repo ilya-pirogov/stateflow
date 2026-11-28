@@ -684,6 +684,29 @@ try {
 }
 ```
 
+### replaceHandlers
+
+Stands in for every declared handler of one target, for tests.
+
+```typescript {% shorthand=true %}
+function replaceHandlers(
+  target: object,
+  standIn: (handler: HandlerRef) => (args: object, tools: object) => unknown,
+): Disposable
+```
+
+Until the returned Disposable is disposed, each time the engine would call an implementation of a declared handler of
+`target`'s flow, registered or not, it calls `standIn(handler)` and calls the function that returns as it would call
+the implementation: with the handler's arguments and its tools, `answer` and, for a transition or a work, `signal`.
+So a product built as production builds it runs on stand-ins alone, and other targets keep their handlers. Handlers
+an adder registered keep running, and [setHandlersDisabled](#set-handlers-disabled) and a mock in force still stop
+declared handlers.
+
+While it is in force every declared handler counts as set. Its dispose puts the implementations back, and the
+target's next send checks again that every declared handler has one (SF103); a transition's end or a work's answer
+already under way runs with what is set then. A later call replaces an earlier one's stand-in, and the earlier one's
+dispose then changes nothing.
+
 ### lock
 
 Acquires the target's lock for a sequence of signals. Used with `await using`.
@@ -980,32 +1003,48 @@ List what a flow is made of, as plain data `JSON.stringify` writes as it is. Nei
 function listStates(states: readonly StateDefinition<any, never, any, any>[]): Array<{
   name: string;
   signals: string[];
+  facts: string[];
+  holds: Record<string, string>;
+  events: string[];
   variants: Array<{
     name: string;
     initial: boolean;
     transitional: boolean;
     async: boolean;
     signals: string[];
+    facts: string[];
+    outcomeRows: string[];
     results: string[];
+    handlers: Array<{ name: string; id: string; on: string; outcomes: Array<{ name: string; kind: string }> }>;
   }>;
 }>
 
-function listHandlers(target: object): Array<{ variant: string; kind: string; name: string }>
+function listHandlers(target: object): Array<
+  | { variant: string; kind: string; name: string; set: "stand-in" | "implementation" | "added" | null }
+  | { variant: string; kind: string; name: string }
+>
 ```
 
-`listStates` lists the definitions it is given, in that order: each one's name and the signals it takes, and its
-variants in the order of the definition's keys (the order of the `variant()` calls, with names that are integers
-first), each with its marks (the options of `variant()`), the signals it has a reducer for, in
-the order of the object given to `defineFlow` (none before `defineFlow`, and none mapped to `undefined` there), and
-the named results it declares. A nested definition an instance may hold is listed only when the caller names it.
-Transitions are not listed: one exists only as what a reducer returns.
+`listStates` lists the definitions it is given and those their `.holds()` declare, at any depth, each once, in
+pre-order: each one's name, the signals and facts it takes, the state each prop holds by its `.holds()`, its declared
+events, and its variants in the order of the definition's keys (the order of the `variant()` calls, with names that
+are integers first). Each variant has its marks (the options of `variant()`), its rows by the groups of `defineFlow`,
+in the order of the object given to it (`signals` and `facts`, the messages it has a row for, none before
+`defineFlow` and none mapped to `undefined` there; `outcomeRows`, the results and outcomes it has a row for,
+`FAILURE` left out), the named results it declares, and its declared handlers, each with its id, its moment and its
+outcomes. A nested definition no `.holds()` declares is listed only when the caller names it. Transitions are not
+listed: one exists only as what a reducer returns.
 
-`listHandlers` lists one entry per handler registered on `target`: its variant as `<state>.<variant>`, its kind
-(`enter`, `exit`, `update`, `transition` or `commit`) and the name its results carry in the log. The entries are
-grouped by variant in the order each was first registered on, then by kind, then in registration order. A handler
-given as an anonymous function inline is named `""`, or `<context>.` when it was registered with a context. A mock
-in force is not listed and hides nothing, and [setHandlersDisabled](#set-handlers-disabled) changes nothing here.
-`listHandlers` throws for a target that was never applied, or whose flow was disposed.
+`listHandlers` lists first every handler the flow of `target` declares, on every definition its states hold or whose
+`.holds()` name them, at any depth: its variant as `<state>.<variant>`, its moment as `kind`, its declared name, and
+`set`, what runs for it: `"stand-in"` while [replaceHandlers](#replace-handlers) is in force, else
+`"implementation"`, else `"added"` when an adder registered a handler of its kind on its variant, else `null`, which
+a send refuses (SF103). Then one entry per handler an adder registered, with no `set`: its variant, its kind
+(`enter`, `exit`, `update`, `transition` or `commit`) and the name its results carry in the log, grouped by variant in
+the order each was first registered on, then by kind, then in registration order. A handler given as an anonymous function inline is named
+`""`, or `<context>.` when it was registered with a context. A mock in force is not listed and hides nothing, and
+[setHandlersDisabled](#set-handlers-disabled) changes nothing here. `listHandlers` throws for a target that was never
+applied, or whose flow was disposed.
 
 ```typescript
 const mute = defineSignal("mute");
@@ -1027,9 +1066,11 @@ applyFlow(speaker, [audio], (sm) => {
 });
 
 listStates([audio]);
-// [{ name: "audio", signals: ["mute", "unmute"], variants: [
-//   { name: "unmuted", initial: true, transitional: false, async: false, signals: ["mute"], results: [] },
-//   { name: "muted", initial: false, transitional: false, async: false, signals: ["unmute"], results: [] } ] }]
+// [{ name: "audio", signals: ["mute", "unmute"], facts: [], holds: {}, events: [], variants: [
+//   { name: "unmuted", initial: true, transitional: false, async: false, signals: ["mute"], facts: [],
+//     outcomeRows: [], results: [], handlers: [] },
+//   { name: "muted", initial: false, transitional: false, async: false, signals: ["unmute"], facts: [],
+//     outcomeRows: [], results: [], handlers: [] } ] }]
 listHandlers(speaker);
 // [{ variant: "audio.muted", kind: "enter", name: "silence" }]
 ```

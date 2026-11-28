@@ -97,9 +97,11 @@ export function startCoverage(states: Parameters<typeof listStates>[0]) {
         reached.add(`variant ${variant}`);
         reached.add(`signal ${variant} ${signal[Symbol.toStringTag]}`);
       }
-      // The tap is never told of a commit handler (core src/flow.ts FlowTap.handled).
-      for (const { variant, kind } of listHandlers(target)) {
-        if (kind !== "commit" && exists.has(`variant ${variant}`)) {
+      // The tap is never told of a commit handler (core src/flow.ts FlowTap.handled). A declared handler, listed with
+      // what is set for it, refuses only by a rejected outcome it declares, which this count does not read.
+      for (const entry of listHandlers(target)) {
+        const { variant, kind } = entry;
+        if (!("set" in entry) && kind !== "commit" && exists.has(`variant ${variant}`)) {
           exists.add(`refusal ${variant} ${kind}`);
         }
       }

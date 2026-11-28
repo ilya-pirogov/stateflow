@@ -1,0 +1,57 @@
+import {
+  applyFlow,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  type FlowConfig,
+  ok,
+  type StateManager,
+} from "@state-flow/core";
+import { describe, expect, it } from "vitest";
+import { dryRun, startCoverage } from "..";
+
+/**
+ * The tools that read listHandlers on a flow that declares its handlers: they mock and count the registrations of the
+ * adders, and a declared handler is none.
+ */
+describe("tools on a flow that declares its handlers", () => {
+  const start = defineSignal("start");
+  /** A ticker: start enters on, which declares the enter handler show and the work watch. */
+  const ticker = defineState<{ n: number }>()
+    .name("ticker")
+    .signals({ start })
+    .variant("off", { initial: true })
+    .variant("on", {
+      handlers: {
+        show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
+        watch: { on: "work", args: () => ({}), outcomes: { seen: ok() } },
+      },
+    })
+    .build();
+  defineFlow(ticker.off, { start: (t) => ticker.on(t) });
+  defineFlow(ticker.on, {});
+
+  const setup = (sm: StateManager) => {
+    sm.addHandler(ticker.on.handlers.show, (_args, { answer }) => answer.shown());
+    sm.addHandler(ticker.on.handlers.watch, () => new Promise<never>(() => {}));
+  };
+  const build = (flow: FlowConfig) => {
+    const target = { ticker: { n: 0 } };
+    applyFlow(target, [ticker], setup, { ...flow, logHandlers: [() => {}] });
+    return target;
+  };
+
+  it("dryRun answers for a flow that declares a work, and lists none of its declared handlers", async () => {
+    const answer = await dryRun(build({}), start(), [ticker], build);
+
+    expect(answer).toMatchObject({ result: { kind: "OK" }, changes: [{ node: "ticker" }], handlers: [] });
+  });
+
+  it("coverage adds no refusal item for a declared handler", () => {
+    using coverage = startCoverage([ticker]);
+    dispatch(build({}), start());
+
+    expect(coverage.report().missing.filter((item) => item.startsWith("refusal"))).toEqual([]);
+  });
+});

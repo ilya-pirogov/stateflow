@@ -54,7 +54,9 @@ export async function dryRun(
   definitions: readonly object[],
   build: WalkSubject<object>["build"],
 ) {
-  const registered = listHandlers(target);
+  // The adders' registrations: a declared handler, listed with what is set for it, is stopped by handlersOff below and
+  // no mock reaches it.
+  const registered = listHandlers(target).filter((entry) => !("set" in entry));
   const start = inertStates(statesOf(target));
   // The engine says a transition is pending only through sync's promise. With none pending that promise is fulfilled
   // when sync returns, so its reaction, queued first, runs before this function resumes from the await below.

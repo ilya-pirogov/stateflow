@@ -54,6 +54,7 @@ import {
   VARIANT,
   type VARIANT_ID,
 } from "./symbols";
+import { declaredTree } from "./tree";
 import { type Infer, isPlainObject, StateFlowError, serializeDebug } from "./utils";
 
 //#region Helper Types
@@ -1054,31 +1055,54 @@ export function defineState<TProps, TDefs = any>(): StateBuilder<TProps, "", unk
 }
 
 /**
- * What the definitions `states` are made of, as plain data a report or a table is built from (JSON.stringify writes
- * it as it is): per definition, in the caller's order, its name and the names of the signals it takes; per variant,
- * in the order of the definition's own keys, its name, its marks as `initial`, `transitional` and `async` (the
- * options of `variant()`), the signals and facts it has a reducer for, in the order of the object given to defineFlow (none
- * before defineFlow, and none mapped to undefined there), and the named results it declares, in the order of their
- * object. The definition's keys are its variants as the engine itself walks them: in the order of the variant()
- * calls, except that names that are integers come first, as JavaScript orders an object's keys.
+ * What the definitions `states` are made of, with those their `.holds()` declare at any depth, as plain data a report,
+ * a table or a diagram is built from (JSON.stringify writes it as it is). Per definition, in pre-order from the
+ * caller's order, each once: its name; the names of the signals and of the facts it takes; `holds`, the name of the
+ * state each prop holds by its `.holds()` (empty when it declares none); its declared events, in the order of
+ * `.events()`; and its variants. Per variant, in the order of the definition's own keys: its name; its marks as
+ * `initial`, `transitional` and `async` (the options of `variant()`); its rows, by the groups of defineFlow, in the
+ * order of the object given to it (none before defineFlow, and none mapped to undefined there): `signals`, `facts` and
+ * `outcomeRows`, the names of the results and outcomes it has a row for, its own and other states' (FAILURE, a
+ * symbol, is not listed); `results`, the named results it declares, in the order of their object; and `handlers`, its
+ * declared handlers, in the order of their object, each with its id (`<state>.<variant>.<name>`), its moment and its
+ * outcomes' names and kinds. The definition's keys are its variants as the engine itself walks them: in the order of
+ * the variant() calls, except that names that are integers come first, as JavaScript orders an object's keys.
  *
- * It lists only the definitions it is given: a nested definition an instance may hold is listed only when the caller
- * names it too. It does not list transitions, which exist only as what a reducer returns, nor a variant's reducers
- * of other states' results.
+ * A nested definition that no `.holds()` declares is listed only when the caller names it too. It does not list
+ * transitions, which exist only as what a reducer returns.
  */
 export function listStates(states: readonly AnyDefinition[]) {
-  return states.map((def) => ({
-    name: String(def),
-    signals: Object.keys(def[SIGNALS] as object),
-    variants: Object.entries(def).map(([name, variant]) => ({
-      name,
-      initial: variant[IS_INITIAL],
-      transitional: variant[IS_TRANSITIONAL],
-      async: variant[IS_ASYNC],
-      signals: Object.keys(variant[SIGNAL_REDUCERS]),
-      results: Object.keys(variant.results),
-    })),
-  }));
+  return [...declaredTree(states)].map((def) => {
+    const facts = Object.keys(def[FACTS] as object);
+    return {
+      name: String(def),
+      signals: Object.keys(def[SIGNALS] as object),
+      facts,
+      holds: Object.fromEntries(Object.entries(def[HOLDS] ?? {}).map(([prop, held]) => [prop, String(held())])),
+      events: Object.keys(def[EVENTS]),
+      variants: Object.entries(def).map(([name, variant]) => {
+        // Both groups' rows are kept in one record by message name, since the engine reduces a fact as a signal.
+        const rows = Object.keys(variant[SIGNAL_REDUCERS]);
+        const refs = variant.handlers as Readonly<Record<string, HandlerRef>>;
+        return {
+          name,
+          initial: variant[IS_INITIAL],
+          transitional: variant[IS_TRANSITIONAL],
+          async: variant[IS_ASYNC],
+          signals: rows.filter((row) => !facts.includes(row)),
+          facts: rows.filter((row) => facts.includes(row)),
+          outcomeRows: Object.keys(variant[RESULT_REDUCERS]),
+          results: Object.keys(variant.results),
+          handlers: Object.entries(variant[HANDLERS] as HandlerSpecs).map(([handler, { on, outcomes }]) => ({
+            name: handler,
+            id: refs[handler].id,
+            on,
+            outcomes: Object.entries(outcomes).map(([outcome, { kind }]) => ({ name: outcome, kind })),
+          })),
+        };
+      }),
+    };
+  });
 }
 
 /** The names of an instance's variants, from its definition's type. */

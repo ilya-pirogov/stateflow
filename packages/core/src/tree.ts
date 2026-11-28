@@ -171,6 +171,16 @@ export function addFlowDefinitions(x: StateInstance, defs: Set<AnyDefinition>): 
   }
 }
 
+/** The definitions `states` and those their `.holds()` declare, at any depth, each once, in pre-order: the definitions
+ * a flow of `states` can hold, as a tool reads them without an instance. */
+export function declaredTree(states: readonly AnyDefinition[]): Set<AnyDefinition> {
+  const defs = new Set<AnyDefinition>();
+  for (const def of states) {
+    addDeclaredTree(def, defs);
+  }
+  return defs;
+}
+
 /**
  * Adds to `defs` the definition `def` and those its `.holds()` declares, at any depth, each once. A state may hold
  * itself, directly or through other states, so the walk stops at a definition already added.

@@ -58,6 +58,7 @@ import {
   type HandlerRegistry,
   handlersFor,
   type Implementations,
+  type StandIn,
   type StateManager,
   stateManager,
   stepResult,
@@ -272,24 +273,116 @@ export function addFlowTap(tap: FlowTap): () => void {
 }
 
 /**
- * The handlers registered on `target`, as plain data JSON.stringify writes as it is: one entry per registration, with
- * its variant as "<state>.<variant>", its kind (enter, exit, update, transition or commit) and the name its handler
- * results carry in the log. Grouped by variant in the order each was first registered on, then by kind in the order
- * each kind was first registered on that variant, then in registration order. Two definitions that share a name give
- * one variant string.
+ * The handlers of `target`, as plain data JSON.stringify writes as it is: first every handler its flow declares, then
+ * every one an adder registered. Each entry has its variant as "<state>.<variant>", its kind (the moment it runs at:
+ * enter, exit, update, transition, commit, and for a declared handler also work or call) and its name: a declared
+ * handler's declared name, or the name an added handler's results carry in the log.
  *
- * The name of a handler registered without one, an anonymous function given inline, is "", or "<context>." when it
- * was given a context. It lists every registration made so far, through applyFlow's initializer or a StateManager
- * kept from it: a mock (see mockHandlers) in force is not listed and hides none, and the handlers-off switch
- * (setHandlersDisabled) changes nothing here.
+ * The declared handlers are those of every definition the target's states hold or whose `.holds()` name them, at any
+ * depth (see addFlowDefinitions), in pre-order, each definition's variants in its keys' order and each variant's
+ * handlers in their declaration's order. Only they have `set`, what runs for each: "stand-in" while replaceHandlers is
+ * in force, else "implementation" when addHandler registered one, else "added" when an adder registered a handler of
+ * its kind on its variant; null when none is, which a send refuses (see dispatch).
+ *
+ * The added handlers are grouped by variant in the order each was first registered on, then by kind in the order
+ * each kind was first registered on that variant, then in registration order. Two definitions that share a name give
+ * one variant string. The name of a handler registered without one, an anonymous function given inline, is "", or
+ * "<context>." when it was given a context. It lists every registration made so far, through applyFlow's initializer
+ * or a StateManager kept from it: a mock (see mockHandlers) in force is not listed and hides none, and the
+ * handlers-off switch (setHandlersDisabled) changes nothing here.
  *
  * @throws StateFlowError when `target` was never applied, or its flow was disposed
  */
 export function listHandlers(target: object) {
-  const perKind = [...stateMeta(target).handlers].flatMap(([variant, kinds]) =>
+  const meta = stateMeta(target);
+  const perKind = [...meta.handlers].flatMap(([variant, kinds]) =>
     Object.entries(kinds).map(([kind, registered]) => ({ variant: String(variant), kind, registered })),
   );
-  return perKind.flatMap(({ variant, kind, registered }) => registered.map(({ name }) => ({ variant, kind, name })));
+  const added = perKind.flatMap(({ variant, kind, registered }) =>
+    registered.map(({ name }) => ({ variant, kind, name })),
+  );
+  return [...listDeclaredHandlers(target, meta), ...added];
+}
+
+/** The declared handlers of `target`'s flow, each with what runs for it, as listHandlers lists them. */
+function listDeclaredHandlers(target: object, meta: StateFlowMeta) {
+  const defs = new Set<AnyDefinition>();
+  for (const root of Object.values(prepareSnapshot(target, meta))) {
+    addFlowDefinitions(root as StateInstance, defs);
+  }
+  return [...defs].flatMap((def) =>
+    // A definition's own enumerable values are its variants.
+    Object.values(def).flatMap((variant: StateVariant) =>
+      Object.entries(variant[HANDLERS] as HandlerSpecs).map(([name, { on }]) => {
+        const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
+        return { variant: String(variant), kind: on, name, set: whatRunsFor(meta, variant, ref, on) };
+      }),
+    ),
+  );
+}
+
+/** What runs for the declared handler `ref` of `variant`, declared at the moment `on`, as listHandlers names it. A
+ * handler an adder registered on the variant for that moment counts, since it serves the moment in a flow written with
+ * the adders. */
+function whatRunsFor(
+  meta: StateFlowMeta,
+  variant: StateVariant,
+  ref: HandlerRef,
+  on: HandlerSpec["on"],
+): "stand-in" | "implementation" | "added" | null {
+  if (meta.standIn !== null) {
+    return "stand-in";
+  }
+  if (meta.implementations.has(ref)) {
+    return "implementation";
+  }
+  return meta.handlers.get(variant)?.[on] === undefined ? null : "added";
+}
+
+/**
+ * Throws when a handler the flow of `target` declares has nothing set for it (see listHandlers), naming each; otherwise
+ * marks the flow checked, so later sends skip the check until a stand-in's dispose clears the mark (see
+ * replaceHandlers). The check waits for a send, not applyFlow, so a test can build a product as production builds it
+ * and replace its handlers before anything runs.
+ */
+function checkHandlersSet(target: object, meta: StateFlowMeta): void {
+  const missing = listDeclaredHandlers(target, meta).filter(({ set }) => set === null);
+  if (missing.length > 0) {
+    const names = missing.map(({ variant, name }) => `${variant}.${name}`).join(", ");
+    throw new StateFlowError(
+      "SF103",
+      `${meta.name}: no implementation is set for ${names}; register each with addHandler, or replace the handlers with replaceHandlers`,
+    );
+  }
+  meta.checked = true;
+}
+
+/**
+ * Replaces every declared handler of `target`'s flow, registered or not, with what `standIn` gives for it, until the
+ * returned Disposable is disposed: each time the engine would call a handler's implementation, it calls
+ * `standIn(handler)` and calls the function that returns as it would call the implementation. It is how a test tool
+ * runs a product's logic with no real handler, or with every real one replaced, on one target: other targets keep
+ * theirs. Handlers an adder registered keep running, and the handlers-off switch and a mock in force still stop
+ * declared handlers (see setHandlersDisabled and mockHandlers).
+ *
+ * While it is in force every declared handler counts as set. Its dispose puts the implementations back and makes the
+ * target's next send check again that every declared handler has one (see dispatch); what is already under way, a
+ * transition's end or a work's answer, runs with what is set then. A later call replaces the stand-in of an earlier
+ * one, whose dispose then changes nothing.
+ *
+ * @throws StateFlowError when `target` was never applied, or its flow was disposed
+ */
+export function replaceHandlers(target: object, standIn: StandIn): Disposable {
+  const meta = stateMeta(target);
+  meta.standIn = standIn;
+  return {
+    [Symbol.dispose]: () => {
+      if (meta.standIn === standIn) {
+        meta.standIn = null;
+        meta.checked = false;
+      }
+    },
+  };
 }
 
 /**
@@ -328,6 +421,10 @@ type StateFlowMeta = {
   handlers: HandlerRegistry;
   /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
   implementations: Implementations;
+  /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
+  standIn: StandIn | null;
+  /** Whether a send found every declared handler set (see checkHandlersSet); a stand-in's dispose clears it. */
+  checked: boolean;
   /** The node works running on the target's nodes, by {@link nodeWorkKey}: from the commit of the step that started
    * each until its answer's step takes it, it throws, or it ends unanswered. */
   nodeWorks: Map<string, NodeWork>;
@@ -867,6 +964,8 @@ export function applyFlow<TStates extends Array<object>>(
     byValue: config.equalAnswers === "value",
     handlers,
     implementations,
+    standIn: null,
+    checked: false,
     nodeWorks: new Map(),
     logHandlers,
     states: states as StateDefinition[],
@@ -959,7 +1058,9 @@ function prepareSnapshot(target: object, meta: StateFlowMeta): FlowSnapshot {
  * @returns Result object indicating success, failure, or transition status; while a declared transition
  *   runs, a pending result whose `done()` resolves to the end it reached
  * @throws StateFlowError inside a reducer or inside this target's own dispatch, under a held lock, or
- *   while a transition is pending (unless `abort` is set); and when the target is no flow, or its flow is disposed
+ *   while a transition is pending (unless `abort` is set); and when the target is no flow, or its flow is disposed.
+ *   The target's first dispatch or send, an abort with nothing pending included, throws when a handler its flow
+ *   declares has nothing set for it (see listHandlers), naming each; so does the first after replaceHandlers' dispose
  *
  * @example
  * ```ts
@@ -1032,7 +1133,7 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  *   — that delay is what makes correct nesting possible. Omit the label for unchanged, immediate
  *   per-entry logging.
  * @returns A callable DispatchFn that dispatches signals while holding the lock, and answers every signal Rejected
- *   once the flow is disposed
+ *   once the flow is disposed; it throws, as dispatch does, when a declared handler has nothing set for it
  * @throws StateFlowError (the promise rejects) when the target is no flow
  *
  * @example
@@ -1227,8 +1328,9 @@ function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Resul
 /**
  * Reduces `signal` from the committed snapshot and runs what its reducers decided, as a send of the lock `lockId`, null
  * for a bare dispatch; a node work's answer goes to {@link takeAnswer} instead. Does not check the lock, a pending
- * transition or re-entry: its callers do. When the steps started node works, the result's done() waits for them too
- * (see {@link awaitNodeWorks}).
+ * transition or re-entry: its callers do. A signal, unlike an answer, which only finishes what a send started, runs
+ * only once every declared handler is set (see checkHandlersSet). When the steps started node works, the result's
+ * done() waits for them too (see {@link awaitNodeWorks}).
  */
 function dispatchNow(
   target: object,
@@ -1237,9 +1339,12 @@ function dispatchNow(
   options: DispatchOptions,
   lockId: symbol | null,
 ): Result {
+  const answer = (signal as Partial<AnswerMessage>)[ANSWER];
+  if (answer === undefined && !meta.checked) {
+    checkHandlersSet(target, meta);
+  }
   const run = newRun(target, meta, signal, options, null, lockId);
   const committed = prepareSnapshot(target, meta);
-  const answer = (signal as Partial<AnswerMessage>)[ANSWER];
   if (answer !== undefined) {
     return takeAnswer(run, committed, answer.work, answer.outcome);
   }
@@ -2184,7 +2289,7 @@ function runPhase(
     const { asked } = call;
     // A declared handler's `ref` is its own; an added one has none, and its return is a Result already.
     const handlers = [
-      ...declaredFor(meta.implementations, variant, kind)
+      ...declaredFor(meta, variant, kind)
         .filter((declared) => asked === undefined || declared.ref === asked.handler)
         .map((declared) => ({
           name: declared.ref.id,
@@ -2309,7 +2414,7 @@ function runCommitHandlers(
     const instance = instanceAt(snapshot, call.path) as StateInstance;
     const variant = instance[VARIANT];
     const handlers = [
-      ...declaredFor(meta.implementations, variant, "commit").map((declared) => ({
+      ...declaredFor(meta, variant, "commit").map((declared) => ({
         name: declared.ref.id,
         ref: declared.ref,
         invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined),
@@ -2406,7 +2511,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
   // addTransitionHandler and mockHandlers an added one.
   const { signal } = t.controller;
   const planned = end.enter.flatMap((call): PlannedWork[] => [
-    ...declaredFor(meta.implementations, call.instance[VARIANT], "transition").map((declared) => ({
+    ...declaredFor(meta, call.instance[VARIANT], "transition").map((declared) => ({
       call,
       name: declared.ref.id,
       ref: declared.ref,
@@ -3059,7 +3164,7 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
 function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
   const { meta } = run;
   for (const call of done.update) {
-    for (const declared of declaredFor(meta.implementations, call.instance[VARIANT], "work")) {
+    for (const declared of declaredFor(meta, call.instance[VARIANT], "work")) {
       const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
       if (running !== undefined && argsChanged(declared, call, done)) {
         const reason = `the arguments of ${call.name}'s work ${declared.ref.id} changed; the work starts again`;
@@ -3089,7 +3194,7 @@ function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean
  */
 function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
-    for (const declared of declaredFor(run.meta.implementations, call.instance[VARIANT], "work")) {
+    for (const declared of declaredFor(run.meta, call.instance[VARIANT], "work")) {
       startNodeWork(run, done.to, call, declared);
     }
   }
@@ -3956,6 +4061,7 @@ export function disposeFlow(target: object): void {
   }
   meta.handlers.clear();
   meta.implementations.clear();
+  meta.standIn = null;
   meta.reducers.clear();
   meta.emitter.removeAllListeners();
   meta.watchers.splice(0);

@@ -167,16 +167,6 @@ describe("declared synchronous handlers", () => {
         ]);
       });
     });
-
-    it("a declared handler with no implementation does not run", () => {
-      const lamp = defineLamp();
-      const target = { lamp: { level: 0, label: "" } };
-      const entries = apply(target, [lamp], () => {});
-
-      expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
-      expect(variantOf(target.lamp)).toBe("lamp.on");
-      return tick().then(() => expect(entries[0].handlerResults).toEqual([]));
-    });
   });
 
   describe("what an implementation gets", () => {
@@ -377,6 +367,7 @@ describe("declared synchronous handlers", () => {
       const { target } = applyLamp(lamp, (sm) => {
         // released carries no data, so data breaks its factory's type, hence the cast.
         sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.released({ level: 1 } as never));
+        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit());
       });
 
       const result = dispatch(target, switchOn());
@@ -423,6 +414,7 @@ describe("declared synchronous handlers", () => {
       const target = { lamp: { level: 0, label: "" } };
       const ran: string[] = [];
       apply(target, [lamp], (sm) => {
+        sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.released());
         sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
           ran.push("light");
           return answer.lit();

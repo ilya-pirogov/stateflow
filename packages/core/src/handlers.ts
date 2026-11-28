@@ -185,29 +185,38 @@ type Untyped = (args: object, tools: object) => unknown;
 /** A target's implementations of declared handlers, by the handler's ref. */
 export type Implementations = Map<HandlerRef, Untyped>;
 
-/** A declared handler of a variant that has an implementation on a target: its ref, its declaration, its
- * implementation. */
+/** What stands in for every declared handler of a target while replaceHandlers is in force: the function the engine
+ * calls in place of the handler `handler`, as it would call an implementation. */
+export type StandIn = (handler: HandlerRef) => Untyped;
+
+/** A declared handler of a variant that runs on a target: its ref, its declaration, and what runs for it, the
+ * target's stand-in or its implementation. */
 export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Untyped };
 
 /**
- * The declared handlers of `variant` at the moment `on` that have an implementation among `implementations`, in the
- * order the variant declares them. A declared handler with no implementation does not run, and none runs while the
- * handlers-off switch is on (see setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see
- * mockHandlers).
+ * The declared handlers of `variant` at the moment `on` that run on a target, in the order the variant declares them,
+ * each with what runs for it: while the target's stand-in is in force, a call of what the stand-in gives for it at
+ * that moment; otherwise the implementation its setup registered. One with neither does not run: a handler an adder
+ * registered serves its moment instead (see listHandlers). None runs while the handlers-off switch is on (see
+ * setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see mockHandlers).
  */
 export function declaredFor(
-  implementations: Implementations,
+  sources: { readonly implementations: Implementations; readonly standIn: StandIn | null },
   variant: StateVariant,
   on: HandlerSpec["on"],
 ): Declared[] {
   if (handlersDisabled || mocks.get(variant)?.[on] !== undefined) {
     return [];
   }
-  return Object.entries(variant[HANDLERS] as HandlerSpecs).flatMap(([name, spec]) => {
-    const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
-    const implementation = implementations.get(ref);
-    return spec.on === on && implementation !== undefined ? [{ ref, spec, implementation }] : [];
-  });
+  const { standIn } = sources;
+  return Object.entries(variant[HANDLERS] as HandlerSpecs)
+    .filter(([, spec]) => spec.on === on)
+    .flatMap(([name, spec]) => {
+      const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
+      const implementation: Untyped | undefined =
+        standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref)(args, tools);
+      return implementation === undefined ? [] : [{ ref, spec, implementation }];
+    });
 }
 
 /** What an event or a watch decides on: the flow's committed states after a commit (`cur`) and as of the commit before it (`prev`). */
@@ -315,7 +324,9 @@ export interface StateManager<TStates = any> {
    * Registers `implementation` for the declared handler `handler`, `state.variant.handlers.<name>`, typed from its
    * declaration (see {@link Implementation}). It runs for every node of the target's tree whose variant declares the
    * handler, as the declaration's moment says: an exit, update, enter, commit or transition handler where a handler of
-   * that kind registered by an adder runs, before those. A declared handler with no implementation does not run.
+   * that kind registered by an adder runs, before those. Every handler the flow declares needs one, a stand-in (see
+   * replaceHandlers) or a handler an adder registered on its variant for its moment: else the target's first send
+   * throws, naming each handler that has none (see dispatch).
    * @throws StateFlowError when the handler has an implementation on this target already
    */
   addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R> & AnswerTiming<R>>): void;

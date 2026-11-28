@@ -498,5 +498,10 @@
     "message": "<variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the state it holds there, or none> there",
     "cause": "An instance was built whose definition declares what it holds (.holds()), and one of its props holds a nested state or an Items in a prop the declaration leaves out, or of another definition than the one it names there.",
     "fix": "Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it."
+  },
+  "SF103": {
+    "message": "<flow>: no implementation is set for <handlers>; register each with addHandler, or replace the handlers with replaceHandlers",
+    "cause": "The target's first send, or its first after a replaceHandlers was disposed, found handlers its flow declares (on the definitions its states hold, or whose .holds() name them) with no implementation, no stand-in, and no handler an adder registered on their variant for their moment.",
+    "fix": "Register an implementation for each named handler in applyFlow's setup (sm.addHandler), or replace the target's handlers before its first send, as a test does."
   }
 }

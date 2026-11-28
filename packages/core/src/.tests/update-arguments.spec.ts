@@ -364,6 +364,7 @@ describe("update handlers run when their arguments changed", () => {
           followed.push(args);
           return answer.followed();
         });
+        sm.addHandler(knob.x.handlers.apply, (_args, { answer }) => answer.applied());
       });
 
       // The knob's own row counts; the engine rebuilds the board to hold the new knob, and a rebuild is no update of the
