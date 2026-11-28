@@ -9,6 +9,7 @@ import {
   type FlowChange,
   type InstanceOf,
   type Items,
+  listen,
   observe,
   type StateFlowLogEntry,
   subscribeFlow,
@@ -16,11 +17,13 @@ import {
 
 /**
  * Observation of nested states: observe() takes a variant of a state held below the target's top-level states, and
- * is told of every node of that state that changes into it, with the node's path; subscribeFlow delivers a FlowChange
- * per changed nested node, with its path, after its top-level state's change. Every definition with reducers is made
- * inside its test, because defineFlow binds once per variant.
+ * is told of every node of that state that changes into it, with the node's path; a nested state's declared event is
+ * decided per node of that definition that changed; subscribeFlow delivers a FlowChange per changed nested node, with
+ * its path, after its top-level state's change. Every definition with reducers is made inside its test, because
+ * defineFlow binds once per variant. The cases of observe() pin its compare, which no event has, so they keep the
+ * positional rows and props that declare nothing they hold.
  */
-describe("observe and subscribeFlow on nested states", () => {
+describe("observe, events and subscribeFlow on nested states", () => {
   // Observers, subscribers and log entries are delivered after the dispatch returns.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -149,11 +152,14 @@ describe("observe and subscribeFlow on nested states", () => {
     const rack = defineState<{ cams: Items<typeof cam> }>()
       .name("rack")
       .signals({ add, drop })
+      .holds({ cams: cam })
       .variant("up", { initial: true })
       .build();
     defineFlow(rack.up, {
-      add: (r, { id }) => ({ cams: r.cams.with(cam.live({ id })) }),
-      drop: (r, { id }) => ({ cams: r.cams.without(id) }),
+      signals: {
+        add: (r, { id }) => ({ cams: r.cams.with(cam.live({ id })) }),
+        drop: (r, { id }) => ({ cams: r.cams.without(id) }),
+      },
     });
     const target = { rack: { cams: cam.items({ key: (c) => c.id }) } };
     applyFlow(target, [rack], () => {});
@@ -216,21 +222,32 @@ describe("observe and subscribeFlow on nested states", () => {
     expect(changes[1].prev).toBe(before);
   });
 
-  it("two definitions that share a name: an observer of one's variant is told only of that definition's nodes", async () => {
+  it("two definitions that share a name: a listener of one's event hears only that definition's nodes", async () => {
     const step = defineSignal("step");
-    const a = defineState<{ n: number }>().name("twin").signals({ step }).variant("on", { initial: true }).build();
-    const b = defineState<{ n: number }>().name("twin").signals({ step }).variant("on", { initial: true }).build();
-    defineFlow(a.on, { step: (s) => ({ n: s.n + 1 }) });
-    defineFlow(b.on, { step: (s) => ({ n: s.n + 10 }) });
+    const a = defineState<{ n: number }>()
+      .name("twin")
+      .signals({ step })
+      .variant("on", { initial: true })
+      .events({ stepped: (_before, after) => after?.n })
+      .build();
+    const b = defineState<{ n: number }>()
+      .name("twin")
+      .signals({ step })
+      .variant("on", { initial: true })
+      .events({ stepped: (_before, after) => after?.n })
+      .build();
+    defineFlow(a.on, { signals: { step: (s) => ({ n: s.n + 1 }) } });
+    defineFlow(b.on, { signals: { step: (s) => ({ n: s.n + 10 }) } });
     const pair = defineState<{ a: InstanceOf<typeof a>; b: InstanceOf<typeof b> }>()
       .name("pair")
+      .holds({ a, b })
       .variant("x", { initial: true })
       .build();
     const target = { pair: { a: a.on({ n: 0 }), b: b.on({ n: 0 }) } };
     applyFlow(target, [pair], () => {});
     const told: string[] = [];
-    using _observer = observe(target, [a.on], (state, path) => {
-      told.push(`${path}: ${state.n}`);
+    using _listener = listen(target, a.events.stepped, (n, { path }) => {
+      told.push(`${path}: ${n}`);
     });
 
     dispatch(target, step());

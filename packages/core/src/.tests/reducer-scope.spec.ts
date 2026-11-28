@@ -15,9 +15,11 @@ describe("reducer-scope", () => {
     let seenInside = false;
     const s = defineState<{ n: number }>().name("s").signals({ ping }).variant("idle", { initial: true }).build();
     defineFlow(s.idle, {
-      ping: (state) => {
-        seenInside = isInReducer();
-        return s.idle(state);
+      signals: {
+        ping: (state) => {
+          seenInside = isInReducer();
+          return s.idle(state);
+        },
       },
     });
     const target = { s: s.idle({ n: 0 }) };
@@ -31,10 +33,12 @@ describe("reducer-scope", () => {
   it("a dispatch inside a reducer throws, and the dispatch that ran the reducer is refused with an Error result", async () => {
     const s = defineState<{ n: number }>().name("s2").signals({ boom }).variant("idle", { initial: true }).build();
     defineFlow(s.idle, {
-      boom: (state) => {
-        // Illegal: dispatching from inside a reducer.
-        dispatch(target, boom());
-        return s.idle(state);
+      signals: {
+        boom: (state) => {
+          // Illegal: dispatching from inside a reducer.
+          dispatch(target, boom());
+          return s.idle(state);
+        },
       },
     });
     const target = { s2: s.idle({ n: 0 }) };

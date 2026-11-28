@@ -25,13 +25,15 @@ describe("ctx.read and isIn", () => {
     .variant("fired")
     .build();
 
-  defineFlow(safety.on, { arm: (s) => safety.off({ ...s, armedBy: "arm" }) });
+  defineFlow(safety.on, { signals: { arm: (s) => safety.off({ ...s, armedBy: "arm" }) } });
   defineFlow(safety.off, {});
   defineFlow(trigger.idle, {
-    // The sibling by name: its variant decides, and its props are typed.
-    fire: (s, _, ctx) => {
-      const guard = ctx.read("safety");
-      return isIn(guard, "off") && guard.armedBy === "arm" ? trigger.fired({ shots: s.shots + 1 }) : s;
+    signals: {
+      // The sibling by name: its variant decides, and its props are typed.
+      fire: (s, _, ctx) => {
+        const guard = ctx.read("safety");
+        return isIn(guard, "off") && guard.armedBy === "arm" ? trigger.fired({ shots: s.shots + 1 }) : s;
+      },
     },
   });
   defineFlow(trigger.fired, {});
@@ -62,9 +64,11 @@ describe("ctx.read and isIn", () => {
     const bump = defineSignal("bump");
     const lone = defineState<{ n: number }>().name("lone").signals({ bump }).variant("only", { initial: true }).build();
     defineFlow(lone.only, {
-      bump: (s, _, ctx) => {
-        ctx.read("missing");
-        return s;
+      signals: {
+        bump: (s, _, ctx) => {
+          ctx.read("missing");
+          return s;
+        },
       },
     });
     const app = { lone: { n: 0 } };
