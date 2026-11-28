@@ -1804,7 +1804,7 @@ throw or a rejection goes to `console.error`. It disposes boxes also while a sta
 Until the process makes its first `DisposableBox`, the engine skips these checks and scans. From then on, each
 dispatch reads the props of every node of each set of states it may commit, of the states a fold of outcomes leaves,
 and of the states its steps change: on Node 24, a bare dispatch of a six-prop state with a nested state and a box
-takes 10.6 µs, against 9.9 µs with no box made, about 7% more.
+takes 9.9 µs, against 9.0 µs with no box made, about 10% more.
 
 ### isBox
 
@@ -2033,8 +2033,8 @@ test scripts it:
   answers it now. A background handler's answer folds as a step of its own after `resolve` returns: await `done()`
   of the send that started the handler to see it. A call stays listed until the test resolves it, also after its
   transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes nothing,
-  since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is left of its timeout: resolving the
-  work's open call ends that wait, and the engine drops the answer.
+  since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is left of
+  its timeout: resolving the work's open call ends that wait, and the engine drops the answer.
 - `calls(handler)`: the arguments of every call of `handler`, oldest first.
 - A script that throws is a handler that threw, and the engine checks an answer as it checks an implementation's.
 

@@ -244,9 +244,9 @@ handler has no implementation, naming each one missing.
   node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its variant's row of its name decides, as a signal's row does.
 - **An ignored outcome refuses nothing.** Inside a step and at a transition's end only an ok outcome with data folds,
-  so no row takes an ignored one, and the step commits as it would with ok. Where "nothing to do" must keep the node where it is, the row
-  decides it before the variant is entered, or the handler declares that outcome rejected. A background handler's
-  ignored outcome, as any of its outcomes, is a step its row decides.
+  so no row takes an ignored one, and the step commits as it would with ok. Where "nothing to do" must keep the node
+  where it is, the row decides it before the variant is entered, or the handler declares that outcome rejected. A
+  background handler's ignored outcome, as any of its outcomes, is a step its row decides.
 - **A refusal carries data.** A rejected outcome declared with data, such as `tooLong`, hands it to the failed step,
   whose `FAILURE` row decides from it (see [Refusals](/docs/refusals)).
 - **Two records are the engine's.** Beside the declared outcomes, a result may hold a record of kind `error`, a
