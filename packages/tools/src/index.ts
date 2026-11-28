@@ -1,4 +1,4 @@
-import { DisposableBox, lock, type Result, type Signal } from "@state-flow/core";
+import { DisposableBox, listen, lock, type Result, type Signal } from "@state-flow/core";
 import { doNothingOn, onFirstDispatch } from "./dummies";
 
 export { checkAbort } from "./abort";
@@ -168,18 +168,19 @@ export function handlersOff(): Disposable {
   return scope;
 }
 
+/** A declared event, `state.events.<name>`: the type listen() takes, which core does not export. */
+type EventRef = Parameters<typeof listen>[1];
+
 /**
- * Each emission of the events `names`, as `[name, payload]`, in the order the target emitted them across all of them.
- * A flow's event is emitted on a turn of the flow's timers, so for a flow on a TestClock the records appear after
- * `idle()`; a plain emitter's appear at once. A name given twice records each of its emissions twice.
+ * Each payload the flow of `target` delivers for the declared `events`, as `[the event's id, payload]`, in the order
+ * delivered across all of them (see listen). A payload is delivered on a turn of the flow's timers after the step that
+ * decided it, so its record appears after `settled(target)`, or after `idle()` for a flow on a TestClock. An event
+ * given twice records each of its payloads twice. It records for as long as the target lives.
  */
-export function recordEvents(
-  target: { on(name: string, listener: (payload: unknown) => void): unknown },
-  ...names: string[]
-): Array<[name: string, payload: unknown]> {
-  const records: Array<[name: string, payload: unknown]> = [];
-  for (const name of names) {
-    target.on(name, (payload) => records.push([name, payload]));
+export function recordEvents(target: object, ...events: EventRef[]): Array<[id: string, payload: unknown]> {
+  const records: Array<[id: string, payload: unknown]> = [];
+  for (const event of events) {
+    listen(target, event, (payload) => records.push([event.id, payload]));
   }
   return records;
 }

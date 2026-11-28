@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import {
   applyFlow,
   defineFlow,
@@ -6,9 +5,11 @@ import {
   defineState,
   type FlowConfig,
   listen,
+  lock,
   ok,
   ResultKind,
   StateResult,
+  settled,
   stateVar,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
@@ -59,17 +60,38 @@ it("send resolves with the end, a refusal included, once the deliveries ran; on 
   // The timeout's failed end committed, and its event was delivered before send resolved.
   expect(events).toEqual(["job.waiting", "job.idle"]);
 });
-it("recordEvents keeps the order of emissions across the names it records", () => {
-  const target = new EventEmitter();
-  const records = recordEvents(target, "a", "b");
-  target.emit("a", 1);
-  target.emit("c", 2);
-  target.emit("b", 3);
-  target.emit("a", 4);
-  expect(records).toEqual([
+it("recordEvents keeps the order of deliveries across the events it records", async () => {
+  const say = defineSignal<{ word: string; n: number }>("say");
+  const speaker = defineState<{ word: string; n: number }>()
+    .name("speaker")
+    .signals({ say })
+    .variant("idle", { initial: true })
+    .events({
+      a: (before, after) => (after?.word === "a" ? after.n : undefined),
+      b: (before, after) => (after?.word === "b" ? after.n : undefined),
+      c: (before, after) => (after?.word === "c" ? after.n : undefined),
+    })
+    .build();
+  defineFlow(speaker.idle, { signals: { say: (s, { word, n }) => ({ ...s, word, n }) } });
+  const target = { speaker: { word: "", n: 0 } };
+  applyFlow(target, [speaker], () => {});
+  const records = recordEvents(target, speaker.events.a, speaker.events.b);
+  // Each word under a lock of its own: a lock's release delivers the events of what changed under it, so one lock over
+  // all four would record only the last word.
+  for (const [word, n] of [
     ["a", 1],
+    ["c", 2],
     ["b", 3],
     ["a", 4],
+  ] as const) {
+    await using send = await lock(target);
+    send(say({ word, n }));
+  }
+  await settled(target);
+  expect(records).toEqual([
+    ["speaker.a", 1],
+    ["speaker.b", 3],
+    ["speaker.a", 4],
   ]);
 });
 it("dryRun asks a product that has no implementation of its declared handlers yet", async () => {

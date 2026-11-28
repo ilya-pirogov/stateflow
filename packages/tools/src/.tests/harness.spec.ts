@@ -13,7 +13,7 @@ import {
 } from "@state-flow/core";
 import { describe, expect, it, vi } from "vitest";
 import { driverState, type Manifest, media, producer, transport } from "../../../core/examples/examples";
-import { neverAnswers, recordEvents, standIn, TestClock } from "..";
+import { neverAnswers, standIn, TestClock } from "..";
 
 // The examples' signals, as their definitions carry them.
 const { play } = driverState[SIGNALS];
@@ -105,8 +105,12 @@ describe("harness", () => {
       },
       { timers: clock, start: { media: start } },
     );
-    const playerEvents = recordEvents(player, "driver");
-    const sessionEvents = recordEvents(session, "producers");
+    // These events are defined with defineEvent and emitted by the target, which recordEvents does not take: the case
+    // listens with on().
+    const playerEvents: unknown[] = [];
+    player.on("driver", (payload) => playerEvents.push(payload));
+    const sessionEvents: unknown[] = [];
+    session.on("producers", (payload) => sessionEvents.push(payload));
     // Refused: failed holds the refusal; the events wait for the clock.
     await clock.send(player, play({ url: "https://example.com/a" }));
     // send ran the clock, so its events were delivered.
@@ -130,7 +134,7 @@ describe("harness", () => {
     disposeFlow(player);
     expect([socket, mic, cam].map((box) => box.deref().disposals)).toEqual([1, 1, 1]);
     expect(worldCalls).toEqual([]);
-    expect(playerEvents.map(([, payload]) => payload)).toEqual([
+    expect(playerEvents).toEqual([
       "driver.activating(https://example.com/a)",
       "driver.failed(https://example.com/a: no manifest)",
       "driver.activating(https://example.com/b)",
@@ -138,7 +142,7 @@ describe("harness", () => {
       "driver.activating(https://example.com/c)",
       "driver.active(https://example.com/c)",
     ]);
-    expect(sessionEvents.map(([, payload]) => payload)).toEqual([
+    expect(sessionEvents).toEqual([
       { cam: "producer.active", mic: "producer.creating" },
       { cam: "producer.active", mic: "producer.active" },
       { mic: "producer.active" },

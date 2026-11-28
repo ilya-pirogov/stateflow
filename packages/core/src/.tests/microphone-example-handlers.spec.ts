@@ -84,6 +84,15 @@ describe("the microphone example, on its real handlers", () => {
     expect(mic.microphone.fallback).toBe(true);
   });
 
+  it("fails with the name of the browser's refusal of its defaults, once the device could not meet the constraints", async () => {
+    const { browser, asked } = fakeBrowser("OverconstrainedError", "NotAllowedError");
+    const mic = new Microphone(microphoneHandlers(browser));
+
+    expect(await mic.open({ deviceId: "gone" })).toBe("refused");
+    expect(asked).toEqual([{ deviceId: "gone" }, true]);
+    expect(mic.microphone.error).toBe("NotAllowedError");
+  });
+
   it("asks the browser nothing for no audio", async () => {
     const { browser, asked } = fakeBrowser();
     const mic = new Microphone(microphoneHandlers(browser));

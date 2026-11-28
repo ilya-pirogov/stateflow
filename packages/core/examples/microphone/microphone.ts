@@ -1,7 +1,7 @@
-import { applyFlow, type InstanceOf, lock, type Result, ResultKind, type StateManager } from "../../src";
+import { applyFlow, type InstanceOf, lock, type Result, ResultKind, type Signal, type StateManager } from "../../src";
 import { type AudioConstraints, microphoneSignals, microphoneState } from "./microphone.state";
 
-/** The app's microphone. Its handlers come from outside, so a test can run it on stand-ins. */
+/** The app's microphone. */
 export class Microphone {
   /** Where the microphone is: off, live or failed. applyFlow finds the field by the state's name, "microphone", and
    * puts the new instance here on every commit. */
@@ -13,6 +13,11 @@ export class Microphone {
     error: null,
   });
 
+  /**
+   * `handlers` registers the microphone's handlers: `microphoneHandlers(browser)` in the app, and in a logic test one
+   * that registers none, whose dummies then stand in for all of them. The handlers get the microphone to send it the
+   * fact streamEnded.
+   */
   constructor(handlers: (sm: StateManager, mic: Microphone) => void) {
     applyFlow(this, [microphoneState], (sm) => handlers(sm, this));
   }
@@ -23,17 +28,9 @@ export class Microphone {
    * what openStream threw when it threw.
    */
   async open(constraints: AudioConstraints) {
-    let opening: Result;
-    // The lock is released before the browser answers, which may take as long as the user does: close() must not
-    // wait behind it.
-    {
-      await using send = await lock(this);
-      // Throws here when live ignores the open; openStream's outcome is read after done().
-      opening = send(microphoneSignals.open({ constraints })).expect(ResultKind.OK);
-    }
-
+    const opening = (await this.#send(microphoneSignals.open({ constraints }))).expect(ResultKind.OK);
     const [opened] = (await opening.done()).outcomesOf(microphoneState.live.handlers.openStream);
-    if (opened.name === "error") {
+    if (opened.kind === "error") {
       throw opened.data;
     }
     return opened.name;
@@ -41,21 +38,30 @@ export class Microphone {
 
   /** Lets the microphone go; its stream stops. */
   async close(): Promise<void> {
-    await using send = await lock(this);
-    send(microphoneSignals.close()).expect(ResultKind.OK, ResultKind.Ignored);
+    await this.#send(microphoneSignals.close());
   }
 
   /** Turns the sound on or off: of the open stream, and of every stream the microphone opens later. */
   async setEnabled(enabled: boolean): Promise<void> {
-    await using send = await lock(this);
-    send(microphoneSignals.setEnabled({ enabled }));
+    await this.#send(microphoneSignals.setEnabled({ enabled }));
   }
 
   /** Has the echo canceller forget the room. Resolves to false when there is no open stream or no canceller. */
   async resetEcho(): Promise<boolean> {
-    await using send = await lock(this);
     // A call runs inside its step, so its outcome is on the send's result at once.
-    const records = send(microphoneSignals.resetEcho()).outcomesOf(microphoneState.live.handlers.resetCanceller);
+    const records = (await this.#send(microphoneSignals.resetEcho())).outcomesOf(
+      microphoneState.live.handlers.resetCanceller,
+    );
     return records.some(({ name }) => name === "reset");
+  }
+
+  /**
+   * Takes the microphone's lock, sends `signal`, and lets the lock go before it returns the send's result. So open()
+   * awaits done() with the lock released, and close() does not wait behind the browser, which may take as long as the
+   * user does.
+   */
+  async #send(signal: Signal): Promise<Result> {
+    await using send = await lock(this);
+    return send(signal);
   }
 }
