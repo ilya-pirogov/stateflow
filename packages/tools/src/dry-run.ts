@@ -26,24 +26,21 @@ import { inertStates, type WalkSubject } from "./walk";
  *   and `next` the canonical print (docs/canonical-print.md) of each side;
  * - `handlers`: the declared handlers the step would call, in the order the engine calls them: its exit, update, enter
  *   and commit handlers, then the transition and background handlers it starts; each `{ variant, kind, name }` as
- *   listHandlers names it. Which node a call is on is not given. A handler an adder registered is not listed;
- * - `fired`: `{ node, observer }` for each observer, event and watch of the second object whose callback the step
- *   would ask for, named as the log names them (a session record's `fired` has the same form), so those the
- *   builder registers. One added to `target` after it was built (observe, watch) is not seen: the engine lists none.
- * Not in it: anything a declared handler would answer (a refusal, an outcome, the failed step it would bring), anything
- * after the first step (a transition's end, a queued send, what an observer's callback would send), and what the
- * build sends. A handler an adder registered runs on the second object as it would, so what it answers is in `result`
- * and what it does to the world is done.
- * How: every target the build sends to stands in for its declared handlers from its first send (see replaceHandlers),
- * answering noOutcome, unless it has a stand-in already; a transition the build declares ends a turn after its send,
- * once its work answered, and dryRun waits for that end. Then a stand-in on the second object records each call and
- * answers noOutcome; a transition handler's call is left open, so the transition's end never runs. Only targets sent
- * to while the build runs stand in: another caller's objects keep their handlers. Every tap of the page (addFlowTap:
- * a recorder, coverage) is told the dispatch.
+ *   listHandlers names it. Which node a call is on is not given;
+ * - `fired`: `{ node, event }` for each declared event the step decides, in the order the engine decides them: `node`
+ *   the path of the node it was decided for, as the log names it, and `event` its id, `<state>.<name>`.
+ * Not in it: anything a handler would answer (a refusal, an outcome, the failed step it would bring), anything after
+ * the first step (a transition's end, a queued send, what a listener would send), and what the build sends. How: every
+ * target the build sends to stands in for its declared handlers from its first send (see replaceHandlers), answering
+ * noOutcome, unless it has a stand-in already; a transition the build declares ends a turn after its send, once its
+ * work answered, and dryRun waits for that end. Then a stand-in on the second object records each call and answers
+ * noOutcome; a transition handler's call is left open, so the transition's end never runs. Only targets sent to while
+ * the build runs stand in: another caller's objects keep their handlers. Every tap of the page (addFlowTap: a recorder,
+ * coverage) is told the dispatch.
  * @throws Error "dryRun: a transition is pending on the target; ask again once sync(target) resolved" when one is:
  *   its committed states hold the temp, and its next step is the transition's end, which no reducer decides.
- * @throws Error "dryRun: a transition the build declared is still pending: its work did not answer" when a work
- *   waits for something no stand-in answers: a call a test's dummies leave open, a mock's, or an added handler's.
+ * @throws Error "dryRun: a transition the build declared is still pending: its work did not answer" when a work waits
+ *   for something no stand-in answers: a call a test's dummies leave open.
  * @throws StateFlowError when `target` is no flow or its flow is disposed (sync's)
  */
 export async function dryRun(target: object, signal: Signal, build: WalkSubject<object>["build"]) {
@@ -93,7 +90,7 @@ export async function dryRun(target: object, signal: Signal, build: WalkSubject<
   // A bare dispatch to an object with no transition pending and no lock held runs at once, and the tap is told the
   // first step's end inside it.
   dispatch(second, signal);
-  const { result, transition, changes, fired } = first as FlowTapStep;
+  const { result, transition, changes, events } = first as FlowTapStep;
   return {
     result: {
       kind: ResultKind[result.kind],
@@ -107,6 +104,6 @@ export async function dryRun(target: object, signal: Signal, build: WalkSubject<
       next: printValue(next),
     })),
     handlers,
-    fired: fired.map(({ stateName, observerName }) => ({ node: stateName, observer: observerName })),
+    fired: events.map(({ stateName, event }) => ({ node: stateName, event })),
   };
 }

@@ -138,8 +138,7 @@ export interface CallSpec {
 /**
  * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a background
  * handler; a call's are passed by the row that asks for it), and what it may answer (`outcomes`). The synchronous
- * moments run inside a step, enter, update, exit and commit where a handler of that kind an adder registered runs (see
- * EnterHandler, StateHandler, CommitHandler), a call after the step's enter handlers:
+ * moments run inside a step (see StateManager), a call after the step's enter handlers:
  * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
  *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
  *   one refuses the step. An update handler runs only when its arguments changed: when what its builder makes from the
@@ -154,10 +153,10 @@ export interface CallSpec {
  *   without data.
  *
  * `transition` declares part of the work of a declared transition whose end enters the variant, which is declared
- * `{ async: true }`; it runs where a transition handler an adder registered runs (see TransitionHandler), before those,
- * with arguments built on the end's target. An ok outcome with data folds into the node at the transition's end
- * through the variant's row of its name, and every other state with a row of that name takes it in the end step; a
- * rejected outcome ends the transition in its failed, whose FAILURE gets its name and its data.
+ * `{ async: true }` (see Implementation), with arguments built on the end's target. An ok outcome with data folds into
+ * the node at the transition's end through the variant's row of its name, and every other state with a row of that name
+ * takes it in the end step; a rejected outcome ends the transition in its failed, whose FAILURE gets its name and its
+ * data.
  *
  * `background` declares a handler that runs while the lock is free; see {@link BackgroundSpec}. `call` declares a handler a
  * row runs by answering `StateResult.call`; see {@link CallSpec}.
@@ -221,8 +220,11 @@ export interface DelegatingOutcome<Id extends string = string, Name extends stri
    * This outcome with `delegates` added after the ones it carries. When the step whose handler answered it commits, the
    * engine calls them right after the commit, before the commit handlers, in the order of the handler calls; a step
    * that does not commit drops them, whatever the outcome's kind. So a handler that replaces a resource releases the
-   * old one here, and a refused step leaves the world as it leaves the state. A delegate runs and throws as a delegate
-   * of HandlerResult.onCommit does.
+   * old one here, and a refused step leaves the world as it leaves the state. A transition handler's delegates run when
+   * its transition's end step commits, before those of the end step's own handlers, in the order of the work's calls. A
+   * delegate is synchronous and its return value is ignored; a throw is logged as a commit handler's is, named by the
+   * handler whose outcome carried it, and the next delegate still runs. Like a handler, a delegate must not dispatch to
+   * or dispose its own target synchronously: that throws.
    */
   onCommit(...delegates: Array<() => void>): DelegatingOutcome<Id, Name>;
 }

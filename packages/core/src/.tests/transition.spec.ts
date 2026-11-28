@@ -10,15 +10,13 @@ import {
   FAILURE,
   type FlowChange,
   type HandlerRef,
-  HandlerResult,
   type InstanceOf,
   type Items,
   ignored,
   isIn,
   listen,
   lock,
-  mockHandlers,
-  observe,
+  noOutcome,
   ok,
   type ReducerContext,
   ResultKind,
@@ -28,7 +26,6 @@ import {
   type StateInstance,
   type StateManager,
   StateResult,
-  setHandlersDisabled,
   stateVar,
   subscribeFlow,
   sync,
@@ -46,7 +43,6 @@ import { Verdict } from "../result";
  * or a refused end step takes the node to its failed. An asynchronous variant is entered only that way. Every
  * definition with reducers is made inside its test, because defineFlow binds once per variant. A declared handler
  * gets no instance before its step: it runs before the step commits, so a case reads that instance from the target.
- * Cases that test the adders, the handlers-off switch, mocks or observers are still written with them.
  */
 describe("transition", () => {
   const start = defineSignal("start");
@@ -55,9 +51,9 @@ describe("transition", () => {
 
   /**
    * A part, a or b (asynchronous). a declares the update handler touch, which may refuse, and the enter handler
-   * arrive; b declares the transition handler load, which may refuse. A flow that holds a part when it is first sent to
-   * sets all three. A state's outcomes are named apart from those of the other states of its flow, since a state's row
-   * of a name takes another state's outcome of that name.
+   * arrive; b declares the transition handler load, which may refuse. A flow whose job holds parts (see jobShape) sets
+   * all three. A state's outcomes are named apart from those of the other states of its flow, since a state's row of a
+   * name takes another state's outcome of that name.
    */
   const part = defineState<{ v: number }>()
     .name("part")
@@ -93,7 +89,10 @@ describe("transition", () => {
     Record<string, HandlerSpec<JobProps> & { readonly on: Exclude<HandlerSpec["on"], "transition"> }>
   >;
 
-  /** A job, idle, running, done (asynchronous) or failed, whose variants declare the handlers `handlers` gives. */
+  /**
+   * A job, idle, running, done (asynchronous) or failed, whose variants declare the handlers `handlers` gives. With
+   * `holdsParts` its prop parts holds parts, whose declared handlers its flow then needs too; without, it holds none.
+   */
   const jobShape = <
     I extends StepHandlers = NoHandlers,
     R extends StepHandlers = NoHandlers,
@@ -101,17 +100,21 @@ describe("transition", () => {
     F extends StepHandlers = NoHandlers,
   >(
     handlers: { idle?: I; running?: R; done?: D; failed?: F } = {},
-  ) =>
-    defineState<JobProps>()
-      .name("job")
-      .signals({ start, reset, bump })
-      .variant("idle", { initial: true, handlers: handlers.idle })
-      .variant("running", { handlers: handlers.running })
-      .variant("done", { async: true, handlers: handlers.done })
-      .variant("failed", { handlers: handlers.failed })
-      // The job's parts are left out, so every job reads as its n.
-      .stringRepr((s) => `n=${s.n}`)
-      .build();
+    holdsParts = false,
+  ) => {
+    const named = defineState<JobProps>().name("job");
+    return (
+      (holdsParts ? named.holds({ parts: part }) : named)
+        .signals({ start, reset, bump })
+        .variant("idle", { initial: true, handlers: handlers.idle })
+        .variant("running", { handlers: handlers.running })
+        .variant("done", { async: true, handlers: handlers.done })
+        .variant("failed", { handlers: handlers.failed })
+        // The job's parts are left out, so every job reads as its n.
+        .stringRepr((s) => `n=${s.n}`)
+        .build()
+    );
+  };
   type JobDef = ReturnType<typeof jobShape>;
 
   /** done's transition handler, the whole work of most jobs: it answers worked, or refused for "nope". */
@@ -197,12 +200,6 @@ describe("transition", () => {
     });
   }
 
-  /** A work that settles with `result` after `ms`, for the cases written with the adders. */
-  const settling = (ms: number, result: () => HandlerResult) => async (): Promise<HandlerResult> => {
-    await sleep(ms);
-    return result();
-  };
-
   /** An Error with no string form: its toString throws. */
   class ToStringThrows extends Error {
     override toString(): string {
@@ -210,7 +207,7 @@ describe("transition", () => {
     }
   }
 
-  // Runs the timers due now (subscribeFlow, observers and listeners deliver on a 0 ms timer) and the pending
+  // Runs the timers due now (subscribeFlow and listeners deliver on a 0 ms timer) and the pending
   // microtasks (log entries are delivered on one).
   const flush = async (): Promise<void> => {
     await vi.advanceTimersByTimeAsync(0);
@@ -221,7 +218,6 @@ describe("transition", () => {
   });
 
   afterEach(() => {
-    setHandlersDisabled(false);
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -466,13 +462,16 @@ describe("transition", () => {
     it("is every transition handler of every asynchronous variant the end enters, nested states included, started together in the order of the enter calls, with one AbortSignal", async () => {
       const keyOf = (_s: JobProps, ctx: ReducerContext) => ({ key: ctx.key });
       const job = defineJobReducer(
-        jobShape({
-          // Each handler has an outcome of its own name: a variant names each outcome once.
-          done: {
-            first: { on: "transition", args: keyOf, outcomes: { firstDone: ok() } },
-            second: { on: "transition", args: keyOf, outcomes: { secondDone: ok() } },
+        jobShape(
+          {
+            // Each handler has an outcome of its own name: a variant names each outcome once.
+            done: {
+              first: { on: "transition", args: keyOf, outcomes: { firstDone: ok() } },
+              second: { on: "transition", args: keyOf, outcomes: { secondDone: ok() } },
+            },
           },
-        }),
+          true,
+        ),
         (job, s) =>
           StateResult.transition(
             job.done({ n: s.n + 1, parts: part.items().with("k", part.b({ v: 1 })) }),
@@ -496,6 +495,8 @@ describe("transition", () => {
           calls.push(["part.b", signal, key]);
           return answer.loaded();
         });
+        sm.addHandler(part.a.handlers.touch, (_args, { answer }) => answer.touched());
+        sm.addHandler(part.a.handlers.arrive, (_args, { answer }) => answer.partArrived());
       });
 
       const r = dispatch(t, start());
@@ -515,36 +516,21 @@ describe("transition", () => {
       expect(String(t.job)).toBe("job.done(n=1)");
     });
 
-    // The handlers-off switch, whose subject this is, has no counterpart: a stand-in (replaceHandlers) runs as the
-    // work, so the end waits for its answer.
-    it("none, or every one disabled with no mock: the end runs inside the send, next commits at once, and the dispatch writes two entries", async () => {
-      for (const disabled of [false, true]) {
-        const job = defineJob(jobShape());
-        const entries: StateFlowLogEntry[] = [];
-        const work = vi.fn(async () => HandlerResult.rejected("never runs"));
-        const t = make(
-          job,
-          (sm) => {
-            if (disabled) {
-              sm.addTransitionHandler(job.done, work);
-            }
-          },
-          entries,
-        );
-        setHandlersDisabled(disabled);
-        {
-          await using send = await lock(t);
-          const r = send(start());
-          expect(r.kind, `disabled: ${disabled}`).toBe(ResultKind.OK);
-          expect(String(t.job)).toBe("job.done(n=1)");
-        }
-        await flush();
-        expect(work).not.toHaveBeenCalled();
-        expect(entries.map((e) => [e.transition, e.finalResult, e.isAsync])).toEqual([
-          ["temp", "InTransition", false],
-          ["final", "OK", false],
-        ]);
+    it("none: the end runs inside the send, next commits at once, and the dispatch writes two entries", async () => {
+      const job = defineJob(jobShape());
+      const entries: StateFlowLogEntry[] = [];
+      const t = make(job, () => {}, entries);
+      {
+        await using send = await lock(t);
+        const r = send(start());
+        expect(r.kind).toBe(ResultKind.OK);
+        expect(String(t.job)).toBe("job.done(n=1)");
       }
+      await flush();
+      expect(entries.map((e) => [e.transition, e.finalResult, e.isAsync])).toEqual([
+        ["temp", "InTransition", false],
+        ["final", "OK", false],
+      ]);
     });
 
     it("a declared transition handler's builder gets next as its reducer declared it, on the end's snapshot before any fold, with its key; the implementation gets the transition's signal while the target still holds the instance next replaces", async () => {
@@ -776,10 +762,10 @@ describe("transition", () => {
     it.each([
       {
         what: "no promise",
-        standIn: () => HandlerResult.ok(),
-        text: "StateFlowError: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its HandlerResult.",
+        standIn: () => noOutcome,
+        text: "StateFlowError: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its outcome.",
         reason:
-          "Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its HandlerResult.",
+          "Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its outcome.",
       },
       {
         what: "a return whose then throws when it is read",
@@ -795,17 +781,17 @@ describe("transition", () => {
       {
         what: "a promise of a value that is no outcome",
         standIn: async () => 42,
-        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
         reason:
-          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
       },
       {
         // A result of the engine's own kinds is no outcome either.
         what: "a promise of a pending result",
         standIn: async () => Verdict.pending(Promise.resolve(Verdict.ok())),
-        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
         reason:
-          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
       },
       {
         // The engine reads no prototype to tell an outcome: the value is simply no outcome.
@@ -819,9 +805,9 @@ describe("transition", () => {
               },
             },
           ),
-        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
         reason:
-          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
       },
     ])("a stand-in work that returns $what takes the node to failed, whose FAILURE reducer, when its variant has one, gets the refusal's reason; done() gives the refusal, and the failed entry the work's handler result", async ({
       standIn,
@@ -862,85 +848,6 @@ describe("transition", () => {
       }
     });
 
-    // What only an added transition handler gives: a HandlerResult.error, and a value whose prototype throws while
-    // the engine reads it to tell a HandlerResult.
-    it.each([
-      ["an Error", () => settling(10, () => HandlerResult.error(new Error("broken")))(), "Error: broken", "broken"],
-      [
-        "a value whose prototype throws when it is checked",
-        async () =>
-          new Proxy(
-            {},
-            {
-              getPrototypeOf() {
-                throw new Error("proto boom");
-              },
-            },
-          ),
-        "Error: proto boom",
-        "proto boom",
-      ],
-    ])("an added work that settles to %s takes the node to failed, whose FAILURE reducer, when its variant has one, gets the refusal's reason; done() gives the refusal, and the failed entry the work's handler result", async (_what, settle, text, reason) => {
-      for (const withReducer of [true, false]) {
-        const label = withReducer ? "with a FAILURE reducer" : "without one";
-        const job = defineState<{ n: number; reason?: string }>()
-          .name("job")
-          .signals({ start })
-          .variant("idle", { initial: true })
-          .variant("running")
-          .variant("done", { async: true })
-          .variant("failed")
-          .build();
-        defineFlow(job.idle, {
-          start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
-        });
-        if (withReducer) {
-          defineFlow(job.failed, {}, { [FAILURE]: (s, failure) => ({ ...s, reason: failure.reason }) });
-        }
-        const target = { job: { n: 0 } };
-        const entries: StateFlowLogEntry[] = [];
-        // The cases break the handler type on purpose, hence the cast.
-        applyFlow(
-          target,
-          [job],
-          (sm) => sm.addTransitionHandler(job.done, Object.defineProperty(settle, "name", { value: "work" }) as never),
-          { logHandlers: [(entry) => entries.push(entry)] },
-        );
-
-        const r = dispatch(target, start());
-        expect(r.kind, label).toBe(ResultKind.InTransition);
-        await vi.advanceTimersByTimeAsync(10);
-        const outcome = await r.done();
-
-        expect(String(outcome), label).toBe(text);
-        const typed = target as unknown as { job: InstanceOf<typeof job> };
-        expect(stateVar(typed.job), label).toBe(job.failed);
-        expect(typed.job.reason, label).toBe(withReducer ? reason : undefined);
-        await flush();
-        expect(
-          entries.map((e) => e.transition),
-          label,
-        ).toEqual(["temp", "failed"]);
-        expect(entries[1].handlerResults, label).toContainEqual(
-          expect.objectContaining({ type: "transition", handlerName: "work", result: text }),
-        );
-      }
-    });
-
-    // A context is an adder's argument: a declared handler is named by its declaration.
-    it("a context whose name cannot be read is refused when the handler is registered, before any transition", () => {
-      const unnamed = {
-        get [Symbol.toStringTag](): string {
-          throw new Error("no name");
-        },
-      };
-      const job = defineJob(jobShape());
-
-      expect(() =>
-        make(job, (sm) => sm.addTransitionHandler(job.done, async () => HandlerResult.ok(), unnamed)),
-      ).toThrow("no name");
-    });
-
     // Each handler that can refuse the end step after the work's ok: temp's exit, next's enter, and the update of
     // a part at a key that temp and next both hold. failed shares temp's part, which the committed job holds, so the
     // failed step updates nothing. The failed end leaves temp too, so it calls temp's exit again: a refusing exit
@@ -966,13 +873,16 @@ describe("transition", () => {
       } as const;
       const kept = part.items().with("k", part.a({ v: 0 }));
       const job = defineJobReducer(
-        jobShape({
-          running: {
-            leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), cannotLeave: rejected("end refuses") } },
+        jobShape(
+          {
+            running: {
+              leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), cannotLeave: rejected("end refuses") } },
+            },
+            done: { work, arrive },
+            failed: { arrive },
           },
-          done: { work, arrive },
-          failed: { arrive },
-        }),
+          true,
+        ),
         (job, s) =>
           StateResult.transition(
             job.done({ n: s.n + 1, parts: part.items().with("k", part.a({ v: 1 })) }),
@@ -1134,7 +1044,7 @@ describe("transition", () => {
 
     it("a next or a failed that holds a nested state temp does not have puts it in at the end: next's part enters with its transition handler as the work, and when that refuses, failed's part enters", async () => {
       for (const refuses of [false, true]) {
-        const job = defineJobReducer(jobShape(), (job, s) =>
+        const job = defineJobReducer(jobShape({}, true), (job, s) =>
           StateResult.transition(
             job.done({ n: s.n + 1, parts: part.items().with("k", part.b({ v: 1 })) }),
             job.running({ n: s.n }),
@@ -1151,6 +1061,7 @@ describe("transition", () => {
             calls.push(`enter ${String(p)} at ${String(key)} from ${String(t.job.parts?.get(key as string))}`);
             return answer.partArrived();
           });
+          sm.addHandler(part.a.handlers.touch, (_args, { answer }) => answer.touched());
         });
 
         const outcome = await dispatch(t, start()).done();
@@ -1183,6 +1094,7 @@ describe("transition", () => {
       defineFlow(tag.set, { outcomes: { labeled: (t, { label }) => ({ ...t, label }) } });
       const job = defineState<{ n: number; tag: InstanceOf<typeof tag> }>()
         .name("job")
+        .holds({ tag })
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("running")
@@ -1254,6 +1166,7 @@ describe("transition", () => {
       let parsed = 0;
       const strict = defineState<{ job: InstanceOf<typeof job> }>()
         .name("strict")
+        .holds({ job })
         .variant("x", { initial: true })
         .parser((p) => {
           parsed += 1;
@@ -1521,6 +1434,7 @@ describe("transition", () => {
         .build();
       const job = defineState<{ n: number; lamp: InstanceOf<typeof lamp> }>()
         .name("job")
+        .holds({ lamp })
         .signals({ go })
         .variant("active", {
           initial: true,
@@ -1589,6 +1503,7 @@ describe("transition", () => {
         .build();
       const slot = defineState<{ producer: InstanceOf<typeof producer> }>()
         .name("slot")
+        .holds({ producer })
         .signals({ start })
         .variant("empty", { initial: true })
         .variant("busy")
@@ -1700,6 +1615,7 @@ describe("transition", () => {
         .build();
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ start, bump })
         .variant("idle", { initial: true })
         .variant("lit", { async: true, handlers: handlers.panelLit })
@@ -1761,6 +1677,7 @@ describe("transition", () => {
       const { lamp, panel } = definePanel();
       const rack = defineState<{ panel: InstanceOf<typeof panel> }>()
         .name("rack")
+        .holds({ panel })
         .signals({ start })
         .variant("x", { initial: true })
         .build();
@@ -1784,6 +1701,7 @@ describe("transition", () => {
       const { lamp, panel } = definePanel();
       const rack = defineState<{ panel: InstanceOf<typeof panel> }>()
         .name("rack")
+        .holds({ panel })
         .variant("x", { initial: true })
         .build();
 
@@ -1891,30 +1809,6 @@ describe("transition", () => {
         expect(r.kind, label).toBe(ResultKind.Error);
         expect(r.error?.message, label).toBe(message);
         expect(t.panel, label).toBe(before);
-      }
-    });
-
-    // The adder's and the mock's check: a declared transition handler off an asynchronous variant does not compile
-    // (see the fixture of declared-transitions.spec.ts).
-    it("addTransitionHandler and a transition mock on a variant not declared asynchronous throw, a transitional one included", () => {
-      const lamp = defineState<{ watts: number }>()
-        .name("lamp")
-        .variant("off", { initial: true })
-        .variant("warming", { transitional: true })
-        .variant("on", { async: true })
-        .build();
-      for (const variant of [lamp.warming, lamp.off]) {
-        const message = `${String(variant)} is not asynchronous: only a variant declared with { async: true } has transition handlers`;
-
-        // Cast, as plain JavaScript would pass it: the variant's type refuses it too.
-        expect(() =>
-          applyFlow({ lamp: { watts: 5 } }, [lamp], (sm) =>
-            sm.addTransitionHandler(variant as never, async () => HandlerResult.ok()),
-          ),
-        ).toThrow(message);
-        expect(() => mockHandlers(variant, { transition: async () => HandlerResult.ok() } as never)).toThrow(message);
-        // Its other kinds take handlers and mocks.
-        using _enter = mockHandlers(variant, { enter: () => HandlerResult.ok() });
       }
     });
 
@@ -2158,7 +2052,7 @@ describe("transition", () => {
           [
             "exit",
             (lamp) => () => StateResult.transition(lamp.on({ n: 1 }), lamp.broken({ n: 1 }), lamp.off({ n: 1 })),
-            "StateFlowError: Handler 'lamp.off.h' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+            "StateFlowError: Handler 'lamp.off.h' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
           ],
           [
             "enter",
@@ -2190,125 +2084,6 @@ describe("transition", () => {
       } finally {
         process.off("unhandledRejection", onUnhandled);
       }
-    });
-  });
-
-  // An observer's compare has no counterpart among declared events, so these cases are written with an observer.
-  describe("an observer compare that throws", () => {
-    it("during the temp commit: temp commits and the transition runs to its end; the temp entry logs the throw as that observer's result, and console.error reports it", async () => {
-      const job = defineWorkingJob();
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      const entries: StateFlowLogEntry[] = [];
-      const t = make(
-        job,
-        (sm) => sm.addHandler(job.done.handlers.work, (_args, { answer }) => answerAfter(10, answer.worked)),
-        entries,
-      );
-      const thrown = new Error("compare boom");
-      using _observer = observe(
-        t,
-        [job.running],
-        function seen() {},
-        () => {
-          throw thrown;
-        },
-      );
-
-      const r = dispatch(t, start());
-
-      expect(r.kind).toBe(ResultKind.InTransition);
-      expect(String(t.job)).toBe("job.running(n=0)");
-      expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on job.running threw:", thrown);
-      await vi.advanceTimersByTimeAsync(10);
-      expect((await r.done()).kind).toBe(ResultKind.OK);
-      expect(String(t.job)).toBe("job.done(n=1)");
-      await flush();
-      expect(entries.map((e) => [e.transition, e.finalResult])).toEqual([
-        ["temp", "InTransition"],
-        ["final", "OK"],
-      ]);
-      expect(entries[0].observers).toEqual([
-        { stateName: "job", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-      ]);
-    });
-
-    it("during the end step's commit after the work: next commits, done() is OK, the end's entry logs the throw, console.error reports it, and the work's signal never aborts", async () => {
-      const job = defineWorkingJob();
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      let workSignal: AbortSignal | undefined;
-      const entries: StateFlowLogEntry[] = [];
-      const t: Target = make(
-        job,
-        (sm) =>
-          sm.addHandler(job.done.handlers.work, async (_args, { answer, signal }) => {
-            workSignal = signal;
-            await sleep(100);
-            return answer.worked();
-          }),
-        entries,
-      );
-      const thrown = new Error("compare boom");
-      using _observer = observe(
-        t,
-        [job.done],
-        function seen() {},
-        () => {
-          throw thrown;
-        },
-      );
-
-      const r = dispatch(t, start());
-      await vi.advanceTimersByTimeAsync(100);
-
-      expect((await r.done()).kind).toBe(ResultKind.OK);
-      expect(String(t.job)).toBe("job.done(n=1)");
-      expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on job.done threw:", thrown);
-      expect(workSignal?.aborted).toBe(false);
-      await flush();
-      expect(entries[1]).toMatchObject({ transition: "final", finalResult: "OK" });
-      expect(entries[1].observers).toEqual([
-        { stateName: "job", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-      ]);
-    });
-
-    it("during the failed end's commit (here the timeout's): failed commits, done() is the timeout's Error, the failed end's entry logs the throw, console.error reports it, and the queued sends settle", async () => {
-      const job = defineWorkingJob({ timeoutMs: 100 });
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      const entries: StateFlowLogEntry[] = [];
-      const t = make(
-        job,
-        (sm) => sm.addHandler(job.done.handlers.work, (_args, { answer }) => answerAfter(1000, answer.worked)),
-        entries,
-      );
-      const thrown = new Error("compare boom");
-      using _observer = observe(
-        t,
-        [job.failed],
-        function seen() {},
-        () => {
-          throw thrown;
-        },
-      );
-      const holder = await lock(t);
-      const r = holder(start());
-      // Only failed and done take reset: OK shows that failed committed.
-      const queued = holder(reset());
-
-      await vi.advanceTimersByTimeAsync(100);
-
-      expect((await r.done()).error).toMatchObject({ kind: "timeout" });
-      expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on job.failed threw:", thrown);
-      expect((await queued.done()).kind).toBe(ResultKind.OK);
-      expect(String(t.job)).toBe("job.idle(n=0)");
-      await holder[Symbol.asyncDispose]();
-      expect(entries[1]).toMatchObject({
-        transition: "failed",
-        finalResult:
-          "TransitionAborted: job did not reach job.done within 100 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.",
-      });
-      expect(entries[1].observers).toEqual([
-        { stateName: "job", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-      ]);
     });
   });
 

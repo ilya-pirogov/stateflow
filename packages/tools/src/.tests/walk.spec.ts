@@ -8,12 +8,10 @@ import {
   defineState,
   dispatch,
   FAILURE,
-  HandlerResult,
   type Infer,
   type InstanceOf,
   type Items,
   lock,
-  mockHandlers,
   ok,
   ResultKind,
   rejected,
@@ -25,17 +23,7 @@ import {
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import { media, producer, transport } from "../../../core/examples/examples";
-import {
-  dummies,
-  neverAnswers,
-  standIn,
-  standInBox,
-  type TestClock,
-  type WalkSamples,
-  type WalkSubject,
-  walk,
-  walkPath,
-} from "..";
+import { dummies, standInBox, type TestClock, type WalkSamples, type WalkSubject, walk, walkPath } from "..";
 
 // A feed loads a url, takes the world's parts for it, and holds the world's connection in a DisposableBox. A mistake is
 // planted in a feed of its own, as a variant takes one flow: "merge" adds parts where it should replace them, "stale"
@@ -64,19 +52,21 @@ function defineFeed(mistake: Mistake) {
   const empty = { parts: [], partsUrl: null, conn: null };
   const load = (s: FeedProps, { url }: { url: string }) =>
     StateResult.transition(feed.open({ ...empty, url }), feed.opening({ ...s, url }), feed.idle(s));
-  defineFlow(feed.idle, { load });
+  defineFlow(feed.idle, { signals: { load } });
   defineFlow(feed.open, {
-    load,
-    close: () => feed.idle({ ...empty, url: null }),
-    connected: (s, { conn }) => ({ ...s, conn }),
-    answer: (s, { url, parts }) => {
-      if (mistake === "live") {
-        s.conn?.deref();
-      }
-      if (mistake !== "stale" && url !== s.url) {
-        return StateResult.ignored("parts of another url");
-      }
-      return { ...s, parts: mistake === "merge" ? [...s.parts, ...parts] : parts, partsUrl: url };
+    signals: {
+      load,
+      close: () => feed.idle({ ...empty, url: null }),
+      connected: (s, { conn }) => ({ ...s, conn }),
+      answer: (s, { url, parts }) => {
+        if (mistake === "live") {
+          s.conn?.deref();
+        }
+        if (mistake !== "stale" && url !== s.url) {
+          return StateResult.ignored("parts of another url");
+        }
+        return { ...s, parts: mistake === "merge" ? [...s.parts, ...parts] : parts, partsUrl: url };
+      },
     },
   });
   return feed;
@@ -130,13 +120,23 @@ function feedSubject(mistake: Mistake): WalkSubject<Feed> {
       close: { call: (f) => f.close() },
       parts: { fact: (f) => ifUrl(f, (url) => signals.answer({ url, parts: ["p1"] })) },
       "stale parts": { fact: (f) => ifUrl(f, () => signals.answer({ url: "old", parts: ["p0"] })) },
-      connected: { fact: (f) => ifUrl(f, () => signals.connected({ conn: standIn({}) })) },
+      connected: { fact: (f) => ifUrl(f, () => signals.connected({ conn: boxed({}) })) },
     },
     invariants: { "parts are the url's": (f) => f.feed.partsUrl === null || f.feed.partsUrl === f.feed.url },
     stepTime: 0,
   };
 }
 const bfs = (depth: number) => ({ depth, runs: 0, runLength: 0, seed: 1 });
+/** `value` itself in a DisposableBox, counting in `disposals` how often the engine disposed it. */
+function boxed<T extends object>(value: T): DisposableBox<T & Disposable & { readonly disposals: number }> {
+  const counted = Object.assign(value, {
+    disposals: 0,
+    [Symbol.dispose]: () => {
+      counted.disposals += 1;
+    },
+  });
+  return DisposableBox.of(counted);
+}
 
 it("reaches a fixed point of a correct feed, or stops at its bound, and reports states and steps", async () => {
   // Without boxes of its own per start, a sibling step after "close" from a state with a connection ends in SF028. States:
@@ -207,9 +207,8 @@ it("fails a fact whose second telling commits an equal instance, in a flow that 
     path: ["load a", "parts"],
   });
 });
-it("finds a step that does not settle: a transition whose mocked world never answers", async () => {
-  using _silent = mockHandlers(feeds.none.open, { transition: neverAnswers });
-  expect((await walk(feedSubject("none"), bfs(2))).failure).toEqual({ check: "settles", path: ["load a"] });
+it("finds a step that does not settle: a transition whose world never answers", async () => {
+  expect((await walk(linkSubject(false, 0), bfs(2))).failure).toEqual({ check: "settles", path: ["go"] });
 });
 it("moves the clock stepTime after each action, so a world that answers within it is heard", async () => {
   const subject = feedSubject("none");
@@ -293,14 +292,18 @@ const track = defineState<{ id: string; source: DisposableBox<object> }>()
   .build();
 const list = defineState<{ tracks: Items<typeof track> }>()
   .name("list")
+  .holds({ tracks: track })
   .signals(listSignals)
   .variant("on", { initial: true })
   .build();
 // A track that is there, or one that is gone, is a fact: told again, its reducer ignores it.
 defineFlow(list.on, {
-  add: (s, { id, source }) =>
-    s.tracks.has(id) ? StateResult.ignored("held") : { ...s, tracks: s.tracks.with(track.on({ id, source })) },
-  remove: (s, { id }) => (s.tracks.has(id) ? { ...s, tracks: s.tracks.without(id) } : StateResult.ignored("not held")),
+  signals: {
+    add: (s, { id, source }) =>
+      s.tracks.has(id) ? StateResult.ignored("held") : { ...s, tracks: s.tracks.with(track.on({ id, source })) },
+    remove: (s, { id }) =>
+      s.tracks.has(id) ? { ...s, tracks: s.tracks.without(id) } : StateResult.ignored("not held"),
+  },
 });
 it("walks a keyed set of nested states that hold DisposableBoxes", async () => {
   const subject: WalkSubject<{ list: Infer<typeof list> }> = {
@@ -311,8 +314,8 @@ it("walks a keyed set of nested states that hold DisposableBoxes", async () => {
     },
     definitions: [list, track],
     actions: {
-      "add a": { fact: () => listSignals.add({ id: "a", source: standIn({}) }) },
-      "add b": { fact: () => listSignals.add({ id: "b", source: standIn({}) }) },
+      "add a": { fact: () => listSignals.add({ id: "a", source: boxed({}) }) },
+      "add b": { fact: () => listSignals.add({ id: "b", source: boxed({}) }) },
       "remove a": { fact: () => listSignals.remove({ id: "a" }) },
     },
     invariants: {},
@@ -325,13 +328,13 @@ it("gives a method that reads a box's value what the fact put in it, in every ob
   const subject = feedSubject("none");
   subject.actions = {
     "load a": subject.actions["load a"],
-    "connected x": { fact: (f) => ifUrl(f, () => signals.connected({ conn: standIn({ name: "x" }) })) },
+    "connected x": { fact: (f) => ifUrl(f, () => signals.connected({ conn: boxed({ name: "x" }) })) },
     "conn name": { call: (f) => f.connName() },
   };
   expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, states: 3 });
 });
 it("never disposes a value a step started with, when the step's object drops it", async () => {
-  const conn = standIn({});
+  const conn = boxed({});
   const subject = feedSubject("none");
   subject.actions = {
     "load a": subject.actions["load a"],
@@ -371,7 +374,7 @@ it("gives a boxed value's own keys and array-ness to a method that reads them", 
   const subject = feedSubject("none");
   subject.actions = {
     "load a": subject.actions["load a"],
-    "connected list": { fact: (f) => ifUrl(f, () => signals.connected({ conn: standIn(["a", "b"]) })) },
+    "connected list": { fact: (f) => ifUrl(f, () => signals.connected({ conn: boxed(["a", "b"]) })) },
     "read list": {
       call: (f) => {
         const list = f.feed.conn?.deref();
@@ -383,17 +386,49 @@ it("gives a boxed value's own keys and array-ness to a method that reads them", 
   };
   expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, states: 3 });
 });
-it("takes a world's failure, a timeout included, as the application's path, not an engine Error", async () => {
-  for (const transition of [
-    neverAnswers,
-    async () => {
-      throw new Error("network down");
+// A link whose go declares a transition into up, within the default 500 ms; its connect is the world.
+const go = defineSignal("go");
+const link = defineState<{ n: number }>()
+  .name("link")
+  .signals({ go })
+  .variant("down", { initial: true })
+  .variant("connecting", { transitional: true })
+  .variant("up", {
+    async: true,
+    handlers: { connect: { on: "transition", args: () => ({}), outcomes: { connected: ok() } } },
+  })
+  .build();
+defineFlow(link.down, { signals: { go: (l) => StateResult.transition(link.up(l), link.connecting(l), link.down(l)) } });
+/** A subject of the link on its dummies, whose connect throws when `throws` and otherwise never answers. */
+function linkSubject(throws: boolean, stepTime: number): WalkSubject<{ link: Infer<typeof link> }> {
+  return {
+    build(flow) {
+      const target = { link: { n: 0 } };
+      applyFlow(target, [link], () => {}, flow);
+      const world = dummies(target);
+      if (throws) {
+        world.answer(link.up.handlers.connect, () => {
+          throw new Error("network down");
+        });
+      }
+      return target;
     },
-    async () => HandlerResult.error(new Error("network down")),
-  ]) {
-    using _world = mockHandlers(feeds.none.open, { transition });
-    // The feed's default timeout is 500 ms.
-    expect((await walk({ ...feedSubject("none"), stepTime: 500 }, bfs(2))).failure).toBeNull();
+    definitions: [link],
+    actions: {
+      go: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(go()).done();
+        },
+      },
+    },
+    invariants: {},
+    stepTime,
+  };
+}
+it("takes a world's failure, a timeout included, as the application's path, not an engine Error", async () => {
+  for (const throws of [false, true]) {
+    expect((await walk(linkSubject(throws, 500), bfs(2))).failure, String(throws)).toBeNull();
   }
 });
 
@@ -491,26 +526,29 @@ const task = defineState<{ why: string | null }>()
   .signals(taskSignals)
   .variant("idle", { initial: true })
   .variant("busy", { transitional: true })
-  .variant("done", { async: true })
+  .variant("done", {
+    async: true,
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } } },
+  })
   .variant("failed")
   .build();
 defineFlow(task.idle, {
-  run: (s) => StateResult.transition(task.done(s), task.busy(s), task.failed(s)),
-  poke: () => {
-    throw new Error("poked");
+  signals: {
+    run: (s) => StateResult.transition(task.done(s), task.busy(s), task.failed(s)),
+    poke: () => {
+      throw new Error("poked");
+    },
   },
 });
-defineFlow(
-  task.failed,
-  {},
-  { [FAILURE]: (s, { data }) => ({ ...s, why: (data as { why: string }).why.toUpperCase() }) },
-);
-it("sees a reducer that throws on a mock's refusal, and a muted dispatch whose reducer throws", async () => {
-  using _world = mockHandlers(task.done, { transition: async () => HandlerResult.rejected("no") });
+defineFlow(task.failed, {
+  outcomes: { [FAILURE]: (s, { data }) => ({ ...s, why: (data as { why: string }).why.toUpperCase() }) },
+});
+it("sees a reducer that throws on a dummy's refusal, and a muted dispatch whose reducer throws", async () => {
   const subject: WalkSubject<{ task: Infer<typeof task> }> = {
     build(flow) {
       const target = { task: { why: null } };
       applyFlow(target, [task], () => {}, flow);
+      dummies(target).answer(task.done.handlers.work, (_args, answer) => answer.refused());
       return target;
     },
     definitions: [task],
@@ -654,8 +692,6 @@ it("answers a background outcome that only another state has a row for, and asks
     .build();
   const alarm = defineState<{ n: number }>()
     .name("alarm")
-    // Unused, but defineFlow's type asks a state that takes no signal for a FAILURE row.
-    .signals({ hush: defineSignal("hush") })
     .variant("quiet", { initial: true })
     .variant("ringing")
     .build();

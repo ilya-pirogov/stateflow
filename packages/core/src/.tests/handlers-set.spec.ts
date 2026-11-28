@@ -7,7 +7,6 @@ import {
   defineState,
   dispatch,
   type HandlerRef,
-  HandlerResult,
   type InstanceOf,
   type Items,
   lock,
@@ -48,8 +47,8 @@ describe("every declared handler is set", () => {
         handlers: { spin: { on: "enter", args: (m) => ({ rpm: m.rpm }), outcomes: { spun: ok() } } },
       })
       .build();
-    defineFlow(motor.idle, { start: (m) => motor.running({ rpm: 100 + m.rpm }) });
-    defineFlow(motor.running, { stop: (m) => motor.idle(m) });
+    defineFlow(motor.idle, { signals: { start: (m) => motor.running({ rpm: 100 + m.rpm }) } });
+    defineFlow(motor.running, { signals: { stop: (m) => motor.idle(m) } });
     return motor;
   }
 
@@ -85,7 +84,7 @@ describe("every declared handler is set", () => {
         handlers: { watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ m: number }>() } } },
       })
       .build();
-    defineFlow(ticker.off, { start: (t) => ticker.on(t) });
+    defineFlow(ticker.off, { signals: { start: (t) => ticker.on(t) } });
     defineFlow(ticker.on, {
       signals: { bump: (t) => ({ ...t, bumps: t.bumps + 1 }) },
       outcomes: { seen: (t, { m }) => ({ ...t, n: m }) },
@@ -110,10 +109,12 @@ describe("every declared handler is set", () => {
       })
       .build();
     defineFlow(job.idle, {
-      start: (j) => StateResult.transition(job.ready(j), job.loading(j), job.idle(j), { timeoutMs: 60_000 }),
+      signals: {
+        start: (j) => StateResult.transition(job.ready(j), job.loading(j), job.idle(j), { timeoutMs: 60_000 }),
+      },
     });
     defineFlow(job.loading, {});
-    defineFlow(job.ready, { stop: (j) => job.idle(j) });
+    defineFlow(job.ready, { signals: { stop: (j) => job.idle(j) } });
     return job;
   }
 
@@ -148,26 +149,11 @@ describe("every declared handler is set", () => {
       expect(() => dispatch(target, start(), { abort: true })).toThrow("no implementation is set for");
     });
 
-    it("a handler an adder registered on the declaring variant for its moment counts as set", () => {
-      const motor = defineMotor();
-      const target = { motor: { rpm: 0 } };
-      const calls: string[] = [];
-      apply(target, [motor], (sm) => {
-        sm.addExitHandler(motor.idle, () => HandlerResult.ok());
-        sm.addEnterHandler(motor.running, () => {
-          calls.push("added spin");
-          return HandlerResult.ok();
-        });
-      });
-
-      expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
-      expect(calls).toEqual(["added spin"]);
-    });
-
-    it("checks a definition the flow holds without a .holds() that names it, as the items of an Items", () => {
+    it("checks a definition that a .holds() names, as that of an empty Items", () => {
       const motor = defineMotor();
       const shop = defineState<{ motors: Items<typeof motor> }>()
         .name("shop")
+        .holds({ motors: motor })
         .signals({ start })
         .variant("open", { initial: true })
         .build();

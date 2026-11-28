@@ -51,9 +51,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 
 <!-- Generated from src/error-codes.json by src/.tests/agent-guide.spec.ts; to regenerate, run `npx vitest run -u agent-guide` in packages/core. -->
 
-**SF001** Cannot deref a Box inside a reducer; read it in a handler (enter, exit, update, transition or commit) or an observer.
+**SF001** Cannot deref a Box inside a reducer; read it in a handler or in a listener of an event.
 - Cause: A reducer called deref() on a Box. Reducers are pure, and a Box holds a live resource.
-- Fix: Read the Box in a handler or an observer; give the reducer what it needs as payload or props.
+- Fix: Read the Box in a handler or in a listener of an event; give the reducer what it needs as payload or props.
 
 **SF002** Items of <definition>: a map takes with(key, item)
 - Cause: with() on Items that are a map got one argument.
@@ -99,21 +99,17 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A nested state of the initial instance would enter a variant marked async, which only a declared transition enters.
 - Fix: Start in a synchronous variant and enter this one with StateResult.transition.
 
-**SF013** <flow> has no emit method, which defineEvent("<event>") needs
-- Cause: The initializer defined an event on an object that has no emit method.
-- Fix: Give the object an emit(name, payload) method, or drop the event.
-
-**SF014** <state> and <state> both declare a result named <name>; every state with a result reducer of that name takes it, so one state of a flow declares it
-- Cause: Two state definitions of one flow declare a named result of the same name.
-- Fix: Rename one of the results, or declare it on one state only.
+**SF014** <state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it
+- Cause: Two state definitions of one flow declare an outcome of the same name.
+- Fix: Rename one of the outcomes, or declare it on one state only.
 
 **SF015** Cannot dispatch from inside a reducer
 - Cause: A reducer called dispatch or a lock's send. Reducers are pure.
 - Fix: Return the change from the reducer; send from a handler or from outside the flow.
 
 **SF016** Cannot dispatch to <flow> from inside its own dispatch
-- Cause: A handler, observer or tap sent to the object whose step is running.
-- Fix: Return a named result from the handler, or send after the dispatch returns.
+- Cause: A handler, a listener or a tap sent to the object whose step is running.
+- Fix: Answer an outcome from the handler, or send after the dispatch returns.
 
 **SF017** nothing to abort: no transition is pending and the lock is held
 - Cause: A Rejected result: an abort was sent while no transition was pending and another caller held the lock.
@@ -164,23 +160,23 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Make a new box for the resource instead of reusing the disposed one.
 
 **SF029** <the refusal of the failed step>
-- Cause: A handler of the failed step, or a result reducer folding into it, refused. A failed step commits whatever its handlers answer, so the refusal is an Error of the result.
+- Cause: A handler of the failed step, or a row folding into it, refused. A failed step commits whatever its handlers answer, so the refusal is an Error of the result.
 - Fix: Make the failed variant's handlers succeed; report trouble there through state, not a refusal.
 
 **SF030** <where> answered for <path>, which this step changes already; two answers would decide one state
-- Cause: A result reducer of another state answered for a node the step changes already.
-- Fix: Let one of the two decide that node: drop the result reducer's change or the step's.
+- Cause: A row of another state answered for a node the step changes already.
+- Fix: Let one of the two decide that node: drop the row's change or the step's.
 
 **SF031** <where> answered for a node the transition of <path> decides at its next or failed; two answers would decide one state
-- Cause: A result reducer answered for a node a pending transition decides at its next or failed: in that transition's temp step, or by replacing or removing its node at another transition's end.
-- Fix: Fold the result into the transition's next and failed, or into a node outside them.
+- Cause: A row of an outcome answered for a node a pending transition decides at its next or failed: in that transition's temp step, or by replacing or removing its node at another transition's end.
+- Fix: Fold the outcome into the transition's next and failed, or into a node outside them.
 
 **SF032** <where> would leave <path> in a transitional variant, which commits only as the temp of a declared transition
-- Cause: A result reducer's answer leaves a node in a variant marked transitional.
-- Fix: Return a variant that is not transitional from the result reducer.
+- Cause: A row's answer to an outcome leaves a node in a variant marked transitional.
+- Fix: Return a variant that is not transitional from the row.
 
 **SF033** <where>: <path> enters <variant>, whose entry is asynchronous; declare a transition
-- Cause: A result reducer's answer enters a variant marked async, which only a declared transition enters.
+- Cause: A row's answer to an outcome enters a variant marked async, which only a declared transition enters.
 - Fix: Enter that variant through a signal reducer that returns StateResult.transition.
 
 **SF034** failed: <the refusal that ended the transition>
@@ -235,41 +231,21 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: The reason of a transition's AbortSignal (TransitionAborted of kind disposed) when disposeFlow ran during its work.
 - Fix: Stop the work on abort and release what it acquired.
 
-**SF047** <variant>: mockHandlers mocks enter, exit, update, transition and commit handlers, not <key>
-- Cause: mockHandlers got a key that is not a handler kind.
-- Fix: Use only the keys enter, exit, update, transition and commit.
-
-**SF048** <variant>: its <kind> handlers are mocked already; dispose that mock first
-- Cause: mockHandlers mocked a kind of a variant that a live mock covers already.
-- Fix: Dispose the first mock (using mocks = ...) before mocking again.
-
-**SF049** <variant> is not asynchronous: only a variant declared with { async: true } has transition handlers
-- Cause: A transition handler was registered or mocked on a variant not marked async.
-- Fix: Declare the variant with { async: true }, or use an enter handler.
-
 **SF050** Handler '<handler>' returned a promise; enter, exit, update and call handlers are synchronous
 - Cause: An enter, exit, update or call handler is async or returned a promise.
 - Fix: Answer synchronously; put the waiting in a transition or background handler.
 
-**SF051** exit handler '<handler>' returned the named result <name>; only an enter, update or transition handler may
-- Cause: An exit handler returned a named result; the node it leaves holds no instance to fold it into.
-- Fix: Return the named result from an enter, update or transition handler.
-
 **SF052** Transition handler '<handler>' returned no promise
 - Cause: A transition handler returned a value that is not a promise.
-- Fix: Make the transition handler async, or return a promise of its HandlerResult.
+- Fix: Make the transition handler async, or return a promise of its outcome.
 
 **SF053** Handler '<handler>' did not answer with one of its outcomes
-- Cause: A handler returned, or its promise resolved to, a value no answer factory made (for a declared handler) or that is no HandlerResult (for one an adder registered).
-- Fix: Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.
-
-**SF054** Handler '<handler>' on <variant> returned <variant>'s named result <name>
-- Cause: A handler returned a named result of another variant than the one it was registered on.
-- Fix: Return a named result of the handler's own variant.
+- Cause: A handler returned, or its promise resolved to, a value no answer factory of its declaration made.
+- Fix: Answer through the factories the implementation gets, answer.<outcome>().
 
 **SF056** <where> returned <what>; it answers with next only
-- Cause: A result reducer of another state returned StateResult.transition, a failed or StateResult.call.
-- Fix: Return the next instance or props only from a result reducer.
+- Cause: A row by which another state takes an outcome returned StateResult.transition, a failed or StateResult.call.
+- Fix: Return the next instance or props only from a row of another state's outcome.
 
 **SF057** <where> returned <instance>, whose key <key> is not its own
 - Cause: A reducer of an element of a keyed set returned an instance whose key differs from the element's.
@@ -280,7 +256,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Read a state the flow was applied with, by its name.
 
 **SF059** <where> returned a promise; reducers are synchronous
-- Cause: A signal or result reducer is async or returned a promise.
+- Cause: A signal reducer or a row of an outcome is async or returned a promise.
 - Fix: Return the next state synchronously; put the waiting in a transition handler.
 
 **SF060** <where> returned no StateResult, instance or props
@@ -291,21 +267,21 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A reducer returned an instance of another state definition than its own.
 - Fix: Return an instance of the reducer's own state, made by one of its variants.
 
-**SF062** <call>: <variant> has no result reducer for <name>
-- Cause: A named result reached a variant that declares no result reducer of that name.
-- Fix: Add the result reducer to the variant's defineFlow, or return the result from the variant that has it.
+**SF062** <call>: <variant> has no row for <name>
+- Cause: An outcome with data reached a variant whose defineFlow has no row of that name.
+- Fix: Add the row under outcomes in the variant's defineFlow.
 
 **SF063** <where> changed a nested state; nested states change only through a step
-- Cause: A result reducer returned props whose nested states differ from the ones it got.
+- Cause: A row of an outcome returned props whose nested states differ from the ones it got.
 - Fix: Keep the nested states as they are; change them with a signal their own reducers take.
 
 **SF064** no reducer for <signal> in <variants>
 - Cause: An Ignored result: no variant the states are in has a reducer for the signal.
 - Fix: Add a reducer for the signal to the variant, or expect Ignored where it is not handled.
 
-**SF065** Result is abstract: a reducer returns a StateResult, a handler a HandlerResult
+**SF065** Result is abstract: a reducer returns a StateResult, a handler answers an outcome
 - Cause: Result was constructed directly.
-- Fix: Use StateResult in a reducer and HandlerResult in a handler.
+- Fix: Return a StateResult from a reducer, and answer through the answer factories from a handler.
 
 **SF066** <the result expect() refused: its signal, handler, kind, state, and error or message>
 - Cause: expect() got a result of a kind it was not given. The result's error, when it has one, is its cause.
@@ -427,17 +403,17 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: The reason of a background handler's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the handler, at its node, before its answer was taken.
 - Fix: Have the handler stop on abort and release what it acquired; its answer will not be taken.
 
-**SF097** <variant>: <name> is declared twice among its named results and its handlers' outcomes
-- Cause: Two handlers of one variant, or a handler and the variant's named results, declare one name; the variant's row of a name takes every result and outcome of that name.
-- Fix: Give each named result and each outcome of a variant's handlers a name of its own.
+**SF097** <variant>: <name> is declared twice among its handlers' outcomes
+- Cause: Two handlers of one variant declare one outcome name; the variant's row of a name takes every outcome of that name.
+- Fix: Give each outcome of a variant's handlers a name of its own.
 
 **SF098** <signal> answers for none of the pending transitions; they continue
 - Cause: A Rejected result: no answer of an abort's reducers is at or inside a pending transition's declaring node, and none replaces or removes one, so the abort would end no transition.
 - Fix: Give the abort signal a reducer on the temp of the transition it should end.
 
 **SF099** <where> answered for a node the waiting abort decides at <path>; two answers would decide one state
-- Cause: A result reducer, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.
-- Fix: Fold the result into a node the abort does not decide, or let the abort end that transition too.
+- Cause: A row of an outcome, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.
+- Fix: Fold the outcome into a node the abort does not decide, or let the abort end that transition too.
 
 **SF100** <path>: its background handler <handler> did not answer within <ms> ms
 - Cause: The reason of a background handler's AbortSignal (TransitionAborted of kind timeout): the handler declares timedOut(ms) and had not answered when that time passed, so the engine answered the timedOut outcome in its place.
@@ -448,9 +424,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Have the handler stop on abort and release what it acquired; it runs again with the new arguments, and the answer of this run will not be taken.
 
 **SF102** <variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the state it holds there, or none> there
-- Cause: An instance was built whose definition declares what it holds (.holds()), and one of its props holds a nested state or an Items in a prop the declaration leaves out, or of another definition than the one it names there.
+- Cause: An instance was built one of whose props holds a nested state or an Items where its definition's .holds() does not declare it: in a prop it leaves out, or of another definition than the one it names there, or anywhere when the definition declares nothing it holds.
 - Fix: Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it.
 
 **SF103** <flow>: no implementation is set for <handlers>; register each with addHandler, or replace the handlers with replaceHandlers
-- Cause: The target's first send, or its first after a replaceHandlers was disposed, found handlers its flow declares (on the definitions its states hold, or whose .holds() name them) with no implementation, no stand-in, and no handler an adder registered on their variant for their moment.
+- Cause: The target's first send, or its first after a replaceHandlers was disposed, found handlers its flow declares (on the definitions its states hold, or whose .holds() name them) with no implementation and no stand-in.
 - Fix: Register an implementation for each named handler in applyFlow's setup (sm.addHandler), or replace the target's handlers before its first send, as a test does.

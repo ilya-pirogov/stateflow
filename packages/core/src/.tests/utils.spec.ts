@@ -221,6 +221,7 @@ describe("serializeDebug", () => {
       const port = defineState<{ open: boolean }>().name("port").variant("up", { initial: true }).build();
       const box = defineState<{ id: number; port: ReturnType<typeof port.up>; spares: ReturnType<typeof port.items> }>()
         .name("box")
+        .holds({ port, spares: port })
         .variant("on", { initial: true })
         .build();
       const inst = box.on({

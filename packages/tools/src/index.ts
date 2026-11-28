@@ -1,4 +1,4 @@
-import { DisposableBox, type EventRef, listen, lock, type Result, type Signal } from "@state-flow/core";
+import { type EventRef, listen, lock, type Result, type Signal } from "@state-flow/core";
 import { doNothingOn, onFirstDispatch } from "./dummies";
 
 export { checkAbort } from "./abort";
@@ -120,23 +120,6 @@ export class TestClock {
   }
 }
 
-/**
- * A transition handler for a world that never answers. It rejects once the work's signal aborts: an accepted abort
- * waits for the work to settle or for the transition's deadline, so a work that ignored the abort would hold it
- * until the timeout.
- */
-export function neverAnswers(
-  _next: unknown,
-  _snapshot: unknown,
-  _prev: unknown,
-  _key: unknown,
-  signal: AbortSignal,
-): Promise<never> {
-  return new Promise((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-}
-
 // The handlersOff scopes that are open, and the stand-ins they set: every target sent to while one is open keeps its
 // stand-in until the last of them ends. A set, not a count, so that ending a scope twice takes nothing away from
 // another scope. The first scope opened while none is replaces the stack, so the one it starts with is never used.
@@ -144,13 +127,12 @@ const openScopes = new Set<Disposable>();
 let standIns = new DisposableStack();
 
 /**
- * Turns off the declared handlers, not those an adder registered, which keep running. Until the scope ends, each
- * target sent to stands in for every declared handler from its first send on (see replaceHandlers): each answers
- * noOutcome, so no implementation runs and a declared handler needs none. A target that already has a stand-in, a
- * test's dummies, keeps it. While several scopes are open, the stand-ins stay until the last of them ends, in whatever
- * order they end. Ending a scope twice changes nothing. Open it with `using`: a scope a failed test left open keeps
- * the stand-ins for the tests after it. A declared transition ends a turn after its send, once its work's stand-in
- * answered, not inside it.
+ * Turns off the handlers. Until the scope ends, each target sent to stands in for every declared handler from its first
+ * send on (see replaceHandlers): each answers noOutcome, so no implementation runs and a handler needs none. A target
+ * that already has a stand-in, a test's dummies, keeps it. While several scopes are open, the stand-ins stay until the
+ * last of them ends, in whatever order they end. Ending a scope twice changes nothing. Open it with `using`: a scope a
+ * failed test left open keeps the stand-ins for the tests after it. A declared transition ends a turn after its send,
+ * once its work's stand-in answered, not inside it.
  */
 export function handlersOff(): Disposable {
   const scope: Disposable = {
@@ -182,23 +164,4 @@ export function recordEvents(target: object, ...events: EventRef[]): Array<[id: 
     listen(target, event, (payload) => records.push([event.id, payload]));
   }
   return records;
-}
-
-/**
- * Puts `value` itself in a DisposableBox, adding `disposals`, which counts how often the engine disposed it, and the
- * `Symbol.dispose` that counts. The value is the one the test gave, so its class, methods and getters stay; a value
- * that cannot take new fields (frozen, sealed or not extensible) throws. A value that has `disposals` or
- * `Symbol.dispose`, its own or inherited, does not compile. One stand-in per value: a value given again counts from 0.
- */
-export function standIn<T extends object>(
-  value: T & { disposals?: never; [Symbol.dispose]?: never },
-): DisposableBox<T & Disposable & { readonly disposals: number }> {
-  const given: T = value; // The parameter's extra type only refuses those two keys; the value is a T.
-  const stand = Object.assign(given, {
-    disposals: 0,
-    [Symbol.dispose]: () => {
-      stand.disposals += 1;
-    },
-  });
-  return DisposableBox.of(stand);
 }

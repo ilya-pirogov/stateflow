@@ -3,18 +3,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import {
-  defineState,
-  type EnterHandler,
-  type HandlerMocks,
-  type HandlerResult,
-  type InstanceOf,
-  type Result,
-  type StateHandler,
-  StateResult,
-  type TransitionHandler,
-  type UpdateHandler,
-} from "..";
+import { defineState, type HandlerResult, type InstanceOf, type Result, StateResult } from "..";
 import { type DEF, IS_ASYNC, type VARIANT } from "../symbols";
 
 /**
@@ -84,62 +73,12 @@ describe("typing", () => {
         InstanceOf<typeof driver>[typeof VARIANT][typeof DEF][typeof Symbol.toStringTag]
       >().toEqualTypeOf<"driver">();
     });
-  });
-
-  /** What only the adders, named results and mocks type: the handlers each adder takes, by their variant. */
-  describe("relations that hold for the adders and named results", () => {
-    const driver = defineState<{ url: string; manifest: string | null }>()
-      .name("driver")
-      .variant("idle", { initial: true })
-      .variant("active", { async: true, results: { loaded: (data) => data as { manifest: string } } })
-      .build();
-
-    it("a variant's result factory takes the parser's return type and returns a HandlerResult of that variant", () => {
-      expectTypeOf(driver.active.results.loaded).parameter(0).toEqualTypeOf<{ manifest: string }>();
-      expectTypeOf(driver.active.results.loaded).returns.toEqualTypeOf<HandlerResult<"driver.active">>();
-    });
-
-    it("the four plain results fit every handler; a named result fits its variant's enter and update handlers, not its exit handlers", () => {
-      expectTypeOf<HandlerResult>().toMatchTypeOf<HandlerResult<"driver.active">>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<ReturnType<StateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<ReturnType<UpdateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().toMatchTypeOf<ReturnType<EnterHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().toMatchTypeOf<ReturnType<UpdateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().not.toMatchTypeOf<HandlerResult<"driver.idle">>();
-      expectTypeOf<HandlerResult<"driver.active">>().not.toMatchTypeOf<
-        ReturnType<StateHandler<typeof driver.active>>
-      >();
-    });
 
     it("StateResult and HandlerResult are both Results and neither is the other", () => {
       expectTypeOf<StateResult>().toMatchTypeOf<Result>();
       expectTypeOf<HandlerResult>().toMatchTypeOf<Result>();
       expectTypeOf<StateResult>().not.toMatchTypeOf<HandlerResult>();
       expectTypeOf<HandlerResult>().not.toMatchTypeOf<StateResult>();
-    });
-
-    it("handlers get the instance type of their variant", () => {
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>[0]>().toEqualTypeOf<
-        ReturnType<typeof driver.active>
-      >();
-      expectTypeOf<ReturnType<typeof driver.active>>().toMatchTypeOf<InstanceOf<typeof driver>>();
-    });
-
-    it("an enter, update or transition handler takes five arguments, the last an AbortSignal, an exit handler four; a transition handler returns a promise of its variant's results", () => {
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<Parameters<UpdateHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<UpdateHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<Parameters<StateHandler<typeof driver.active>>["length"]>().toEqualTypeOf<4>();
-      expectTypeOf<Parameters<TransitionHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<TransitionHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<ReturnType<TransitionHandler<typeof driver.active>>>().toEqualTypeOf<
-        Promise<HandlerResult<"driver.active">>
-      >();
-      expectTypeOf<Promise<HandlerResult>>().toMatchTypeOf<ReturnType<TransitionHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerMocks<typeof driver.active>["transition"]>().toEqualTypeOf<
-        TransitionHandler<typeof driver.active> | undefined
-      >();
     });
   });
 });

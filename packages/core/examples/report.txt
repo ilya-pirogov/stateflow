@@ -20,6 +20,8 @@ driver.failed reducer stop
 driver.idle
 driver.idle initial
 driver.idle reducer play
+media holds producers producer
+media holds transport transport
 media.active
 media.active reducer addProducer
 media.active reducer close

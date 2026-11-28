@@ -18,8 +18,8 @@ import errorCodes from "../error-codes.json";
 /**
  * Facts: what the world reports, beside the signals the application sends. A state lists the facts it takes with
  * `.facts()`, and a variant's rows for them go under `facts` in defineFlow's grouped form, `{ signals, facts, outcomes }`,
- * where `outcomes` holds every result reducer: named results, handlers' outcomes, FAILURE and other states' results. The engine reduces a fact as a signal; the log entry of a
- * step names the kind of its message. Definitions are made inside each test, because defineFlow binds once per variant.
+ * where `outcomes` holds every other row: its handlers' outcomes, FAILURE and other states' outcomes. The engine
+ * reduces a fact as a signal; the log entry of a step names the kind of its message. Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("facts", () => {
   const open = defineSignal("open");
@@ -172,7 +172,7 @@ describe("facts", () => {
     );
   });
 
-  it("a state may take a signal named signals: the positional form keeps its row as that signal's, and the grouped form takes it under signals", () => {
+  it("a state may take a signal named signals: defineFlow takes its row under signals", () => {
     const named = defineSignal("signals");
     const panel = defineState<{ n: number }>()
       .name("panel")
@@ -180,7 +180,7 @@ describe("facts", () => {
       .variant("a", { initial: true })
       .variant("b")
       .build();
-    defineFlow(panel.a, { signals: (p) => panel.b({ n: p.n + 1 }) });
+    defineFlow(panel.a, { signals: { signals: (p) => panel.b({ n: p.n + 1 }) } });
     defineFlow(panel.b, { signals: { signals: (p) => panel.a({ n: p.n + 1 }) } });
     const target = { panel: { n: 0 } };
     applyFlow(target, [panel], () => {});

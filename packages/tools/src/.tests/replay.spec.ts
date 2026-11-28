@@ -12,8 +12,8 @@ import {
   dispatch,
   FAILURE,
   type FlowConfig,
-  HandlerResult,
   type Implementation,
+  type InstanceOf,
   type Items,
   listen,
   lock,
@@ -22,7 +22,6 @@ import {
   rejected,
   StateResult,
   timedOut,
-  watch,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -38,21 +37,18 @@ import {
 } from "../../../core/examples/examples";
 import { dummies, recordSessions, replay, standInBox, TestClock } from "..";
 
-/** A transition handler for a world that never answers: it rejects once its signal aborts, as a handler stops. The
- * tools' neverAnswers is its form for the adders, whose arguments differ. */
+/** A transition handler for a world that never answers: it rejects once its signal aborts, as a handler stops. */
 function neverAnswering(_args: object, { signal }: { readonly signal: AbortSignal }): Promise<never> {
   return new Promise((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
 }
 
-// A level that rises by `by` per add and is high from `threshold` on; the enter handler of high is the world. Its
-// event and its watch fire when the level reaches `fireAt`.
+// A level that rises by `by` per add and is high from `threshold` on; the enter handler of high is the world.
 const add = defineSignal("add");
 const reset = defineSignal("reset");
 let threshold = 2;
 let by = 1;
-let fireAt = 2;
 const level = defineState<{ n: number }>()
   .name("level")
   .signals({ add, reset })
@@ -68,20 +64,12 @@ defineFlow(level.low, {
 defineFlow(level.high, { signals: { add: (s) => ({ n: s.n + by }), reset: () => level.low({ n: 0 }) } });
 /** A target of `level` on the flow config `flow`. */
 function meter(flow: FlowConfig): { level: { n: number } } {
-  const target = { level: { n: 0 }, emit() {} };
+  const target = { level: { n: 0 } };
   applyFlow(
     target,
     [level],
-    (sm) => {
-      sm.addHandler(level.high.handlers.light, (_args, { answer }) => answer.lit());
-      sm.defineEvent("reached", (cur, prev) => cur.level.n >= fireAt && prev.level.n < fireAt);
-    },
+    (sm) => sm.addHandler(level.high.handlers.light, (_args, { answer }) => answer.lit()),
     flow,
-  );
-  watch(
-    target,
-    (cur, prev) => cur.level.n >= fireAt && prev.level.n < fireAt,
-    function reached() {},
   );
   return target;
 }
@@ -91,6 +79,7 @@ const take = defineSignal<{ key: string }>("take");
 const book = defineState<{ key: string }>().name("book").variant("in", { initial: true }).build();
 const shelf = defineState<{ books: Items<typeof book> }>()
   .name("shelf")
+  .holds({ books: book })
   .signals({ put, take })
   .variant("empty", { initial: true })
   .variant("used")
@@ -196,8 +185,9 @@ const part = defineState<{ k: number }>()
     handlers: { work: { on: "transition", args: () => ({}), outcomes: { settled: ok() } } },
   })
   .build();
-const pair = defineState<{ n: number; part: object }>()
+const pair = defineState<{ n: number; part: InstanceOf<typeof part> }>()
   .name("pair")
+  .holds({ part })
   .signals({ go, back })
   .variant("idle", { initial: true })
   .variant("wait")
@@ -250,30 +240,6 @@ function loadOf(flow: FlowConfig): { load: { code: number } } {
     target,
     [load],
     (sm) => sm.addHandler(load.on.handlers.fetch, async (_args, { answer }) => answer.gone({ code: 410 })),
-    flow,
-  );
-  return target;
-}
-// The load above with its work registered by an adder, which refuses with a message and data.
-const addedLoad = defineState<{ code: number }>()
-  .name("addedLoad")
-  .signals({ start })
-  .variant("idle", { initial: true })
-  .variant("wait")
-  .variant("on", { async: true })
-  .variant("off")
-  .build();
-defineFlow(addedLoad.idle, {
-  start: (s) => StateResult.transition(addedLoad.on(s), addedLoad.wait(s), addedLoad.off(s)),
-});
-defineFlow(addedLoad.off, {}, { [FAILURE]: (s, { data }) => ({ code: (data?.code as number | undefined) ?? s.code }) });
-/** A target of `addedLoad` on the flow config `flow`. */
-function addedLoadOf(flow: FlowConfig): { addedLoad: { code: number } } {
-  const target = { addedLoad: { code: 0 } };
-  applyFlow(
-    target,
-    [addedLoad],
-    (sm) => sm.addTransitionHandler(addedLoad.on, async () => HandlerResult.rejected("gone", { code: 410 })),
     flow,
   );
   return target;
@@ -716,13 +682,6 @@ describe("recordSessions and replay", () => {
     expect(record).toContain('"outcome":{"data":{"code":410},"outcome":"gone"}');
     expect(await replay(record, [load], loadOf)).toMatchObject({ differences: [] });
   });
-  it("keeps the data a handler an adder registered gave with its refusal, which the failed end reads", async () => {
-    using recording = recordSessions();
-    const target = addedLoadOf({});
-    await sendAll(target, start());
-    expect(target.addedLoad.code).toBe(410);
-    expect(await replay(recording.record(target), [addedLoad], addedLoadOf)).toMatchObject({ differences: [] });
-  });
   it("replays a product that has no implementation of its declared handlers yet, recorded on its dummies", async () => {
     const bare = (flow: FlowConfig) => {
       const target = { level: { n: 0 } };
@@ -867,29 +826,6 @@ describe("recordSessions and replay", () => {
     expect(differences).toHaveLength(1);
     expect(differences[0]).toMatch(/^step 0:/);
   });
-  it("refuses a record in which a handler an adder registered answered, when the definitions declare handlers", async () => {
-    const mixed = (flow: FlowConfig) => {
-      const target = { level: { n: 0 } };
-      applyFlow(
-        target,
-        [level],
-        (sm) => {
-          sm.addHandler(level.high.handlers.light, (_args, { answer }) => answer.lit());
-          sm.addEnterHandler(level.low, () => HandlerResult.ok());
-        },
-        flow,
-      );
-      return target;
-    };
-    const recording = recordSessions();
-    const target = mixed({});
-    await sendAll(target, add(), add(), reset());
-    const record = recording.record(target);
-    recording[Symbol.dispose]();
-    await expect(replay(record, [level], mixed)).rejects.toThrow(
-      "replay: cannot replay this record: a handler an adder registered answered in it, beside declared ones",
-    );
-  });
   it("refuses a record written while a transition is pending, a refused abort after it included, and one that starts while a transition is pending", async () => {
     const clock = new TestClock();
     const recording = recordSessions();
@@ -973,28 +909,12 @@ describe("recordSessions and replay", () => {
     await sendAll(target, add(), reset());
     const record = recording.record(target);
     recording[Symbol.dispose]();
-    by = 2; // add now commits 2, which also fires the event and the watch in step 0, and reset still ends at 0
+    by = 2; // add now commits 2, and reset still ends at 0
     const { differences: found } = await replay(record, [level], meter);
     [threshold, by] = [2, 1];
-    expect(found.map((difference) => difference.split(":")[0])).toEqual(["step 0", "step 1"]);
-    expect(found[1]).toMatch(/"n":1.*\n.*"n":2/);
-  });
-  it("reports an event and a watch that no longer fire, in the step whose commit fired them", async () => {
-    const recording = recordSessions();
-    const target = meter({});
-    await sendAll(target, add(), add());
-    const record = recording.record(target);
-    recording[Symbol.dispose]();
-    expect(record).toContain(
-      '"fired":[{"node":"level","observer":"event:reached"},{"node":"level","observer":"watch:reached"}]',
-    );
-    expect(await replay(record, [level], meter)).toMatchObject({ differences: [] });
-    fireAt = 100;
-    const { differences: found } = await replay(record, [level], meter);
-    fireAt = 2;
-    expect(found).toEqual([
-      expect.stringMatching(/^step 1:\n {2}recorded .*watch:reached.*\n {2}replayed .*"fired":\[\]/),
-    ]);
+    // The commit of step 0 shows in the states step 1 found.
+    expect(found.map((difference) => difference.split(":")[0])).toEqual(["step 1"]);
+    expect(found[0]).toMatch(/"n":1.*\n.*"n":2/);
   });
   it("starts a replay in the middle of a session from states that hold an empty Items", async () => {
     const target = shelfOf({});

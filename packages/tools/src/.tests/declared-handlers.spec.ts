@@ -29,7 +29,7 @@ describe("tools on a flow that declares its handlers", () => {
       },
     })
     .build();
-  defineFlow(ticker.off, { start: (t) => ticker.on(t) });
+  defineFlow(ticker.off, { signals: { start: (t) => ticker.on(t) } });
   defineFlow(ticker.on, {});
 
   const setup = (sm: StateManager) => {

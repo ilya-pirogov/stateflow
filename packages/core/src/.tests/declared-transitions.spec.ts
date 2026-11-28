@@ -11,7 +11,6 @@ import {
   dispatch,
   FAILURE,
   type FailureData,
-  HandlerResult,
   type Items,
   ignored,
   ok,
@@ -86,22 +85,23 @@ describe("declared transition handlers", () => {
       .variant("failed")
       .build();
     defineFlow(job.idle, {
-      start: (j) => StateResult.transition(job.ready(j), job.loading(j), job.failed(j), { timeoutMs: 100 }),
+      signals: {
+        start: (j) => StateResult.transition(job.ready(j), job.loading(j), job.failed(j), { timeoutMs: 100 }),
+      },
     });
-    defineFlow(job.loading, { stop: (j) => job.idle(j) });
-    defineFlow(job.ready, {}, { loaded: (j, { size }) => ({ ...j, size }) });
-    defineFlow(
-      job.failed,
-      {},
-      {
+    defineFlow(job.loading, { signals: { stop: (j) => job.idle(j) } });
+    defineFlow(job.ready, { outcomes: { loaded: (j, { size }) => ({ ...j, size }) } });
+    defineFlow(job.failed, {
+      outcomes: {
         [FAILURE]: (j, failure) => {
           failures.push(failure);
           return j;
         },
       },
-    );
+    });
     const desk = defineState<{ jobs: Items<typeof job> }>()
       .name("desk")
+      .holds({ jobs: job })
       .signals({ start, stop })
       .variant("open", { initial: true })
       .build();
@@ -111,10 +111,8 @@ describe("declared transition handlers", () => {
       .signals({ start, stop })
       .variant("shown", { initial: true })
       .build();
-    defineFlow(
-      panel.shown,
-      {},
-      {
+    defineFlow(panel.shown, {
+      outcomes: {
         loaded: (p, { size }: { size: number }) => ({ ...p, sizes: [...p.sizes, size] }),
         skipped: (p) => {
           taken.push("skipped");
@@ -125,7 +123,7 @@ describe("declared transition handlers", () => {
           return p;
         },
       },
-    );
+    });
     return { job, desk, panel };
   }
   type Desk = ReturnType<typeof defineDesk>;
@@ -170,7 +168,7 @@ describe("declared transition handlers", () => {
   });
 
   describe("the work", () => {
-    it("a declared transition handler runs as part of the work of a transition whose end enters its variant, with the arguments its builder makes on the end's target, where its parent holds the node in that variant, and the transition's signal, before the transition handlers the adders registered", async () => {
+    it("a declared transition handler runs as part of the work of a transition whose end enters its variant, with the arguments its builder makes on the end's target, where its parent holds the node in that variant, and the transition's signal, which the variant's other transition handlers, called after it in the order of the declaration, share", async () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const calls: unknown[] = [];
@@ -181,10 +179,10 @@ describe("declared transition handlers", () => {
             signals.push(signal);
             return answer.cached();
           });
-          sm.addTransitionHandler(flow.job.ready, async (_next, _snapshot, _prev, key, signal) => {
-            calls.push(["added", key]);
+          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer, signal }) => {
+            calls.push(["probe"]);
             signals.push(signal);
-            return HandlerResult.ok();
+            return answer.probed();
           });
           sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
         });
@@ -195,7 +193,7 @@ describe("declared transition handlers", () => {
         expect(calls, String(keys)).toEqual(
           keys.flatMap((key) => [
             ["declared", { url: `/${key}`, key, entered: "job.ready", inParent: "job.ready" }],
-            ["added", key],
+            ["probe"],
           ]),
         );
         // The handlers of one transition share its signal; each transition has its own.

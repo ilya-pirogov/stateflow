@@ -11,31 +11,8 @@ import {
   sync,
 } from "@state-flow/core";
 import { expect, it, vi } from "vitest";
-import { dryRun, dummies, handlersOff, standIn, TestClock } from "..";
+import { dryRun, dummies, handlersOff, TestClock } from "..";
 
-it("standIn boxes the value itself: its class, methods and getters stay", () => {
-  class Socket {
-    #open = true;
-    get open(): boolean {
-      return this.#open;
-    }
-    close(): void {
-      this.#open = false;
-    }
-  }
-  const socket = new Socket();
-  const box = standIn(socket);
-  box.deref().close();
-  box.deref()[Symbol.dispose]();
-  expect([box.deref() === socket, socket instanceof Socket, box.deref().open, box.deref().disposals]).toEqual([
-    true,
-    true,
-    false,
-    1,
-  ]);
-  // @ts-expect-error A value with its own Symbol.dispose would lose it.
-  standIn({ [Symbol.dispose]() {} });
-});
 it("time never goes back: overlapping calls end at the latest end, a negative ms moves nothing", async () => {
   const clock = new TestClock();
   const ran: string[] = [];

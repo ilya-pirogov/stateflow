@@ -6,18 +6,15 @@ import {
   defineFlow,
   defineSignal,
   defineState,
-  HandlerResult,
   type InstanceOf,
   type Items,
   listHandlers,
   listStates,
-  mockHandlers,
   ok,
   passedByCaller,
   rejected,
   replaceHandlers,
   StateResult,
-  setHandlersDisabled,
   timedOut,
 } from "..";
 
@@ -80,7 +77,6 @@ describe("listStates and listHandlers", () => {
             async: false,
             signals: ["load", "add"],
             outcomeRows: ["loaded"],
-            results: [],
             handlers: [],
             facts: [],
           },
@@ -91,7 +87,6 @@ describe("listStates and listHandlers", () => {
             async: false,
             signals: [],
             outcomeRows: [],
-            results: [],
             handlers: [],
             facts: [],
           },
@@ -102,7 +97,6 @@ describe("listStates and listHandlers", () => {
             async: true,
             signals: ["tick"],
             outcomeRows: ["loaded"],
-            results: [],
             handlers: [
               {
                 name: "fetch",
@@ -120,7 +114,6 @@ describe("listStates and listHandlers", () => {
             async: false,
             signals: [],
             outcomeRows: [],
-            results: [],
             handlers: [],
             facts: [],
           },
@@ -140,7 +133,6 @@ describe("listStates and listHandlers", () => {
             async: false,
             signals: ["tick"],
             outcomeRows: [],
-            results: [],
             handlers: [],
             facts: [],
           },
@@ -151,7 +143,6 @@ describe("listStates and listHandlers", () => {
             async: false,
             signals: [],
             outcomeRows: [],
-            results: [],
             handlers: [
               {
                 name: "start",
@@ -285,21 +276,19 @@ describe("listStates and listHandlers", () => {
       expect(JSON.parse(JSON.stringify([listedLink, listedSocket]))).toStrictEqual([listedLink, listedSocket]);
     });
 
-    it("listHandlers lists first every handler the flow declares, nested states' included, with what is set for it, then the added ones", () => {
+    it("listHandlers lists every handler the flow declares, nested states' included, with what is set for it", () => {
       const socket = defineSocket();
       const link = defineLink(socket);
       const target = { link: { socket: socket.closed({ url: "" }) } };
       applyFlow(target, [link], (sm) => {
         sm.addHandler(socket.open.handlers.greet, (_args, { answer }) => answer.greeted());
-        sm.addCommitHandler(link.up, function announceAdded() {});
       });
 
       expect(listHandlers(target)).toStrictEqual([
-        { variant: "link.up", kind: "commit", name: "announce", set: "added" },
+        { variant: "link.up", kind: "commit", name: "announce", set: null },
         { variant: "socket.open", kind: "enter", name: "greet", set: "implementation" },
         { variant: "socket.open", kind: "background", name: "watch", set: null },
         { variant: "socket.open", kind: "call", name: "sendPing", set: null },
-        { variant: "link.up", kind: "commit", name: "announceAdded" },
       ]);
     });
 
@@ -309,7 +298,7 @@ describe("listStates and listHandlers", () => {
       applyFlow(target, [socket], (sm) =>
         sm.addHandler(socket.open.handlers.greet, (_args, { answer }) => answer.greeted()),
       );
-      const sets = () => listHandlers(target).map((entry) => ("set" in entry ? entry.set : undefined));
+      const sets = () => listHandlers(target).map((entry) => entry.set);
 
       {
         using _standIns = replaceHandlers(target, () => () => undefined);
@@ -333,79 +322,5 @@ describe("listStates and listHandlers", () => {
     const handlers = listHandlers(target);
     expect(JSON.parse(JSON.stringify(states))).toStrictEqual(states);
     expect(JSON.parse(JSON.stringify(handlers))).toStrictEqual(handlers);
-  });
-
-  /**
-   * What only a nested state held in a prop no .holds() declares, named results, the adders, mocks and the handlers-off
-   * switch list. plainPlayer holds plainTrack without declaring it, and neither declares a handler.
-   */
-  describe("named results, the adders, mocks and the handlers-off switch", () => {
-    const plainTrack = defineState<Track>()
-      .name("track")
-      .signals({ tick })
-      .variant("idle", { initial: true })
-      .variant("playing")
-      .build();
-
-    type PlainPlayer = { url: string; tracks: Items<typeof plainTrack> };
-    const plainPlayer = defineState<PlainPlayer>()
-      .name("player")
-      .signals({ add, load, tick })
-      .variant("empty", { initial: true })
-      .variant("loading", { transitional: true })
-      .variant("ready", { async: true, results: { loaded: (data) => data as { url: string } } })
-      .variant("failed")
-      .build();
-
-    const makePlain = () => ({ player: { url: "", tracks: plainTrack.items() } });
-
-    it("lists a nested definition that no .holds() declares only when the caller names it, and a variant's named results", () => {
-      // A nested definition the caller does not name is not listed.
-      expect(listStates([plainPlayer]).map((s) => s.name)).toStrictEqual(["player"]);
-      expect(listStates([plainPlayer])[0].variants.map((v) => v.results)).toStrictEqual([[], [], ["loaded"], []]);
-    });
-
-    it("lists the handlers registered on a target, nested states' included, by variant, then kind", () => {
-      const target = makePlain();
-      const onLoad = async () => HandlerResult.ok();
-      applyFlow(target, [plainPlayer], (sm) => {
-        sm.addEnterHandler(plainTrack.playing, function startTrack() {
-          return HandlerResult.ok();
-        });
-        sm.addTransitionHandler(plainPlayer.ready, onLoad);
-        sm.addExitHandler(plainTrack.playing, () => HandlerResult.ok());
-        sm.addEnterHandler(plainTrack.playing, () => HandlerResult.ok(), { [Symbol.toStringTag]: "Deck" });
-        sm.addCommitHandler(plainPlayer.ready, () => {});
-      });
-      expect(listHandlers(target)).toStrictEqual([
-        { variant: "track.playing", kind: "enter", name: "startTrack" },
-        { variant: "track.playing", kind: "enter", name: "Deck." },
-        { variant: "track.playing", kind: "exit", name: "" },
-        { variant: "player.ready", kind: "transition", name: "onLoad" },
-        { variant: "player.ready", kind: "commit", name: "" },
-      ]);
-    });
-
-    it("lists the registrations, not the mocks, with the handlers-off switch on or off", () => {
-      const target = makePlain();
-      applyFlow(target, [plainPlayer], (sm) =>
-        sm.addEnterHandler(plainTrack.idle, function enterIdle() {
-          return HandlerResult.ok();
-        }),
-      );
-      const registered = [{ variant: "track.idle", kind: "enter", name: "enterIdle" }];
-      using _mock = mockHandlers(plainTrack.idle, {
-        enter: function mocked() {
-          return HandlerResult.ok();
-        },
-      });
-      expect(listHandlers(target)).toStrictEqual(registered);
-      setHandlersDisabled(true);
-      try {
-        expect(listHandlers(target)).toStrictEqual(registered);
-      } finally {
-        setHandlersDisabled(false);
-      }
-    });
   });
 });

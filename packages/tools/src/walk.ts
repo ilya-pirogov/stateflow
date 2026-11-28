@@ -375,8 +375,7 @@ async function step<T extends object>(
 ): Promise<Reached<T> | WalkFailure> {
   try {
     const clock = new TestClock();
-    // The errors handlers gave, the world's answers: a mock's, a dummy's or an added handler's; a declared handler
-    // that the walk stands in for gives none.
+    // The errors handlers gave, the world's answers: a dummy's; a handler that the walk stands in for gives none.
     const worlds = new WeakSet<Error>();
     // The targets a step of which ended in an Error of the engine's or a reducer's own: neither one a handler gave nor
     // a TransitionAborted, the timeout of a world that stayed silent. By target: the tap hears every flow of the page,
@@ -494,12 +493,12 @@ function mulberry32(seed: number): () => number {
  * The moves from a state, in this order: the subject's actions; each fact that a variant of its states has a row for,
  * nested states' included, once, in the order of the nodes and of their rows, named by the fact's name and told with
  * its sample as a fact action is told, except a fact an action is named after; and, while a background handler's call
- * is open, each outcome of it that its own variant or another state has a row for, named
- * "<handler id>:<outcome> at <node path>". Every other declared handler stands in by doing nothing (noOutcome): one
- * inside a step, a transition's, whose transition so ends a turn after its send, and a background one whose outcomes
- * no row takes. An object whose build gives it dummies (see dummies) keeps them, so its handlers answer as the subject
- * scripts them, its background ones included; a handler an adder registered runs as it would. The stand-ins are those
- * of the object and of the targets its build sends to: another target the object sends to keeps its handlers.
+ * is open, each outcome of it that its own variant or another state has a row for, named "<handler id>:<outcome> at
+ * <node path>". Every other declared handler stands in by doing nothing (noOutcome): one inside a step, a transition's,
+ * whose transition so ends a turn after its send, and a background one whose outcomes no row takes. An object whose
+ * build gives it dummies (see dummies) keeps them, so its handlers answer as the subject scripts them, its background
+ * ones included. The stand-ins are those of the object and of the targets its build sends to: another target the object
+ * sends to keeps its handlers.
  *
  * A step builds a new object from the states it starts from, on a TestClock of its own at time 0, each DisposableBox of
  * them holding a stand-in of its value (see withInertBoxes), and takes its moves in order, moving the clock
@@ -512,18 +511,17 @@ function mulberry32(seed: number): () => number {
  * background handler for the states it starts from, so the step from a state where a call is open starts from the
  * last state at rest on its path and takes the moves made since then again, the same moves leaving the same calls
  * open. Then it checks, in this order, naming the first that fails:
- * - "settles": every action ended and `settled()` resolved, unless a call the walk answers is open: an action may
- *   wait for that answer, a `done()` for the fold of the work its send started. While one is open no action is
- *   checked, one that hangs for a reason of its own included: it fails at the first state at rest after it, on the
- *   path that answered the call, or, beyond the depth, not at all. A declared transition's stand-in answers at once,
- *   so the transition ends a turn after its send; only a work that does not answer, a call the dummies leave open, a
- *   mock's or an added handler's, keeps one pending: it fails here, or, when its timeout falls within `stepTime`,
- *   ends at it (SF035) as a world's failure;
+ * - "settles": every action ended and `settled()` resolved, unless a call the walk answers is open: an action may wait
+ *   for that answer, a `done()` for the fold of the work its send started. While one is open no action is checked, one
+ *   that hangs for a reason of its own included: it fails at the first state at rest after it, on the path that
+ *   answered the call, or, beyond the depth, not at all. A declared transition's stand-in answers at once, so the
+ *   transition ends a turn after its send; only a work that does not answer, a call the dummies leave open, keeps one
+ *   pending: it fails here, or, when its timeout falls within `stepTime`, ends at it (SF035) as a world's failure;
  * - "throws only a refusal": no action threw anything but expect()'s refusal, a StateFlowError of code SF066;
  * - "no engine Error": no step of the object, a muted one and one made while it was built included, ended in an Error
- *   of the engine's or a reducer's own. Only a dummy, a mock or an added handler gives an Error, and that Error is the
- *   world's answer, and a TransitionAborted is the timeout of a world that stayed silent: an object handles both. An
- *   Error that merges a handler's with a reducer's counts, and so do two handlers' Errors merged in one step;
+ *   of the engine's or a reducer's own. Only a dummy gives an Error, and that Error is the world's answer, and a
+ *   TransitionAborted is the timeout of a world that stayed silent: an object handles both. An Error that merges a
+ *   handler's with a reducer's counts, and so do two handlers' Errors merged in one step;
  * - "a repeated or stale fact changes nothing": the last telling of each fact, its second or a stale fact's only one,
  *   committed nothing: no step of the object that ended between that send and the end its `done()` awaits, a
  *   transition's end included, lists a change (FlowTapStep.changes);

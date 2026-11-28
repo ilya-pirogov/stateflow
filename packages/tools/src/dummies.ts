@@ -121,7 +121,7 @@ export function onFirstDispatch(scope: DisposableStack, onFirst: (target: object
  * stand-in per target, and a second would replace the first.
  */
 export function hasStandIn(target: object): boolean {
-  return listHandlers(target).some((entry) => "set" in entry && entry.set === "stand-in");
+  return listHandlers(target).some((entry) => entry.set === "stand-in");
 }
 
 /**

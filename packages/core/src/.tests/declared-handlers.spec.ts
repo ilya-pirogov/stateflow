@@ -7,17 +7,14 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
   type Items,
   ignored,
-  mockHandlers,
   ok,
   ResultKind,
   rejected,
   type StateFlowLogEntry,
   type StateManager,
   StateResult,
-  setHandlersDisabled,
   stateVar,
 } from "..";
 import errorCodes from "../error-codes.json";
@@ -56,8 +53,8 @@ describe("declared synchronous handlers", () => {
         },
       })
       .build();
-    defineFlow(lamp.off, { switchOn: (l) => lamp.on({ ...l, level: 1 }) });
-    defineFlow(lamp.on, { switchOff: (l) => lamp.off(l) });
+    defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on({ ...l, level: 1 }) } });
+    defineFlow(lamp.on, { signals: { switchOff: (l) => lamp.off(l) } });
     return lamp;
   }
 
@@ -77,7 +74,7 @@ describe("declared synchronous handlers", () => {
         },
       })
       .build();
-    defineFlow(meter.reading, { switchOn: (m) => ({ count: m.count + 1 }) });
+    defineFlow(meter.reading, { signals: { switchOn: (m) => ({ count: m.count + 1 }) } });
     return meter;
   }
 
@@ -124,7 +121,7 @@ describe("declared synchronous handlers", () => {
       ]);
     });
 
-    it("a variant's declared handlers run in the order it declares them, then those the adders registered, in their order", () => {
+    it("a variant's declared handlers run in the order it declares them, whatever the order of their registration", () => {
       const lamp = defineState<LampProps>()
         .name("lamp")
         .signals({ switchOn })
@@ -136,15 +133,11 @@ describe("declared synchronous handlers", () => {
           },
         })
         .build();
-      defineFlow(lamp.off, { switchOn: (l) => lamp.on(l) });
+      defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on(l) } });
       defineFlow(lamp.on, {});
       const target = { lamp: { level: 0, label: "" } };
       const order: string[] = [];
       const entries = apply(target, [lamp], (sm) => {
-        sm.addEnterHandler(lamp.on, function added() {
-          order.push("added");
-          return HandlerResult.ok();
-        });
         // Registered in the other order than declared: the declaration decides.
         sm.addHandler(lamp.on.handlers.first, (_args, { answer }) => {
           order.push("first");
@@ -158,12 +151,11 @@ describe("declared synchronous handlers", () => {
 
       dispatch(target, switchOn());
 
-      expect(order).toEqual(["second", "first", "added"]);
+      expect(order).toEqual(["second", "first"]);
       return tick().then(() => {
         expect(entries[0].handlerResults.map(({ handlerName, result }) => [handlerName, result])).toEqual([
           ["lamp.on.second", "OK(done)"],
           ["lamp.on.first", "OK(fine)"],
-          ["added", "OK"],
         ]);
       });
     });
@@ -190,22 +182,23 @@ describe("declared synchronous handlers", () => {
           },
         })
         .build();
-      defineFlow(bulb.dark, { switchOn: (b) => bulb.glowing(b) });
+      defineFlow(bulb.dark, { signals: { switchOn: (b) => bulb.glowing(b) } });
       defineFlow(bulb.glowing, {});
       const room = defineState<{ bulbs: Items<typeof bulb> }>()
         .name("room")
+        .holds({ bulbs: bulb })
         .signals({ switchOn })
         .variant("dim", { initial: true })
         .variant("lit")
         .build();
-      defineFlow(room.dim, { switchOn: (r) => room.lit(r) });
+      defineFlow(room.dim, { signals: { switchOn: (r) => room.lit(r) } });
       defineFlow(room.lit, {});
       const meter = defineState<MeterProps>()
         .name("meter")
         .signals({ switchOn })
         .variant("reading", { initial: true })
         .build();
-      defineFlow(meter.reading, { switchOn: (m) => ({ count: m.count + 1 }) });
+      defineFlow(meter.reading, { signals: { switchOn: (m) => ({ count: m.count + 1 }) } });
       const target = { room: { bulbs: bulb.items().with("ceiling", bulb.dark({ watts: 60 })) }, meter: { count: 0 } };
       const got: unknown[] = [];
       apply(target, [room, meter], (sm) => {
@@ -232,7 +225,7 @@ describe("declared synchronous handlers", () => {
         })
         .variant("broken")
         .build();
-      defineFlow(lamp.off, { switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) });
+      defineFlow(lamp.off, { signals: { switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
       defineFlow(lamp.on, {});
       defineFlow(lamp.broken, {});
       const target = { lamp: { socket: Box.of("wall") } };
@@ -265,7 +258,7 @@ describe("declared synchronous handlers", () => {
           },
         })
         .build();
-      defineFlow(lamp.off, { switchOn: (l) => lamp.on(l) });
+      defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on(l) } });
       defineFlow(lamp.on, {});
       const target = { lamp: { socket: Box.of("wall") } };
       const entries = apply(target, [lamp], (sm) => {
@@ -301,7 +294,7 @@ describe("declared synchronous handlers", () => {
           },
         })
         .build();
-      defineFlow(lamp.off, { switchOn: (l) => lamp.on(l) });
+      defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on(l) } });
       defineFlow(lamp.on, {});
       const target = { lamp: { level: 0, label: "" } };
       const tools: Record<string, object> = {};
@@ -332,67 +325,6 @@ describe("declared synchronous handlers", () => {
       expect(committed.aborted).toBe(false);
       expect(Object.keys(tools.release)).toEqual(["answer"]);
       expect(Object.keys(tools.announce)).toEqual(["answer"]);
-    });
-  });
-
-  describe("the handlers-off switch and mocks", () => {
-    it("while the handlers-off switch is on, no declared handler runs", () => {
-      const lamp = defineLamp();
-      const target = { lamp: { level: 0, label: "" } };
-      const ran: string[] = [];
-      apply(target, [lamp], (sm) => {
-        sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => {
-          ran.push("release");
-          return answer.released();
-        });
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
-          ran.push("light");
-          return answer.lit();
-        });
-        sm.addHandler(lamp.on.handlers.announce, (_args, { answer }) => {
-          ran.push("announce");
-          return answer.announced();
-        });
-      });
-
-      setHandlersDisabled(true);
-      try {
-        expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
-      } finally {
-        setHandlersDisabled(false);
-      }
-
-      expect(ran).toEqual([]);
-      expect(variantOf(target.lamp)).toBe("lamp.on");
-    });
-
-    it("a mock of a kind replaces the variant's declared handlers of that moment, and only those", () => {
-      const lamp = defineLamp();
-      const target = { lamp: { level: 0, label: "" } };
-      const ran: string[] = [];
-      apply(target, [lamp], (sm) => {
-        sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.released());
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
-          ran.push("light");
-          return answer.lit();
-        });
-        sm.addHandler(lamp.on.handlers.announce, (_args, { answer }) => {
-          ran.push("announce");
-          return answer.announced();
-        });
-      });
-
-      {
-        using _mocks = mockHandlers(lamp.on, {
-          enter: () => {
-            ran.push("mock");
-            return HandlerResult.ok();
-          },
-        });
-        dispatch(target, switchOn());
-      }
-
-      expect(ran).toEqual(["mock", "announce"]);
     });
   });
 
@@ -434,7 +366,7 @@ describe("declared synchronous handlers", () => {
               dim: { on: "update", args: () => ({}), outcomes: { done: ignored() } },
             },
           }),
-      ).toThrow(`on: done is declared twice among its named results and its handlers' outcomes${suffix("SF097")}`);
+      ).toThrow(`on: done is declared twice among its handlers' outcomes${suffix("SF097")}`);
     });
   });
 });

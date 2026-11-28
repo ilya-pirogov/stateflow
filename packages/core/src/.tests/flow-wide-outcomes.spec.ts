@@ -251,6 +251,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       defineFlow(job.done, { outcomes: { counted: (j, { n }) => ({ ...j, n }) } });
       const house = defineState<{ job: InstanceOf<typeof job>; jobs: number }>()
         .name("house")
+        .holds({ job })
         .signals({ go })
         .variant("quiet", { initial: true })
         .variant("busy")
@@ -529,7 +530,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       // light's lit reaches door, which this step opened: door.closed, as it stood before the step, has a row for it.
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "door: the result reducer lit of door.closed answered for door, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the result reducer's change or the step's.",
+        "door: the row lit of door.closed answered for door, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the row's change or the step's.",
       );
       expect({ door: target.door, light: target.light }).toEqual(before);
     });
@@ -712,7 +713,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "light: the result reducer opened of light.off returned a transition or a failed; it answers with next only [SF056] Return the next instance or props only from a result reducer.",
+        "light: the row opened of light.off returned a transition or a failed; it answers with next only [SF056] Return the next instance or props only from a row of another state's outcome.",
       );
       expect(target.door).toBe(before);
     });
@@ -744,7 +745,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "light: the result reducer opened of light.off answered for light, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the result reducer's change or the step's.",
+        "light: the row opened of light.off answered for light, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the row's change or the step's.",
       );
       expect({ door: target.door, light: target.light }).toEqual(before);
     });
@@ -765,10 +766,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
       applyFlow(fetchingTarget, [door, asyncTracks], opening);
 
       expect(dispatch(pendingTarget, push()).error?.message).toBe(
-        "tracks: the result reducer opened of tracks.none would leave tracks in a transitional variant, which commits only as the temp of a declared transition [SF032] Return a variant that is not transitional from the result reducer.",
+        "tracks: the row opened of tracks.none would leave tracks in a transitional variant, which commits only as the temp of a declared transition [SF032] Return a variant that is not transitional from the row.",
       );
       expect(dispatch(fetchingTarget, push()).error?.message).toBe(
-        "tracks: the result reducer opened of tracks.none: tracks enters tracks.fetching, whose entry is asynchronous; declare a transition [SF033] Enter that variant through a signal reducer that returns StateResult.transition.",
+        "tracks: the row opened of tracks.none: tracks enters tracks.fetching, whose entry is asynchronous; declare a transition [SF033] Enter that variant through a signal reducer that returns StateResult.transition.",
       );
     });
 
@@ -792,6 +793,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       });
       const grid = defineState<{ cells: Items<typeof cell> }>()
         .name("grid")
+        .holds({ cells: cell })
         .signals({ fill })
         .variant("open", { initial: true })
         .build();
@@ -829,6 +831,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       });
       const grid = defineState<{ cells: Items<typeof cell> }>()
         .name("grid")
+        .holds({ cells: cell })
         .signals({ fill })
         .variant("open", { initial: true })
         .build();
@@ -1166,6 +1169,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .build();
       const job = defineState<{ tag: InstanceOf<typeof tag> }>()
         .name("job")
+        .holds({ tag })
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("running", {
@@ -1231,7 +1235,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "job.tag: the result reducer noted of tag.blank answered for a node the transition of job decides at its next or failed; two answers would decide one state [SF031] Fold the result into the transition's next and failed, or into a node outside them.",
+        "job.tag: the row noted of tag.blank answered for a node the transition of job decides at its next or failed; two answers would decide one state [SF031] Fold the outcome into the transition's next and failed, or into a node outside them.",
       );
       // The refused temp step takes job to the failed its reducer declared, and no work runs.
       expect(String(typed.job)).toBe("job.failed(tag=tag.blank(label=none))");
@@ -1251,7 +1255,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "job.tag: the result reducer noted of tag.blank answered for a node the transition of job decides at its next or failed; two answers would decide one state [SF031] Fold the result into the transition's next and failed, or into a node outside them.",
+        "job.tag: the row noted of tag.blank answered for a node the transition of job decides at its next or failed; two answers would decide one state [SF031] Fold the outcome into the transition's next and failed, or into a node outside them.",
       );
       expect(String(typed.job)).toBe("job.failed(tag=tag.blank(label=old))");
     });
@@ -1284,6 +1288,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
         defineFlow(job.running, { signals: { stop: (j) => job.failed(j) }, outcomes: { noted: (j) => j } });
         const house = defineState<{ job: InstanceOf<typeof job>; note: string }>()
           .name("house")
+          .holds({ job })
           .signals({ start, stop })
           .variant("quiet", { initial: true })
           .variant("busy")
@@ -1368,6 +1373,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .build();
       const house = defineState<{ lamp: InstanceOf<typeof lamp>; bell: InstanceOf<typeof bell> }>()
         .name("house")
+        .holds({ lamp, bell })
         .signals({ ring })
         .variant("idle", { initial: true })
         .variant("alert", {
@@ -1462,7 +1468,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       const result = dispatch(target, ring());
 
       expect(result.error?.message).toBe(
-        "house: the result reducer rang of house.idle answered for house.bell, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the result reducer's change or the step's.",
+        "house: the row rang of house.idle answered for house.bell, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the row's change or the step's.",
       );
       expect(target.house).toBe(before);
     });
@@ -1480,11 +1486,11 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .build();
 
       expect(() => applyFlow({ driver: { manifest: null }, cache: { hits: 0 } }, [driver, cache], () => {})).toThrow(
-        "driver and cache both declare a result named loaded; every state with a result reducer of that name takes it, so one state of a flow declares it",
+        "driver and cache both declare an outcome named loaded; every state with a row of that name takes it, so one state of a flow declares it",
       );
     });
 
-    it("applyFlow throws for a nested state's definition too, an empty Items' included", () => {
+    it("applyFlow throws for a definition that only a .holds() names, as that of an empty Items", () => {
       const created = defineState<{ id: string }>()
         .name("producer")
         .variant("active", {
@@ -1494,6 +1500,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .build();
       const media = defineState<{ producers: Items<typeof created> }>()
         .name("media")
+        .holds({ producers: created })
         .variant("idle", { initial: true })
         .build();
       const stats = defineState<{ count: number }>()
@@ -1506,97 +1513,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
       expect(() =>
         applyFlow({ media: { producers: created.items() }, stats: { count: 0 } }, [media, stats], () => {}),
-      ).toThrow("producer and stats both declare a result named created");
-    });
-
-    /** A lamp and a meter, two definitions that both declare an outcome named switched. */
-    function defineSwitched() {
-      const lamp = defineState<{ lit: boolean }>()
-        .name("lamp")
-        .variant("off", {
-          initial: true,
-          handlers: { flip: { on: "update", args: () => ({}), outcomes: { switched: ok<{ lit: boolean }>() } } },
-        })
-        .build();
-      const meter = defineState<{ n: number }>()
-        .name("meter")
-        .variant("read", {
-          initial: true,
-          handlers: { flip: { on: "update", args: () => ({}), outcomes: { switched: ok<{ n: number }>() } } },
-        })
-        .build();
-      return { lamp, meter };
-    }
-
-    it("applyFlow throws for a definition a nested state holds directly", () => {
-      const { lamp, meter } = defineSwitched();
-      const house = defineState<{ lamp: InstanceOf<typeof lamp> }>()
-        .name("house")
-        .variant("idle", { initial: true })
-        .build();
-
-      expect(() =>
-        applyFlow({ house: { lamp: lamp.off({ lit: false }) }, meter: { n: 0 } }, [house, meter], () => {}),
-      ).toThrow("lamp and meter both declare a result named switched");
-    });
-
-    it("applyFlow throws for a definition that an element of an Items holds", () => {
-      const { lamp, meter } = defineSwitched();
-      const socket = defineState<{ lamp: InstanceOf<typeof lamp> }>()
-        .name("socket")
-        .variant("live", { initial: true })
-        .build();
-      const house = defineState<{ sockets: Items<typeof socket> }>()
-        .name("house")
-        .variant("idle", { initial: true })
-        .build();
-      const sockets = socket.items().with("a", socket.live({ lamp: lamp.off({ lit: false }) }));
-
-      expect(() => applyFlow({ house: { sockets }, meter: { n: 0 } }, [house, meter], () => {})).toThrow(
-        "lamp and meter both declare a result named switched",
-      );
-    });
-
-    // A row of an outcome declared on one of its variant's handlers also takes another state's outcome of that name,
-    // where a named result's row does not: the case is written on the older API, named results, an added handler and
-    // defineFlow's positional rows.
-    it("a clash applyFlow does not see reaches no reducer under a name its own variant declares", () => {
-      const mount = defineSignal("mount");
-      const go = defineSignal("go");
-      const gauge = defineState<{ n: number }>()
-        .name("gauge")
-        .variant("idle", { initial: true, results: { ready: (data) => Number(data) } })
-        .build();
-      defineFlow(gauge.idle, { ready: (g, n) => ({ ...g, n }) });
-      // The panel holds no gauge at applyFlow, so applyFlow does not see the gauge's definition.
-      const panel = defineState<{ gauge: InstanceOf<typeof gauge> | null }>()
-        .name("panel")
-        .signals({ mount })
-        .variant("bare", { initial: true })
-        .variant("fitted")
-        .build();
-      defineFlow(panel.bare, { mount: () => panel.fitted({ gauge: gauge.idle({ n: 0 }) }) });
-      const driver = defineState<{ url: string }>()
-        .name("driver")
-        .signals({ go })
-        .variant("off", { initial: true })
-        .variant("on", { results: { ready: (data) => data as { url: string } } })
-        .build();
-      defineFlow(driver.off, { go: (d) => driver.on(d) });
-      defineFlow(driver.on, {}, { ready: (d, { url }) => ({ ...d, url }) });
-      const target = { panel: { gauge: null }, driver: { url: "" } };
-      applyFlow(target, [panel, driver], (sm) => {
-        sm.addEnterHandler(driver.on, () => driver.on.results.ready({ url: "u" }));
-      });
-      const typed = target as unknown as { panel: InstanceOf<typeof panel>; driver: InstanceOf<typeof driver> };
-      expect(dispatch(target, mount()).kind).toBe(ResultKind.OK);
-      const fitted = typed.panel;
-
-      expect(dispatch(target, go()).kind).toBe(ResultKind.OK);
-
-      // The gauge's ready reducer folds the gauge's own result only: the driver's ready leaves the panel as it was.
-      expect(String(typed.driver)).toBe("driver.on(url=u)");
-      expect(typed.panel).toBe(fitted);
+      ).toThrow("producer and stats both declare an outcome named created");
     });
 
     it("one state may declare a name on several variants", () => {

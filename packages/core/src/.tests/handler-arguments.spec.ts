@@ -219,6 +219,7 @@ describe("handler arguments", () => {
       .build();
     const machine = defineState<{ main: InstanceOf<typeof part>; spares: Items<typeof part> }>()
       .name("machine")
+      .holds({ main: part, spares: part })
       .signals({ set })
       .variant("x", { initial: true })
       .build();
@@ -273,6 +274,7 @@ describe("handler arguments", () => {
     const right = defineState<{ n: number }>().name("member").variant("x", { initial: true }).build();
     const pair = defineState<{ a: InstanceOf<typeof left>; b: InstanceOf<typeof right>; c: InstanceOf<typeof left> }>()
       .name("pair")
+      .holds({ a: left, b: right, c: left })
       .signals({ set })
       .variant("x", { initial: true })
       .build();

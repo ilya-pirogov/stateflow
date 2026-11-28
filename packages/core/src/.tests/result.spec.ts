@@ -44,7 +44,7 @@ describe("Result", () => {
    */
   function answered(kind: OutcomeKind, name: string, reason?: string): Result {
     const declared = { ok, ignored, rejected }[kind](reason);
-    return outcomeResult(answersOf("job.idle.check", { [name]: declared })[name](), job.idle);
+    return outcomeResult(answersOf("job.idle.check", { [name]: declared })[name]());
   }
 
   // An OK of a reducer's, to merge with.
@@ -56,7 +56,7 @@ describe("Result", () => {
       const Abstract = Result as unknown as new (kind: ResultKind, reason: string) => Result;
 
       expect(() => new Abstract(ResultKind.OK, "")).toThrow(
-        "Result is abstract: a reducer returns a StateResult, a handler a HandlerResult",
+        "Result is abstract: a reducer returns a StateResult, a handler answers an outcome",
       );
     });
 

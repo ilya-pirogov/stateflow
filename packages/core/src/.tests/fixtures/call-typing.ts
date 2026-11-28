@@ -78,7 +78,7 @@ defineFlow(socket.live, {
 // The arguments are the declared ones.
 StateResult.call(socket.live.handlers.sendPing, { socket: "" }); // EXPECT ERROR
 // A row calls only a call of its own variant.
-defineFlow(socket.closed, { tick: (s) => StateResult.call(socket.live.handlers.sendPing, s) }); // EXPECT ERROR
+defineFlow(socket.closed, { signals: { tick: (s) => StateResult.call(socket.live.handlers.sendPing, s) } }); // EXPECT ERROR
 // A handler of another moment is no call.
 StateResult.call(lamp.on.handlers.light, {}); // EXPECT ERROR
 // A call's arguments are passed by its row: a builder does not compile,

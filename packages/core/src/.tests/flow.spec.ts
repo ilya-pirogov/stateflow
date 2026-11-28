@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type MockedFunction, vi } from "vitest";
 
-import { applyFlow, dispatch, listen, lock, observe, settled } from "../flow";
+import { applyFlow, dispatch, listen, lock, settled } from "../flow";
 import { ok } from "../outcomes";
 import { ResultKind, StateResult } from "../result";
 import { defineSignal } from "../signal";
@@ -267,10 +267,7 @@ describe("State Flow System", () => {
     });
   });
 
-  /**
-   * A state's declared events, which listeners hear on a later turn of the flow's timers, and the observers of the
-   * older API.
-   */
+  /** A state's declared events, which listeners hear on a later turn of the flow's timers. */
   describe("State Observation", () => {
     let context: any;
     let testState: any;
@@ -392,6 +389,7 @@ describe("State Flow System", () => {
         .build();
       const holder = defineState<{ part: ReturnType<typeof part.on> }>()
         .name("holder")
+        .holds({ part })
         .signals(signals)
         .holds({ part })
         .variant("x", { initial: true })
@@ -408,144 +406,6 @@ describe("State Flow System", () => {
       dispatch(target, signals.update({ value: 1 }));
       await settled(target);
       expect(observerSpy.mock.calls).toEqual([[target.holder.part, { path: "holder.part", key: undefined }]]);
-    });
-
-    /** The observers of the older API, which a state's declared events replace. */
-    describe("observe()", () => {
-      it("should stop notifying after disposal", () => {
-        const subscription = observe(
-          context,
-          [testState.active],
-          observerSpy,
-          (prev: any, curr: any) => prev.value !== curr.value,
-        );
-
-        subscription[Symbol.dispose]();
-        dispatch(context, signals.update({ value: 1 }));
-        expect(observerSpy).not.toHaveBeenCalled();
-      });
-
-      it("disposing an observer stops only that observer: another observe() with the same callback on the same variant is still told", async () => {
-        const first = observe(context, [testState.active], observerSpy);
-        using _second = observe(context, [testState.active], observerSpy);
-
-        first[Symbol.dispose]();
-        dispatch(context, signals.update({ value: 1 }));
-        await new Promise((resolve) => setTimeout(resolve, 1));
-
-        expect(observerSpy).toHaveBeenCalledOnce();
-      });
-
-      it("one observe() takes the variants of several top-level states and is told of each change", async () => {
-        const ping = defineSignal("ping");
-        const left = defineState<{ n: number }>()
-          .name("left")
-          .signals({ ping })
-          .variant("a", { initial: true })
-          .build();
-        const right = defineState<{ m: number }>()
-          .name("right")
-          .signals({ ping })
-          .variant("a", { initial: true })
-          .build();
-        defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
-        defineFlow(right.a, { ping: (s) => ({ m: s.m + 1 }) });
-        const target = { left: { n: 0 }, right: { m: 0 } };
-        applyFlow(target, [left, right], () => {});
-        const seen: string[] = [];
-        using _ = observe(target, [left.a, right.a], (state) => {
-          seen.push(String(state));
-        });
-
-        dispatch(target, ping());
-        await new Promise((resolve) => setTimeout(resolve, 1));
-
-        expect(seen).toEqual(["left.a(n=1)", "right.a(m=1)"]);
-      });
-
-      it("should only notify when compare function returns true", async () => {
-        using _ = observe(context, [testState.active], observerSpy, (prev: any, curr: any) => prev.value > curr.value);
-
-        dispatch(context, signals.update({ value: 1 })); // 0 -> 1
-        dispatch(context, signals.update({ value: 0 })); // 1 -> 0
-        await new Promise((resolve) => setTimeout(resolve, 1));
-
-        expect(observerSpy).toHaveBeenCalledOnce();
-        expect((observerSpy.mock.calls[0][0] as any).value).toBe(0);
-      });
-
-      it("observers are told after every state of the commit is set: a compare on one state reads the other state's new instance on the target", () => {
-        const ping = defineSignal("ping");
-        const left = defineState<{ n: number }>()
-          .name("left")
-          .signals({ ping })
-          .variant("a", { initial: true })
-          .build();
-        const right = defineState<{ n: number }>()
-          .name("right")
-          .signals({ ping })
-          .variant("a", { initial: true })
-          .build();
-        defineFlow(left.a, { ping: (s) => ({ n: s.n + 1 }) });
-        defineFlow(right.a, { ping: (s) => ({ n: s.n + 1 }) });
-        const target = { left: { n: 0 }, right: { n: 0 } };
-        applyFlow(target, [left, right], () => {});
-        const seen: string[] = [];
-        using _ = observe(
-          target,
-          [left.a],
-          () => {},
-          () => {
-            seen.push(String(target.right));
-            return true;
-          },
-        );
-
-        dispatch(target, ping());
-
-        expect(seen).toEqual(["right.a(n=1)"]);
-      });
-
-      it("an observer whose callback throws breaks nothing: the other observers are still told, and console.error reports it", async () => {
-        const error = vi.spyOn(console, "error").mockImplementation(() => {});
-        try {
-          const thrown = new Error("callback boom");
-          using _failing = observe(context, [testState.active], function failing() {
-            throw thrown;
-          });
-          using _ = observe(context, [testState.active], observerSpy);
-
-          expect(dispatch(context, signals.update({ value: 1 })).kind).toBe(ResultKind.OK);
-          await new Promise((resolve) => setTimeout(resolve, 1));
-
-          expect(observerSpy).toHaveBeenCalledOnce();
-          expect(error).toHaveBeenCalledWith("[SF/Object] observer failing on test.active threw:", thrown);
-        } finally {
-          error.mockRestore();
-        }
-      });
-
-      it("takes a nested state's variant, which fires with the node's path, and a variant of a state outside the flow, which never fires", async () => {
-        const part = defineState<{ n: number }>().name("part").variant("on", { initial: true }).build();
-        const outside = defineState<{ n: number }>().name("outside").variant("on", { initial: true }).build();
-        const holder = defineState<{ part: ReturnType<typeof part.on> }>()
-          .name("holder")
-          .signals(signals)
-          .variant("x", { initial: true })
-          .build();
-        defineFlow(holder.x, { update: (_h: unknown, signal: any) => ({ part: part.on({ n: signal.value }) }) });
-        const target = { holder: { part: part.on({ n: 0 }) } };
-        applyFlow(target, [holder], () => {});
-
-        using _nested = observe(target, [part.on], observerSpy);
-        // Cast, as a loosely typed target would pass it: the variant's type refuses it. At run time a nested state that
-        // no node holds yet cannot be told from it, so observe() takes it.
-        using _outside = observe(target, [outside.on] as never, observerSpy);
-
-        dispatch(target, signals.update({ value: 1 }));
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        expect(observerSpy.mock.calls).toEqual([[target.holder.part, "holder.part"]]);
-      });
     });
   });
 

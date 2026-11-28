@@ -8,15 +8,14 @@ import {
   dispatch,
   FAILURE,
   FrozenSet,
-  HandlerResult,
   type Implementation,
   type Items,
   lock,
-  mockHandlers,
   ok,
   ResultKind,
+  rejected,
+  replaceHandlers,
   StateResult,
-  type TransitionHandler,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import * as examples from "../../../core/examples/examples";
@@ -71,54 +70,69 @@ it("names a reducer that reads the clock, a random number, a counter or a rememb
   }
   expect(await checkPurity(() => writeNote("pure"))).toBeNull();
 });
-// A loader's result reducer and its failed's FAILURE reducer read the clock; both run at the transition's end.
+// A loader's row of got and its failed's FAILURE row read the clock; both run at the transition's end.
 const loadSignals = { go: defineSignal("go"), stop: defineSignal("stop"), mark: defineSignal<{ at: number }>("mark") };
 const loader = defineState<{ at: number }>()
   .name("loader")
   .signals(loadSignals)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("done", { async: true, results: { got: (data) => data as { v: number } } })
+  .variant("done", {
+    async: true,
+    handlers: {
+      fetch: { on: "transition", args: () => ({}), outcomes: { got: ok<{ v: number }>(), refused: rejected("no") } },
+    },
+  })
   .variant("failed")
   .build();
 defineFlow(loader.idle, {
-  go: (s) => StateResult.transition(loader.done(s), loader.loading(s), loader.failed(s)),
-  mark: (s, { at }) => ({ ...s, at }),
+  signals: {
+    go: (s) => StateResult.transition(loader.done(s), loader.loading(s), loader.failed(s)),
+    mark: (s, { at }) => ({ ...s, at }),
+  },
 });
-defineFlow(loader.loading, { stop: (s) => loader.idle(s) });
-defineFlow(loader.done, {}, { got: (s) => ({ ...s, at: now() }) });
-defineFlow(loader.failed, {}, { [FAILURE]: (s) => ({ ...s, at: now() }) });
-async function load(): Promise<void> {
+defineFlow(loader.loading, { signals: { stop: (s) => loader.idle(s) } });
+defineFlow(loader.done, { outcomes: { got: (s) => ({ ...s, at: now() }) } });
+defineFlow(loader.failed, { outcomes: { [FAILURE]: (s) => ({ ...s, at: now() }) } });
+/** What answers the loader's fetch in a run: typed as an implementation of it. */
+type Fetch = Implementation<typeof loader.done.handlers.fetch>;
+/**
+ * A new loader whose fetch `fetch` answers. It stands in for the handler (see replaceHandlers): checkPurity keeps a
+ * stand-in its target has, and would stand in for an implementation.
+ */
+function applyLoader(fetch: Fetch) {
   const target = { loader: { at: 0 } };
   applyFlow(target, [loader], () => {});
+  replaceHandlers(target, () => (args, tools) => fetch(args as Parameters<Fetch>[0], tools as Parameters<Fetch>[1]));
+  return target;
+}
+/** Sends go to a new loader whose fetch `fetch` answers, and waits for the transition's end. */
+async function load(fetch: Fetch): Promise<void> {
+  const target = applyLoader(fetch);
   await using send = await lock(target);
   await send(loadSignals.go()).done();
 }
-it("names a result or FAILURE reducer that reads the clock at a transition's end", async () => {
-  const answers = {
-    afterTurn: async () => {
+it("names a row of an outcome or FAILURE that reads the clock at a transition's end", async () => {
+  const answers: Record<string, Fetch> = {
+    afterTurn: async (_args, { answer }) => {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return loader.done.results.got({ v: 1 });
+      return answer.got({ v: 1 });
     },
-    atOnce: async () => loader.done.results.got({ v: 1 }),
-    rejects: async () => HandlerResult.rejected("no"),
+    atOnce: async (_args, { answer }) => answer.got({ v: 1 }),
+    rejects: async (_args, { answer }) => answer.refused(),
   };
-  for (const [name, transition] of Object.entries(answers)) {
-    using _mock = mockHandlers(loader.done, { transition });
-    expect(await checkPurity(load), name).toEqual({ state: "loader", signal: "go" });
+  for (const [name, fetch] of Object.entries(answers)) {
+    expect(await checkPurity(() => load(fetch)), name).toEqual({ state: "loader", signal: "go" });
   }
 });
 it("passes a pure reducer whose caller reads the clock while an abort waits for its work", async () => {
   // The work answers its abort 5 ms late; meanwhile the run reads the clock and later sends what it read.
-  using _mock = mockHandlers(loader.done, {
-    transition: (_n, _s, _p, _k, signal) =>
-      new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => setTimeout(() => reject(signal.reason), 5));
-      }),
-  });
+  const fetch: Fetch = (_args, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => setTimeout(() => reject(signal.reason), 5));
+    });
   const run = async () => {
-    const target = { loader: { at: 0 } };
-    applyFlow(target, [loader], () => {});
+    const target = applyLoader(fetch);
     const loading = (async () => {
       await using send = await lock(target);
       await send(loadSignals.go()).done();
@@ -174,6 +188,7 @@ defineFlow(item.on, {
 });
 const holder = defineState<{ items: Items<typeof item> }>()
   .name("holder")
+  .holds({ items: item })
   .signals(itemSignals)
   .variant("idle", { initial: true })
   .build();
@@ -361,45 +376,6 @@ it("names a handler that goes on after its first or second wait; passes one that
   expect(await checkAbort(jobWorld, startJob(onAfterSecond))).toEqual(failure("load", 2));
   expect(await checkAbort(jobWorld, startJob(checking))).toBeNull();
   expect(await checkAbort(jobWorld, startJob(passing))).toBeNull();
-});
-// The job with its transition handler registered by an adder, which the log names by its function's name.
-const addedJobs = defineState<{ conn: DisposableBox<Disposable> }>()
-  .name("addedJob")
-  .signals(jobSignals)
-  .variant("idle", { initial: true })
-  .variant("starting", { transitional: true })
-  .variant("done", { async: true })
-  .variant("failed")
-  .build();
-defineFlow(addedJobs.idle, {
-  start: (s) => StateResult.transition(addedJobs.done(s), addedJobs.starting(s), addedJobs.failed(s)),
-});
-type AddedJobHandler = TransitionHandler<typeof addedJobs.done>;
-/** startJob's run, with the handler `handler` makes registered by an adder. */
-const startAddedJob = (handler: (world: JobWorld) => AddedJobHandler) => async (world: JobWorld) => {
-  const target = { addedJob: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
-  applyFlow(target, [addedJobs], (sm) => sm.addTransitionHandler(addedJobs.done, handler(world)));
-  await using send = await lock(target);
-  await send(jobSignals.start()).done();
-};
-it("names a handler an adder registered by its function's name", async () => {
-  // Each factory's const has another name than its handler: a bundler renames a function that shadows its const.
-  const onAfterFirstAdded = (world: JobWorld): AddedJobHandler =>
-    async function goesOnAfterFirst() {
-      world.use(await world.load("a"));
-      return HandlerResult.ok();
-    };
-  const onAfterSecondAdded = (world: JobWorld): AddedJobHandler =>
-    async function goesOnAfterSecond(_n, _s, _p, _k, signal) {
-      world.use("start"); // no wait: it returns no Promise
-      await world.load("a");
-      signal.throwIfAborted();
-      world.use(await world.load("b"));
-      return HandlerResult.ok();
-    };
-  const failure = (handler: string, wait: number) => ({ handler, wait, waitedOn: "load", used: "use" });
-  expect(await checkAbort(jobWorld, startAddedJob(onAfterFirstAdded))).toEqual(failure("goesOnAfterFirst", 1));
-  expect(await checkAbort(jobWorld, startAddedJob(onAfterSecondAdded))).toEqual(failure("goesOnAfterSecond", 2));
 });
 it("passes every transition handler of the examples: fetchManifest, connect and produce", async () => {
   // The counter has none; the player waits four times on fetchManifest, the session once on connect, three on produce.

@@ -282,16 +282,6 @@ describe("State Management Module", () => {
       expect(Object.isFrozen(mic.live[RESULT_REDUCERS])).toBe(true);
     });
 
-    it("defineFlow on a variant typed any may be given no reducers at all, and defines none", () => {
-      const s = defineState<{ n: number }>().name("s").signals(signals).variant("a", { initial: true }).build();
-      const loose: Record<string, any> = { a: s.a };
-
-      defineFlow(loose.a);
-
-      expect(Object.keys(s.a[SIGNAL_REDUCERS])).toEqual([]);
-      expect(Object.isFrozen(s.a[SIGNAL_REDUCERS])).toBe(true);
-    });
-
     it("should freeze reducers after definition", () => {
       defineFlow(counterState.initial, { signals: initialReducers });
 

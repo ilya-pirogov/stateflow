@@ -566,6 +566,7 @@ type MediaProps = { transport: Transport; producers: Items<typeof producer> };
 
 export const media = defineState<MediaProps>()
   .name("media")
+  .holds({ transport, producers: producer })
   .signals(mediaSignals)
   .variant("idle", { initial: true })
   // Committed only while open's transition waits for the world to connect, so close there aborts it.

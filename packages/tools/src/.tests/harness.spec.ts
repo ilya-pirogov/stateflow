@@ -1,7 +1,15 @@
 import { applyFlow, Box, disposeFlow, type Infer, SIGNALS, stateVar } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
-import { driverState, type Manifest, media, producer, transport } from "../../../core/examples/examples";
-import { dummies, recordEvents, standIn, TestClock } from "..";
+import {
+  driverState,
+  type Manifest,
+  media,
+  producer,
+  type RtpProducer,
+  transport,
+  type WireSocket,
+} from "../../../core/examples/examples";
+import { dummies, recordEvents, standInBox, TestClock } from "..";
 
 // The examples' signals, as their definitions carry them.
 const { play } = driverState[SIGNALS];
@@ -28,18 +36,8 @@ describe("harness", () => {
       { timers: clock },
     );
     // The session starts open and sending cam: no step and no handler runs for a given start.
-    const socket = standIn({
-      close() {
-        worldCalls.push("close socket");
-      },
-    });
-    const cam = standIn({
-      close() {
-        worldCalls.push("close cam");
-      },
-      pause() {},
-      resume() {},
-    });
+    const socket = standInBox<WireSocket>("socket");
+    const cam = standInBox<RtpProducer>("cam");
     const camProducer = producer.active({ track: Box.of({ id: "cam" }), producer: cam, paused: false });
     const start = media.active({
       transport: transport.open({ socket }),
@@ -49,13 +47,7 @@ describe("harness", () => {
     applyFlow(session, [media], () => {}, { timers: clock, start: { media: start } });
     using playerWorld = dummies(player);
     using sessionWorld = dummies(session);
-    const mic = standIn({
-      close() {
-        worldCalls.push("close mic");
-      },
-      pause() {},
-      resume() {},
-    });
+    const mic = standInBox<RtpProducer>("mic");
     sessionWorld.answer(produce, (_args, answer) => answer.created({ producer: mic }));
     const playerEvents = recordEvents(player, driverState.events.playing, driverState.events.failed);
     const sessionEvents = recordEvents(session, producer.events.sending);

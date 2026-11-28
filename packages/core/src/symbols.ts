@@ -14,21 +14,20 @@ export const SIGNALS = Symbol.for("SIGNALS");
 export const FACTS = Symbol.for("FACTS");
 /** On a variant: its signal reducers, set once by defineFlow. */
 export const SIGNAL_REDUCERS = Symbol.for("SIGNAL_REDUCERS");
-/** On a variant: its result reducers, set once by defineFlow, which fold its named results into an entered or updated
- * instance, FAILURE into a failed one, and take other states' named results of their names. */
+/** On a variant: its rows of outcomes, set once by defineFlow, which fold its handlers' outcomes with data into an
+ * entered or updated instance, FAILURE into a failed one, and take other states' outcomes of their names. */
 export const RESULT_REDUCERS = Symbol.for("RESULT_REDUCERS");
 /**
- * The key of the result reducer by which a variant takes what led to a failure. A refused step, or the failure of a
- * declared transition, takes nodes to the failed their reducers declared; the engine folds `{ kind, reason, error }`
- * (see FailureData in state.ts) into every node that failed step enters or updates, through this reducer of its
- * variant, if it has one. A symbol, so no result a variant declares by name can be taken for it; and not one from the
- * global registry, so no symbol user code makes, `Symbol.for("FAILURE")` included, can be either.
+ * The key of the row by which a variant takes what led to a failure. A refused step, or the failure of a declared
+ * transition, takes nodes to the failed their reducers declared; the engine folds `{ kind, reason, error }` (see
+ * FailureData in state.ts) into every node that failed step enters or updates, through this reducer of its variant, if
+ * it has one. A symbol, so no outcome a variant declares by name can be taken for it; and not one from the global
+ * registry, so no symbol user code makes, `Symbol.for("FAILURE")` included, can be either.
  */
 export const FAILURE = Symbol("FAILURE");
 /**
- * Type-only: the key of the optional member that carries a variant's id ("<state>.<variant>") in the types of the
- * variant and of the named results its factories build, so a handler of one variant cannot return another's. No
- * object holds it at run time.
+ * Type-only: the key of the optional member that carries a variant's id ("<state>.<variant>") in its type, so a row of
+ * one variant asks only for that variant's calls. No object holds it at run time.
  */
 export const VARIANT_ID = Symbol.for("VARIANT_ID");
 /** On a definition that declares what it holds: by prop, a function that returns the definition whose nested states

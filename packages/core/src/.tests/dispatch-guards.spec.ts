@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyFlow,
-  consoleLogHandler,
   type DispatchFn,
   defineFlow,
   defineSignal,
@@ -10,13 +9,11 @@ import {
   dispatch,
   disposeFlow,
   lock,
-  observe,
   ok,
   ResultKind,
   type StateFlowLogEntry,
   type StateInstance,
   StateResult,
-  setConsoleLogSilenced,
 } from "..";
 
 /**
@@ -46,18 +43,6 @@ describe("dispatch guards", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
-
-  const defineLight = () => {
-    const light = defineState<{ n: number }>()
-      .name("light")
-      .signals({ toggle })
-      .variant("off", { initial: true })
-      .variant("on")
-      .build();
-    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
-    defineFlow(light.on, { signals: { toggle: (s) => light.off(s) } });
-    return light;
-  };
 
   /** A light whose entry into on runs its enter handler entered. */
   const defineEnteredLight = () => {
@@ -142,7 +127,7 @@ describe("dispatch guards", () => {
 
     expect(r.kind).toBe(ResultKind.Error);
     expect(String(r)).toBe(
-      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
     );
     expect(String(target.light)).toBe("light.off(n=0)");
     await flush();
@@ -152,7 +137,7 @@ describe("dispatch guards", () => {
         type: "enter",
         handlerName: "light.on.entered",
         result:
-          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       }),
     ]);
   });
@@ -178,7 +163,7 @@ describe("dispatch guards", () => {
 
     expect(r.kind).toBe(ResultKind.Error);
     expect(String(r)).toBe(
-      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
     );
     expect(String(target.light)).toBe("light.off(n=0)");
     await send[Symbol.asyncDispose]();
@@ -189,70 +174,9 @@ describe("dispatch guards", () => {
         type: "enter",
         handlerName: "light.on.entered",
         result:
-          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       }),
     ]);
-  });
-
-  it("an observer compare that throws during a plain step's commit breaks nothing: the state is set, the dispatch is OK, the entry logs the throw as that observer's result, and console.error reports it", async () => {
-    const light = defineLight();
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const entries: StateFlowLogEntry[] = [];
-    const target = { light: { n: 0 } };
-    applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-    const thrown = new Error("compare boom");
-    using _observer = observe(
-      target,
-      [light.on],
-      function seen() {},
-      () => {
-        throw thrown;
-      },
-    );
-
-    const r = dispatch(target, toggle());
-
-    expect(r.kind).toBe(ResultKind.OK);
-    expect(String(target.light)).toBe("light.on(n=1)");
-    expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on light.on threw:", thrown);
-    await flush();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].finalResult).toBe("OK");
-    expect(entries[0].observers).toEqual([
-      { stateName: "light", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-    ]);
-    // The console handler prints the throw as the observer's result.
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    for (const quiet of ["groupCollapsed", "groupEnd", "debug"] as const) {
-      vi.spyOn(console, quiet).mockImplementation(() => {});
-    }
-    setConsoleLogSilenced(false);
-    try {
-      consoleLogHandler(entries[0]);
-    } finally {
-      setConsoleLogSilenced(null);
-    }
-    expect(log).toHaveBeenCalledWith("\tobserved by seen() => threw Error: compare boom");
-  });
-
-  it("an observer whose compare declines leaves no record in the step's entry", async () => {
-    const light = defineLight();
-    const entries: StateFlowLogEntry[] = [];
-    const target = { light: { n: 0 } };
-    applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-    using _observer = observe(
-      target,
-      [light.on],
-      function seen() {},
-      () => false,
-    );
-
-    dispatch(target, toggle());
-
-    expect(String(target.light)).toBe("light.on(n=1)");
-    await flush();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].observers).toEqual([]);
   });
 
   it("a string form that throws while a plain step is logged leaves the dispatch: nothing commits, and the step's entry records the Error", async () => {
@@ -396,7 +320,7 @@ describe("dispatch guards", () => {
     const cases: Array<[(target: object) => void, string]> = [
       [
         (target) => dispatch(target, poke()),
-        "Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+        "Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       ],
       [
         (target) => disposeFlow(target),

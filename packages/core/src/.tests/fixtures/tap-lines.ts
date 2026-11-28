@@ -11,7 +11,7 @@ import { addFlowTap, type StateInstance, stateVar } from "../..";
  *   #<n> dispatched s<i> <signal>
  *   #<n> handled <kind> c<j> <call.name> <variant of call.instance>: <result>
  *   #<n> ended s<i> <signal>[ abort][ <transition>]: <result>[ | changes <stateName> <old>-><next>, ...]
- *     [ | fired <stateName> <observerName>, ...][ | unsettled c<j> <name>, ...]
+ *     [ | unsettled c<j> <name>, ...]
  *
  * An ended line is one line; a section whose list is empty is left out.
  */
@@ -43,7 +43,6 @@ export function writeTapLines(lines: string[]): () => void {
           "changes",
           step.changes.map(({ stateName, old, next }) => `${stateName} ${variantOf(old)}->${variantOf(next)}`),
         ],
-        ["fired", step.fired.map(({ stateName, observerName }) => `${stateName} ${observerName}`)],
         ["unsettled", step.unsettled.map((call) => `${callOf(call)} ${call.name}`)],
       ] as const;
       const listed = sections

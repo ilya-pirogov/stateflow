@@ -9,11 +9,11 @@ import {
   dispatch,
   disposeFlow,
   FAILURE,
-  HandlerResult,
   type InstanceOf,
   isIn,
   listen,
   lock,
+  noOutcome,
   ok,
   ResultKind,
   rejected,
@@ -34,16 +34,14 @@ import type { AnswerOf, HandlerSpec, HandlerSpecs } from "../outcomes";
 
 /**
  * A transition's work, the declared transition handlers of the variant its end enters, shares one AbortSignal, whose
- * reason is always a TransitionAborted. The engine aborts it on an
- * accepted abort (kind aborted, "aborted by <signal>"), on the timeout (kind timeout, after failed committed), on
- * disposeFlow (kind disposed, "flow disposed"), and when the work's result will not commit (kind failed, after
- * failed committed): a handler of the work refused or failed, or the end step was refused or a fold failed.
- * `send(signal, { abort: true })` and `dispatch(target, signal, { abort: true })` run every reducer the signal reaches
- * on the committed snapshot; when they commit something and leave no transitional variant, the abort is accepted: the
- * signal aborts, the engine waits for the work no longer than what is left of its timeout, drops what the work gives,
- * and runs the abort's own step. A declared handler gets no instance before its step: it runs before the step commits,
- * so a case reads that instance from the target. Cases that test what only an added handler can return are still
- * written with addTransitionHandler.
+ * reason is always a TransitionAborted. The engine aborts it on an accepted abort (kind aborted, "aborted by
+ * <signal>"), on the timeout (kind timeout, after failed committed), on disposeFlow (kind disposed, "flow disposed"),
+ * and when the work's result will not commit (kind failed, after failed committed): a handler of the work refused or
+ * failed, or the end step was refused or a fold failed. `send(signal, { abort: true })` and `dispatch(target, signal, {
+ * abort: true })` run every reducer the signal reaches on the committed snapshot; when they commit something and leave
+ * no transitional variant, the abort is accepted: the signal aborts, the engine waits for the work no longer than what
+ * is left of its timeout, drops what the work gives, and runs the abort's own step. A declared handler gets no instance
+ * before its step: it runs before the step commits, so a case reads that instance from the target.
  */
 describe("abort", () => {
   const start = defineSignal("start");
@@ -463,13 +461,13 @@ describe("abort", () => {
     it.each([
       [
         "no promise",
-        () => HandlerResult.ok(),
-        "failed: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its HandlerResult. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+        () => noOutcome,
+        "failed: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its outcome. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       ],
       [
         "a promise of a value that is no outcome",
         async () => 42,
-        "failed: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+        "failed: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(). [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       ],
     ])("a stand-in that returns %s rolls the transition back at once, without waiting for the others", async (_what, standIn, message) => {
       const job = defineJob(
@@ -497,28 +495,6 @@ describe("abort", () => {
       expect(outcome.kind).toBe(ResultKind.Error);
       expect(String(t.job)).toBe("job.failed(n=0)");
       expect(workSignal?.reason).toMatchObject({ kind: "failed", message });
-    });
-
-    it("an added handler that settles to HandlerResult.error rolls the transition back at once, without waiting for the others", async () => {
-      const job = defineJob(jobShape());
-      let workSignal: AbortSignal | undefined;
-      const t = make(job, (sm) => {
-        sm.addTransitionHandler(job.done, (_next, _snapshot, _prev, _key, signal) => {
-          workSignal = signal;
-          return new Promise<HandlerResult>(() => {});
-        });
-        sm.addTransitionHandler(job.done, async () => HandlerResult.error(new Error("broken")));
-      });
-
-      const r = dispatch(t, start());
-      const outcome = await r.done();
-
-      expect(outcome.kind).toBe(ResultKind.Error);
-      expect(String(t.job)).toBe("job.failed(n=0)");
-      expect(workSignal?.reason).toMatchObject({
-        kind: "failed",
-        message: "failed: broken [SF034] Read the refusal in the message; stop the work and release what it acquired.",
-      });
     });
 
     it.each([
@@ -1270,6 +1246,7 @@ describe("abort", () => {
         });
         const media = defineState<{ producer: InstanceOf<typeof producer> }>()
           .name("media")
+          .holds({ producer })
           .signals({ add, close })
           .variant("idle", {
             initial: true,

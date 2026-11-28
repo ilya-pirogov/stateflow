@@ -43,25 +43,14 @@ export interface StateFlowLogEntry {
   // entry that ends the transition: the Result it settled to, "unsettled at timeout", "unsettled at failure" (another
   // handler of the work refused first), or, in an accepted abort's entry, "dropped after abort: <result>" or "dropped
   // after abort: unsettled". A "commit" handler result is that of a commit handler: "OK" when it returned, the error
-  // when it threw; or the error a commit delegate threw (see HandlerResult.onCommit), named by the exit, update, enter
-  // or transition handler that returned it. A "call" handler result is that of a call a reducer asked for (see
+  // when it threw; or the error a commit delegate threw (see DelegatingOutcome.onCommit), named by the exit, update,
+  // enter or transition handler that returned it. A "call" handler result is that of a call a reducer asked for (see
   // StateResult.call): the outcome it answered, as `OK(pinged)`, or its Error.
   handlerResults: Array<{
     type: "enter" | "exit" | "update" | "commit" | "transition" | "call";
     handlerName: string;
     stateName: string;
     result: string;
-  }>;
-
-  // The observers whose compare asked for their callback on a change of a node, named by its path as in stateChanges
-  // (with no compare for a nested node that held no instance of its state before): `needObserve` is true. One whose
-  // compare threw is listed too, with `needObserve` false and `error` the string form of the throw. An observer whose
-  // compare declined is not listed.
-  observers: Array<{
-    observerName: string;
-    stateName: string;
-    needObserve: boolean;
-    error?: string;
   }>;
 
   /** The declared events the entry's delivery point decided, in the order they were decided: `event` the event's id,
@@ -203,14 +192,6 @@ export const consoleLogHandler: StateFlowLogHandler = (entry: StateFlowLogEntry)
   entry.handlerResults.reduce((l, r) => {
     l[r.stateName] ??= [];
     l[r.stateName].push(`\t${r.type} ${r.handlerName}() => ${r.result}`);
-    return l;
-  }, logs);
-
-  entry.observers.reduce((l, r) => {
-    l[r.stateName] ??= [];
-    l[r.stateName].push(
-      `\tobserved by ${r.observerName}() => ${r.error === undefined ? r.needObserve : `threw ${r.error}`}`,
-    );
     return l;
   }, logs);
 

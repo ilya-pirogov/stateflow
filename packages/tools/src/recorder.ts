@@ -1,21 +1,13 @@
-import {
-  addFlowTap,
-  type FlowTap,
-  HandlerResult,
-  type Result,
-  ResultKind,
-  type Signal,
-  stateVar,
-} from "@state-flow/core";
+import { addFlowTap, type FlowTap, HandlerResult, type Result, type Signal, stateVar } from "@state-flow/core";
 import { printValue, statesOf } from "./print";
 
 // The print writes a plain object's keys in the object's own order, so each object of a record is made below with its
 // keys in ascending order, the order docs/session-record.md gives.
 
 /**
- * One call of a step on one node. Its outcome is the name and data of the outcome a declared handler answered; null
- * for OK and Ignored of a handler an adder registered, and for a declared handler that answered noOutcome, which change
- * nothing; and `unsettled` for a transition's work that had not settled when its transition ended or was dropped.
+ * One call of a step on one node. Its outcome is the name and data of the outcome its handler answered; null for a
+ * handler that answered noOutcome, which changes nothing; its Error for a throw; and `unsettled` for a transition's
+ * work that had not settled when its transition ended or was dropped.
  */
 export type Call = {
   kind: string;
@@ -23,20 +15,17 @@ export type Call = {
   variant: string;
   outcome:
     | { outcome: string; data: unknown }
-    | { named: string; data: unknown }
-    | { rejected: string; data: unknown }
     | { error: { name: string; message: string } }
     | { unsettled: true }
     | null;
 };
 /**
- * One dispatch: whether it was sent as an abort of a pending transition, its handler calls, the observers that fired
- * in its steps, its signal's name and payload, and the states at its dispatch.
+ * One dispatch: whether it was sent as an abort of a pending transition, its handler calls, its signal's name and
+ * payload, and the states at its dispatch.
  */
 export type Step = {
   abort: boolean;
   calls: Call[];
-  fired: Array<{ node: string; observer: string }>;
   payload: Record<string, unknown>;
   signal: string;
   states: object;
@@ -94,7 +83,6 @@ export function recordSessions(): Disposable & { record(target: object): string 
       const step: Step = {
         abort: false,
         calls: [],
-        fired: [],
         payload: { ...signal },
         signal: signal[Symbol.toStringTag],
         states: statesOf(target),
@@ -115,9 +103,6 @@ export function recordSessions(): Disposable & { record(target: object): string 
         return; // the end of a dispatch made before the recording saw the target
       }
       paired.abort = step.abort;
-      paired.fired.push(
-        ...step.fired.map(({ stateName, observerName }) => ({ node: stateName, observer: observerName })),
-      );
       sessionOf(target).pending = step.pending;
     },
   });
@@ -134,17 +119,11 @@ export function recordSessions(): Disposable & { record(target: object): string 
 }
 /** What `result` gives the flow, as a record keeps it. */
 function outcomeOf(result: Result): Call["outcome"] {
-  const named = result instanceof HandlerResult ? result.named : null;
-  // A declared handler's outcome, by its name, which a replay answers again. An ok outcome with data comes as a named
-  // result, a rejected one with its data as the result's.
+  // A handler's outcome, by its name, which a replay answers again. An ok outcome's data comes as the data it folds, a
+  // rejected one's as the result's.
   if (result.outcomeName !== undefined) {
+    const named = result instanceof HandlerResult ? result.named : null;
     return { data: named?.data ?? result.data, outcome: result.outcomeName };
-  }
-  if (named !== null) {
-    return { data: named.data, named: named.name };
-  }
-  if (result.kind === ResultKind.Rejected) {
-    return { data: result.data, rejected: result.message ?? "" };
   }
   if (result.error !== null) {
     return { error: { message: String(result.error.message), name: String(result.error.name) } };

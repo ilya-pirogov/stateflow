@@ -10,7 +10,6 @@ import {
   disposeFlow,
   FAILURE,
   type FlowChange,
-  HandlerResult,
   type Items,
   listen,
   lock,
@@ -109,14 +108,12 @@ describe("reducers", () => {
     }
   });
 
-  it("a HandlerResult, undefined, null, a number or an engine result from a reducer is an Error; nothing commits", () => {
+  it("undefined, null, a number or an engine result from a reducer is an Error; nothing commits", () => {
     const returns: Array<[string, unknown]> = [
-      ["HandlerResult.ok()", HandlerResult.ok()],
-      ["HandlerResult.rejected()", HandlerResult.rejected("no")],
       ["undefined", undefined],
       ["null", null],
       ["a number", 42],
-      ["an engine result", HandlerResult.ok().merge(HandlerResult.ok())],
+      ["an engine result", Verdict.ok().merge(Verdict.ok())],
       ["a pending result", Verdict.pending(Promise.resolve(Verdict.ok()))],
     ];
     for (const [label, value] of returns) {
@@ -182,7 +179,7 @@ describe("reducers", () => {
 
       expect(f.kind).toBe(ResultKind.Error);
       expect(f.error?.message).toBe(
-        "folded: the result reducer done of folded.y returned a promise; reducers are synchronous [SF059] Return the next state synchronously; put the waiting in a transition handler.",
+        "folded: the row done of folded.y returned a promise; reducers are synchronous [SF059] Return the next state synchronously; put the waiting in a transition handler.",
       );
       expect(String(other.folded)).toBe("folded.x(n=0)");
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -453,7 +450,7 @@ describe("reducers", () => {
     const box = Box.of({ live: true });
     return [
       [
-        "Cannot deref a Box inside a reducer; read it in a handler (enter, exit, update, transition or commit) or an observer.",
+        "Cannot deref a Box inside a reducer; read it in a handler or in a listener of an event.",
         () => {
           box.deref();
         },

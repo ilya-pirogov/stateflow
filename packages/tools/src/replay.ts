@@ -6,16 +6,12 @@ import {
   type FlowConfig,
   FrozenMap,
   FrozenSet,
-  HandlerResult,
   type Items,
   listStates,
   lock,
-  mockHandlers,
   noOutcome,
   replaceHandlers,
   type StateInstance,
-  type StateVariant,
-  setHandlersDisabled,
   settled,
   sync,
 } from "@state-flow/core";
@@ -33,33 +29,29 @@ class StandIn {
 
 /**
  * Replays `record` (docs/session-record.md; recordSessions writes it) on the object `build` returns, answering each
- * handler from the record. `differences` lists every difference between the replay's record and `record`, in the order of the
- * session: the start states, then each step (whether it was an abort, its handler calls, the observers that fired, its
- * signal, payload, or the states at its dispatch), and the states at the end. An empty list means none. A step's
- * states are those its dispatch found, so a changed commit is named by the step after it, or by the states at the end.
- * `replayed` is the replay's own record, as recordSessions writes one: what the object did this time, for a caller
- * that checks the states it reached, since the object itself is disposed by then.
+ * handler from the record. `differences` lists every difference between the replay's record and `record`, in the order
+ * of the session: the start states, then each step (whether it was an abort, its handler calls, its signal, payload, or
+ * the states at its dispatch), and the states at the end. An empty list means none. A step's states are those its
+ * dispatch found, so a changed commit is named by the step after it, or by the states at the end. `replayed` is the
+ * replay's own record, as recordSessions writes one: what the object did this time, for a caller that checks the states
+ * it reached, since the object itself is disposed by then.
  *
  * `definitions` are every definition the flow holds, nested ones too: the record names each variant and each Items'
  * definition, and they are looked up here. `build` gets the flow's config to pass to applyFlow: the record's start
  * states rebuilt, as `FlowConfig.start` takes them, and a new TestClock as its timers, which this drives. A boxed or
  * referenced value in those states is a stand-in that holds nothing. When the object's own code reads such a value
- * outside a reducer (an observer's callback, an event's payload), `build` first gives the stand-in what that code
- * reads, with `Object.assign(box.deref(), members)`: the stand-in stays the one object its number names. Dispatches
- * the object makes while it is built stand for the record's first steps and are compared, not sent again; the rest
- * are sent in order under one lock held for the whole replay, so nothing the object starts on its own sends in
- * between. When an abort is sent, how the clock moves and how each handler call is answered are in the format file's
- * Replay and Time. When `definitions` declare handlers, the declared handlers of each target the replay dispatches to
- * are replaced, from its first dispatch on (see replaceHandlers). Otherwise the handlers-off switch stops every handler
- * and mocks answer from the record (see setHandlersDisabled and mockHandlers); since the switch stops declared handlers
- * too, it serves only a flow that declares none. The object is disposed (`disposeFlow`) once it is at rest, so nothing
- * it set to run later runs after.
+ * outside a reducer (an event's listener), `build` first gives the stand-in what that code reads, with
+ * `Object.assign(box.deref(), members)`: the stand-in stays the one object its number names. Dispatches the object
+ * makes while it is built stand for the record's first steps and are compared, not sent again; the rest are sent in
+ * order under one lock held for the whole replay, so nothing the object starts on its own sends in between. When an
+ * abort is sent, how the clock moves and how each handler call is answered are in the format file's Replay and Time.
+ * The handlers of each target the replay dispatches to are replaced, from its first dispatch on (see replaceHandlers).
+ * The object is disposed (`disposeFlow`) once it is at rest, so nothing it set to run later runs after.
  *
- * @throws Error before anything runs, naming the reason: the record's `cannotReplay` is set; a handler an adder
- *   registered answered in it while `definitions` declare handlers, since neither way stops both kinds; the record
- *   names an outcome that its handler, as `definitions` declare it, does not declare; or the record names a variant or
- *   a definition that `definitions` does not hold (one renamed since the recording). Rejects with what a
- *   step's dispatch throws on replay, as a dispatch that threw in the session (a string form that throws) does again.
+ * @throws Error before anything runs, naming the reason: the record's `cannotReplay` is set; the record names an
+ *   outcome that its handler, as `definitions` declare it, does not declare; or the record names a variant or a
+ *   definition that `definitions` does not hold (one renamed since the recording). Rejects with what a step's dispatch
+ *   throws on replay, as a dispatch that threw in the session (a string form that throws) does again.
  */
 export async function replay(
   record: string,
@@ -69,13 +61,6 @@ export async function replay(
   const recorded = JSON.parse(record) as Recorded;
   if (recorded.cannotReplay !== null) {
     throw new Error(`replay: cannot replay this record: ${recorded.cannotReplay}`);
-  }
-  const moments = declaredMoments(definitions);
-  const declared = moments.size > 0;
-  if (declared && answeredByAdded(recorded, moments)) {
-    throw new Error(
-      "replay: cannot replay this record: a handler an adder registered answered in it, beside declared ones",
-    );
   }
   const outcomes = declaredOutcomes(definitions);
   const undeclared = [...new Set(undeclaredIn(recorded, outcomes))];
@@ -87,10 +72,10 @@ export async function replay(
   const named = namesOf(definitions);
   const standIns = new Map<number, StandIn>();
   const start = decode(recorded.start, named, standIns) as NonNullable<FlowConfig["start"]>;
-  // The recorded calls of each variant and kind, in the session's order: while the replay commits what the session
-  // did, it makes the same calls in the same order, so each call of a mock takes the next one. A call sits in the
-  // step last dispatched when the session told it, so a work's answer waits until the replay has sent that step:
-  // `sent` resolves once it has, and a work answered right away would settle before an abort it answered.
+  // The recorded calls of each variant and kind, in the session's order: while the replay commits what the session did,
+  // it makes the same calls in the same order, so each call takes the next one. A call sits in the step last dispatched
+  // when the session told it, so a work's answer waits until the replay has sent that step: `sent` resolves once it
+  // has, and a work answered right away would settle before an abort it answered.
   const queues = new Map<string, Array<[Call, Promise<void>]>>();
   const steps = recorded.steps.map((step) => {
     // assigned by the promise's executor, which runs at once
@@ -109,37 +94,11 @@ export async function replay(
   // record's step that names them when the replay reaches that step.
   const backgroundCalls = new Map<string, OpenBackgroundCall>();
   using world = new DisposableStack();
-  if (declared) {
-    onFirstDispatch(world, (target) => world.use(answerFromRecord(target, queues, backgroundCalls, named)));
-  } else {
-    // A flow whose handlers an adder registered: the switch stops them, and a mock replaces those of each variant and
-    // kind the record calls. The switch stops declared handlers too, so it serves only a flow that declares none.
-    setHandlersDisabled(true);
-    world.defer(() => setHandlersDisabled(false));
-    // A flow that declares no handler records no declared handler's outcome.
-    for (const queue of queues.values() as Iterable<Array<[Call & { outcome: AddedOutcome }, Promise<void>]>>) {
-      // a queue holds at least the call that made it
-      const [{ kind, variant: id }] = queue[0] as [Call, Promise<void>];
-      const variant: StateVariant = named(id);
-      world.use(
-        mockHandlers(variant, {
-          // a transition handler returns a promise; any other must not
-          [kind]:
-            kind === "transition"
-              ? async () => {
-                  const [call, sent] = queue.shift() ?? [];
-                  await sent;
-                  return answerOf(variant, call?.outcome);
-                }
-              : () => answerOf(variant, queue.shift()?.[0].outcome),
-        }),
-      );
-    }
-  }
+  onFirstDispatch(world, (target) => world.use(answerFromRecord(target, queues, backgroundCalls)));
   using recording = recordSessions();
   const clock = new TestClock();
   const target = build({ start, timers: clock });
-  // disposed when this returns, before the stack undoes what it took before this line: the switch, or stand-ins
+  // disposed when this returns, before the stack undoes what it took before this line: the stand-ins
   world.defer(() => disposeFlow(target));
   const made = (JSON.parse(recording.record(target)) as Recorded).steps.length;
   for (const step of steps.slice(0, made)) {
@@ -207,7 +166,7 @@ async function settle(clock: TestClock, ended: Promise<void>): Promise<void> {
   void ended.then(() => {
     pending = false;
   });
-  await clock.idle(); // the mocks' answers settle on microtasks, which idle runs before it returns
+  await clock.idle(); // the stand-ins' answers settle on microtasks, which idle runs before it returns
   for (let due = clock.nextDue; pending && due !== undefined; due = clock.nextDue) {
     await clock.advance(due - clock.now);
   }
@@ -295,17 +254,6 @@ function decode(value: unknown, named: (name: string) => any, standIns: Map<numb
     Object.entries(x).map(([key, held]) => [key.startsWith("$$") ? key.slice(1) : key, decode(held, named, standIns)]),
   );
 }
-/** Each moment and variant at which a definition of `definitions`, or one their `.holds()` name, declares a handler
- * (see listStates), as `<moment> <state>.<variant>`. */
-function declaredMoments(definitions: readonly object[]): Set<string> {
-  return new Set(
-    listStates(definitions as Parameters<typeof listStates>[0]).flatMap((definition) =>
-      definition.variants.flatMap((variant) =>
-        variant.handlers.map(({ on }) => `${on} ${definition.name}.${variant.name}`),
-      ),
-    ),
-  );
-}
 /**
  * Each outcome that a definition of `definitions`, or one their `.holds()` name, declares (see listStates), as a
  * record names it: a background handler's answer by its step's signal, "<handler id>:<outcome>", and an answer inside
@@ -338,32 +286,21 @@ function undeclaredIn(recorded: Recorded, declared: Map<string, number | undefin
     return [...answers, ...calls].filter((name) => !declared.has(name));
   });
 }
-/** Whether a call of `recorded` has an outcome that only a handler an adder registered gives: a named result, a
- * refusal with a message, or OK or Ignored (null) at a variant and moment where `moments` lists no declared handler,
- * since null is also what a declared handler gives that answered noOutcome. */
-function answeredByAdded(recorded: Recorded, moments: Set<string>): boolean {
-  return recorded.steps.some((step) =>
-    step.calls.some(({ kind, variant, outcome }) =>
-      outcome === null ? !moments.has(`${kind} ${variant}`) : "named" in outcome || "rejected" in outcome,
-    ),
-  );
-}
 /** A background handler's call the replay has not answered yet: its answer factories, its work's signal, and
  * `settle`, which answers it. */
 type OpenBackgroundCall = { answer: Factories; signal: AbortSignal; settle: (answered: unknown) => void };
 /**
- * Stands in for every handler `target`'s flow declares (see replaceHandlers), answering from the record, as the mocks
- * of replay answer an added handler: the n-th call of a variant and moment gets the n-th outcome recorded for them, by
- * the outcome's name, null as noOutcome, and a transition handler's only once the replay sent the step its recorded
- * call is in. A call with none left answers as an unscripted dummy does (see dummies): the replay went another way
- * than the session. A background handler's call waits in `backgroundCalls`, under its handler and node, for the step
- * that holds its answer; a later call of it on the node takes the place of one whose work the engine dropped.
+ * Stands in for every handler `target`'s flow declares (see replaceHandlers), answering from the record: the n-th call
+ * of a variant and moment gets the n-th outcome recorded for them, by the outcome's name, null as noOutcome, an Error
+ * as its throw and an unsettled work as no answer, and a transition handler's only once the replay sent the step its
+ * recorded call is in. A call with none left answers as an unscripted dummy does (see dummies): the replay went another
+ * way than the session. A background handler's call waits in `backgroundCalls`, under its handler and node, for the
+ * step that holds its answer; a later call of it on the node takes the place of one whose work the engine dropped.
  */
 function answerFromRecord(
   target: object,
   queues: Map<string, Array<[Call, Promise<void>]>>,
   backgroundCalls: Map<string, OpenBackgroundCall>,
-  named: (name: string) => any,
 ): Disposable {
   return replaceHandlers(target, (handler, { on, path }) => (_args, tools) => {
     const { answer } = tools as { readonly answer: Factories };
@@ -378,38 +315,25 @@ function answerFromRecord(
       return answersLater(on) ? new Promise(() => {}) : noOutcome;
     }
     const [{ outcome }, sent] = next;
-    // The outcome a declared handler answered, by its name, or none; an Error or an unsettled work as an added
-    // handler's.
+    // The outcome the handler answered, by its name, or none; or what it gave that answered none.
     const given = () => {
       if (outcome === null) {
         return noOutcome;
       }
       return "outcome" in outcome
         ? (answer[outcome.outcome] as (data: unknown) => unknown)(outcome.data)
-        : answerOf(named(variant), outcome);
+        : unanswered(outcome);
     };
     return on === "transition" ? sent.then(given) : given();
   });
 }
-/** A recorded outcome other than a declared handler's. */
-type AddedOutcome = Exclude<Call["outcome"], { outcome: string }>;
 /**
- * What a recorded handler call gave the flow, as a handler of `variant` returns it; for an unsettled work, a promise
- * that never settles.
+ * What a recorded call that answered no outcome gave the flow: for an unsettled work, a promise that never settles; for
+ * an Error, its throw.
  */
-function answerOf(variant: StateVariant, outcome: AddedOutcome | undefined): HandlerResult | Promise<never> {
-  if (outcome == null) {
-    return HandlerResult.ok();
-  }
+function unanswered(outcome: Exclude<NonNullable<Call["outcome"]>, { outcome: string }>): Promise<never> {
   if ("unsettled" in outcome) {
     return new Promise(() => {});
-  }
-  if ("named" in outcome) {
-    const results = variant.results as Record<string, (data: unknown) => HandlerResult>;
-    return (results[outcome.named] as (data: unknown) => HandlerResult)(outcome.data);
-  }
-  if ("rejected" in outcome) {
-    return HandlerResult.rejected(outcome.rejected, outcome.data as Parameters<typeof HandlerResult.rejected>[1]);
   }
   throw Object.assign(new Error(outcome.error.message), { name: outcome.error.name });
 }

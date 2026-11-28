@@ -40,11 +40,13 @@ function declared(expression: ts.Expression): ts.Node {
 
 /** The line of `call` when it registers a handler, as listEffects says; none for any other call. */
 function lineOf(call: ts.CallExpression, world: string[]): string[] {
-  // `addHandler(<declared handler>, <implementation>)`, whose declaration holds the variant and the kind, or an adder,
-  // `add<Kind>Handler(<variant>, <implementation>)`.
-  const registration = /(?:^|\.)add(Enter|Exit|Update|Transition|Commit)?Handler$/.exec(call.expression.getText());
+  // `addHandler(<declared handler>, <implementation>)`, whose declaration holds the variant and the kind.
   const [registered, implementation] = call.arguments;
-  if (registration === null || registered === undefined || implementation === undefined) {
+  if (
+    !/(?:^|\.)addHandler$/.test(call.expression.getText()) ||
+    registered === undefined ||
+    implementation === undefined
+  ) {
     return [];
   }
   const uses = nodesOf(declared(implementation))
@@ -54,30 +56,16 @@ function lineOf(call: ts.CallExpression, world: string[]): string[] {
     )
     // Written without a `?.`, so `world?.light()` and `world.light()` are one use.
     .map((n) => `${n.expression.getText()}.${n.name.text}`);
-  const kind = registration[1]; // undefined for addHandler
-  // An adder's line names its implementation as the engine does: by its function's name, "" for an arrow or an
-  // anonymous one.
-  const name = ts.isFunctionLike(implementation)
-    ? (ts.getNameOfDeclaration(implementation)?.getText() ?? "")
-    : implementation.getText();
-  const head = kind === undefined ? registered.getText() : `${registered.getText()} ${kind.toLowerCase()} ${name}`;
-  return [[`${head}:`, ...new Set(uses)].join(" ")];
+  return [[`${registered.getText()}:`, ...new Set(uses)].join(" ")];
 }
 
 /**
  * One line per handler registration in `text`, the source of `file` (whose extension says whether it is TSX), in file
- * order, with the handler as the registration writes it:
- * - `<handler>: <uses>` for `addHandler(<handler>, <implementation>)`: the declared handler's text,
- *   `microphoneState.live.handlers.openStream`, or the name it was given (`resetCanceller` after `const {
- *   resetCanceller } = microphoneState.live.handlers`);
- * - `<variant> <kind> <name>: <uses>` for an adder: the variant is the registration's text (`driverState.active` where
- *   the engine names the state `driver`); the kind is as the engine's listHandlers gives it; the name is the
- *   implementation's function's name, "" for an arrow, as listHandlers gives it, or the registration's text for an
- *   implementation given by name (the engine says `load` for `const h = function load`), without the class the engine
- *   puts before it for one registered with a context (`Owner.on`).
- * The uses are each `<world>.<member>` the implementation's function, its callbacks included, reads or
- * calls on an expression written as one of `world` (`world`, `this.world`): each once, in the order first written,
- * space-separated.
+ * order, with the handler as the registration writes it: `<handler>: <uses>` for
+ * `addHandler(<handler>, <implementation>)`: the declared handler's text, `microphoneState.live.handlers.openStream`,
+ * or the name it was given (`resetCanceller` after `const { resetCanceller } = microphoneState.live.handlers`). The
+ * uses are each `<world>.<member>` the implementation's function, its callbacks included, reads or calls on an
+ * expression written as one of `world` (`world`, `this.world`): each once, in the order first written, space-separated.
  */
 export function listEffects(file: string, text: string, world: string[]): string[] {
   return nodesOf(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true))

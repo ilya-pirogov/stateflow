@@ -23,7 +23,6 @@ import {
   ResultKind,
   StateResult,
   timedOut,
-  watch,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { Player, recordingWorld, Session } from "../../../core/examples/examples";
@@ -68,11 +67,16 @@ describe("the flow report", () => {
     const lamp = defineState<{ watts: number }>()
       .name("lamp")
       .signals({ toggle })
-      .variant("on", { results: { dimmed: (data) => data as { watts: number } } })
+      .variant("on", {
+        handlers: { dim: { on: "enter", args: () => ({}), outcomes: { dimmed: ok<{ watts: number }>() } } },
+      })
       .variant("off", { initial: true })
       .build();
-    defineFlow(lamp.off, { toggle: (s) => lamp.on(s) });
-    defineFlow(lamp.on, { toggle: (s) => lamp.off(s) }, { dimmed: (s, { watts }) => ({ ...s, watts }) });
+    defineFlow(lamp.off, { signals: { toggle: (s) => lamp.on(s) } });
+    defineFlow(lamp.on, {
+      signals: { toggle: (s) => lamp.off(s) },
+      outcomes: { dimmed: (s, { watts }) => ({ ...s, watts }) },
+    });
     const report = flowReport([lamp]);
     expect(report).toBe(
       [
@@ -80,17 +84,20 @@ describe("the flow report", () => {
         "lamp.off initial",
         "lamp.off reducer toggle",
         "lamp.on",
+        "lamp.on handler dim enter",
         "lamp.on reducer dimmed",
         "lamp.on reducer toggle",
-        "lamp.on result dimmed",
+        "lamp.on.dim outcome dimmed ok",
         "",
       ].join("\n"),
     );
-    const older = report.replace("lamp.on result dimmed\n", "lamp.on result bright\n").replaceAll("\n", "\r\n");
+    const older = report
+      .replace("lamp.on.dim outcome dimmed ok\n", "lamp.on.dim outcome bright ok\n")
+      .replaceAll("\n", "\r\n");
     expect(reportChanges(older, report)).toEqual({
       stale: true,
-      added: ["lamp.on result dimmed"],
-      removed: ["lamp.on result bright"],
+      added: ["lamp.on.dim outcome dimmed ok"],
+      removed: ["lamp.on.dim outcome bright ok"],
     });
   });
   it("lists a variant's rows of facts and outcomes, its handlers with their moments and their outcomes with their kinds, and a definition's events and what its props hold", () => {
@@ -293,19 +300,25 @@ describe("dryRun", () => {
     expect(printStates(session)).toBe(before);
     expect(calls).toEqual(callsBefore);
   });
-  it("names what the step would fire as a session record does", async () => {
-    // A watch the builder registers on what it builds, asking for its callback at every commit.
-    const watched = (flow: Parameters<typeof subject.build>[0]) => {
-      const target = subject.build(flow);
-      watch(
-        target,
-        () => true,
-        function mediaMoved() {},
-      );
+  it("names the declared events the step would decide, by node and event", async () => {
+    const bump = defineSignal("bump");
+    const counter = defineState<{ n: number }>()
+      .name("counter")
+      .signals({ bump })
+      .variant("on", { initial: true })
+      .events({
+        grew: (before, after) =>
+          before !== undefined && after !== undefined && after.n > before.n ? after.n : undefined,
+      })
+      .build();
+    defineFlow(counter.on, { signals: { bump: (c) => ({ n: c.n + 1 }) } });
+    const build = (flow: FlowConfig) => {
+      const target = { counter: { n: 0 } };
+      applyFlow(target, [counter], () => {}, flow);
       return target;
     };
-    const answer = await dryRun(watched({ timers: new TestClock() }), open(), watched);
-    expect(answer.fired).toEqual([{ node: "media", observer: "watch:mediaMoved" }]);
+    const answer = await dryRun(build({ timers: new TestClock() }), bump(), build);
+    expect(answer.fired).toEqual([{ node: "counter", event: "counter.grew" }]);
   });
   it("is refused with the reason while a transition is pending", async () => {
     const player = new Player(recordingWorld().world);

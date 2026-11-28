@@ -12,7 +12,6 @@ import {
   disposeFlow,
   type FlowTapStep,
   lock,
-  observe,
   ok,
   rejected,
   type StateFlowLogEntry,
@@ -692,30 +691,5 @@ describe("FlowTap.ended", () => {
       expect(order["back{}"]).toBeLessThan(order["go{}"] as number);
       expect(entries.find((entry) => entry.signal === "go{}")?.startTime).toBe(1000);
     });
-  });
-
-  it("names the observers that fired, as the entry does, and not one whose compare declined", () => {
-    const target = make();
-    const observer = observe(target, [job.on], function seen() {});
-    const declining = observe(
-      target,
-      [job.on],
-      function unseen() {},
-      () => false,
-    );
-    removers.push(
-      () => observer[Symbol.dispose](),
-      () => declining[Symbol.dispose](),
-    );
-    const lines = tapLines();
-
-    dispatch(target, go());
-
-    expect(lines).toMatchInlineSnapshot(`
-      [
-        "#1 dispatched s1 go{}",
-        "#1 ended s1 go{}: OK | changes job job.off->job.on | fired job seen",
-      ]
-    `);
   });
 });

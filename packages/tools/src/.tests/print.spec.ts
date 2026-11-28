@@ -9,6 +9,7 @@ import {
   FrozenMap,
   FrozenSet,
   type Items,
+  type StateDefinition,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { recordingWorld, Session } from "../../../core/examples/examples";
@@ -23,7 +24,11 @@ const hidden = defineState<{ secret: string }>()
   .build();
 // A collection of nested states.
 const leaf = defineState<{ text: string }>().name("leaf").variant("on", { initial: true }).build();
-const tree = defineState<{ tags: Items<typeof leaf> }>().name("tree").variant("on", { initial: true }).build();
+const tree = defineState<{ tags: Items<typeof leaf> }>()
+  .name("tree")
+  .holds({ tags: leaf })
+  .variant("on", { initial: true })
+  .build();
 /** A target whose flow starts `def` from `props`, which sit under the state's name. */
 function target(def: object, props: object): Record<string, unknown> {
   const made = { [String(def)]: props };
@@ -33,6 +38,16 @@ function target(def: object, props: object): Record<string, unknown> {
 const noted = (props: { [key: string]: unknown }) => printStates(target(note, props));
 const tagged = (tags: Items<typeof leaf>) => printStates(target(tree, { tags }));
 /** `levels` calls of `wrap`, each on the one before, from 0. */
+/**
+ * A note that holds a note in `nested`, at any depth, and data at the bottom. A state that holds itself names itself
+ * by a function, and its type is written out; `nested` holds data too, which .holds() cannot type, hence the cast.
+ */
+type NestedNote = StateDefinition<{ nested: unknown }, "kept", unknown, "note">;
+const nestedNote: NestedNote = defineState<{ nested: unknown }>()
+  .name("note")
+  .holds({ nested: () => nestedNote } as never)
+  .variant("kept", { initial: true })
+  .build();
 function nest(levels: number, wrap: (next: unknown) => unknown): unknown {
   let value: unknown = 0;
   for (let i = 0; i < levels; i++) {
@@ -195,11 +210,11 @@ describe("printStates", () => {
     expect(noted({ v: Object.assign([1], { x: 1 }) })).toBe(noted({ v: [1] }));
     // Built outside the expect, so a throw of the engine's fails the line. States: each is checked as it is made,
     // with the one below as a direct prop, so the engine never walks the whole depth; the print does.
-    const tooDeep = { note: nest(20_000, (nested) => note.kept({ nested })) };
+    const tooDeep = { note: nest(20_000, (nested) => nestedNote.kept({ nested })) };
     expect(() => printStates(tooDeep)).toThrow(RangeError);
   });
   it("prints plain objects 2000 deep and states 50 deep", () => {
     expect(noted({ deep: nest(2000, (next) => ({ next })) })).toContain('{"next":0}');
-    expect(printStates({ note: nest(50, (nested) => note.kept({ nested })) })).toContain('"props":{"nested":0}');
+    expect(printStates({ note: nest(50, (nested) => nestedNote.kept({ nested })) })).toContain('"props":{"nested":0}');
   });
 });

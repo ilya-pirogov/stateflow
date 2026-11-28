@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   applyFlow,
@@ -14,7 +14,6 @@ import {
   FrozenSet,
   type InstanceOf,
   type Items,
-  observe,
   ok,
   type ReducerReturn,
   ResultKind,
@@ -46,6 +45,9 @@ describe("FlowConfig.equalAnswers", () => {
   const makeState = () =>
     defineState<Props>()
       .name("s")
+      // The nested cases hold child in child and its Items in kids. Props is a record of any shape, whose props
+      // .holds() cannot type as a state's, hence the cast.
+      .holds({ child, kids: child } as never)
       .signals({ go })
       .variant("x", {
         initial: true,
@@ -65,24 +67,21 @@ describe("FlowConfig.equalAnswers", () => {
     kept: boolean;
     /** s's handler calls in order, as "update x". */
     calls: string[];
-    /** The calls of the observer of x and y, the changes of s the subscriber got, and the changes of s in the first
-     * entry. */
-    observed: number;
+    /** The changes of s the subscriber got, and the changes of s in the first entry. */
     changes: number;
     logged: number;
   };
 
-  const unchanged: Outcome = { kind: ResultKind.OK, kept: true, calls: [], observed: 0, changes: 0, logged: 0 };
+  const unchanged: Outcome = { kind: ResultKind.OK, kept: true, calls: [], changes: 0, logged: 0 };
   const updated: Outcome = {
     kind: ResultKind.OK,
     kept: false,
     calls: ["update x"],
-    observed: 1,
     changes: 1,
     logged: 1,
   };
 
-  // Log entries are delivered after the dispatch returns; observers and subscribers on a 0 ms timer.
+  // Log entries are delivered after the dispatch returns; subscribers on a 0 ms timer.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   /** Applies a flow of s from `initial` under `config`, whose x answers go with `row`, and dispatches go once. */
@@ -115,8 +114,6 @@ describe("FlowConfig.equalAnswers", () => {
       },
       { ...config, logHandlers: [(entry) => entries.push(entry)] },
     );
-    const observed = vi.fn();
-    using _observer = observe(target, [s.x, s.y], observed);
     const changes: FlowChange[] = [];
     using _subscriber = subscribeFlow(target, (change) => changes.push(change));
     const before = target.s;
@@ -128,7 +125,6 @@ describe("FlowConfig.equalAnswers", () => {
       kind: result.kind,
       kept: target.s === before,
       calls,
-      observed: observed.mock.calls.length,
       // A nested state's own change is a FlowChange with a path, and a line of the entry too.
       changes: changes.filter((change) => change.path === undefined).length,
       logged: entries[0].stateChanges.filter((change) => change.stateName === "s").length,
@@ -400,6 +396,7 @@ describe("FlowConfig.equalAnswers", () => {
       .build();
     const grid = defineState<{ n: number; cell: InstanceOf<typeof cell> }>()
       .name("grid")
+      .holds({ cell })
       .signals({ go, tock })
       .variant("x", { initial: true, handlers: { change: onEveryInstance({ gridNoted: ok() }) } })
       .build();

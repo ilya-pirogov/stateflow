@@ -1,62 +1,43 @@
 /**
  * Applies flows to targets and dispatches signals to them: applyFlow, lock and its send, the abort of a pending
  * transition, the node works, which do not hold the lock, the delivery of declared events and their listeners,
- * observers, subscribers and disposeFlow.
+ * subscribers and disposeFlow.
  *
  * @example ```ts
+ * const audio = defineState<{ volume: number }>()
+ *   .name("audio")
+ *   .signals({ mute, unmute })
+ *   .variant("unmuted", { initial: true })
+ *   .variant("muted", {
+ *     handlers: {
+ *       muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored("already muted") } },
+ *     },
+ *   })
+ *   .build();
+ *
  * const mediaCtrl = {
  *   audio: { volume: 0.5 }, // applyFlow builds the initial instance from these props
  *   el: document.createElement("video"),
  * };
  *
  * applyFlow(mediaCtrl, [audio], (sm) => {
- *   sm.addEnterHandler(audio.muted, muteEl);
- *   sm.addExitHandler(audio.muted, unmuteEl);
- *   sm.addUpdateHandler(audio.unmuted, changeVolumeEl);
+ *   sm.addHandler(audio.muted.handlers.muteEl, (_args, { answer }) => {
+ *     if (mediaCtrl.el.muted) {
+ *       return answer.already();
+ *     }
+ *     mediaCtrl.el.muted = true;
+ *     return answer.muted();
+ *   });
  * });
  *
- * type Audio = InstanceOf<typeof audio>;
- *
- * function muteEl(state: Audio): HandlerResult {
- *   if (mediaCtrl.el.muted) {
- *     return HandlerResult.ignored("already muted");
- *   }
- *
- *   mediaCtrl.el.muted = true;
- *   return HandlerResult.ok();
- * }
- *
- * function unmuteEl(state: Audio): HandlerResult {
- *   if (!mediaCtrl.el.muted) {
- *     return HandlerResult.ignored("not muted");
- *   }
- *
- *   mediaCtrl.el.muted = false;
- *   return HandlerResult.ok();
- * }
- *
- * // Every handler gets the instance it is about, the frozen snapshot and the previous instance.
- * function changeVolumeEl(state: Audio, snapshot: FlowSnapshot, prev: Audio): HandlerResult {
- *   if (state.volume === prev.volume) {
- *     return HandlerResult.ignored("same volume");
- *   }
- *   mediaCtrl.el.volume = state.volume;
- *   return HandlerResult.ok();
- * }
- *
  * await using send = await lock(mediaCtrl);
- * send(signals.mute()).expect(ResultKind.OK);
+ * send(mute()).expect(ResultKind.OK);
  * ```
  */
-import { EventEmitter } from "events";
-
 import { DisposableBox, madeDisposableBoxes } from "./box";
 import {
-  type ChangePredicate,
   type Declared,
   declaredFor,
-  type HandlerRegistry,
-  handlersFor,
   type Implementations,
   type StandIn,
   type StateManager,
@@ -90,7 +71,7 @@ import {
   type Decided,
   type DeclaredAnswer,
   fold,
-  type NamedResult,
+  type OutcomeWithData,
   type Reduction,
   type ResultToFold,
   reduce,
@@ -111,7 +92,6 @@ import {
 import type { OutcomeMessage, Signal } from "./signal";
 import {
   type AnyDefinition,
-  type AnyVariant,
   type ArrayToRecord,
   type EventContext,
   type EventRef,
@@ -119,7 +99,6 @@ import {
   type FlowSnapshot,
   getInitialState,
   getName,
-  type InstanceOfVariant,
   isState,
   isStateDef,
   type StateDefinition,
@@ -130,10 +109,10 @@ import { DEF, EVENTS, FAILURE, HANDLERS, MESSAGE_KIND, RESULT_REDUCERS, SIGNAL, 
 import {
   type AsynchronousEntry,
   above,
-  addFlowDefinitions,
   addPlaces,
   adopt,
   compose,
+  declaredTree,
   diffNode,
   face,
   findAsynchronousEntry,
@@ -156,7 +135,7 @@ import {
   topLevel,
   within,
 } from "./tree";
-import { buildName, type Infer, isThenable, StateFlowError, TransitionAborted } from "./utils";
+import { buildName, isThenable, StateFlowError, TransitionAborted } from "./utils";
 
 const managementStateMap = new WeakMap<object, StateFlowMeta>();
 
@@ -166,9 +145,10 @@ const disposedValues = new WeakSet<object>();
 
 /**
  * What a tap is told: each dispatch's signal, each handler's result, and each step's end. A recorder keeps them to run
- * a session again with every handler off (see {@link addFlowTap}). `dispatched` and `handled` are told inside the
- * step, before it commits, except a late answer (see `handled`); `ended` after it. While a tap is told, its dispatch
- * to the target and its disposeFlow throw, as a handler's do, and the throw is reported as any throw of a tap is.
+ * a session again with stand-ins for every handler (see {@link addFlowTap} and replaceHandlers). `dispatched` and
+ * `handled` are told inside the step, before it commits, except a late answer (see `handled`); `ended` after it. While
+ * a tap is told, its dispatch to the target and its disposeFlow throw, as a handler's do, and the throw is reported as
+ * any throw of a tap is.
  *
  * Every `dispatched` whose dispatch returns is followed by exactly one `ended` with the same signal object, for a step
  * its reducers refuse or ignore and a refused abort too; each declared transition's end adds one more `ended`, marked
@@ -204,12 +184,12 @@ export type FlowTap = {
    * A handler of `kind` gave `result` in `call`, one call of a step on one node: what an exit, update, enter or call
    * handler returned, or what a transition handler's promise settled to, a throw as its Error, told when it settles:
    * before the transition's end commits, or, for a late answer that settles once the transition ended (its timeout,
-   * another work's refusal, an abort, disposeFlow), after that end committed. A named result's name and data are in
-   * `result.named`, the data a refusal carries in `result.data`. `call.name` is the node's path as the log names it,
-   * `call.instance` the instance the handler got; every handler of one call is told with the same `call` object, and
-   * another call has another.
-   * A commit handler is not told: it runs after the commit, and what it gives changes no state. Nor is a background
-   * handler: it runs outside every step, and its answer comes to `dispatched` as a message of kind outcome.
+   * another work's refusal, an abort, disposeFlow), after that end committed. The name of the outcome a handler
+   * answered is `result.outcomeName`, the data a refusal carries `result.data`. `call.name` is the node's path as the
+   * log names it, `call.instance` the instance the handler got; every handler of one call is told with the same `call`
+   * object, and another call has another. A commit handler is not told: it runs after the commit, and what it gives
+   * changes no state. Nor is a background handler: it runs outside every step, and its answer comes to `dispatched` as
+   * a message of kind outcome.
    */
   handled(
     target: object,
@@ -248,11 +228,6 @@ export type FlowTapStep = {
    * `stateName` the node's path as the log names it; a side is undefined where the position was or becomes empty.
    * Empty when nothing committed. */
   changes: ReadonlyArray<{ stateName: string; old: StateInstance | undefined; next: StateInstance | undefined }>;
-  /** Each observer, event and watch whose decision asked for its callback in this step, named as the log entry
-   * names it: `stateName` the node's path, or the changed states of an event or a watch, and `observerName` its
-   * name. The objects are the log entry's own, so each also carries its `needObserve`, true for all of these; a tap
-   * reads the two keys typed here. */
-  fired: ReadonlyArray<{ stateName: string; observerName: string }>;
   /** The declared events this step decided as a delivery point (see `.events()` of the state builder): the log entry's
    * own objects, `event` the event's id and `stateName` the node's path as the log names it, with `error` where the
    * builder threw. Empty for a step committed under a lock: that lock's release decides them, and as a release is no
@@ -276,70 +251,37 @@ export function addFlowTap(tap: FlowTap): () => void {
 }
 
 /**
- * The handlers of `target`, as plain data JSON.stringify writes as it is: first every handler its flow declares, then
- * every one an adder registered. Each entry has its variant as "<state>.<variant>", its kind (the moment it runs at:
- * enter, exit, update, transition, commit, and for a declared handler also background or call) and its name: a
- * declared handler's declared name, or the name an added handler's results carry in the log.
+ * The handlers `target`'s flow declares, as plain data JSON.stringify writes as it is: each with its variant as
+ * "<state>.<variant>", its kind (the moment it runs at: enter, exit, update, transition, commit, background or call),
+ * its declared name, and `set`, what runs for it: "stand-in" while replaceHandlers is in force, else "implementation"
+ * when addHandler registered one; null when none is, which a send refuses (see dispatch).
  *
- * The declared handlers are those of every definition the target's states hold or whose `.holds()` name them, at any
- * depth (see addFlowDefinitions), in pre-order, each definition's variants in its keys' order and each variant's
- * handlers in their declaration's order. Only they have `set`, what runs for each: "stand-in" while replaceHandlers is
- * in force, else "implementation" when addHandler registered one, else "added" when an adder registered a handler of
- * its kind on its variant; null when none is, which a send refuses (see dispatch).
- *
- * The added handlers are grouped by variant in the order each was first registered on, then by kind in the order
- * each kind was first registered on that variant, then in registration order. Two definitions that share a name give
- * one variant string. The name of a handler registered without one, an anonymous function given inline, is "", or
- * "<context>." when it was given a context. It lists every registration made so far, through applyFlow's initializer
- * or a StateManager kept from it: a mock (see mockHandlers) in force is not listed and hides none, and the
- * handlers-off switch (setHandlersDisabled) changes nothing here.
+ * They are the handlers of the definitions of the target's states and of those their `.holds()` declare, at any depth,
+ * in pre-order, each definition's variants in its keys' order and each variant's handlers in their declaration's order.
  *
  * @throws StateFlowError when `target` was never applied, or its flow was disposed
  */
 export function listHandlers(target: object) {
   const meta = stateMeta(target);
-  const perKind = [...meta.handlers].flatMap(([variant, kinds]) =>
-    Object.entries(kinds).map(([kind, registered]) => ({ variant: String(variant), kind, registered })),
-  );
-  const added = perKind.flatMap(({ variant, kind, registered }) =>
-    registered.map(({ name }) => ({ variant, kind, name })),
-  );
-  return [...listDeclaredHandlers(target, meta), ...added];
-}
-
-/** The declared handlers of `target`'s flow, each with what runs for it, as listHandlers lists them. */
-function listDeclaredHandlers(target: object, meta: StateFlowMeta) {
-  const defs = new Set<AnyDefinition>();
-  for (const root of Object.values(prepareSnapshot(target, meta))) {
-    addFlowDefinitions(root as StateInstance, defs);
-  }
-  return [...defs].flatMap((def) =>
+  // Read from the instances: one FlowConfig.start gave may be of another definition than its state's.
+  const roots = Object.values(prepareSnapshot(target, meta)).map((x) => x[VARIANT][DEF]);
+  return [...declaredTree(roots)].flatMap((def) =>
     // A definition's own enumerable values are its variants.
     Object.values(def).flatMap((variant: StateVariant) =>
       Object.entries(variant[HANDLERS] as HandlerSpecs).map(([name, { on }]) => {
         const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
-        return { variant: String(variant), kind: on, name, set: whatRunsFor(meta, variant, ref, on) };
+        return { variant: String(variant), kind: on, name, set: whatRunsFor(meta, ref) };
       }),
     ),
   );
 }
 
-/** What runs for the declared handler `ref` of `variant`, declared at the moment `on`, as listHandlers names it. A
- * handler an adder registered on the variant for that moment counts, since it serves the moment in a flow written with
- * the adders. */
-function whatRunsFor(
-  meta: StateFlowMeta,
-  variant: StateVariant,
-  ref: HandlerRef,
-  on: HandlerSpec["on"],
-): "stand-in" | "implementation" | "added" | null {
+/** What runs for the declared handler `ref`, as listHandlers names it. */
+function whatRunsFor(meta: StateFlowMeta, ref: HandlerRef): "stand-in" | "implementation" | null {
   if (meta.standIn !== null) {
     return "stand-in";
   }
-  if (meta.implementations.has(ref)) {
-    return "implementation";
-  }
-  return meta.handlers.get(variant)?.[on] === undefined ? null : "added";
+  return meta.implementations.has(ref) ? "implementation" : null;
 }
 
 /**
@@ -349,7 +291,7 @@ function whatRunsFor(
  * and replace its handlers before anything runs.
  */
 function checkHandlersSet(target: object, meta: StateFlowMeta): void {
-  const missing = listDeclaredHandlers(target, meta).filter(({ set }) => set === null);
+  const missing = listHandlers(target).filter(({ set }) => set === null);
   if (missing.length > 0) {
     const names = missing.map(({ variant, name }) => `${variant}.${name}`).join(", ");
     throw new StateFlowError(
@@ -363,11 +305,10 @@ function checkHandlersSet(target: object, meta: StateFlowMeta): void {
 /**
  * Replaces every declared handler of `target`'s flow, registered or not, with what `standIn` gives for it, until the
  * returned Disposable is disposed: each time the engine would call a handler's implementation, it calls
- * `standIn(handler, { on, path })`, with the moment the handler is declared at and the path of the node it runs on,
- * and calls the function that returns as it would call the implementation. A stand-in that answers {@link noOutcome}
- * lets the handler do nothing. It is how a test tool runs a product's logic with no real handler, or with every real
- * one replaced, on one target: other targets keep theirs. Handlers an adder registered keep running, and the
- * handlers-off switch and a mock in force still stop declared handlers (see setHandlersDisabled and mockHandlers).
+ * `standIn(handler, { on, path })`, with the moment the handler is declared at and the path of the node it runs on, and
+ * calls the function that returns as it would call the implementation. A stand-in that answers {@link noOutcome} lets
+ * the handler do nothing. It is how a test tool runs a product's logic with no real handler, or with every real one
+ * replaced, on one target: other targets keep theirs.
  *
  * While it is in force every declared handler counts as set. Its dispose puts the implementations back and makes the
  * target's next send check again that every declared handler has one (see dispatch); what is already under way, a
@@ -391,7 +332,7 @@ export function replaceHandlers(target: object, standIn: StandIn): Disposable {
 
 /**
  * Calls `tell` with each tap there is when the telling starts, so a tap added or removed meanwhile changes the next
- * telling only. A tap only observes, so its throw goes to console.error, as an observer's does, and the step and the
+ * telling only. A tap only observes, so its throw goes to console.error, as a listener's does, and the step and the
  * other taps go on. The taps are told inside the step guard, which refuses a dispatch to the target and its dispose as
  * it does a handler's; the guard is put back as it was, since the handlers' results are told from inside a step.
  */
@@ -414,15 +355,11 @@ function tellTaps(meta: StateFlowMeta, tell: (tap: FlowTap) => void): void {
 //#region Helper Types
 
 type StateFlowMeta = {
-  /** Delivers commits to the observers of `observe()`; handlers are in `handlers`. */
-  emitter: EventEmitter;
   /** Every timer of the flow goes through these (see {@link FlowConfig}). */
   timers: NonNullable<FlowConfig["timers"]>;
   /** Whether a reducer's next equal by value to its node's instance counts as that instance (FlowConfig.equalAnswers
    * "value"). */
   byValue: boolean;
-  /** The handlers the initializer of applyFlow registered (see {@link StateManager}). */
-  handlers: HandlerRegistry;
   /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
@@ -440,8 +377,8 @@ type StateFlowMeta = {
    * end that commits meanwhile may not decide a node those answers decide (see {@link answerResult}). */
   aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
   /** True while a step runs its handlers and its commit, or a transition's work its handlers' synchronous parts.
-   * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still
-   * needs the handlers and observers the other removes. */
+   * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still needs
+   * the handlers the other removes. */
   inStep: boolean;
   /** The lock holder's sends made while a transition is pending; reduced in order once the last one ended. */
   queue: QueuedSend[];
@@ -466,12 +403,8 @@ type StateFlowMeta = {
    * nested, is delivered to every subscriber as a `FlowChange`, post-commit, on its own turn of `timers`. Empty by
    * default so a flow with no subscribers pays nothing. */
   flowSubscribers: Set<FlowSubscriber>;
-  /** The flow's events (defineEvent) and watches (watch), in registration order, each with the states as of the
-   * commit it last saw; evaluated after every commit (see notifyWatchers). */
-  watchers: Watcher[];
-  /** The deliveries set on `timers` that have not run yet: the callbacks of observers, events and watches, the
-   * changes of subscribers, and the payloads of declared events. Each one takes itself off as it starts; settled waits
-   * until none is left. */
+  /** The deliveries set on `timers` that have not run yet: the changes of subscribers, and the payloads of declared
+   * events. Each one takes itself off as it starts; settled waits until none is left. */
   deliveries: number;
   /** The committed states at the last delivery point of declared events, the initial ones first, which the next one
    * compares the committed states with (see tellEvents). */
@@ -482,14 +415,6 @@ type StateFlowMeta = {
    * which does nothing, every send, which answers Rejected whatever its lock, lock(), which resolves to such a sender
    * (see lock), and settled, which waits for the deliveries set before. */
   disposed: boolean;
-};
-
-/** An event or a watch: named as the entry shows it, with what it decides on and what it does when it fires. */
-type Watcher = {
-  name: string;
-  changed: ChangePredicate<FlowSnapshot>;
-  act: (cur: FlowSnapshot, prev: FlowSnapshot) => void;
-  prev: FlowSnapshot;
 };
 
 /**
@@ -503,14 +428,15 @@ export interface FlowChange<T = unknown> {
   /** Name of the state definition that changed (e.g. `"playback"`); for a nested node, the definition of its instance
    * after the change, or before it when the node left. */
   stateName: string;
-  /** A nested node's path, as the log names it (e.g. `"media.producers[cam]"`); absent on a top-level state's change. */
+  /** A nested node's path, as the log names it (e.g. `"media.producers[cam]"`); absent on a top-level state's
+   * change. */
   path?: string;
   /** Variant name before the change (e.g. `"off"`); `"(none)"` where a nested node's position was empty. */
   prevVariant: string;
   /** Variant name after the change (e.g. `"on"`); `"(none)"` where a nested node's position empties. */
   nextVariant: string;
   /** The real state instance before the change — frozen, props readable; undefined where a nested node's position
-   * was empty, and another state's instance where it held another state. */
+   * was empty. */
   prev: T;
   /** The real state instance after the change — frozen, props readable; undefined where a nested node's position
    * empties. */
@@ -529,14 +455,14 @@ export interface FlowConfig {
   /** The flow's log handlers; absent or empty means {@link consoleLogHandler}. */
   logHandlers?: StateFlowLogHandler[];
   /**
-   * What every timer of the flow goes through: a declared transition's timeout, an accepted abort's wait for the
-   * work, the deliveries of observers, events, watches and subscribers, and settled's wait for them. Absent means the
-   * global setTimeout and clearTimeout, looked up at each call, so fake timers installed after applyFlow still apply.
-   * The engine calls them as methods of this object: for the global functions, pass `globalThis` or functions bound to
-   * it, since browsers throw when they are called on another object. A callback must run after setTimeout returns, and
-   * clearTimeout must ignore a handle whose timer already ran or was cleared. Neither may throw: a throw stops the engine
-   * where it called them, which can leave a transition with no end, no entry and no tap told.
-   * A simulation passes its own to control time without faking globals.
+   * What every timer of the flow goes through: a declared transition's timeout, an accepted abort's wait for the work,
+   * the deliveries of events and subscribers, and settled's wait for them. Absent means the global setTimeout and
+   * clearTimeout, looked up at each call, so fake timers installed after applyFlow still apply. The engine calls them
+   * as methods of this object: for the global functions, pass `globalThis` or functions bound to it, since browsers
+   * throw when they are called on another object. A callback must run after setTimeout returns, and clearTimeout must
+   * ignore a handle whose timer already ran or was cleared. Neither may throw: a throw stops the engine where it called
+   * them, which can leave a transition with no end, no entry and no tap told. A simulation passes its own to control
+   * time without faking globals.
    */
   timers?: {
     setTimeout(callback: () => void, ms: number): unknown;
@@ -555,14 +481,14 @@ export interface FlowConfig {
   equalAnswers?: "identity" | "value";
   /**
    * States to start from, for tests and tools that begin in the middle of a session: under a state's name, an instance
-   * taken as that state's committed one in place of the initial variant built from the target's props (the target
-   * still needs props under that name; a state not named starts from them as usual). Nothing runs for the start: no
-   * handler, no log entry, and no variant is entered, so the instance may be in an asynchronous one. Events and watches
-   * compare the first commit with it. No transition is pending, so a variant marked transitional is refused, as in an
-   * initial instance, and a temp without that mark is an ordinary state. The other checks an initial instance gets
-   * (result names) run on it too. Nothing else is checked: a name that matches no state is ignored, and an instance of
-   * another definition is taken as it is. Its DisposableBoxes follow the rules of DisposableBox: a box given to two
-   * flows is disposed by the first to drop it.
+   * taken as that state's committed one in place of the initial variant built from the target's props (the target still
+   * needs props under that name; a state not named starts from them as usual). Nothing runs for the start: no handler,
+   * no log entry, and no variant is entered, so the instance may be in an asynchronous one. Events compare the first
+   * commit with it. No transition is pending, so a variant marked transitional is refused, as in an initial instance,
+   * and a temp without that mark is an ordinary state. The other checks an initial instance gets (outcome names) run on
+   * it too. Nothing else is checked: a name that matches no state is ignored, and an instance of another definition is
+   * taken as it is. Its DisposableBoxes follow the rules of DisposableBox: a box given to two flows is disposed by the
+   * first to drop it.
    */
   // `any`, as in StateResult.ok: an instance typed by its state's props is not assignable to the bare StateInstance.
   start?: Readonly<Partial<Record<string, StateInstance<any, any, any, any>>>>;
@@ -590,9 +516,9 @@ export interface DispatchOptions {
  */
 type Step = {
   from: FlowSnapshot;
-  /** The snapshot the step prepared, frozen: the second argument of its exit, update and enter handlers. It
-   * commits with the named results its update and enter handlers return folded in, and the other states' answers to
-   * them (see {@link runStep}). */
+  /** The snapshot the step prepared, frozen, which its handlers' arguments are built from. It commits with the
+   * outcomes with data its update and enter handlers answer folded in, and the other states' answers to them (see
+   * {@link runStep}). */
   to: FlowSnapshot;
   exit: HandlerCall[];
   update: HandlerCall[];
@@ -611,12 +537,12 @@ type AskedHandlerCall = HandlerCall & { asked: AskedCall };
 type Plan = { C: FlowSnapshot; reduction: Reduction; first: Step };
 
 /**
- * What a failed step follows, as it takes it over: the refusal of the step before it, or what ended the transition,
- * and what that step carried, the named results its handlers returned and the snapshots it planned, whose
+ * What a failed step follows, as it takes it over: the refusal of the step before it, or what ended the transition, and
+ * what that step carried, the outcomes with data its handlers answered and the snapshots it planned, whose
  * DisposableBoxes the failed step disposes with its own (see runFailedStep); none where no step ran, or where the step
  * threw and disposed them itself.
  */
-type Refused = { refusal: Result; named: readonly NamedResult[]; planned: readonly FlowSnapshot[] };
+type Refused = { refusal: Result; named: readonly OutcomeWithData[]; planned: readonly FlowSnapshot[] };
 
 /** What a step did: committed the snapshot it returns, with any refusal of a floor step; or refused, committing
  * nothing. */
@@ -684,22 +610,20 @@ const ANSWER = Symbol("ANSWER");
 type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { work: NodeWork; outcome: Outcome } };
 
 /**
- * A transition handler as its transition's work calls it, on the node of `call`: its name in the log; the ref of a
- * declared one, null for one an adder registered; and `invoke`, which calls it on the end's target as planned, with the
- * transition's signal.
+ * A transition handler as its transition's work calls it, on the node of `call`: its ref, whose id names it in the log,
+ * and `invoke`, which calls it on the end's target as planned, with the transition's signal.
  */
 type PlannedWork = {
   call: HandlerCall;
-  name: string;
-  ref: HandlerRef | null;
+  ref: HandlerRef;
   invoke: () => unknown;
 };
 
 /** A transition handler called as a transition's work, the Result it settled to, null until it settles, and the
- * outcome a declared one answered, which its record reports, null while it has answered none. */
+ * outcome it answered, which its record reports, null while it has answered none. */
 type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | null };
 
-/** A commit delegate (see HandlerResult.onCommit), with the exit, update, enter or transition call and the name of
+/** A commit delegate (see DelegatingOutcome.onCommit), with the exit, update, enter or transition call and the name of
  * the handler whose result carried it, which the log entry of its throw names. */
 type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
 
@@ -742,79 +666,12 @@ type QueuedSend = {
   settle: (outcome: Result | Promise<Result>) => void;
 };
 
-/** observe()'s callback: gets the instance of an observed variant that committed, and the path of its node as the log
- * names it: the state's name for a top-level state, `media.producers[cam]` for a nested one. */
-type ObserverHandler<TState> = (state: TState, path: string) => void;
-/** observe()'s compare: whether the change from `a` to `b` calls the callback. */
-type ObserverComparerFn<TState> = (a: TState, b: TState) => boolean;
-/** The emitter's listener that subscribe() registers for an observer: the node's instance before the change (of
- * another state, or undefined, where its position held another state or none), its committed instance, the
- * collector of the entry of the commit that tells it, and the node's path. */
-type ObserverListener<TState> = (a: StateInstance | undefined, b: TState, rc: ResultCollector, path: string) => void;
-
-/** The names of the states whose variants are in the union `V`. */
-// A conditional type whose checked type is a bare type parameter maps a union member by member.
-type StateNameOf<V> = V extends StateVariant<any, any, any, infer TName, any, any, any> ? TName : never;
-
-/**
- * The names of the states whose instances the type `P` holds in its props, directly or in an Items (a ReadonlyMap of
- * them), and below those, down to 8 levels: the props of a state that holds its own instances would otherwise be
- * searched forever. Any object type is searched, a state's props or not, and an instance counts by its state's name
- * alone. A type that names no state, as `StateInstance<Props>` and `any` do, adds no name, since it would let every
- * variant through.
- */
-type HeldIn<P, D extends unknown[] = []> = D["length"] extends 8
-  ? never
-  : {
-      // `extends infer Y` names the prop's type, so the Items test runs on each member of a union, as an optional
-      // prop's `Items | undefined`; `extends infer X` names the instance the prop holds, for the branch below.
-      [K in keyof P]: (P[K] extends infer Y ? (Y extends ReadonlyMap<unknown, infer E> ? E : Y) : never) extends infer X
-        ? X extends { readonly [VARIANT]: StateVariant<any, any, any, infer N> }
-          ? (string extends N ? never : N) | HeldIn<X, [...D, 0]>
-          : never
-        : never;
-    }[keyof P];
-
-/**
- * What observe() asks of its target's type `T` for the variants `V`: a prop under the state name of each variant
- * whose state `T` does not hold below its top-level props (see {@link HeldIn}), of that state's props or a subtype of
- * them (the instance applyFlow puts there, or a narrower initial value), where the variant's name comes from its type.
- * So a top-level state's variant needs the state's prop, a nested state's variant needs `T` to hold the state's
- * instances below, in a prop or an Items, at any depth, and a variant of a state outside the target names a prop the
- * target lacks: the call does not compile. HeldIn finds a state by its name in anything the props hold, so a variant
- * of a state outside the flow compiles too when the props reach an instance of that state outside the flow, in a
- * cache say, or when the state shares a nested state's name.
- *
- * observe() puts this on its target's type parameter as a constraint, not on the variants as a condition on the
- * target's type: inside a class the target is `this`, the polymorphic this type, which a conditional type leaves
- * unresolved, while a constraint is checked against the class. The search for nested states is such a conditional
- * type, so the constraint is a union: the first member for a target whose type is known, the second, a prop under
- * every variant's state name, for `this` and a target typed by a type parameter, which meet it through their
- * constraint. A nested state's variant therefore does not compile with those: pass the target typed as the class,
- * `this as Player`. A variant typed `any`, or one whose type names no state (`StateVariant<Props>`, as generic code
- * types them), leaves nothing to check, and any object passes.
- */
-type TargetOf<V, T> = 0 extends 1 & V
-  ? // V is `any` (only `any` makes `1 & V` a type that 0 extends).
-    object
-  : string extends StateNameOf<V>
-    ? object
-    :
-        | {
-            readonly [K in Exclude<StateNameOf<V>, { [P in keyof T]: HeldIn<T[P]> }[keyof T]>]: Infer<
-              Extract<V, StateVariant<any, any, any, K, any, any, any>>
-            >;
-          }
-        | { readonly [K in StateNameOf<V>]: Infer<Extract<V, StateVariant<any, any, any, K, any, any, any>>> };
-
 type Disposer = {
   [Symbol.dispose](): void;
 };
 
-type StateManagerCallback<TStates> = (sm: StateManager<TStates>) => void;
-
-/** The node a declared event was decided for, as its listener gets it: its path, as the log names it, and its key in its
- * parent's Items, undefined elsewhere. */
+/** The node a declared event was decided for, as its listener gets it: its path, as the log names it, and its key in
+ * its parent's Items, undefined elsewhere. */
 type EventPlace = { readonly path: string; readonly key: unknown };
 
 /** A listener of a declared event (see listen). */
@@ -837,17 +694,6 @@ export type DispatchFn = ((signal: Signal, options?: DispatchOptions) => Result)
 //#endregion
 
 //#region Helper Functions
-
-/** The emitter's event for the observers of each variant: a symbol of its own, since two definitions may share a name,
- * and their variants a string form. A WeakMap, so it holds no variant alive. */
-const observeKeys = new WeakMap<StateVariant, symbol>();
-
-/** The emitter's event for the observers of `variant` (see {@link observeKeys}); the first call makes it. */
-function observeKey(variant: StateVariant): symbol {
-  const key = observeKeys.get(variant) ?? Symbol(String(variant));
-  observeKeys.set(variant, key);
-  return key;
-}
 
 /**
  * The flow applyFlow set up on `target`.
@@ -883,21 +729,20 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<
 //#endregion
 
 /**
- * Initializes a state management system on a target object by applying state definitions
- * and configuring event handlers.
+ * Initializes a state management system on a target object by applying state definitions and registering the
+ * implementations of their declared handlers.
  *
  * @param target - The object that will hold the state values and receive state updates
  * @param states - Array of state definitions that define the possible states and transitions
- * @param initializer - Callback function to set up state change handlers; its adders register whether
- *   setHandlersDisabled is on or not, and the switch decides at each call whether they run
+ * @param initializer - Callback that registers the implementations of the handlers the states declare (see
+ *   StateManager)
  * @param config - The flow's log handlers, its timers, when a reducer's answer counts as no change, and the states it
  *   starts from (see {@link FlowConfig})
- * @throws StateFlowError if state definitions are invalid or state objects are not found on target, or an
- *   initial instance holds a nested state in a transitional variant, which commits only as the temp of a
- *   declared transition, or, unless it was given (see FlowConfig.start), in an asynchronous variant, which a node
- *   enters only as the next of one; or two definitions declare named results of one name: the states, or the nested
- *   states and Items their initial instances hold at any depth and those their `.holds()` declare (a definition first held
- *   later and declared by none is not seen), since every state with a result reducer of that name takes such a result
+ * @throws StateFlowError if state definitions are invalid or state objects are not found on target, or an initial
+ *   instance holds a nested state in a transitional variant, which commits only as the temp of a declared transition,
+ *   or, unless it was given (see FlowConfig.start), in an asynchronous variant, which a node enters only as the next of
+ *   one; or two definitions declare outcomes of one name: the definitions of the initial instances and those their
+ *   `.holds()` declare, at any depth, since every state with a row of that name takes such an outcome
  *
  * @example
  * ```ts
@@ -908,18 +753,18 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<
  * };
  *
  * applyFlow(mediaController, [audioState, videoState], (sm) => {
- *   sm.addEnterHandler(audioState.muted, handleMute);
- *   sm.addExitHandler(videoState.playing, handlePause);
+ *   sm.addHandler(audioState.muted.handlers.muteEl, muteEl);
+ *   sm.addHandler(videoState.playing.handlers.pauseEl, pauseEl);
  * });
  * ```
  */
 export function applyFlow<TStates extends Array<object>>(
   target: ArrayToRecord<TStates>,
   states: TStates,
-  initializer: StateManagerCallback<ArrayToRecord<TStates>>,
+  initializer: (sm: StateManager) => void,
   config: FlowConfig = {},
 ): void {
-  // Each result name the definitions seen so far declare, with the one that declares it.
+  // Each outcome name the definitions seen so far declare, with the one that declares it.
   const declaring = new Map<string, AnyDefinition>();
   for (const def of states) {
     if (!isStateDef(def)) {
@@ -951,22 +796,19 @@ export function applyFlow<TStates extends Array<object>>(
         `${pathName(asynchronous.path)} starts in ${String(asynchronous.entered[VARIANT])}, whose entry is asynchronous; declare a transition into it`,
       );
     }
-    claimResultNames(initial, declaring);
+    claimOutcomeNames(initial, declaring);
     Object.defineProperty(target, name, { value: initial });
   }
 
   const logHandlers = config.logHandlers?.length ? config.logHandlers : [consoleLogHandler];
   const flowName = String(Symbol.toStringTag in target ? target[Symbol.toStringTag] : target.constructor.name);
 
-  const handlers: HandlerRegistry = new Map();
   const implementations: Implementations = new Map();
   managementStateMap.set(target, {
-    emitter: new EventEmitter(),
     // globalThis's setTimeout and clearTimeout are looked up at each call, so fake timers installed later apply, and
     // called with the global object as `this`, which a browser requires of them.
     timers: config.timers ?? globalThis,
     byValue: config.equalAnswers === "value",
-    handlers,
     implementations,
     standIn: null,
     checked: false,
@@ -982,7 +824,6 @@ export function applyFlow<TStates extends Array<object>>(
     lockQueue: [],
     logGroup: null,
     flowSubscribers: new Set(),
-    watchers: [],
     deliveries: 0,
     toldStates: {},
     listeners: new Map(),
@@ -993,46 +834,28 @@ export function applyFlow<TStates extends Array<object>>(
   const meta = stateMeta(target);
   // The initial states are read through the meta, so only once it is registered.
   meta.toldStates = prepareSnapshot(target, meta);
-  const emit = (target as { emit?: unknown }).emit;
-  initializer(
-    stateManager(handlers, implementations, (name, changed, payload) => {
-      if (typeof emit !== "function") {
-        throw new StateFlowError("SF013", `${flowName} has no emit method, which defineEvent("${name}") needs`);
-      }
-      meta.watchers.push({
-        name: `event:${name}`,
-        changed,
-        act: (cur) => (payload === undefined ? emit.call(target, name) : emit.call(target, name, payload(cur))),
-        prev: prepareSnapshot(target, meta),
-      });
-    }),
-  );
+  initializer(stateManager(implementations));
 }
 
 /**
- * Adds to `declaring` the names of the named results and of the work outcomes declared by the definitions `x` holds
- * or whose `.holds()` name them (see {@link addFlowDefinitions}), each with its definition. Every state with a result
- * reducer of a name takes a result of that name, so one definition of a flow declares it, on one variant or several;
- * and a variant's row of a work outcome sits among its result reducers, so no other state's named result may share its
- * name either.
+ * Adds to `declaring` the names of the outcomes their handlers declare in the definition of `x` and in those its
+ * `.holds()` declare, at any depth (see declaredTree), each with its definition. Every state with a row of an outcome's
+ * name takes an outcome of that name, so one definition of a flow declares it, on one variant or several.
  *
  * @throws StateFlowError when `declaring` gives a name to another definition already
  */
-function claimResultNames(x: StateInstance, declaring: Map<string, AnyDefinition>): void {
-  const defs = new Set<AnyDefinition>();
-  addFlowDefinitions(x, defs);
-  for (const def of defs) {
+function claimOutcomeNames(x: StateInstance, declaring: Map<string, AnyDefinition>): void {
+  for (const def of declaredTree([x[VARIANT][DEF]])) {
     // A definition's own enumerable values are its variants.
-    const names = Object.values(def).flatMap((variant: StateVariant) => [
-      ...Object.keys(variant.results),
-      ...Object.values(variant[HANDLERS] as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
-    ]);
+    const names = Object.values(def).flatMap((variant: StateVariant) =>
+      Object.values(variant[HANDLERS] as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
+    );
     for (const name of names) {
       const other = declaring.get(name) ?? def;
       if (other !== def) {
         throw new StateFlowError(
           "SF014",
-          `${String(other)} and ${String(def)} both declare a result named ${name}; every state with a result reducer of that name takes it, so one state of a flow declares it`,
+          `${String(other)} and ${String(def)} both declare an outcome named ${name}; every state with a row of that name takes it, so one state of a flow declares it`,
         );
       }
       declaring.set(name, def);
@@ -1048,13 +871,12 @@ function prepareSnapshot(target: object, meta: StateFlowMeta): FlowSnapshot {
 }
 
 /**
- * Dispatches a signal to trigger state transitions in the target object.
+ * Dispatches a signal to trigger state transitions in the target object, without a lock.
  *
- * @deprecated Prefer `await using send = await lock(target); await send(sig).expect(...).done()`.
- * Bare `dispatch()` throws under a held lock / pending transition (see the guards below);
- * only use it for synchronous teardown or pre-lock bootstrap, or to abort a pending transition
- * that another caller's lock holds (`{ abort: true }`, which skips the lock). Every other caller
- * should acquire a lock so signals queue behind any in-flight transition instead of throwing.
+ * It throws under a held lock or a pending transition (see the guards below), so it serves synchronous teardown,
+ * bootstrap before any lock, and the abort of a pending transition that another caller's lock holds (`{ abort: true }`,
+ * which skips the lock). Every other caller takes a lock, `await using send = await lock(target)`, so its signals queue
+ * behind a transition in flight instead of throwing.
  *
  * @param target - Object containing the states to be updated
  * @param signal - Signal object that triggers state transitions
@@ -1074,8 +896,8 @@ function prepareSnapshot(target: object, meta: StateFlowMeta): FlowSnapshot {
  * await send(signals.seek({ time: 50 })).done();
  * // lock released automatically at scope exit
  *
- * // Escape hatch only — synchronous teardown or pre-lock bootstrap, where an async
- * // lock cannot be awaited (e.g. page-unload, or a constructor before any lock exists):
+ * // Synchronous teardown or bootstrap before any lock, where an async lock cannot be awaited
+ * // (e.g. page-unload, or a constructor before any lock exists):
  * dispatch(player, signals.dispose({ reason: "page unloaded" }));
  *
  * // Abort a transition that another caller's lock is waiting on:
@@ -1278,7 +1100,8 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
 
 //#region Dispatch
 
-/** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry; `aborted` is set on an abort's. */
+/** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry; `aborted` is set on an
+ * abort's. */
 function newRun(
   target: object,
   meta: StateFlowMeta,
@@ -1320,7 +1143,6 @@ function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Resul
       transition: entry.transition,
       pending: run.meta.pending.length > 0,
       changes: run.committed ?? [],
-      fired: entry.observers.filter(({ needObserve }) => needObserve),
       events: entry.events,
       unsettled: (run.works ?? []).filter((work) => work.result === null).map((work) => work.call),
     };
@@ -1506,8 +1328,8 @@ function findConflict(reduction: Reduction): Result | null {
  * breaks one of the DisposableBox rules (see {@link findBoxError}); null when none does.
  *
  * No step may make a node enter an asynchronous variant but the end of a declared transition into it, whose work is
- * that variant's transition handlers. The variant's mark decides, whatever handlers are registered or mocked and
- * whatever the handlers-off switch says. Every other step is synchronous, so none of these may enter one:
+ * that variant's transition handlers. The variant's mark decides, whatever handlers are set. Every other step is
+ * synchronous, so none of these may enter one:
  * - `first`: to next, or to the temp face (which is next without a transition);
  * - the failed step after a refused `first`, which runs when an answer declared a failed: to the failed face, where
  *   each answer holds its failed, or else its instance before the signal, as one without failed stays;
@@ -1519,7 +1341,7 @@ function findConflict(reduction: Reduction): Result | null {
  *
  * The ends and the failed ends start from the committed temp, which is not made yet, so their faces are planned here
  * from the temp face, each end alone. For the entry rule that is exact: a fold changes no variant, another state's
- * answer to a named result commits in the temp step only where both ends keep the node (see endsHold), and an end
+ * answer to an outcome with data commits in the temp step only where both ends keep the node (see endsHold), and an end
  * changes only its own declaring node.
  */
 function findStepError(
@@ -1822,35 +1644,33 @@ function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot):
  * node as its reducer saw it: the call phase of the first step of their signal.
  */
 function askedCalls(reduction: Reduction): AskedHandlerCall[] {
-  // `prev` and `key` are read only by added handlers and by argument builders, which a call has neither of.
+  // `key` is read only by argument builders, which a call has none of.
   return reduction.answers.flatMap(({ node: { path }, before, call }) =>
-    call === undefined
-      ? []
-      : [{ path, name: pathName(path), instance: before, prev: undefined, key: undefined, asked: call }],
+    call === undefined ? [] : [{ path, name: pathName(path), instance: before, key: undefined, asked: call }],
   );
 }
 
 /**
  * Runs a prepared step: its exit, update and enter handlers and the calls its reducers asked for (see
- * StateResult.call), the fold of the named results the update and enter handlers returned into the nodes whose
- * handlers returned them, the answers of the other states that take those results (see {@link answerResults}), the
- * commit of what that gives, then the commit delegates: `delegates` first, then those the handlers' results carry, of
- * every round, in the order of their calls (see HandlerResult.onCommit), then the commit handlers, then the disposal of
- * the DisposableBoxes the step carried that the committed states do not hold (see {@link disposeCarried}).
+ * StateResult.call), the fold of the outcomes with data the update and enter handlers answered into the nodes whose
+ * handlers answered them, the answers of the other states that take those outcomes (see {@link answerResults}), the
+ * commit of what that gives, then the commit delegates: `delegates` first, then those the handlers' outcomes carry, of
+ * every round, in the order of their calls (see DelegatingOutcome.onCommit), then the commit handlers, then the
+ * disposal of the DisposableBoxes the step carried that the committed states do not hold (see {@link disposeCarried}).
  *
  * The handlers of the phases see the instances as the reducers declared them; the commit, the delegates, the commit
- * handlers, the observers and the entry's changes see them folded.
+ * handlers, the subscribers and the entry's changes see them folded.
  *
  * `named` and `planned` are what the step carries besides its own, whose DisposableBoxes it disposes with its own: at a
- * declared transition's end (see {@link reachNext}), its work's named results and the end's face before they folded
- * in; in a failed step, what the refused step before it carried (see {@link runFailedStep}). At the end, `delegates`
- * are those its work's results carry, which the end step runs before its own handlers' and drops with them when it does
- * not commit.
+ * declared transition's end (see {@link reachNext}), its work's outcomes with data and the end's face before they
+ * folded in; in a failed step, what the refused step before it carried (see {@link runFailedStep}). At the end,
+ * `delegates` are those its work's results carry, which the end step runs before its own handlers' and drops with them
+ * when it does not commit.
  *
- * When other states took a result, a further round runs the handlers of the nodes their answers change, on the
- * target with the results folded in, and folds the named results those handlers return, which other states may take
- * in turn; the step commits once a round leaves nothing more to take. A round answers only nodes that no earlier
- * round, and no reducer of the step, changed, so the rounds end.
+ * When other states took a result, a further round runs the handlers of the nodes their answers change, on the target
+ * with the results folded in, and folds the outcomes with data those handlers answer, which other states may take in
+ * turn; the step commits once a round leaves nothing more to take. A round answers only nodes that no earlier round,
+ * and no reducer of the step, changed, so the rounds end.
  *
  * A phase's refusal or a fold's or an answer's failure stops the step: nothing after it runs, nothing commits, the
  * entry gets the changes the round attempted, and the step returns what it carried, which the failed step after it
@@ -1863,7 +1683,7 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
  * handler that calls sync() or lock() waits for their ends.
  *
  * The update, enter and call handlers of every round get the step's AbortSignal, which aborts when the step does not
- * commit, whatever stopped it, and never once it committed (see EnterHandler). A throw that stops the step before its
+ * commit, whatever stopped it, and never once it committed (see Implementation). A throw that stops the step before its
  * commit (a string form, see logChanges) reaches the caller, and no failed step takes over what the step carried: as
  * the signal aborts, the DisposableBoxes the committed states do not hold are disposed. The step is the unit because
  * its rounds commit together or not at all.
@@ -1881,7 +1701,7 @@ function runStep(
     failure?: FailureData | null;
     starting?: readonly Transition[];
     delegates?: readonly DelegateCall[];
-    named?: readonly NamedResult[];
+    named?: readonly OutcomeWithData[];
     planned?: readonly FlowSnapshot[];
   } = {},
 ): StepOutcome {
@@ -1893,9 +1713,9 @@ function runStep(
   const delegates: DelegateCall[] = [...givenDelegates];
 
   // What the step carries, whose DisposableBoxes are disposed when the committed states after it do not hold them: the
-  // named results, those given, then those of every round; and the snapshots, those given, the step's target, then that
-  // of every further round, which holds what the round before folded and answered.
-  const named: NamedResult[] = [...givenNamed];
+  // outcomes with data, those given, then those of every round; and the snapshots, those given, the step's target, then
+  // that of every further round, which holds what the round before folded and answered.
+  const named: OutcomeWithData[] = [...givenNamed];
   const planned: FlowSnapshot[] = [...givenPlanned, step.to];
 
   meta.inStep = true;
@@ -1981,16 +1801,16 @@ function runStep(
 /**
  * Disposes each DisposableBox a step carried that `kept`, the committed states after it, does not hold (see
  * DisposableBox): those that the top-level instances of the snapshots `dropped` hold where `kept` holds another
- * instance, and those of `named`, the named results the step's handlers returned, a result's data that is a box
- * included. `dropped` is the side of the step that did not stay: what it planned, and after a commit the states before
- * it too. A failed step's `dropped` and `named` include what the refused step before it carried. Each value is disposed
- * once, through `Symbol.dispose`, or else `Symbol.asyncDispose`, not awaited; a throw or a rejection goes to
- * console.error. Skipped while no DisposableBox was made: no state or result can hold one then.
+ * instance, and those of `named`, the outcomes with data the step's handlers answered, a data that is a box included.
+ * `dropped` is the side of the step that did not stay: what it planned, and after a commit the states before it too. A
+ * failed step's `dropped` and `named` include what the refused step before it carried. Each value is disposed once,
+ * through `Symbol.dispose`, or else `Symbol.asyncDispose`, not awaited; a throw or a rejection goes to console.error.
+ * Skipped while no DisposableBox was made: no state or result can hold one then.
  */
 function disposeCarried(
   meta: StateFlowMeta,
   dropped: readonly FlowSnapshot[],
-  named: readonly NamedResult[],
+  named: readonly OutcomeWithData[],
   kept: FlowSnapshot,
 ): void {
   if (madeDisposableBoxes === 0) {
@@ -2006,8 +1826,8 @@ function disposeCarried(
     }
   }
 
-  // A named result's data may be a box itself, placed here under the result's name, or hold boxes in its props as a
-  // node does. A string is skipped: for-in would read each of its characters as a prop.
+  // An outcome's data may be a box itself, placed here under the outcome's name, or hold boxes in its props as a node
+  // does. A string is skipped: for-in would read each of its characters as a prop.
   for (const { call, name, data } of named) {
     if (data instanceof DisposableBox) {
       carried.push({ box: data, path: call.path, prop: name });
@@ -2040,16 +1860,16 @@ function disposeCarried(
 /**
  * Runs one round of a step that started from `from`: the exit, update and enter handlers of `round` and the calls its
  * reducers asked for, which only the first step of a dispatch or an accepted abort has, in its first round (see
- * askedCalls; prepareStep, which builds every later round and the failed step, asks for none), the fold of `failures` and of the named
- * results the update and enter handlers return into `round.to`, in the order of their calls, and the other states'
- * answers to those named results (see {@link answerResults}); `declared` are the transitions whose temps the step
- * commits, none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit delegates, which
- * the handlers' results add to.
+ * askedCalls; prepareStep, which builds every later round and the failed step, asks for none), the fold of `failures`
+ * and of the outcomes with data the update and enter handlers answer into `round.to`, in the order of their calls, and
+ * the other states' answers to those outcomes (see {@link answerResults}); `declared` are the transitions whose temps
+ * the step commits, none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit
+ * delegates, which the handlers' results add to.
  *
  * @returns The round's failure: outside a floor step, the first phase's refusal, which stops the round, or the fold's
  *   or an answer's; in a floor step, the merge of all of them; null when none failed. Also the target with the results
  *   folded in, and that target with the answers composed in, the same snapshot when no other state took a result; and
- *   the named results the round's handlers returned.
+ *   the outcomes with data the round's handlers answered.
  */
 function runRound(
   run: DispatchRun,
@@ -2060,8 +1880,8 @@ function runRound(
   declared: readonly DeclaredAnswer[],
   signal: AbortSignal,
   delegates: DelegateCall[],
-): { failure: Result | null; folded: FlowSnapshot; answered: FlowSnapshot; named: NamedResult[] } {
-  const named: NamedResult[] = [];
+): { failure: Result | null; folded: FlowSnapshot; answered: FlowSnapshot; named: OutcomeWithData[] } {
+  const named: OutcomeWithData[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter", "call"] as const) {
     const phase = runPhase(run, kind, round[kind], from, round.to, named, signal, delegates);
@@ -2086,16 +1906,16 @@ function runRound(
 }
 
 /**
- * Takes each named result among `folded.taken`, the results a fold into a step's target folded, as a fact of the flow:
- * the other states' answers to it compose into `folded.snapshot` (see {@link answerResult}), on top of the answers to
- * the results before it. A result whose fold failed, which a floor step skipped at its node, reaches no other state,
- * and FAILURE is no named result: only the failed step's own nodes take it. `from` is the snapshot the step started
- * from, where those reducers run, and `declared` the transitions whose temps the step commits, none in any other step. A
- * result whose answers refuse, or break a rule of the plan, is a failure, as a failed fold is: it stops, and in a floor
- * step, which commits whatever happens, its answers are left out and it is kept. The fold's failure stops before any
- * other state takes a result, except in a floor step. Outside a floor step, once the answers composed, a snapshot that
- * holds a DisposableBox in two places, or one the engine disposed, is a failure too (see {@link findFaceBoxError}), so
- * the step is refused before its commit.
+ * Takes each outcome with data among `folded.taken`, the results a fold into a step's target folded, as a fact of the
+ * flow: the other states' answers to it compose into `folded.snapshot` (see {@link answerResult}), on top of the
+ * answers to the results before it. A result whose fold failed, which a floor step skipped at its node, reaches no
+ * other state, and FAILURE is no outcome: only the failed step's own nodes take it. `from` is the snapshot the step
+ * started from, where those reducers run, and `declared` the transitions whose temps the step commits, none in any
+ * other step. A result whose answers refuse, or break a rule of the plan, is a failure, as a failed fold is: it stops,
+ * and in a floor step, which commits whatever happens, its answers are left out and it is kept. The fold's failure
+ * stops before any other state takes a result, except in a floor step. Outside a floor step, once the answers composed,
+ * a snapshot that holds a DisposableBox in two places, or one the engine disposed, is a failure too (see
+ * {@link findFaceBoxError}), so the step is refused before its commit.
  *
  * @returns The snapshot with the answers composed in, frozen, and the failure, the fold's included: the first, or in a
  *   floor step the merge of every failure; null when none failed.
@@ -2112,7 +1932,7 @@ function answerResults(
   }
   let answered = folded.snapshot;
   const failures = folded.failure === null ? [] : [folded.failure];
-  for (const result of folded.taken.filter((taken): taken is NamedResult => typeof taken.name === "string")) {
+  for (const result of folded.taken.filter((taken): taken is OutcomeWithData => typeof taken.name === "string")) {
     const composed = answerResult(meta, from, answered, result, declared);
     if (composed instanceof Result) {
       failures.push(composed);
@@ -2129,7 +1949,7 @@ function answerResults(
   const boxed =
     floor || failures.length > 0 || folded.taken.length === 0 || madeDisposableBoxes === 0
       ? null
-      : findFaceBoxError(answered, "when the named results fold");
+      : findFaceBoxError(answered, "when the outcomes fold");
   if (boxed !== null) {
     failures.push(boxed);
   }
@@ -2144,18 +1964,18 @@ function answerResults(
  *
  * Returns the reducers' refusal, or an Error when the answers break a rule of the plan, checked in this order, so none
  * of them composes: an answer replaced or removed a node whose own reducer answered too (see {@link findConflict}); an
- * answer decides a node that the step, or an earlier result's answer, changed already (see findLostChange); in the
- * temp step of `declared`, a node at or below a declaring node that its next or failed does not keep (see
- * {@link endsHold}); it replaces or removes the node of a transition pending while the step runs, at the end of another
- * transition (see {@link replaces}); or, while an accepted abort waits, it decides a node an answer of that abort
- * decides: each would decide one state twice; it leaves a node in a transitional variant; it enters an asynchronous variant, which only a declared transition's
- * next enters.
+ * answer decides a node that the step, or an earlier result's answer, changed already (see findLostChange); in the temp
+ * step of `declared`, a node at or below a declaring node that its next or failed does not keep (see {@link endsHold});
+ * it replaces or removes the node of a transition pending while the step runs, at the end of another transition (see
+ * {@link replaces}); or, while an accepted abort waits, it decides a node an answer of that abort decides: each would
+ * decide one state twice; it leaves a node in a transitional variant; it enters an asynchronous variant, which only a
+ * declared transition's next enters.
  */
 function answerResult(
   meta: StateFlowMeta,
   from: FlowSnapshot,
   to: FlowSnapshot,
-  result: NamedResult,
+  result: OutcomeWithData,
   declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
   const reduction = reduceResult(meta.states, from, result, null, meta.reducers, meta.byValue);
@@ -2168,7 +1988,7 @@ function answerResult(
   }
   for (const answer of reduction.answers) {
     const { node, before, next } = answer;
-    const where = `${pathName(node.path)}: the result reducer ${result.name} of ${String(before[VARIANT])}`;
+    const where = `${pathName(node.path)}: the row ${result.name} of ${String(before[VARIANT])}`;
     const lost = findLostChange(next, before, instanceAt(to, node.path), node.path);
     if (lost !== null) {
       return Verdict.error(
@@ -2243,7 +2063,7 @@ function endsHold(declared: DeclaredAnswer, path: Path, x: StateInstance): boole
 
 /**
  * Adds a step's changes to its entry: as the step prepared them when it committed nothing, or as it committed them,
- * with the named results folded in, so the entry matches its finalStates.
+ * with the outcomes with data folded in, so the entry matches its finalStates.
  */
 function logChanges(collector: ResultCollector, changes: StateChange[]): void {
   for (const change of changes) {
@@ -2254,18 +2074,17 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 /**
  * Runs every handler of one phase of a step.
  * - Order: the calls in their order (see {@link prepareStep}); for each call, its variant's declared handlers of the
- *   phase in the order it declares them (see {@link declaredFor}), then its added ones in registration order. In the
- *   call phase, each call runs the one handler its reducer asked for, with the arguments it passed, if it has an
- *   implementation.
- * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, an added one fifth (see
- *   EnterHandler), a declared one in its tools; an exit handler gets none.
- * - Which run: all of them, but a declared update handler only when its arguments changed: when what its builder makes
- *   from the new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from,
- *   differ (see {@link sameArgs}). Otherwise it is not called, logged or recorded. In a later round too the instance
- *   before is the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold made.
- * - What is collected: each handler's result is logged; a declared one's outcome is recorded in `run.outcomes`; the
- *   named results, a declared one's ok outcome with data among them, go to `named` with their calls, and the commit
- *   delegates the results carry, whatever their kind, to `delegates`, in the order of the calls.
+ *   phase in the order it declares them (see {@link declaredFor}). In the call phase, each call runs the one handler
+ *   its reducer asked for, with the arguments it passed, if it has an implementation.
+ * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, in its tools; an exit
+ *   handler gets none.
+ * - Which run: all of them, but an update handler only when its arguments changed: when what its builder makes from the
+ *   new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from, differ
+ *   (see {@link sameArgs}). Otherwise it is not called, logged or recorded. In a later round too the instance before is
+ *   the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold made.
+ * - What is collected: each handler's result is logged and its outcome recorded in `run.outcomes`; the outcomes with
+ *   data go to `named` with their calls, and the commit delegates the outcomes carry, whatever their kind, to
+ *   `delegates`, in the order of the calls.
  * - What it returns: the merge, in that order, of the failures among the results (a Rejected, or an Error, which a
  *   throw becomes; see Result.merge), which refuses the step, or null when none failed. The phase's other handlers run
  *   anyway, and an Ignored refuses nothing.
@@ -2276,74 +2095,51 @@ function runPhase(
   calls: ReadonlyArray<HandlerCall & { asked?: AskedCall }>,
   from: FlowSnapshot,
   snapshot: FlowSnapshot,
-  named: NamedResult[],
+  named: OutcomeWithData[],
   signal: AbortSignal,
   delegates: DelegateCall[],
 ): Result | null {
   const { target, meta, collector } = run;
   const results: Result[] = [];
 
-  // An exit handler releases and makes nothing, so it gets no signal (see StateHandler): an added one is called with
-  // no fifth argument at all.
+  // An exit handler releases and makes nothing, so it gets no signal (see Implementation).
   const stepSignal = kind === "exit" ? undefined : signal;
-  const fifth = stepSignal === undefined ? [] : [stepSignal];
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
     // Only the call phase's calls carry `asked` (see Step.call): the one handler each runs, with the arguments its
     // reducer passed.
     const { asked } = call;
-    // A declared handler's `ref` is its own; an added one has none, and its return is a Result already.
-    const handlers = [
-      ...declaredFor(meta, variant, kind, call.name)
-        .filter((declared) => asked === undefined || declared.ref === asked.handler)
-        .map((declared) => ({
-          name: declared.ref.id,
-          ref: declared.ref,
-          invoke: () => {
-            const args = asked?.args ?? argsOf(declared, call.instance, call, snapshot);
-            // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
-            if (
-              kind === "update" &&
-              sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
-            ) {
-              return UNCHANGED;
-            }
-            return callDeclared(declared, args, stepSignal);
-          },
-        })),
-      ...handlersFor(meta.handlers, variant, kind).map((handler) => ({
-        name: handler.name,
-        ref: null,
-        invoke: () => handler.cb.call(handler.context, call.instance, snapshot, call.prev, call.key, ...fifth),
-      })),
-    ];
-    for (const { name, ref, invoke } of handlers) {
+    const handlers = declaredFor(meta, variant, kind, call.name).filter(
+      (declared) => asked === undefined || declared.ref === asked.handler,
+    );
+    for (const declared of handlers) {
+      const { ref } = declared;
+      const name = ref.id;
       let answered: unknown;
       let result: Result;
       try {
-        answered = invoke();
-        if (answered === UNCHANGED) {
+        const args = asked?.args ?? argsOf(declared, call.instance, call, snapshot);
+        // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
+        if (
+          kind === "update" &&
+          sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
+        ) {
           continue;
         }
-        // A declared handler's outcome becomes the HandlerResult the step takes; a promise goes on as it is, and
-        // stepResult refuses it.
-        const returned =
-          ref === null || isThenable(answered) ? answered : outcomeResult(checkedOutcome(answered, name), variant);
-        result = stepResult(returned, name, kind, variant);
+        answered = callDeclared(declared, args, stepSignal);
+        result = stepResult(answered, name);
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw.
         result = Verdict.error(err);
       }
       collector.logHandler(call.name, kind, name, result);
       taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, kind, call, result));
-      if (ref !== null) {
-        run.outcomes.push(...stepRecords(ref, call, answered as Outcome, result));
-      }
-      if (result instanceof HandlerResult && result.named !== null) {
-        named.push({ call, name: result.named.name, data: result.named.data });
-      }
+      run.outcomes.push(...stepRecords(ref, call, answered as Outcome, result));
       if (result instanceof HandlerResult) {
+        if (result.named !== null) {
+          named.push({ call, name: result.named.name, data: result.named.data });
+        }
         delegates.push(...result.delegates.map((delegate) => ({ call, name, delegate })));
       }
 
@@ -2355,9 +2151,6 @@ function runPhase(
   const failures = results.filter((result) => result.in(ResultKind.Rejected, ResultKind.Error));
   return failures.length > 0 ? mergeResults(failures) : null;
 }
-
-/** What runPhase's invoke returns for a declared handler it did not call: a value no implementation returns. */
-const UNCHANGED = Symbol("UNCHANGED");
 
 /**
  * The arguments the builder of `declared` makes from `instance`, an instance of the node of `call`, and a reducer's ctx
@@ -2386,8 +2179,8 @@ function sameArgs(before: object, after: object): boolean {
 
 /**
  * Calls the implementation of `declared` with `args` (see {@link argsOf}), the answer factories of its outcomes and
- * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw goes to the
- * caller.
+ * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw goes to
+ * the caller.
  */
 function callDeclared({ ref, spec, implementation }: Declared, args: object, signal: AbortSignal | undefined): unknown {
   const answer = answersOf(ref.id, spec.outcomes);
@@ -2410,12 +2203,11 @@ function stepRecords(ref: HandlerRef, call: HandlerCall, answered: Outcome, resu
 }
 
 /**
- * Runs the commit handlers of the entered nodes, `calls`, the enter calls of the diff to `snapshot`, the committed
- * one, so each holds the node as committed: its declared ones in the order its variant declares them, with the
- * arguments their builders make there (see argsOf), then its added ones, each logged as a handler result, a
- * declared one's as the outcome it answered, which is logged only: the send's result records no commit handler's.
- * None can throw out of here: in a declared transition's temp step they run after the transition is pending, where a
- * throw would leave it with no end.
+ * Runs the commit handlers of the entered nodes, `calls`, the enter calls of the diff to `snapshot`, the committed one,
+ * so each holds the node as committed: in the order its variant declares them, with the arguments their builders make
+ * there (see argsOf), each logged as the outcome it answered, which is logged only: the send's result records no commit
+ * handler's. None can throw out of here: in a declared transition's temp step they run after the transition is pending,
+ * where a throw would leave it with no end.
  */
 function runCommitHandlers(
   meta: StateFlowMeta,
@@ -2424,33 +2216,20 @@ function runCommitHandlers(
   collector: ResultCollector,
 ): void {
   for (const call of calls) {
-    const instance = instanceAt(snapshot, call.path) as StateInstance;
-    const variant = instance[VARIANT];
-    const handlers = [
-      ...declaredFor(meta, variant, "commit", call.name).map((declared) => ({
-        name: declared.ref.id,
-        ref: declared.ref,
-        invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined),
-      })),
-      ...handlersFor(meta.handlers, variant, "commit").map((handler) => ({
-        name: handler.name,
-        ref: null,
-        invoke: () => handler.cb.call(handler.context, instance, snapshot, call.prev, call.key),
-      })),
-    ];
-    for (const { name, ref, invoke } of handlers) {
+    const variant = call.instance[VARIANT];
+    for (const declared of declaredFor(meta, variant, "commit", call.name)) {
+      const name = declared.ref.id;
       let result: Result = Verdict.ok();
       try {
-        const returned = invoke();
+        const returned = callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined);
         if (isThenable(returned)) {
           // Not awaited: the step's entry may be delivered before the promise settles, so a rejection can no
           // longer be its handler result.
           Promise.resolve(returned).catch((reason: unknown) => {
             console.error(`[SF/${meta.name}] commit handler ${name} on ${String(variant)} rejected:`, reason);
           });
-        } else if (ref !== null) {
-          // An added commit handler's return is ignored; a declared one's is the outcome the entry logs.
-          result = outcomeResult(checkedOutcome(returned, name), variant);
+        } else {
+          result = outcomeResult(checkedOutcome(returned, name));
         }
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw either.
@@ -2512,31 +2291,21 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
 /**
  * The end of `t` planned from what committed last, the step to next, which changes only its declaring node (see
  * {@link endFace}): its target, and its work, every transition handler of every asynchronous variant its enter calls
- * enter, nested states included: for each call, its variant's declared ones in the order it declares them, then its
- * added ones in registration order. The end that commits is prepared again when it runs (see {@link endTransition}),
- * since another transition's end may commit first.
+ * enter, nested states included: for each call, its variant's ones in the order it declares them. The end that commits
+ * is prepared again when it runs (see {@link endTransition}), since another transition's end may commit first.
  */
 function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] } {
   const { target, meta } = t.run;
   const now = prepareSnapshot(target, meta);
   const end = prepareStep(meta, now, endFace(now, t.declared, t.declared.next));
-  // Only an asynchronous variant has transition handlers: its type refuses a declared one on any other, and
-  // addTransitionHandler and mockHandlers an added one.
   const { signal } = t.controller;
-  const planned = end.enter.flatMap((call): PlannedWork[] => [
-    ...declaredFor(meta, call.instance[VARIANT], "transition", call.name).map((declared) => ({
+  const planned = end.enter.flatMap((call): PlannedWork[] =>
+    declaredFor(meta, call.instance[VARIANT], "transition", call.name).map((declared) => ({
       call,
-      name: declared.ref.id,
       ref: declared.ref,
       invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, end.to), signal),
     })),
-    ...handlersFor(meta.handlers, call.instance[VARIANT], "transition").map((handler) => ({
-      call,
-      name: handler.name,
-      ref: null,
-      invoke: () => handler.cb.call(handler.context, call.instance, end.to, call.prev, call.key, signal),
-    })),
-  ]);
+  );
   return { to: end.to, planned };
 }
 
@@ -2607,8 +2376,8 @@ function runTempStep(
 /**
  * `x`, an answer of `declared`'s reducer (its next, or a failed), as the end puts it at the declaring node of `from`
  * (see {@link adopt}): the reducer built `x` beside temp, from the same instance, and temp stands in `from` as it
- * committed, with the answers below it and the named results folded into them, and the ends of the transitions below
- * it that ended since.
+ * committed, with the answers below it and the outcomes with data folded into them, and the ends of the transitions
+ * below it that ended since.
  */
 function adoptAt(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance): StateInstance {
   // `from` holds the declaring node: it committed it, or it is an abort's failed face that holds the transitional
@@ -2623,15 +2392,14 @@ function endFace(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance)
 }
 
 /**
- * Starts the work of `t`: each planned transition handler, called on `endTo`, the end's target as planned when the
- * work starts (see {@link plannedEnd}), before any fold: an added one with the instance its end enters, `endTo`, the
- * instance it replaces and its key, a declared one with the arguments its builder makes there (see argsOf), each
- * with the transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to
- * or disposes its own target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends
- * the transition first (see {@link onTimeout}). The signal aborts at every end that commits none of the work's
- * results, and only there: as it aborts, the DisposableBoxes of `endTo` and of the results settled by then are
- * disposed, unless the committed states hold them or the failed end after a refused end step disposed them already
- * (see {@link runFailedStep}), and onWorkSettled disposes those of a result that settles later.
+ * Starts the work of `t`: each planned transition handler, called on `endTo`, the end's target as planned when the work
+ * starts (see {@link plannedEnd}), before any fold, with the arguments its builder makes there (see argsOf) and the
+ * transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to or
+ * disposes its own target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends the
+ * transition first (see {@link onTimeout}). The signal aborts at every end that commits none of the work's results, and
+ * only there: as it aborts, the DisposableBoxes of `endTo` and of the results settled by then are disposed, unless the
+ * committed states hold them or the failed end after a refused end step disposed them already (see
+ * {@link runFailedStep}), and onWorkSettled disposes those of a result that settles later.
  */
 function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly PlannedWork[]): void {
   const { target, meta } = t.run;
@@ -2650,22 +2418,18 @@ function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly Planned
     for (const plannedWork of planned) {
       const work: WorkCall = { ...plannedWork, result: null, answered: null };
       t.works.push(work);
-      const variant = work.call.instance[VARIANT];
-      const result = transitionResult(
-        () => {
-          const returned = work.invoke();
-          // A declared handler's promised outcome becomes the HandlerResult the end takes, as in a step (see runPhase);
-          // a return that is no promise goes on as it is, and transitionResult refuses it.
-          return work.ref === null || !isThenable(returned)
-            ? returned
-            : Promise.resolve(returned).then((answered) => {
-                work.answered = checkedOutcome(answered, work.name);
-                return outcomeResult(work.answered, variant);
-              });
-        },
-        work.name,
-        variant,
-      );
+      const name = work.ref.id;
+      const result = transitionResult(() => {
+        const returned = work.invoke();
+        // The promised outcome becomes the HandlerResult the end takes, as in a step (see runPhase); a return that is
+        // no promise goes on as it is, and transitionResult refuses it.
+        return isThenable(returned)
+          ? Promise.resolve(returned).then((answered) => {
+              work.answered = checkedOutcome(answered, name);
+              return outcomeResult(work.answered);
+            })
+          : returned;
+      }, name);
       settled.push(
         result.then((r) => {
           work.result = r;
@@ -2702,7 +2466,7 @@ function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
 
   if (t.dropped) {
     console.error(
-      `[SF/${meta.name}] transition handler ${work.name} on ${work.call.name}: dropped after abort: ${String(result)}`,
+      `[SF/${meta.name}] transition handler ${work.ref.id} on ${work.call.name}: dropped after abort: ${String(result)}`,
     );
     return;
   }
@@ -2712,7 +2476,7 @@ function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
   if (result.in(ResultKind.Rejected, ResultKind.Error)) {
     meta.timers.clearTimeout(t.timer);
     // A tagged copy, so the refusal names its handler and its node; the handler's own result may be a shared constant.
-    const failure = result.copy().withHandlerName(work.name).withStateUpdating(`transition ${work.call.name}`);
+    const failure = result.copy().withHandlerName(work.ref.id).withStateUpdating(`transition ${work.call.name}`);
     const reason = transitionFailed(failure);
     endTransition(t, failure, reason);
     drainQueue(target, meta);
@@ -2764,13 +2528,13 @@ function onTimeout(t: Transition): void {
  * TransitionAborted the work's signal aborts with after this end, of kind failed or timeout. The records of the end's
  * result begin with those of the declared transition handlers (see {@link workRecords}): with no `reason`, as when the
  * end step is refused, each one's own outcome. `t` is pending no more from here on. The end is prepared now, from the
- * snapshot committed last: another transition of the dispatch may have ended since `t` started. Without a failure
- * the end reaches next (see {@link reachNext}); a failure, or a refusal on the way to next, takes the node to its
- * failed (see {@link failEnd}), whose FAILURE data takes the timeout as its kind. Resolves `t` with the outcome. After
- * an asynchronous end no caller is on the stack, so it never throws: a throw from the failed end's step (a string form that throws while its changes are logged) becomes
- * the outcome, and the waiters are released either way. That throw stopped the failed end's commit, and nothing else
- * is left to commit, so the declaring node keeps temp, as the temp step committed it, even when its variant is
- * transitional.
+ * snapshot committed last: another transition of the dispatch may have ended since `t` started. Without a failure the
+ * end reaches next (see {@link reachNext}); a failure, or a refusal on the way to next, takes the node to its failed
+ * (see {@link failEnd}), whose FAILURE data takes the timeout as its kind. Resolves `t` with the outcome. After an
+ * asynchronous end no caller is on the stack, so it never throws: a throw from the failed end's step (a string form
+ * that throws while its changes are logged) becomes the outcome, and the waiters are released either way. That throw
+ * stopped the failed end's commit, and nothing else is left to commit, so the declaring node keeps temp, as the temp
+ * step committed it, even when its variant is transitional.
  *
  * @returns The outcome; and what kept next from committing, null when next committed or a failure ended the
  *   transition.
@@ -2797,7 +2561,7 @@ function endTransition(
     run.collector.logHandler(
       work.call.name,
       "transition",
-      work.name,
+      work.ref.id,
       work.result ?? `unsettled at ${cause ?? "failure"}`,
     );
   }
@@ -2825,7 +2589,7 @@ function endTransition(
 }
 
 /**
- * Reaches next once the work of `t` succeeded, in `run`'s entry: the named results the work returned fold into the
+ * Reaches next once the work of `t` succeeded, in `run`'s entry: the outcomes with data the work answered fold into the
  * target of `end`, the step to next, in the order of the calls that returned them, the other states take them (see
  * {@link answerResults}), and the end step commits what that gives, so its handlers see the fold and the answers. The
  * commit delegates the work's results carry run first when it commits, in the order of the works. Returns null when
@@ -2852,8 +2616,8 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
   const step = prepareStep(run.meta, end.from, answered.snapshot);
 
   // Every work settled OK or Ignored, so its result is the HandlerResult its handler returned (see transitionResult).
-  const delegates = t.works.flatMap(({ call, name, result }) =>
-    (result as HandlerResult).delegates.map((delegate) => ({ call, name, delegate })),
+  const delegates = t.works.flatMap(({ call, ref, result }) =>
+    (result as HandlerResult).delegates.map((delegate) => ({ call, name: ref.id, delegate })),
   );
   try {
     const stepped = runStep(run, step, { delegates, named, planned: [end.to] });
@@ -2866,28 +2630,26 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
 }
 
 /**
- * The records of the declared transition handlers among `works`, in their order, as their transition ends with
- * `reason`, the TransitionAborted their signal aborts with, null when it does not abort. A handler that answered gives
- * its own outcome, as an enter handler does in a refused step, so a refusal by another handler leaves it so; one
- * that has not answered gives a record of kind error carrying `reason`. A timeout or an abort ends the transition
- * whatever its handlers answered, so then every one gives that record.
+ * The records of the transition handlers among `works`, in their order, as their transition ends with `reason`, the
+ * TransitionAborted their signal aborts with, null when it does not abort. A handler that answered gives its own
+ * outcome, as an enter handler does in a refused step, so a refusal by another handler leaves it so; one that has not
+ * answered gives a record of kind error carrying `reason`. A timeout or an abort ends the transition whatever its
+ * handlers answered, so then every one gives that record.
  */
 function workRecords(works: readonly WorkCall[], reason: TransitionAborted | null): OutcomeRecord[] {
   const endsWhateverAnswered = reason !== null && reason.kind !== "failed";
   return works.flatMap(({ call, ref, result, answered }) =>
-    ref === null
-      ? []
-      : stepRecords(
-          ref,
-          call,
-          answered as Outcome,
-          result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
-        ),
+    stepRecords(
+      ref,
+      call,
+      answered as Outcome,
+      result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
+    ),
   );
 }
 
-/** The named results among the results `works` settled to, in their order, each with its work's call. */
-function workResults(works: readonly WorkCall[]): NamedResult[] {
+/** The outcomes with data among the results `works` settled to, in their order, each with its work's call. */
+function workResults(works: readonly WorkCall[]): OutcomeWithData[] {
   return works.flatMap(({ call, result }) =>
     result instanceof HandlerResult && result.named !== null
       ? [{ call, name: result.named.name, data: result.named.data }]
@@ -2919,13 +2681,13 @@ function failEnd(
 
 /**
  * Aborts the pending transitions with `signal` (see {@link DispatchOptions}): every reducer the signal reaches runs on
- * the committed snapshot, which holds each pending transition's temp, and the abort is for the transitions its
- * answers answer for (see {@link answeredBy}). It is refused when the reducers refuse or change nothing, when they
- * answer for no pending transition, when they break a rule of the plan (see {@link prepareDispatch}), and when another
- * abort is in progress; every transition then continues. Accepted, the signal of each aborted transition's work aborts with a TransitionAborted of kind aborted,
- * "aborted by <signal>", and the abort waits for each one's work to settle, no longer than what is left of its timeout
- * and not past a disposeFlow, then runs its own dispatch (see {@link completeAbort}). The transitions it leaves
- * pending go on meanwhile and end on their own.
+ * the committed snapshot, which holds each pending transition's temp, and the abort is for the transitions its answers
+ * answer for (see {@link answeredBy}). It is refused when the reducers refuse or change nothing, when they answer for
+ * no pending transition, when they break a rule of the plan (see {@link prepareDispatch}), and when another abort is in
+ * progress; every transition then continues. Accepted, the signal of each aborted transition's work aborts with a
+ * TransitionAborted of kind aborted, "aborted by <signal>", and the abort waits for each one's work to settle, no
+ * longer than what is left of its timeout and not past a disposeFlow, then runs its own dispatch (see
+ * {@link completeAbort}). The transitions it leaves pending go on meanwhile and end on their own.
  */
 function abortTransition(
   target: object,
@@ -3032,11 +2794,12 @@ function pathsOf(transitions: readonly Transition[]): string {
 /**
  * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed: each of
  * `aborted` ends Rejected "aborted by <signal>", its declared handlers' records carrying `reason`, the
- * TransitionAborted its work's signal aborted with (see {@link workRecords}), the abort's entry lists every work of theirs as dropped, with what it
- * settled to or as unsettled, and the abort's own dispatch runs its plan: a step, or new transitions its reducers
- * declared, which join those pending. The plan's answers stay as its reducers gave them when the abort was accepted,
- * and its step is prepared now, from the snapshot committed last (see {@link adoptReduction}): a transition the abort
- * left pending may have ended during the wait. When disposeFlow ran during the wait, no step runs.
+ * TransitionAborted its work's signal aborted with (see {@link workRecords}), the abort's entry lists every work of
+ * theirs as dropped, with what it settled to or as unsettled, and the abort's own dispatch runs its plan: a step, or
+ * new transitions its reducers declared, which join those pending. The plan's answers stay as its reducers gave them
+ * when the abort was accepted, and its step is prepared now, from the snapshot committed last (see
+ * {@link adoptReduction}): a transition the abort left pending may have ended during the wait. When disposeFlow ran
+ * during the wait, no step runs.
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
@@ -3067,7 +2830,7 @@ function completeAbort(
       run.collector.logHandler(
         work.call.name,
         "transition",
-        work.name,
+        work.ref.id,
         `dropped after abort: ${work.result ?? "unsettled"}`,
       );
     }
@@ -3438,8 +3201,8 @@ function queueBehindTransition(
 
 /**
  * Reduces the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
- * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch throws
- * settles with the Error and the loop goes on.
+ * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch
+ * throws settles with the Error and the loop goes on.
  */
 function drainQueue(target: object, meta: StateFlowMeta): void {
   while (meta.pending.length === 0) {
@@ -3488,10 +3251,9 @@ function finishEntry(
 
 /**
  * Commits a step's `changes`, each with what committed at its node (top-level states and nested nodes, in pre-order,
- * the states in the flow's order): sets every top-level state among them on the target, then tells each node to the
- * observers of its new variant, and hands each to the subscribers. Nothing told can break the commit: every state is
- * set before any observer runs, and an observer's or a subscriber's throw is caught where it is called (see subscribe
- * and emitFlowChanges).
+ * the states in the flow's order): sets every top-level state among them on the target, then hands each to the
+ * subscribers. Nothing told can break the commit: every state is set before any subscriber runs, and a subscriber's
+ * throw is caught where it is called (see emitFlowChanges).
  */
 function applyState(target: object, meta: StateFlowMeta, changes: StateChange[], rc: ResultCollector): void {
   for (const { path, next } of changes) {
@@ -3501,17 +3263,6 @@ function applyState(target: object, meta: StateFlowMeta, changes: StateChange[],
     }
   }
 
-  // A node the step removed has no variant to tell.
-  for (const { stateName, old, next } of changes) {
-    if (next !== undefined) {
-      meta.emitter.emit(observeKey(next[VARIANT]), old, next, rc, stateName);
-    }
-  }
-
-  if (meta.watchers.length > 0) {
-    notifyWatchers(target, meta, changes, rc);
-  }
-
   // A flow with no subscribers builds no FlowChange.
   if (meta.flowSubscribers.size > 0) {
     emitFlowChanges(
@@ -3519,91 +3270,6 @@ function applyState(target: object, meta: StateFlowMeta, changes: StateChange[],
       changes.map((change) => buildFlowChange(meta, change, rc)),
     );
   }
-}
-
-/**
- * Tells the flow's events and watches of a commit: each decides on the committed states and the states it saw at the
- * commit before. The entry records one that fires under observers, named by the top-level states the commit changed,
- * and it acts on a later turn of the flow's timers, in registration order. A throw from a predicate is the
- * entry's observer error, a throw from an act goes to console.error: neither can break the commit.
- */
-function notifyWatchers(target: object, meta: StateFlowMeta, changes: StateChange[], rc: ResultCollector): void {
-  const cur = prepareSnapshot(target, meta);
-  const changed = [...new Set(changes.map((change) => change.path.state))].join(",");
-  for (const watcher of meta.watchers) {
-    const prev = watcher.prev;
-    watcher.prev = cur;
-    let fires: boolean;
-    try {
-      fires = watcher.changed(cur, prev);
-    } catch (err) {
-      rc.logObserver(changed, watcher.name, false, Verdict.error(err));
-      console.error(`[SF/${meta.name}] the predicate of ${watcher.name} threw:`, err);
-      continue;
-    }
-    if (fires) {
-      rc.logObserver(changed, watcher.name, true);
-      meta.deliveries += 1;
-      meta.timers.setTimeout(() => {
-        meta.deliveries -= 1;
-
-        try {
-          watcher.act(cur, prev);
-        } catch (err) {
-          console.error(`[SF/${meta.name}] ${watcher.name} threw:`, err);
-        }
-      }, 0);
-    }
-  }
-}
-
-/**
- * Watches the flow: after every commit `changed(cur, prev)` runs on the committed states and on the states as of the
- * commit before (the states of now the first time), and when it returns true `callback(cur, prev)` runs on a later
- * turn of the flow's timers. The commit's entry records a watch that fires under observers as `watch:<callback name>`.
- * Unlike an event (see StateManager.defineEvent) a watch is attached and released at any time: dispose the returned
- * Disposer to stop it. The callback runs only while the watch is registered, so once the Disposer or disposeFlow
- * removed it, a callback that an earlier commit set does not run. A throw from `changed` is the entry's observer
- * error, a throw from `callback` goes to console.error; neither can break the commit.
- *
- * @param target - Object initialized with {@link applyFlow}
- * @param changed - Decides on the states after the commit and as of the commit before
- * @param callback - Runs with the same two snapshots when `changed` returned true
- * @returns Disposer that stops the watch
- * @throws StateFlowError when the target is no flow, or its flow is disposed
- *
- * @example
- * ```ts
- * using w = watch(player, (cur, prev) => cur.driver.current !== prev.driver.current, (cur) => track(cur.driver));
- * ```
- */
-export function watch<T extends object>(
-  target: T,
-  changed: ChangePredicate<T>,
-  callback: (cur: T, prev: T) => void,
-): Disposer {
-  const meta = stateMeta(target);
-  const watcher: Watcher = {
-    name: `watch:${buildName(undefined, callback)}`,
-    changed: changed as ChangePredicate<FlowSnapshot>,
-    // A timer turn after the commit, the callback runs only if the watch is still registered: the disposer below and
-    // disposeFlow take it off.
-    act: (cur, prev) => {
-      if (meta.watchers.includes(watcher)) {
-        callback(cur as T, prev as T);
-      }
-    },
-    prev: prepareSnapshot(target, meta),
-  };
-  meta.watchers.push(watcher);
-  return {
-    [Symbol.dispose]: () => {
-      const at = meta.watchers.indexOf(watcher);
-      if (at >= 0) {
-        meta.watchers.splice(at, 1);
-      }
-    },
-  };
 }
 
 /**
@@ -3692,11 +3358,10 @@ function tellEvents(target: object, meta: StateFlowMeta): StateFlowLogEntry["eve
 }
 
 /**
- * Tells the events of the definition of each side of `node`, in declaration order, built from its instance before and
- * after; a side that holds another definition's instance counts as empty, as a node whose position changed state exits
- * one and enters the other. Each payload goes to the event's listeners (see deliverEvent). Returns each event that gave
- * one, and each whose builder threw, with the throw, which also goes to console.error: a builder cannot break what
- * committed.
+ * Tells the events of `node`'s definition, in declaration order, built from its instance before and after; a position
+ * holds instances of the one definition `.holds()` names there. Each payload goes to the event's listeners (see
+ * deliverEvent). Returns each event that gave one, and each whose builder threw, with the throw, which also goes to
+ * console.error: a builder cannot break what committed.
  */
 function tellNode(
   meta: StateFlowMeta,
@@ -3706,23 +3371,20 @@ function tellNode(
   const last = path.positions[path.positions.length - 1];
   const ctx: EventContext = Object.freeze({ key: last === undefined ? undefined : positionKey(last), read });
   const decided: StateFlowLogEntry["events"] = [];
-  const defs = new Set([old, next].filter((x) => x !== undefined).map((x) => x[VARIANT][DEF] as AnyDefinition));
-  for (const def of defs) {
-    const before = old?.[VARIANT][DEF] === def ? old : undefined;
-    const after = next?.[VARIANT][DEF] === def ? next : undefined;
-    for (const [name, build] of Object.entries(def[EVENTS])) {
-      // AnyDefinition types `events` as empty; build() puts one ref under every builder's name.
-      const event: EventRef = Reflect.get(def.events, name);
-      try {
-        const payload = build(before, after, ctx);
-        if (payload !== undefined) {
-          decided.push({ event: event.id, stateName });
-          deliverEvent(meta, event, payload, { path: stateName, key: ctx.key });
-        }
-      } catch (err) {
-        decided.push({ event: event.id, stateName, error: String(Verdict.error(err)) });
-        console.error(`[SF/${meta.name}] the builder of ${event.id} on ${stateName} threw:`, err);
+  // A change has an instance on at least one side.
+  const def = ((next ?? old) as StateInstance)[VARIANT][DEF] as AnyDefinition;
+  for (const [name, build] of Object.entries(def[EVENTS])) {
+    // AnyDefinition types `events` as empty; build() puts one ref under every builder's name.
+    const event: EventRef = Reflect.get(def.events, name);
+    try {
+      const payload = build(old, next, ctx);
+      if (payload !== undefined) {
+        decided.push({ event: event.id, stateName });
+        deliverEvent(meta, event, payload, { path: stateName, key: ctx.key });
       }
+    } catch (err) {
+      decided.push({ event: event.id, stateName, error: String(Verdict.error(err)) });
+      console.error(`[SF/${meta.name}] the builder of ${event.id} on ${stateName} threw:`, err);
     }
   }
   return decided;
@@ -3818,16 +3480,15 @@ export async function sync(target: object): Promise<void> {
 }
 
 /**
- * Waits until the flow has nothing left to deliver: every delivery set on the flow's timers has run (the callbacks of
- * observers, events and watches, and the changes of subscribers), and so has every delivery that a commit they made in
- * turn set. The locks they ask for are served before it resolves: lock() claims its place in the lock's queue
- * synchronously, inside the call, so once the deliveries ran, a lock that settled takes queues behind every lock they
- * asked for, and settled releases it at once. That lock, like every lock, also waits for a pending declared transition
- * to end (see sync), so settled waits for it too. A lock that a delivery asks for only after an await of its own may
- * come later and is not waited for. On a disposed flow it waits for the deliveries set before disposeFlow, whose
- * observers' and watches' callbacks are dropped since disposeFlow removed them, and takes no lock, since a disposed
- * flow hands none. With nothing to deliver, the lock free and no transition pending, it resolves without waiting for a
- * timer. Awaited by a caller that holds the target's lock, it never resolves, since its own lock() waits for that one.
+ * Waits until the flow has nothing left to deliver: every delivery set on the flow's timers has run (the payloads of
+ * events and the changes of subscribers), and so has every delivery that a commit they made in turn set. The locks they
+ * ask for are served before it resolves: lock() claims its place in the lock's queue synchronously, inside the call, so
+ * once the deliveries ran, a lock that settled takes queues behind every lock they asked for, and settled releases it
+ * at once. That lock, like every lock, also waits for a pending declared transition to end (see sync), so settled waits
+ * for it too. A lock that a delivery asks for only after an await of its own may come later and is not waited for. On a
+ * disposed flow it waits for the deliveries set before disposeFlow and takes no lock, since a disposed flow hands none.
+ * With nothing to deliver, the lock free and no transition pending, it resolves without waiting for a timer. Awaited by
+ * a caller that holds the target's lock, it never resolves, since its own lock() waits for that one.
  *
  * @param target - Object initialized with {@link applyFlow}, its flow disposed or not
  * @returns Promise that resolves once no delivery is left, the locks asked for before were served, and a pending
@@ -3867,78 +3528,12 @@ export async function settled(target: object): Promise<void> {
 }
 
 /**
- * Creates an observer that watches for changes into specific state variants, of the target's top-level states or of
- * the nested states they hold, at any depth. Disposing the returned Disposer removes the observer, as disposeFlow
- * does; its callback runs only while it is registered, so a callback that an earlier commit set does not run then.
- *
- * Every node of a variant's state that a commit changes into the variant tells the observer, top-level or nested, as
- * many as changed (each element of an Items, say): a state held both at the top level and nested tells it of each,
- * told apart by the path. The compare gets the node's instances before and after the change; a nested node that held
- * no instance of its state before, at a position that was empty or held another state, has nothing to compare, and
- * the callback runs. The callback gets the committed instance and the node's path, as the log names it: `media`,
- * `media.producers[cam]`.
- *
- * A variant of a state outside the target's flow would never fire, and the call does not compile: the target's type
- * must have a prop under each variant's state name, of that state's props, or hold that state's instances below its
- * top-level props (see {@link TargetOf}). The types find a nested state by its name in anything the props hold, so a
- * variant of a state that only an object outside the flow holds (a cache, another flow's target), or of another
- * definition with a nested state's name, compiles too, and its observer never fires. The types cannot search `this`,
- * or a target typed by a type parameter, for nested states, so a nested state's variant does not compile with them:
- * pass the target typed as the class, `this as Player`. At run time a nested state that no node holds yet cannot be
- * told from a state outside the flow: a call the types let through, as a target or a variant typed `any` does,
- * registers an observer that may never fire.
- *
- * The observer is told of each change after the commit set every state; a throw from its compare or its callback is
- * reported with console.error and cannot break the commit, and a throw from the compare is its result in the entry.
- *
- * @param target - Object containing the states to observe
- * @param stateVariants - Array of variants, of the target's top-level states or of nested states, to watch for changes
- * @param handlerFn - Callback function executed when observed states change, with the instance and its node's path
- * @param compareFn - Optional function to determine if states are different
- * @param ctx - Optional object whose name, joined with handlerFn's, names the observer in log entries
- * @returns Disposer object that cleans up the observer when disposed
- * @throws StateFlowError when the target is no flow, or its flow is disposed
- *
- * @example
- * ```ts
- * using observer = observe(
- *   player,
- *   [audioState.muted, audioState.playing],
- *   (state) => console.log(`Audio state changed: ${state}`),
- *   (prev, curr) => prev.volume !== curr.volume
- * );
- * ```
- */
-export function observe<V extends AnyVariant, T extends TargetOf<V, T>>(
-  target: T,
-  stateVariants: ReadonlyArray<V>,
-  handlerFn: ObserverHandler<InstanceOfVariant<V>>,
-  compareFn: ObserverComparerFn<InstanceOfVariant<V>> = (a, b) => a !== b,
-  ctx?: object,
-): Disposer {
-  const meta = stateMeta(target);
-  const listeners = stateVariants.map((stateVar) => ({
-    key: observeKey(stateVar),
-    listener: subscribe(meta, stateVar, compareFn, handlerFn, ctx),
-  }));
-
-  return {
-    [Symbol.dispose]: () => {
-      for (const { key, listener } of listeners) {
-        meta.emitter.off(key, listener);
-      }
-    },
-  };
-}
-
-/**
  * Subscribes to committed state changes of a flow, observation-only.
  *
- * Unlike {@link observe}, a `subscribeFlow` subscriber cannot influence the flow at all: it
- * receives a plain {@link FlowChange} value (with the real, frozen `prev`/`next` state instances)
- * and has no handle to dispatch or mutate flow state. It runs strictly AFTER the state
- * has committed, each change on its own turn of the flow's timers (see {@link FlowConfig}), so nothing it does can
- * reorder or block the dispatch. A throwing subscriber is isolated — it never affects the dispatch or other
+ * A `subscribeFlow` subscriber cannot influence the flow at all: it receives a plain {@link FlowChange} value (with the
+ * real, frozen `prev`/`next` state instances) and has no handle to dispatch or mutate flow state. It runs strictly
+ * AFTER the state has committed, each change on its own turn of the flow's timers (see {@link FlowConfig}), so nothing
+ * it does can reorder or block the dispatch. A throwing subscriber is isolated — it never affects the dispatch or other
  * subscribers.
  *
  * One {@link FlowChange} is delivered per node that changed in a commit: each top-level state that changed, and each
@@ -3969,73 +3564,20 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
 }
 
 /**
- * Registers the observer of `stateVar` that observe() makes of `cmpFn` and `hdlFn`, and returns its listener, for the
- * observer's disposer to remove. applyState calls it with each node that changed into the variant, after the commit
- * set every state. Its compare runs then, unless the node held no instance of the state before, and its result goes
- * to the change's entry under the node's path; when it asks for the callback, or did not run, the callback runs on a
- * later turn of the flow's timers, if the listener is still on the emitter then. A throw from either is reported with
- * console.error, and a throw from the compare is its result in the entry: an observer cannot break the commit that
- * tells it.
- */
-function subscribe<TState>(
-  meta: StateFlowMeta,
-  stateVar: StateVariant,
-  cmpFn: ObserverComparerFn<TState>,
-  hdlFn: ObserverHandler<TState>,
-  ctx?: object,
-): ObserverListener<TState> {
-  // Named here, so a context whose name cannot be read throws from observe() and not inside a commit.
-  const name = buildName(ctx, hdlFn);
-  const key = observeKey(stateVar);
-  const listener: ObserverListener<TState> = (a, b, rc, path) => {
-    let needObserve: boolean;
-    try {
-      // A nested node whose position was empty, or held another state, has no instance of this state to compare, and
-      // its callback runs; `a` is otherwise an instance of the observed variant's state, as TState is.
-      needObserve = a?.[VARIANT][DEF] !== stateVar[DEF] || cmpFn(a as TState, b);
-    } catch (err) {
-      rc.logObserver(path, name, false, Verdict.error(err));
-      console.error(`[SF/${meta.name}] the compare of observer ${name} on ${String(stateVar)} threw:`, err);
-      return;
-    }
-    if (needObserve) {
-      rc.logObserver(path, name, true);
-      meta.deliveries += 1;
-      meta.timers.setTimeout(() => {
-        meta.deliveries -= 1;
-
-        // Only while the observer is registered: its disposer and disposeFlow take the listener off the emitter.
-        if (!meta.emitter.listeners(key).includes(listener)) {
-          return;
-        }
-        try {
-          hdlFn(b, path);
-        } catch (err) {
-          console.error(`[SF/${meta.name}] observer ${name} on ${String(stateVar)} threw:`, err);
-        }
-      }, 0);
-    }
-  };
-  meta.emitter.on(key, listener);
-  return listener;
-}
-
-/**
- * Tears a flow down: removes its handlers, observers, events and watches and its state properties, then disposes every
+ * Tears a flow down: removes its handlers, its events' listeners and its state properties, then disposes every
  * DisposableBox the final states hold (see DisposableBox). A pending declared transition ends with no further commit:
  * its `done()` resolves to an Error, in which each of its declared transition handlers gives a record of kind error
  * carrying a TransitionAborted of kind disposed, "flow disposed"; so do the `done()` of an abort waiting for its work,
  * at once, and every send queued behind it. Its work's signal aborts last, with that TransitionAborted, once the
  * teardown is done, and the DisposableBoxes of its next as planned and of the work's results are disposed then, or as
  * those results settle (see startWork). No exit handler runs; the signal is the work's only notice to release what it
- * holds. Every node work (see `handlers` in the options of a variant) is aborted the same way, after it: the done()
- * of the send that started it gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes.
- * From then on every send answers Rejected "<name> is disposed", whatever its lock, one taken before included,
- * and every lock() still waiting, or called afterwards, resolves to such a sender (see lock). Every other call on the
+ * holds. Every node work (see `handlers` in the options of a variant) is aborted the same way, after it: the done() of
+ * the send that started it gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes.
+ * From then on every send answers Rejected "<name> is disposed", whatever its lock, one taken before included, and
+ * every lock() still waiting, or called afterwards, resolves to such a sender (see lock). Every other call on the
  * target afterwards throws a StateFlowError "<name> is disposed", except settled (below) and disposeFlow: a second call
- * does nothing, so a listener of the work's signal may dispose its own target. The deliveries set before it still run,
- * but the callback of an observer or a watch among them is dropped, as it is no longer registered; an event's and a
- * subscriber's arrive (see settled).
+ * does nothing, so a listener of the work's signal may dispose its own target. The deliveries set before it still run:
+ * an event's and a subscriber's arrive (see settled).
  *
  * @param target - Object initialized with {@link applyFlow}
  * @throws StateFlowError inside a reducer, or inside this target's own dispatch (a handler of its step);
@@ -4078,12 +3620,9 @@ export function disposeFlow(target: object): void {
   for (const waiter of meta.lockQueue.splice(0)) {
     waiter.resolve();
   }
-  meta.handlers.clear();
   meta.implementations.clear();
   meta.standIn = null;
   meta.reducers.clear();
-  meta.emitter.removeAllListeners();
-  meta.watchers.splice(0);
   meta.listeners.clear();
   const final = prepareSnapshot(target, meta);
   for (const state of meta.states) {

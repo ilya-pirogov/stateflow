@@ -9,9 +9,8 @@ import { listStates } from "@state-flow/core";
  * and for each of its variants `<state>.<variant>`:
  * - `<state>.<variant>`, that the variant exists;
  * - `<state>.<variant> initial`, `... transitional`, `... async`, one line per mark it has;
- * - `<state>.<variant> reducer <name>` for each row it has: of a signal, of a fact, or of an outcome or a named result,
- *   its own state's or another's (a named result it declares and has a row for has this line and the next);
- * - `<state>.<variant> result <name>` for each named result it declares;
+ * - `<state>.<variant> reducer <name>` for each row it has: of a signal, of a fact, or of an outcome, its own state's
+ *   or another's;
  * - `<state>.<variant> handler <handler> <moment>` for each handler it declares, with the moment it runs at;
  * - `<state>.<variant>.<handler> outcome <outcome> <kind>` for each outcome of that handler, a timedOut's line ending
  *   in `timedOut <ms>`, its deadline.
@@ -37,7 +36,6 @@ export function flowReport(states: Parameters<typeof listStates>[0]): string {
         .filter((mark) => variant[mark])
         .map((mark) => `${variant.id} ${mark}`),
       ...[...variant.signals, ...variant.facts, ...variant.outcomeRows].map((name) => `${variant.id} reducer ${name}`),
-      ...variant.results.map((result) => `${variant.id} result ${result}`),
       ...variant.handlers.map((handler) => `${variant.id} handler ${handler.name} ${handler.on}`),
     ]),
     ...handlers.flatMap((handler) =>

@@ -56,17 +56,16 @@ sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => answer.g
 sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => answer.gotTrack()); // EXPECT ERROR
 
 // A row for each outcome that carries data or refuses; the one for nothingAsked may be left out.
-defineFlow(
-  mic.live,
-  { close: (m) => mic.off(m) },
-  { gotTrack: (m, { track }) => mic.streaming({ ...m, track }), refused: (m) => m },
-);
+defineFlow(mic.live, {
+  signals: { close: (m) => mic.off(m) },
+  outcomes: { gotTrack: (m, { track }) => mic.streaming({ ...m, track }), refused: (m) => m },
+});
 // The row of refused is missing.
-defineFlow(mic.live, {}, { gotTrack: (m, { track }) => mic.streaming({ ...m, track }) }); // EXPECT ERROR
+defineFlow(mic.live, { outcomes: { gotTrack: (m, { track }) => mic.streaming({ ...m, track }) } }); // EXPECT ERROR
 // The rows are required while an outcome needs one.
-defineFlow(mic.live, { close: (m) => mic.off(m) }); // EXPECT ERROR
+defineFlow(mic.live, { signals: { close: (m) => mic.off(m) } }); // EXPECT ERROR
 // A row takes the outcome's data as declared.
-defineFlow(mic.live, {}, { gotTrack: (m, { stream }: { stream: string }) => m, refused: (m) => m }); // EXPECT ERROR
+defineFlow(mic.live, { outcomes: { gotTrack: (m, { stream }: { stream: string }) => m, refused: (m) => m } }); // EXPECT ERROR
 
 export const door = defineState<{ n: number }>()
   .name("door")
@@ -80,4 +79,4 @@ export const door = defineState<{ n: number }>()
 sm.addHandler(door.opening.handlers.swing, async (_args, { answer }) => answer.tooSlow()); // EXPECT ERROR
 // A timedOut refuses, so its row is required.
 defineFlow(door.opening, {}); // EXPECT ERROR
-defineFlow(door.opening, { tooSlow: (d) => door.shut(d) });
+defineFlow(door.opening, { outcomes: { tooSlow: (d) => door.shut(d) } });

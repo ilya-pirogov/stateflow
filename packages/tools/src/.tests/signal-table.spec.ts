@@ -20,6 +20,7 @@ const boardSignals = {
 };
 const board = defineState<{ tasks: Items<typeof task> }>()
   .name("board")
+  .holds({ tasks: task })
   .signals(boardSignals)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })

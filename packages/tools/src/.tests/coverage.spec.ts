@@ -62,11 +62,11 @@ it("measures the examples' scenarios, lists what they miss, and gates on a level
     "variant producer.failed",
     "refusal driver.active enter",
     "refusal driver.active exit",
+    "refusal transport.open transition",
+    "refusal transport.open exit",
     "refusal producer.active transition",
     "refusal producer.active update",
     "refusal producer.active exit",
-    "refusal transport.open transition",
-    "refusal transport.open exit",
   ]);
   expect(report.level).toBe(31 / 47);
   expect(() => coverageGate(report, 32 / 47)).toThrow(
@@ -223,6 +223,7 @@ it("makes a collection's phases items when an item held from the start only upda
   const bump = { bump: defineSignal<{ key: string }>("bump") };
   const tree = defineState<{ leaves: Items<typeof leaf> }>()
     .name("tree")
+    .holds({ leaves: leaf })
     .signals(bump)
     .variant("t", { initial: true })
     .build();
@@ -230,8 +231,6 @@ it("makes a collection's phases items when an item held from the start only upda
     signals: { bump: (s, { key }) => tree.t({ leaves: s.leaves.with(key, leaf.a({ v: 1 })) }) },
   });
   using coverage = startCoverage([tree, leaf]);
-  // A collection of a definition that is not named has no phases.
-  using treeAlone = startCoverage([tree]);
   const target = { tree: { leaves: leaf.items() } };
   applyFlow(target, [tree], () => {}, {
     start: { tree: tree.t({ leaves: leaf.items().with("k", leaf.a({ v: 0 })) }) },
@@ -246,7 +245,6 @@ it("makes a collection's phases items when an item held from the start only upda
     "phase tree.leaves[] changed",
     "phase tree.leaves[] left",
   ]);
-  expect(treeAlone.report().missing).toEqual([]);
 });
 it("measures a definition .holds() declares without its being named", async () => {
   const leaf = defineState<{ v: number }>().name("leaf").variant("a", { initial: true }).variant("b").build();

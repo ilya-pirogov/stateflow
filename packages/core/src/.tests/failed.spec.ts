@@ -9,11 +9,9 @@ import {
   disposeFlow,
   FAILURE,
   type HandlerRef,
-  HandlerResult,
   type InstanceOf,
   type Items,
   lock,
-  observe,
   ok,
   ResultKind,
   rejected,
@@ -435,6 +433,7 @@ describe("failed", () => {
       } as const;
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ push })
         .variant("idle", { initial: true, handlers: panelHandlers })
         .variant("busy", { handlers: panelHandlers })
@@ -526,6 +525,7 @@ describe("failed", () => {
           .build();
         const slot = defineState<{ n: number; lamp?: InstanceOf<typeof lamp> }>()
           .name("slot")
+          .holds({ lamp })
           .signals({ push })
           .variant("idle", {
             initial: true,
@@ -538,6 +538,7 @@ describe("failed", () => {
         });
         const root = defineState<{ slot: InstanceOf<typeof slot> }>()
           .name("root")
+          .holds({ slot })
           .variant("x", { initial: true })
           .build();
         const gate = defineState<{ n: number }>()
@@ -905,38 +906,6 @@ describe("failed", () => {
       expect((seen[0] as { error: unknown }).error).toBe(broken);
     });
 
-    // An implementation answers through its outcomes' factories, none of which makes an Error, so the case is written
-    // on the older API: an added handler and defineFlow's positional rows.
-    it("a handler that returns an Error gives FAILURE kind error, whose error is that very Error and whose reason its message", () => {
-      const door = defineState<DoorProps>()
-        .name("door")
-        .signals({ push })
-        .variant("closed", { initial: true })
-        .variant("open")
-        .variant("jammed")
-        .build();
-      const seen: unknown[] = [];
-      defineFlow(door.closed, { push: (s) => StateResult.ok(door.open({ n: s.n + 1 }), door.jammed(s)) });
-      defineFlow(
-        door.jammed,
-        {},
-        {
-          [FAILURE]: (s, failure) => {
-            seen.push(failure);
-            return s;
-          },
-        },
-      );
-      const broken = new Error("broken");
-      const target = { door: { n: 0 } };
-      applyFlow(target, [door], (sm) => sm.addEnterHandler(door.open, () => HandlerResult.error(broken)));
-
-      dispatch(target, push());
-
-      expect(seen).toEqual([{ kind: "error", reason: "broken", error: broken }]);
-      expect((seen[0] as { error: unknown }).error).toBe(broken);
-    });
-
     it("FAILURE folds into a node the failed step updates too: a failed of the variant the node had before the signal", () => {
       const door = defineDoor();
       defineFlow(door.closed, {
@@ -1100,6 +1069,7 @@ describe("failed", () => {
       defineFlow(lamp.broken, { outcomes: { [FAILURE]: (l, { reason }) => ({ ...l, reason }) } });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ push })
         .variant("idle", { initial: true })
         .variant("busy", {
@@ -1187,6 +1157,7 @@ describe("failed", () => {
       defineFlow(lamp.off, { signals: { push: (l) => lamp.on(l) } });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ push })
         .variant("idle", { initial: true })
         .variant("busy")
@@ -1254,6 +1225,7 @@ describe("failed", () => {
       defineFlow(lamp.broken, { outcomes: { [FAILURE]: (l, { reason }) => ({ ...l, reason }) } });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp>; reason?: string }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ go })
         .variant("idle", { initial: true })
         .variant("busy")
@@ -1280,6 +1252,7 @@ describe("failed", () => {
       const lamp = defineLamp();
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ go })
         .variant("idle", { initial: true })
         .variant("busy")
@@ -1330,6 +1303,7 @@ describe("failed", () => {
       });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .variant("idle", {
           initial: true,
           handlers: {
@@ -1407,11 +1381,13 @@ describe("failed", () => {
       const box = defineBox();
       const shelf = defineState<{ box?: InstanceOf<typeof box> }>()
         .name("shelf")
+        .holds({ box })
         .variant("low", { initial: true })
         .variant("high")
         .build();
       const rack = defineState<{ shelf: InstanceOf<typeof shelf> }>()
         .name("rack")
+        .holds({ shelf })
         .signals({ go })
         .variant("idle", { initial: true })
         .variant("busy")
@@ -1505,6 +1481,7 @@ describe("failed", () => {
     const definePanel = (lamp: Lamp) =>
       defineState<{ lamp: InstanceOf<Lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .signals({ go })
         .variant("idle", { initial: true, handlers: panelHandlers })
         .variant("busy", { handlers: panelHandlers })
@@ -1838,39 +1815,6 @@ describe("failed", () => {
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe("reducer broke");
     });
-
-    // An observer's compare has no counterpart among declared events, so the case is written with an observer.
-    it("an observer compare that throws at the failed step's commit breaks nothing: failed commits, the result is the merged refusal, the entry logs the throw as that observer's result, and console.error reports it", async () => {
-      const door = defineDoor();
-      defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
-      defineFlow(door.jammed, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason }) } });
-      const entries: StateFlowLogEntry[] = [];
-      const target = makeDoor(door, [], { "enter door.open(n=0) from door.closed(n=0)": "stuck" }, entries);
-      const thrown = new Error("compare boom");
-      using _observer = observe(
-        target,
-        [door.jammed],
-        function seen() {},
-        () => {
-          throw thrown;
-        },
-      );
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      try {
-        const result = dispatch(target, push());
-
-        expect(String(result)).toBe("Rejected: stuck");
-        expect(String(target.door)).toBe("door.jammed(n=0 reason=stuck)");
-        expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on door.jammed threw:", thrown);
-        await tick();
-        expect(entries[0].finalResult).toBe("Rejected: stuck");
-        expect(entries[0].observers).toEqual([
-          { stateName: "door", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-        ]);
-      } finally {
-        error.mockRestore();
-      }
-    });
   });
 
   it("one instance under keys a and b of a map enters twice in one step, and a failed step that holds it under key c enters it there: a call is the instance at its path", () => {
@@ -1884,6 +1828,7 @@ describe("failed", () => {
       .build();
     const host = defineState<{ els: Items<typeof el> }>()
       .name("host")
+      .holds({ els: el })
       .signals({ add })
       .variant("idle", { initial: true })
       .variant("busy", {

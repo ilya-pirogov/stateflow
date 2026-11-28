@@ -5,7 +5,7 @@
  * node by node. Nothing here touches a target or calls a handler.
  */
 import { DisposableBox } from "./box";
-import { definitionOf, type Items, isItems, keyString, replaceItem } from "./collections";
+import { type Items, isItems, keyString, replaceItem } from "./collections";
 import type { Answer, Decided } from "./reducers";
 import { type AnyDefinition, type FlowSnapshot, instantiate, isState, type StateInstance } from "./state";
 import { DEF, HOLDS, IS_ASYNC, IS_TRANSITIONAL, VARIANT } from "./symbols";
@@ -16,14 +16,12 @@ export type Position = { readonly prop: string } | { readonly prop: string; read
 /** A node of the tree: a top-level state's name and the positions that lead from it to the node. */
 export type Path = { readonly state: string; readonly positions: readonly Position[] };
 
-/** One handler call of a step: the node's instance (for an exit, the instance it leaves), the instance it had
- * before (undefined for a node entering a new position or one another definition held), and its key in its
- * parent's Items (undefined at the top level and for a single nested state). `name` names it in the log. */
+/** One handler call of a step: the node's instance (for an exit, the instance it leaves) and its key in its parent's
+ * Items (undefined at the top level and for a single nested state). `name` names it in the log. */
 export type HandlerCall = {
   path: Path;
   name: string;
   instance: StateInstance;
-  prev: StateInstance | undefined;
   key: unknown;
 };
 
@@ -101,15 +99,22 @@ function heldIn(x: object, prop: string): unknown {
 }
 
 /**
- * The positions of the nested states `x` holds in its own data properties, in the order of its own props, and
- * for an Items prop in the Items' order; none for undefined. Any other prop value is data.
+ * The positions of the nested states `x` holds in the props its definition's `.holds()` declares, in the order of its
+ * own props, and for an Items prop in the Items' order; none for undefined. Every other prop is data: building an
+ * instance refuses a nested state there (see `.holds()`).
  */
 export function childPositions(x: StateInstance | undefined): Position[] {
   const positions: Position[] = [];
-  if (x === undefined) {
+  const holds = x?.[VARIANT][DEF][HOLDS];
+  if (x === undefined || holds === undefined) {
     return positions;
   }
+  // The props' order, not the declaration's: positions keep the order of the props they are in.
   for (const prop of Object.keys(x)) {
+    if (!(prop in holds)) {
+      continue;
+    }
+    // A declared prop holds its state, its Items, or null or undefined, which is no position.
     const value = heldIn(x, prop);
     if (isState(value)) {
       positions.push({ prop });
@@ -150,27 +155,6 @@ export function heldAt(x: StateInstance | undefined, positions: readonly Positio
   return positions.reduce<StateInstance | undefined>((node, position) => valueAt(node, position), x);
 }
 
-/**
- * Adds to `defs` the definition of `x`, of every nested state it holds at any depth, and of every Items it holds,
- * empty or not, with the definitions each of them declares it holds (see {@link addDeclaredTree}): the definitions
- * applyFlow sees in an initial instance. A definition a node first holds later, in a position that held none and that
- * no `.holds()` on the way declares, is not among them.
- */
-export function addFlowDefinitions(x: StateInstance, defs: Set<AnyDefinition>): void {
-  addDeclaredTree(x[VARIANT][DEF], defs);
-  // An empty Items holds no position, so its definition is read from the Items itself; a state that declares what it
-  // holds has named it in `.holds()` already.
-  for (const prop of Object.keys(x)) {
-    const value = heldIn(x, prop);
-    if (isItems(value)) {
-      addDeclaredTree(definitionOf(value), defs);
-    }
-  }
-  for (const position of childPositions(x)) {
-    addFlowDefinitions(valueAt(x, position) as StateInstance, defs);
-  }
-}
-
 /** The definitions `states` and those their `.holds()` declare, at any depth, each once, in pre-order: the definitions
  * a flow of `states` can hold, as a tool reads them without an instance. */
 export function declaredTree(states: readonly AnyDefinition[]): Set<AnyDefinition> {
@@ -202,7 +186,7 @@ export type Place = { box: DisposableBox<any>; path: Path; prop: string };
  * Adds to `places` each DisposableBox that `x`, the node at `path`, holds in an own enumerable string-keyed prop, and
  * those of the nested states it holds in its props, directly or in an Items, at any depth. Each prop is read once,
  * through its descriptor, so no getter runs (see heldIn); a box inside an array or an object in a prop is not looked
- * for. `x` may also be a named result's data, read the same way.
+ * for. `x` may also be an outcome's data, read the same way.
  */
 export function addPlaces(x: object | null | undefined, path: Path, places: Place[]): void {
   // for-in visits the enumerable string keys, inherited ones too, which have no own descriptor; and it builds no array.
@@ -351,7 +335,7 @@ export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decide
 
 /**
  * The path of the first node at or below `before`, the node at `path` before a step, that the step changed and that
- * `x`, another state's answer to a named result built from `before`, would decide again; null when there is none.
+ * `x`, another state's answer to an outcome with data built from `before`, would decide again; null when there is none.
  * `cur` is the node at `path` as the step left it. A node the step left as it was (`cur` is `before`) has nothing to
  * lose. A node it removed, or gave an instance of another origin (a reducer's, not a rebuild around its nested states),
  * the step decided, so an answer there would decide that state twice. Below a node the step only rebuilt, a child that
@@ -403,12 +387,12 @@ function holdsTransitional(x: StateInstance): boolean {
 /**
  * The path of the first node in a transitional variant at or below `next`, the node at `path`, in pre-order; null when
  * there is none. `prev` is the node at `path` in the snapshot `next` was made from, undefined for none. Where `next` is
- * that same instance, the walk goes below it only when it holds a transitional node (see {@link holdsTransitional}),
- * as a committed snapshot can: an aborted transition's temp, or a temp kept because the step after it threw. A new
+ * that same instance, the walk goes below it only when it holds a transitional node (see {@link holdsTransitional}), as
+ * a committed snapshot can: an aborted transition's temp, or a temp kept because the step after it threw. A new
  * instance enters the memo only when a later dispatch finds it unchanged: writing every new instance measured slower.
  * With `strict` the walk never goes below an instance `next` keeps from `prev`: `next` is another state's answer to a
- * named result, built from `prev` as it was before the step, and what it keeps of it is not its decision, since the
- * step's own version of that node takes its place (see {@link adopt}).
+ * outcome with data, built from `prev` as it was before the step, and what it keeps of it is not its decision, since
+ * the step's own version of that node takes its place (see {@link adopt}).
  */
 export function findTransitional(
   prev: StateInstance | undefined,
@@ -494,7 +478,7 @@ export function findTransitionalIn(from: FlowSnapshot, to: FlowSnapshot): Path |
 
 /**
  * `x`, an instance a reducer built from `built`, with what it shares with `built` taken from `cur`, `built` as a step
- * committed it: there the answers below it and the named results folded into them stand in place. So a child the
+ * committed it: there the answers below it and the outcomes with data folded into them stand in place. So a child the
  * reducer kept as it was (`...s`) comes as it stands in `cur`, and a node the reducer built anew stays, with the same
  * rule applied below it. When `x` is `built` itself, it is `cur`. Where `cur` holds no node at a position of `x` (a
  * failed face that dropped it), `x`'s own child stays. Runs no user code.
@@ -517,13 +501,12 @@ export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance
 }
 
 /**
- * Adds to `diff` what the step from `prev` to `next`, the node at `path` before and after, does there and below:
- * the same instance does nothing, here or below. Another instance of the same variant updates, unless both are
- * of one origin, an engine rebuild around changed nested states. Another variant of the same definition exits
- * `prev` and enters `next`, whose `prev` is the instance it replaces. Anything else (a
- * position that appears or empties, another definition at a position) exits `prev` if there is one and enters
- * `next` with no `prev` if there is one. Then the positions of `prev`, and those only `next` has, in order.
- * Calls and changes come in pre-order: the caller reverses each tree's exits so children exit first.
+ * Adds to `diff` what the step from `prev` to `next`, the node at `path` before and after, does there and below: the
+ * same instance does nothing, here or below. Another instance of the same variant updates, unless both are of one
+ * origin, an engine rebuild around changed nested states. Anything else (another variant, a position that appears or
+ * empties, another definition at a position) exits `prev` if there is one and enters `next` if there is one. Then the
+ * positions of `prev`, and those only `next` has, in order. Calls and changes come in pre-order: the caller reverses
+ * each tree's exits so children exit first.
  */
 export function diffNode(
   prev: StateInstance | undefined,
@@ -539,17 +522,14 @@ export function diffNode(
   diff.changes.push({ path, stateName: name, old: prev, next });
   if (prev !== undefined && next !== undefined && prev[VARIANT] === next[VARIANT]) {
     if (originOf(prev) !== originOf(next)) {
-      diff.update.push({ path, name, instance: next, prev, key });
+      diff.update.push({ path, name, instance: next, key });
     }
-  } else if (prev !== undefined && next !== undefined && prev[VARIANT][DEF] === next[VARIANT][DEF]) {
-    diff.exit.push({ path, name, instance: prev, prev, key });
-    diff.enter.push({ path, name, instance: next, prev, key });
   } else {
     if (prev !== undefined) {
-      diff.exit.push({ path, name, instance: prev, prev, key });
+      diff.exit.push({ path, name, instance: prev, key });
     }
     if (next !== undefined) {
-      diff.enter.push({ path, name, instance: next, prev: undefined, key });
+      diff.enter.push({ path, name, instance: next, key });
     }
   }
   for (const position of childPositions(prev)) {

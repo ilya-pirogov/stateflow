@@ -29,15 +29,20 @@ import { type Infer, serializeDebug } from "./utils";
  */
 export type MessageKind = "signal" | "fact" | "outcome" | "release";
 
-export interface StateSignal {
+/**
+ * A message the engine dispatches, with its payload `TArgs` as its own props: a signal or a fact a caller sends (see
+ * Message), a background handler's outcome (see OutcomeMessage), or the release of a lock, which names the log entry of
+ * the events it decided. Its string tag is its name.
+ */
+export type Signal<TArgs = unknown> = {
   [SIGNAL]: true;
   readonly [MESSAGE_KIND]: MessageKind;
   [Symbol.toStringTag]: string;
-}
+} & TArgs;
 
 /** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact, never a background handler's
  * outcome. */
-export interface Message extends StateSignal {
+export interface Message extends Signal {
   readonly [MESSAGE_KIND]: "signal" | "fact";
 }
 
@@ -45,7 +50,7 @@ export interface Message extends StateSignal {
  * A background handler's answer as the engine sends it, through its queues, its taps and its log: a message of kind
  * outcome, named `<handler id>:<outcome>` (see `handlers` in the options of a variant).
  */
-export interface OutcomeMessage extends StateSignal {
+export interface OutcomeMessage extends Signal {
   readonly [MESSAGE_KIND]: "outcome";
   /** The id of the background handler that answered, `<state>.<variant>.<name>`. */
   readonly handler: string;
@@ -56,8 +61,6 @@ export interface OutcomeMessage extends StateSignal {
   /** The outcome's data, undefined for one without. */
   readonly data: unknown;
 }
-
-export type Signal<TArgs = unknown> = StateSignal & TArgs;
 
 /**
  * What defineSignal and defineFact return: the factory of the message, named by its toStringTag, which takes the
@@ -146,11 +149,11 @@ function defineMessage<TArgs extends Record<string, unknown> | void>(
 }
 
 /**
- * A reducer's third argument. A top-level state's definition called on it reads that state in the snapshot the
- * reducer runs on: `power(ctx).on`. A signal reducer runs on the snapshot from before the signal; a result reducer that
- * folds its own node's result on the step's target as folded so far, and one that takes another state's result on the
- * snapshot the step started from. A nested state reads its parent through `parent`. It is frozen, so a write to it
- * fails: in strict-mode code, which modules and classes are, it throws, and the throw is the reducer's Error.
+ * A reducer's third argument. A top-level state's definition called on it reads that state in the snapshot the reducer
+ * runs on: `power(ctx).on`. A signal reducer runs on the snapshot from before the signal; a row that folds its own
+ * node's outcome on the step's target as folded so far, and one that takes another state's outcome on the snapshot the
+ * step started from. A nested state reads its parent through `parent`. It is frozen, so a write to it fails: in
+ * strict-mode code, which modules and classes are, it throws, and the throw is the reducer's Error.
  */
 export interface ReducerContext<TDefs = any> {
   /** The parent's instance in the reducer's snapshot; undefined at the top level, and for an exit handler's builder

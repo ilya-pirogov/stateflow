@@ -482,7 +482,7 @@ describe("the step's AbortSignal", () => {
     dispatch(target, start());
 
     expect(thrown).toEqual([
-      "Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+      "Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
     ]);
   });
 });

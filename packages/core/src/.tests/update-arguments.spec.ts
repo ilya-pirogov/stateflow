@@ -6,7 +6,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
   type InstanceOf,
   type Items,
   ok,
@@ -42,8 +41,10 @@ describe("update handlers run when their arguments changed", () => {
       })
       .build();
     defineFlow(dial.set, {
-      turn: (d, { level }) => ({ ...d, level }),
-      label: (d, { text }) => ({ ...d, text }),
+      signals: {
+        turn: (d, { level }) => ({ ...d, level }),
+        label: (d, { text }) => ({ ...d, text }),
+      },
     });
     return dial;
   }
@@ -56,19 +57,31 @@ describe("update handlers run when their arguments changed", () => {
   }
 
   describe("the node's own instances", () => {
-    it("a declared update handler whose arguments a step left equal is not called, logged or recorded; an added one still runs", async () => {
-      const dial = defineDial();
+    it("an update handler whose arguments a step left equal is not called, logged or recorded; one of the same variant whose arguments changed runs", async () => {
+      // defineDial's dial, whose set also declares note, an update handler that gets the text.
+      const dial = defineState<DialProps>()
+        .name("dial")
+        .signals({ turn, label })
+        .variant("set", {
+          initial: true,
+          handlers: {
+            apply: { on: "update", args: (d) => ({ level: d.level }), outcomes: { applied: ok() } },
+            note: { on: "update", args: (d) => ({ text: d.text }), outcomes: { noted: ok() } },
+          },
+        })
+        .build();
+      defineFlow(dial.set, { signals: { label: (d, { text }) => ({ ...d, text }) } });
       const target = { dial: { level: 0, text: "" } };
-      const declared: unknown[] = [];
-      const added: string[] = [];
+      const applied: unknown[] = [];
+      const noted: string[] = [];
       const entries = apply(target, [dial], (sm) => {
         sm.addHandler(dial.set.handlers.apply, (args, { answer }) => {
-          declared.push(args);
+          applied.push(args);
           return answer.applied();
         });
-        sm.addUpdateHandler(dial.set, function noteText(d) {
-          added.push(d.text);
-          return HandlerResult.ok();
+        sm.addHandler(dial.set.handlers.note, ({ text }, { answer }) => {
+          noted.push(text);
+          return answer.noted();
         });
       });
 
@@ -76,10 +89,10 @@ describe("update handlers run when their arguments changed", () => {
       await tick();
 
       expect(target.dial.text).toBe("volume");
-      expect(declared).toEqual([]);
-      expect(added).toEqual(["volume"]);
-      expect(result.outcomes).toEqual([]);
-      expect(entries[0].handlerResults.map(({ handlerName }) => handlerName)).toEqual(["noteText"]);
+      expect(applied).toEqual([]);
+      expect(noted).toEqual(["volume"]);
+      expect(result.outcomes.map(({ handler }) => handler)).toEqual(["dial.set.note"]);
+      expect(entries[0].handlerResults.map(({ handlerName }) => handlerName)).toEqual(["dial.set.note"]);
     });
 
     it("one key changed runs the handler with the new arguments", () => {
@@ -116,7 +129,7 @@ describe("update handlers run when their arguments changed", () => {
           },
         })
         .build();
-      defineFlow(fader.x, { pick: (f, { side }) => ({ ...f, side }) });
+      defineFlow(fader.x, { signals: { pick: (f, { side }) => ({ ...f, side }) } });
       const target = { fader: { side: "left" as const, value: undefined } };
       const moved: unknown[] = [];
       apply(target, [fader], (sm) => {
@@ -149,8 +162,10 @@ describe("update handlers run when their arguments changed", () => {
         .build();
       // The failed keeps the variant: the failed step gives the node another instance of it.
       defineFlow(dial.set, {
-        fail: (d, { level, fallback }) =>
-          StateResult.ok(dial.set({ ...d, level }), dial.set({ ...d, level: fallback })),
+        signals: {
+          fail: (d, { level, fallback }) =>
+            StateResult.ok(dial.set({ ...d, level }), dial.set({ ...d, level: fallback })),
+        },
       });
       const target = { dial: { level: 5, text: "" } };
       const levels: number[] = [];
@@ -192,8 +207,8 @@ describe("update handlers run when their arguments changed", () => {
         },
       })
       .build();
-    defineFlow(lamp.x, { turn: (_l, { level }) => ({ on: level > 0 }), flip: (l) => ({ on: !l.on }) });
-    defineFlow(meter.x, { turn: (m) => ({ turns: m.turns + 1 }) });
+    defineFlow(lamp.x, { signals: { turn: (_l, { level }) => ({ on: level > 0 }), flip: (l) => ({ on: !l.on }) } });
+    defineFlow(meter.x, { signals: { turn: (m) => ({ turns: m.turns + 1 }) } });
 
     function applyMeter() {
       const target = { lamp: { on: false }, meter: { turns: 0 } };
@@ -241,13 +256,13 @@ describe("update handlers run when their arguments changed", () => {
           },
         })
         .build();
-      defineFlow(
-        knob.x,
-        { nudge: (k, { level }) => ({ ...k, level }) },
-        { applied: (k, { level }) => ({ ...k, shown: level }) },
-      );
+      defineFlow(knob.x, {
+        signals: { nudge: (k, { level }) => ({ ...k, level }) },
+        outcomes: { applied: (k, { level }) => ({ ...k, shown: level }) },
+      });
       const panel = defineState<{ main: InstanceOf<typeof knob>; note: number }>()
         .name("panel")
+        .holds({ main: knob })
         .signals({ nudge })
         .variant("x", {
           initial: true,
@@ -256,7 +271,7 @@ describe("update handlers run when their arguments changed", () => {
           },
         })
         .build();
-      defineFlow(panel.x, {}, { applied: (p) => ({ ...p, note: p.note + 1 }) });
+      defineFlow(panel.x, { outcomes: { applied: (p) => ({ ...p, note: p.note + 1 }) } });
       const target = { panel: { main: knob.x({ level: 0, shown: 0 }), note: 0 } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
@@ -291,7 +306,7 @@ describe("update handlers run when their arguments changed", () => {
           handlers: { apply: { on: "update", args: (k) => ({ level: k.level }), outcomes: { applied: ok() } } },
         })
         .build();
-      defineFlow(knob.x, { poke: (k) => ({ ...k, count: k.count + 1 }) });
+      defineFlow(knob.x, { signals: { poke: (k) => ({ ...k, count: k.count + 1 }) } });
       return knob;
     }
 
@@ -299,10 +314,11 @@ describe("update handlers run when their arguments changed", () => {
       const knob = defineKnob();
       const panel = defineState<{ main: InstanceOf<typeof knob> }>()
         .name("panel")
+        .holds({ main: knob })
         .signals({ turn })
         .variant("x", { initial: true })
         .build();
-      defineFlow(panel.x, { turn: (p, { level }) => ({ main: knob.x({ ...p.main, level }) }) });
+      defineFlow(panel.x, { signals: { turn: (p, { level }) => ({ main: knob.x({ ...p.main, level }) }) } });
       const target = { panel: { main: knob.x({ level: 0, count: 0 }) } };
       const levels: number[] = [];
       apply(target, [panel], (sm) => {
@@ -322,11 +338,14 @@ describe("update handlers run when their arguments changed", () => {
       const knob = defineKnob();
       const board = defineState<{ knobs: Items<typeof knob> }>()
         .name("board")
+        .holds({ knobs: knob })
         .signals({ setKnob })
         .variant("x", { initial: true })
         .build();
       defineFlow(board.x, {
-        setKnob: (b, { key, level }) => ({ knobs: b.knobs.with(key, knob.x({ level, count: 0 })) }),
+        signals: {
+          setKnob: (b, { key, level }) => ({ knobs: b.knobs.with(key, knob.x({ level, count: 0 })) }),
+        },
       });
       const knobs = knob
         .items()
@@ -352,6 +371,7 @@ describe("update handlers run when their arguments changed", () => {
       const knob = defineKnob();
       const board = defineState<{ knobs: Items<typeof knob> }>()
         .name("board")
+        .holds({ knobs: knob })
         .variant("x", {
           initial: true,
           handlers: { follow: { on: "update", args: (b) => ({ knobs: b.knobs }), outcomes: { followed: ok() } } },

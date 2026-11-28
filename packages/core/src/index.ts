@@ -3,9 +3,6 @@ import packageJson from "./package-json";
 export { Box, BoxOptions, DisposableBox, isBox } from "./box";
 export { definitionOf, FrozenMap, FrozenSet, Items } from "./collections";
 
-// `dispatch` is a deprecated escape hatch — prefer `lock()` + `send()`. It stays exported
-// only for synchronous teardown / pre-lock bootstrap (see its JSDoc); all other code should
-// acquire a lock so signals queue instead of throwing under a held lock / active transition.
 export {
   addFlowTap,
   applyFlow,
@@ -21,26 +18,12 @@ export {
   listen,
   listHandlers,
   lock,
-  observe,
   replaceHandlers,
   settled,
   subscribeFlow,
   sync,
-  watch,
 } from "./flow";
-export {
-  ChangePredicate,
-  CommitHandler,
-  EnterHandler,
-  HandlerMocks,
-  Implementation,
-  mockHandlers,
-  StateHandler,
-  StateManager,
-  setHandlersDisabled,
-  TransitionHandler,
-  UpdateHandler,
-} from "./handlers";
+export { Implementation, StateManager } from "./handlers";
 export {
   addGlobalLogHandler,
   consoleLogHandler,
@@ -68,17 +51,7 @@ export {
   StateResult,
   TransitionOptions,
 } from "./result";
-// StateSignal is part of an exported type (Signal is `StateSignal & TArgs`): exported so a consumer can name it in its
-// own declarations.
-export {
-  defineFact,
-  defineSignal,
-  Message,
-  MessageKind,
-  ReducerContext,
-  Signal,
-  StateSignal,
-} from "./signal";
+export { defineFact, defineSignal, Message, MessageKind, ReducerContext, Signal } from "./signal";
 export {
   defineFlow,
   defineState,

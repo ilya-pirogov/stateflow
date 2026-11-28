@@ -10,9 +10,8 @@ import {
   dispatch,
   disposeFlow,
   type FlowTapStep,
-  HandlerResult,
-  type InstanceOf,
   type Items,
+  isIn,
   listen,
   lock,
   ok,
@@ -61,8 +60,10 @@ describe("declared events", () => {
     })
     .build();
   defineFlow(member.in, {
-    rename: (m, { id, name }, ctx) => (ctx.key === id ? { name } : m),
-    renameAll: (m) => ({ name: `${m.name}!` }),
+    signals: {
+      rename: (m, { id, name }, ctx) => (ctx.key === id ? { name } : m),
+      renameAll: (m) => ({ name: `${m.name}!` }),
+    },
   });
 
   /** A room holding members by key; renameAll counts in `renames` too. */
@@ -77,9 +78,11 @@ describe("declared events", () => {
     })
     .build();
   defineFlow(room.open, {
-    join: (r, { id }) => ({ ...r, members: r.members.with(id, member.in({ name: id })) }),
-    leave: (r, { id }) => ({ ...r, members: r.members.without(id) }),
-    renameAll: (r) => ({ ...r, renames: r.renames + 1 }),
+    signals: {
+      join: (r, { id }) => ({ ...r, members: r.members.with(id, member.in({ name: id })) }),
+      leave: (r, { id }) => ({ ...r, members: r.members.without(id) }),
+      renameAll: (r) => ({ ...r, renames: r.renames + 1 }),
+    },
   });
 
   /** A lamp whose warm is a declared transition, through the temp warming; its work is the test's. */
@@ -88,11 +91,16 @@ describe("declared events", () => {
     .signals({ warm })
     .variant("off", { initial: true })
     .variant("warming", { transitional: true })
-    .variant("on", { async: true })
+    .variant("on", {
+      async: true,
+      handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmedUp: ok() } } },
+    })
     .events({ variant: entered })
     .build();
   defineFlow(lamp.off, {
-    warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
+    signals: {
+      warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
+    },
   });
   defineFlow(lamp.warming, {});
   defineFlow(lamp.on, {});
@@ -106,8 +114,8 @@ describe("declared events", () => {
     .variant("streaming")
     .events({ variant: entered })
     .build();
-  defineFlow(mic.off, { open: (m) => mic.live(m) });
-  defineFlow(mic.live, {}, { opened: (m) => mic.streaming(m) });
+  defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
+  defineFlow(mic.live, { outcomes: { opened: (m) => mic.streaming(m) } });
   defineFlow(mic.streaming, {});
 
   /** A clock that nothing changes: its event reads the room at the two points. */
@@ -125,7 +133,7 @@ describe("declared events", () => {
   /** A target of every state above, the room holding members a and b; its lamp's and mic's works answer when told. */
   function applyAll() {
     const entries: StateFlowLogEntry[] = [];
-    const warmUps: Array<(result: HandlerResult) => void> = [];
+    const warmUps: Array<() => void> = [];
     const answers: Array<() => void> = [];
     const target = {
       room: {
@@ -143,7 +151,10 @@ describe("declared events", () => {
       target,
       [room, lamp, mic, clock],
       (sm) => {
-        sm.addTransitionHandler(lamp.on, () => new Promise<HandlerResult>((resolve) => warmUps.push(resolve)));
+        sm.addHandler(
+          lamp.on.handlers.heat,
+          (_args, { answer }) => new Promise((resolve) => warmUps.push(() => resolve(answer.warmedUp()))),
+        );
         sm.addHandler(
           mic.live.handlers.openTrack,
           (_args, { answer }) => new Promise((resolve) => answers.push(() => resolve(answer.opened()))),
@@ -221,7 +232,7 @@ describe("declared events", () => {
       expect(lit).toEqual(['lamp: "lamp.warming"']);
 
       const taking = lock(target);
-      warmUps[0](HandlerResult.ok());
+      warmUps[0]();
       const send = await taking;
       await tick();
       expect(String(stateVar(target.lamp))).toBe("lamp.on");
@@ -241,7 +252,7 @@ describe("declared events", () => {
       expect(lit).toEqual(['lamp: "lamp.warming"']);
       expect(entries[0]).toMatchObject({ transition: "temp", events: [{ event: "lamp.variant", stateName: "lamp" }] });
 
-      warmUps[0](HandlerResult.ok());
+      warmUps[0]();
       await warming.done();
       await tick();
       expect(lit).toEqual(['lamp: "lamp.warming"']);
@@ -305,7 +316,7 @@ describe("declared events", () => {
       dispatch(target, warm());
       answers[0]();
       await tick();
-      warmUps[0](HandlerResult.ok());
+      warmUps[0]();
       await tick();
       await tick();
 
@@ -344,7 +355,7 @@ describe("declared events", () => {
       const releasing = send[Symbol.asyncDispose]();
       answers[0]();
       await tick();
-      warmUps[0](HandlerResult.ok());
+      warmUps[0]();
       await releasing;
       await tick();
 
@@ -410,36 +421,6 @@ describe("declared events", () => {
       expect(left).toEqual(['room.members[a]: "a"']);
     });
 
-    it("a position whose instance changes state runs the events of both states, each with the other side empty", async () => {
-      const swap = defineSignal("swap");
-      const cat = defineState<{ n: number }>()
-        .name("cat")
-        .variant("here", { initial: true })
-        .events({ went: (before, after) => (before !== undefined && after === undefined ? "cat" : undefined) })
-        .build();
-      const dog = defineState<{ n: number }>()
-        .name("dog")
-        .variant("here", { initial: true })
-        .events({ came: (before, after) => (before === undefined && after !== undefined ? "dog" : undefined) })
-        .build();
-      const house = defineState<{ pet: InstanceOf<typeof cat> | InstanceOf<typeof dog> }>()
-        .name("house")
-        .signals({ swap })
-        .variant("open", { initial: true })
-        .build();
-      defineFlow(house.open, { swap: (h) => ({ ...h, pet: dog.here({ n: 0 }) }) });
-      const target = { house: { pet: cat.here({ n: 0 }) } };
-      applyFlow(target, [house], () => {});
-      const went = heard(target, cat.events.went);
-      const came = heard(target, dog.events.came);
-
-      dispatch(target, swap());
-      await tick();
-
-      expect(went).toEqual(['house.pet: "cat"']);
-      expect(came).toEqual(['house.pet: "dog"']);
-    });
-
     it("a top-level state's events run at every point that changed anything, its own instance unchanged, and read other states through ctx.read, as the last point and this one find them", async () => {
       const { target } = applyAll();
       const read = heard(target, clock.events.roomRenamed);
@@ -467,7 +448,7 @@ describe("declared events", () => {
           poked: (before, after) => (before !== after ? after?.n : undefined),
         })
         .build();
-      defineFlow(faulty.only, { poke: (f) => ({ n: f.n + 1 }) });
+      defineFlow(faulty.only, { signals: { poke: (f) => ({ n: f.n + 1 }) } });
       const entries: StateFlowLogEntry[] = [];
       const target = { faulty: { n: 0 } };
       applyFlow(target, [faulty], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
@@ -591,6 +572,121 @@ describe("declared events", () => {
       expectTypeOf(member.events.joined).toEqualTypeOf<EventRef<string>>();
       expectTypeOf(room.events.renamedAll).toEqualTypeOf<EventRef<number>>();
       expect(member.events.renamed.id).toBe("member.renamed");
+    });
+  });
+
+  /** One state's events, with no lock held: decided at once after a commit, heard on a later turn. */
+  describe("on one state", () => {
+    const signals = { bump: defineSignal("bump"), go: defineSignal("go"), back: defineSignal("back") };
+
+    it("an event reaches its listener on a later turn after a commit its builder gives a payload for; before is the last delivery point's instance, the initial one first; the entry lists the event it decided, and nothing for one that gave none", async () => {
+      const counter = defineState<{ n: number }>()
+        .name("counter")
+        .signals(signals)
+        .variant("idle", { initial: true })
+        .variant("active")
+        .events({
+          grew: (before, after) =>
+            before !== undefined && after !== undefined && after.n > before.n ? after.n : undefined,
+        })
+        .build();
+      defineFlow(counter.idle, { signals: { bump: (s) => ({ n: s.n + 1 }), go: (s) => counter.active(s) } });
+      const entries: StateFlowLogEntry[] = [];
+      const target = { counter: { n: 0 } };
+      applyFlow(target, [counter], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      const heard: number[] = [];
+      listen(target, counter.events.grew, (n) => heard.push(n));
+
+      dispatch(target, signals.bump());
+      expect(heard).toEqual([]);
+      await settled(target);
+      expect(heard).toEqual([1]);
+      expect(entries[0]?.events).toEqual([{ event: "counter.grew", stateName: "counter" }]);
+
+      dispatch(target, signals.go());
+      await settled(target);
+      expect(heard).toEqual([1]);
+      expect(entries[1]?.events).toEqual([]);
+    });
+
+    it("an event on a variant's entry needs no data of the state: its builder gives a constant, which the listener hears once per entry", async () => {
+      const counter = defineState<{ n: number }>()
+        .name("counter")
+        .signals(signals)
+        .variant("idle", { initial: true })
+        .variant("active")
+        .events({ activated: (before, after) => (isIn(after, "active") && !isIn(before, "active") ? true : undefined) })
+        .build();
+      defineFlow(counter.idle, { signals: { bump: (s) => ({ n: s.n + 1 }), go: (s) => counter.active(s) } });
+      defineFlow(counter.active, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
+      const target = { counter: { n: 0 } };
+      applyFlow(target, [counter], () => {});
+      const heard: boolean[] = [];
+      listen(target, counter.events.activated, (payload) => heard.push(payload));
+
+      dispatch(target, signals.bump());
+      dispatch(target, signals.go());
+      dispatch(target, signals.bump());
+      await settled(target);
+      expect(heard).toEqual([true]);
+    });
+
+    it("a state's events are decided and delivered in declaration order after one commit", async () => {
+      const counter = defineState<{ n: number }>()
+        .name("counter")
+        .signals(signals)
+        .variant("idle", { initial: true })
+        .events({
+          first: (before, after) => (before?.n !== after?.n ? "first" : undefined),
+          second: (before, after) => (before?.n !== after?.n ? "second" : undefined),
+        })
+        .build();
+      defineFlow(counter.idle, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
+      const target = { counter: { n: 0 } };
+      applyFlow(target, [counter], () => {});
+      const heard: string[] = [];
+      listen(target, counter.events.second, (name) => heard.push(name));
+      listen(target, counter.events.first, (name) => heard.push(name));
+
+      dispatch(target, signals.bump());
+      await settled(target);
+      expect(heard).toEqual(["first", "second"]);
+    });
+
+    it("a throwing builder is listed with its throw in the entry, reported on console.error, and delivers nothing; the commit stands", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const counter = defineState<{ n: number }>()
+          .name("counter")
+          .signals(signals)
+          .variant("idle", { initial: true })
+          .events({
+            broken: () => {
+              throw new Error("no");
+            },
+          })
+          .build();
+        defineFlow(counter.idle, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
+        const entries: StateFlowLogEntry[] = [];
+        const target = { counter: { n: 0 } };
+        applyFlow(target, [counter], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+        const heard: unknown[] = [];
+        listen(target, counter.events.broken, (payload) => heard.push(payload));
+
+        dispatch(target, signals.bump());
+        await settled(target);
+        expect(target.counter.n).toBe(1);
+        expect(heard).toEqual([]);
+        expect(entries[0]?.events).toEqual([
+          { event: "counter.broken", stateName: "counter", error: expect.stringContaining("no") },
+        ]);
+        expect(error).toHaveBeenCalledWith(
+          "[SF/Object] the builder of counter.broken on counter threw:",
+          expect.any(Error),
+        );
+      } finally {
+        error.mockRestore();
+      }
     });
   });
 });

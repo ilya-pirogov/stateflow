@@ -199,6 +199,10 @@ describe("drawStates", () => {
     media.active --> media.active: removeProducer
     media.active --> media.idle: close
   }
+  note right of media
+    holds transport in transport
+    holds producer in producers
+  end note
   state transport {
     state "closed" as transport.closed
     state "open" as transport.open

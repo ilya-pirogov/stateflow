@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defineSignal, defineState, StateFlowError } from "..";
+import { defineSignal, defineState, type InstanceOf, type Items, StateFlowError } from "..";
 import { Box } from "../box";
 import { FrozenMap, FrozenSet } from "../collections";
 
@@ -55,8 +55,13 @@ describe("sealProps", () => {
     const inst = part.on({ n: 1 });
     const items = part.items().with("a", inst);
 
-    it("accepts an instance or an Items held directly in a prop: a nested state", () => {
-      expect(() => build({ one: inst, many: items })).not.toThrow();
+    it("accepts an instance or an Items held directly in a prop that .holds() declares: a nested state", () => {
+      const holder = defineState<{ one: InstanceOf<typeof part>; many: Items<typeof part> }>()
+        .name("t")
+        .holds({ one: part, many: part })
+        .variant("idle", { initial: true })
+        .build();
+      expect(() => holder.idle({ one: inst, many: items })).not.toThrow();
     });
 
     it("refuses an instance or an Items inside an array, a plain object, a FrozenMap or a FrozenSet, frozen or not", () => {

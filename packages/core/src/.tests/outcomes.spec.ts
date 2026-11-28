@@ -9,7 +9,6 @@ import {
   FAILURE,
   type FailureData,
   type HandlerRef,
-  HandlerResult,
   type Items,
   ignored,
   lock,
@@ -24,8 +23,7 @@ import {
 
 /**
  * The outcomes of declared synchronous handlers, by kind and moment. An ok outcome with data of an enter or update
- * handler is a named result of its variant under the outcome's name: the variant's row of that name folds it into the
- * node in the same step, and every other state with a row of that name takes it there. A rejected outcome refuses the
+ * handler folds by its variant's row of the outcome's name into the node in the same step, and every other state with a row of that name takes it there. A rejected outcome refuses the
  * step, and the failed step's FAILURE row gets its name and its data. An ignored outcome, or an ok one without data,
  * changes nothing. The send's result records every outcome. Definitions are made inside each test, because defineFlow
  * binds once per variant.
@@ -89,28 +87,25 @@ describe("outcomes of declared synchronous handlers", () => {
       })
       .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
       .build();
-    defineFlow(stream.off, { start: (s) => StateResult.ok(stream.live(s), stream.failed(s)) });
-    defineFlow(
-      stream.live,
-      {
+    defineFlow(stream.off, { signals: { start: (s) => StateResult.ok(stream.live(s), stream.failed(s)) } });
+    defineFlow(stream.live, {
+      signals: {
         change: (s, { volume }) => StateResult.ok(stream.live({ ...s, volume }), stream.failed(s)),
         stop: (s) => StateResult.ok(stream.off(s), stream.failed(s)),
       },
-      {
+      outcomes: {
         opened: (s, { track }) => ({ ...s, track }),
         applied: (s, { volume }) => ({ ...s, applied: volume }),
       },
-    );
-    defineFlow(
-      stream.failed,
-      {},
-      {
+    });
+    defineFlow(stream.failed, {
+      outcomes: {
         [FAILURE]: (s, failure) => {
           failures.push(failure);
           return s;
         },
       },
-    );
+    });
     return stream;
   }
   type Stream = ReturnType<typeof defineStream>;
@@ -225,8 +220,8 @@ describe("outcomes of declared synchronous handlers", () => {
           handlers: { open: { on: "enter", args: () => ({}), outcomes: { opened: ok<{ track: string }>() } } },
         })
         .build();
-      defineFlow(stream.off, { start: (s) => stream.live(s) });
-      defineFlow(stream.live, {}, { opened: (s, { track }) => stream.off({ ...s, track }) });
+      defineFlow(stream.off, { signals: { start: (s) => stream.live(s) } });
+      defineFlow(stream.live, { outcomes: { opened: (s, { track }) => stream.off({ ...s, track }) } });
       const target = { stream: blank };
       applyFlow(target, [stream], (sm) => {
         sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));
@@ -347,10 +342,8 @@ describe("outcomes of declared synchronous handlers", () => {
         .signals({ start })
         .variant("shown", { initial: true })
         .build();
-      defineFlow(
-        panel.shown,
-        {},
-        {
+      defineFlow(panel.shown, {
+        outcomes: {
           opened: (p, { track }: { track: string }) => {
             taken.push("opened");
             return { ...p, track };
@@ -364,7 +357,7 @@ describe("outcomes of declared synchronous handlers", () => {
             return p;
           },
         },
-      );
+      });
       return panel;
     }
 
@@ -415,6 +408,7 @@ describe("outcomes of declared synchronous handlers", () => {
       const stream = defineStream();
       const desk = defineState<{ streams: Items<Stream> }>()
         .name("desk")
+        .holds({ streams: stream })
         .signals({ start })
         .variant("open", { initial: true })
         .build();
@@ -481,7 +475,28 @@ describe("outcomes of declared synchronous handlers", () => {
     });
 
     it("a send that declares a transition reports its temp step's records on its result, and those of an end that ran inside it after them", () => {
-      const job = defineState<{ n: number }>()
+      // With a transition handler on done the transition waits for its work; with none its end runs inside the send.
+      const working = defineState<{ n: number }>()
+        .name("job")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("running", {
+          transitional: true,
+          handlers: { mark: { on: "enter", args: () => ({}), outcomes: { marked: ok() } } },
+        })
+        .variant("done", {
+          async: true,
+          handlers: {
+            finish: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
+            work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
+          },
+        })
+        .variant("failed")
+        .build();
+      defineFlow(working.idle, {
+        signals: { start: (j) => StateResult.transition(working.done(j), working.running(j), working.failed(j)) },
+      });
+      const plain = defineState<{ n: number }>()
         .name("job")
         .signals({ start })
         .variant("idle", { initial: true })
@@ -495,25 +510,23 @@ describe("outcomes of declared synchronous handlers", () => {
         })
         .variant("failed")
         .build();
-      defineFlow(job.idle, { start: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) });
-      defineFlow(job.running, {});
-      defineFlow(job.done, {});
-      defineFlow(job.failed, {});
-      // With a transition handler on done the transition waits for its work; with none its end runs inside the send.
-      const sending = (working: boolean) => {
-        const target = { job: { n: 0 } };
-        applyFlow(target, [job], (sm) => {
-          sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.marked());
-          sm.addHandler(job.done.handlers.finish, (_args, { answer }) => answer.finished());
-          if (working) {
-            sm.addTransitionHandler(job.done, async () => HandlerResult.ok());
-          }
-        });
-        return dispatch(target, start());
-      };
+      defineFlow(plain.idle, {
+        signals: { start: (j) => StateResult.transition(plain.done(j), plain.running(j), plain.failed(j)) },
+      });
+      const pendingTarget = { job: { n: 0 } };
+      applyFlow(pendingTarget, [working], (sm) => {
+        sm.addHandler(working.running.handlers.mark, (_args, { answer }) => answer.marked());
+        sm.addHandler(working.done.handlers.finish, (_args, { answer }) => answer.finished());
+        sm.addHandler(working.done.handlers.work, async (_args, { answer }) => answer.worked());
+      });
+      const endedTarget = { job: { n: 0 } };
+      applyFlow(endedTarget, [plain], (sm) => {
+        sm.addHandler(plain.running.handlers.mark, (_args, { answer }) => answer.marked());
+        sm.addHandler(plain.done.handlers.finish, (_args, { answer }) => answer.finished());
+      });
 
-      const pending = sending(true);
-      const ended = sending(false);
+      const pending = dispatch(pendingTarget, start());
+      const ended = dispatch(endedTarget, start());
 
       expect(pending.kind).toBe(ResultKind.InTransition);
       expect(pending.outcomes.map(({ name }) => name)).toEqual(["marked"]);

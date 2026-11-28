@@ -13,7 +13,6 @@ import {
   disposeFlow,
   type FlowConfig,
   type HandlerRef,
-  HandlerResult,
   type Implementation,
   ignored,
   lock,
@@ -86,41 +85,50 @@ describe("work that does not hold the lock", () => {
       .variant("streaming")
       .variant("failed")
       .build();
-    defineFlow(mic.off, { open: (m) => mic.live(m) });
-    defineFlow(
-      mic.live,
-      {
+    defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
+    defineFlow(mic.live, {
+      signals: {
         close: (m) => mic.off(m),
         relabel: (m, { label }) => ({ ...m, label }),
         constrain: (m, { constraints }) => ({ ...m, constraints }),
       },
-      {
+      outcomes: {
         gotTrack: (m, { track }) => mic.streaming({ ...m, track }),
         refused: (m, { name }) => mic.failed({ ...m, error: name }),
         nothingAsked: () => StateResult.rejected("nothing to open"),
       },
-    );
-    defineFlow(mic.streaming, { close: (m) => mic.off({ ...m, track: null }) });
+    });
+    defineFlow(mic.streaming, { signals: { close: (m) => mic.off({ ...m, track: null }) } });
     defineFlow(mic.failed, {});
     return mic;
   }
   type Mic = ReturnType<typeof defineMic>;
   type OpenTrack = Mic["live"]["handlers"]["openTrack"];
 
-  /** A lamp whose warm is a declared transition, its work the one transition handler the test settles. */
-  function defineLamp<N extends string>(name: N) {
+  /**
+   * The transition handler heat of each lamp's on (see defineLamp). Every state of a flow with a row of an outcome's
+   * name takes that outcome, so one definition of a flow declares a name: each lamp's are its own.
+   */
+  const heats = {
+    lamp: { on: "transition", args: () => ({}), outcomes: { lampWarm: ok() } },
+    heater: { on: "transition", args: () => ({}), outcomes: { heaterWarm: ok() } },
+  } as const;
+
+  /** A lamp whose warm is a declared transition, its work the one transition handler the test settles, heat. */
+  function defineLamp<N extends keyof typeof heats>(name: N) {
     const lamp = defineState<{ n: number }>()
       .name(name)
       .signals({ warm })
       .variant("off", { initial: true })
       .variant("warming", { transitional: true })
-      .variant("on", { async: true })
+      .variant("on", { async: true, handlers: { heat: heats[name] } })
       .build();
     defineFlow(lamp.off, {
-      warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
+      signals: {
+        warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
+      },
     });
     defineFlow(lamp.warming, {});
-    defineFlow(lamp.on, {});
     return lamp;
   }
 
@@ -130,13 +138,17 @@ describe("work that does not hold the lock", () => {
    * work, one call per transition, in the order they started.
    */
   function warmingLamps(transitions: 0 | 1 | 2) {
-    const lamps = (["lamp", "heater"] as const).slice(0, transitions).map((name) => defineLamp(name));
-    const warmUps: Array<(result: HandlerResult) => void> = [];
-    const warmUp = () => new Promise<HandlerResult>((resolve) => warmUps.push(resolve));
+    const lamp = defineLamp("lamp");
+    const heater = defineLamp("heater");
+    const lamps = [lamp, heater].slice(0, transitions);
+    const warmUps: Array<() => void> = [];
+    /** A work that answers `answer` once the test calls its warmUp. */
+    const warmUp = <O>(answer: () => O) => new Promise<O>((resolve) => warmUps.push(() => resolve(answer())));
+    // The heater's handler is set also when its state is left out of the flow: an implementation runs only where its
+    // variant is held.
     const register = (sm: StateManager) => {
-      for (const lamp of lamps) {
-        sm.addTransitionHandler(lamp.on, warmUp);
-      }
+      sm.addHandler(lamp.on.handlers.heat, (_args, { answer }) => warmUp(answer.lampWarm));
+      sm.addHandler(heater.on.handlers.heat, (_args, { answer }) => warmUp(answer.heaterWarm));
     };
     return { lamps, warmUps, register };
   }
@@ -209,12 +221,29 @@ describe("work that does not hold the lock", () => {
     });
 
     it("no work starts for a step another enter handler refuses, which commits nothing", () => {
-      const mic = defineMic();
-      const { calls, implementation } = controlled<OpenTrack>();
+      // A microphone whose live also declares the enter handler check, which refuses.
+      const mic = defineState<Props>()
+        .name("mic")
+        .signals({ open })
+        .variant("off", { initial: true })
+        .variant("live", {
+          handlers: {
+            openTrack: {
+              on: "background",
+              args: (m) => ({ constraints: m.constraints }),
+              outcomes: { gotTrack: ok() },
+            },
+            check: { on: "enter", args: () => ({}), outcomes: { noDevice: rejected("no device") } },
+          },
+        })
+        .build();
+      defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
+      defineFlow(mic.live, {});
+      const { calls, implementation } = controlled<typeof mic.live.handlers.openTrack>();
       const target = { mic: blank };
       applyFlow(target, [mic], (sm) => {
         sm.addHandler(mic.live.handlers.openTrack, implementation);
-        sm.addEnterHandler(mic.live, () => HandlerResult.rejected("no device"));
+        sm.addHandler(mic.live.handlers.check, (_args, { answer }) => answer.noDevice());
       });
 
       expect(dispatch(target, open()).kind).toBe(ResultKind.Rejected);
@@ -237,7 +266,7 @@ describe("work that does not hold the lock", () => {
           },
         })
         .build();
-      defineFlow(initial.live, { relabel: (m, { label }) => ({ ...m, label }) });
+      defineFlow(initial.live, { signals: { relabel: (m, { label }) => ({ ...m, label }) } });
       const fromInitial = controlled<typeof initial.live.handlers.openTrack>();
       const first = { mic: blank };
       applyFlow(first, [initial], (sm) => sm.addHandler(initial.live.handlers.openTrack, fromInitial.implementation));
@@ -332,8 +361,8 @@ describe("work that does not hold the lock", () => {
             },
           })
           .build();
-        defineFlow(mic.off, { open: (m) => mic.live(m) });
-        defineFlow(mic.live, {}, { gotTrack: row });
+        defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
+        defineFlow(mic.live, { outcomes: { gotTrack: row } });
         const track = new Track();
         const target = { mic: blank };
         applyFlow(target, [mic], (sm) =>
@@ -390,7 +419,7 @@ describe("work that does not hold the lock", () => {
         await tick();
         for (const warmUp of warmUps) {
           expect(variantOf(target.mic), String(count)).toBe("mic.live");
-          warmUp(HandlerResult.ok());
+          warmUp();
           await tick();
         }
         await warming.done();
@@ -477,7 +506,7 @@ describe("work that does not hold the lock", () => {
         await tick();
         for (const warmUp of warmUps) {
           expect(variantOf(target.mic), String(count)).toBe("mic.live");
-          warmUp(HandlerResult.ok());
+          warmUp();
           await tick();
         }
         await warming.done();
@@ -497,7 +526,7 @@ describe("work that does not hold the lock", () => {
         calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
         await tick();
         for (const warmUp of warmUps) {
-          warmUp(HandlerResult.ok());
+          warmUp();
         }
         const send = await taking;
         expect(variantOf(target.mic), String(count)).toBe("mic.live");
@@ -561,7 +590,7 @@ describe("work that does not hold the lock", () => {
         const opened = send(open());
 
         for (const warmUp of warmUps) {
-          warmUp(HandlerResult.ok());
+          warmUp();
           await tick();
         }
         calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
@@ -617,12 +646,15 @@ describe("work that does not hold the lock", () => {
       const remove = defineSignal<{ key: string }>("remove");
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
+        .holds({ mics: mic })
         .signals({ add, remove })
         .variant("open", { initial: true })
         .build();
       defineFlow(room.open, {
-        add: (r, { key }) => ({ ...r, mics: r.mics.with(key, mic.live(blank)) }),
-        remove: (r, { key }) => ({ ...r, mics: r.mics.without(key) }),
+        signals: {
+          add: (r, { key }) => ({ ...r, mics: r.mics.with(key, mic.live(blank)) }),
+          remove: (r, { key }) => ({ ...r, mics: r.mics.without(key) }),
+        },
       });
       const { calls, implementation } = controlled<OpenTrack>();
       const target = { room: { mics: mic.items() } };
@@ -792,13 +824,16 @@ describe("work that does not hold the lock", () => {
       const rename = defineSignal<{ key: string; label: string }>("rename");
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
+        .holds({ mics: mic })
         .signals({ rename })
         .variant("open", { initial: true })
         .build();
       defineFlow(room.open, {
-        rename: (r, { key, label }) => {
-          const named = r.mics.get(key);
-          return named === undefined ? r : { ...r, mics: r.mics.with(key, mic.live({ ...named, label })) };
+        signals: {
+          rename: (r, { key, label }) => {
+            const named = r.mics.get(key);
+            return named === undefined ? r : { ...r, mics: r.mics.with(key, mic.live({ ...named, label })) };
+          },
         },
       });
       const { calls, implementation } = controlled<OpenTrack>();
@@ -835,8 +870,11 @@ describe("work that does not hold the lock", () => {
         })
         .variant("done")
         .build();
-      defineFlow(job.idle, { open: (j) => job.busy(j) });
-      defineFlow(job.busy, { set: (j, { v }) => ({ ...j, v }) }, { finished: (j) => job.done(j) });
+      defineFlow(job.idle, { signals: { open: (j) => job.busy(j) } });
+      defineFlow(job.busy, {
+        signals: { set: (j, { v }) => ({ ...j, v }) },
+        outcomes: { finished: (j) => job.done(j) },
+      });
       defineFlow(job.done, {});
       const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
       const target = { job: { v: 0 } };
@@ -870,7 +908,7 @@ describe("work that does not hold the lock", () => {
         expect(calls, String(count)).toHaveLength(1);
 
         for (const warmUp of warmUps) {
-          warmUp(HandlerResult.ok());
+          warmUp();
           await tick();
         }
         expect(
@@ -933,8 +971,8 @@ describe("work that does not hold the lock", () => {
           },
         })
         .build();
-      defineFlow(job.idle, { open: (j) => job.busy(j) });
-      defineFlow(job.busy, {}, { retry: (j) => ({ tries: j.tries + 1 }) });
+      defineFlow(job.idle, { signals: { open: (j) => job.busy(j) } });
+      defineFlow(job.busy, { outcomes: { retry: (j) => ({ tries: j.tries + 1 }) } });
       const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
       const target = { job: { tries: 0 } };
       applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
@@ -970,12 +1008,10 @@ describe("work that does not hold the lock", () => {
         .variant("open")
         .variant("stuck")
         .build();
-      defineFlow(door.shut, { open: (d) => door.opening(d) });
-      defineFlow(
-        door.opening,
-        {},
-        { swung: (d, { track }) => door.open({ ...d, track }), tooSlow: (d) => door.stuck(d) },
-      );
+      defineFlow(door.shut, { signals: { open: (d) => door.opening(d) } });
+      defineFlow(door.opening, {
+        outcomes: { swung: (d, { track }) => door.open({ ...d, track }), tooSlow: (d) => door.stuck(d) },
+      });
       defineFlow(door.open, {});
       defineFlow(door.stuck, {});
       const { calls, implementation } = controlled<typeof door.opening.handlers.swing>();
@@ -1058,7 +1094,7 @@ describe("work that does not hold the lock", () => {
           expect(calls[0].tools.signal.reason, String(count)).toMatchObject({ kind: "timeout", code: "SF100" });
           expect(String(stateVar(target.door)), String(count)).toBe("door.opening");
           for (const warmUp of warmUps) {
-            warmUp(HandlerResult.ok());
+            warmUp();
             await vi.advanceTimersByTimeAsync(0);
           }
           const done = await opened.done();
@@ -1088,7 +1124,7 @@ describe("work that does not hold the lock", () => {
           await vi.advanceTimersByTimeAsync(100);
           expect(String(stateVar(target.door)), String(count)).toBe("door.opening");
           for (const warmUp of warmUps) {
-            warmUp(HandlerResult.ok());
+            warmUp();
             await vi.advanceTimersByTimeAsync(0);
           }
           const done = await opened.done();
@@ -1115,14 +1151,12 @@ describe("work that does not hold the lock", () => {
         .variant("idle", { initial: true })
         .variant("busy")
         .build();
-      defineFlow(
-        meter.idle,
-        {},
-        {
+      defineFlow(meter.idle, {
+        outcomes: {
           gotTrack: (m, _data: { track: DisposableBox<Track> }) => gotTrack(m),
           refused: (m, _data: { name: string }) => ({ n: m.n + 1 }),
         },
-      );
+      });
       defineFlow(meter.busy, {});
       return meter;
     }
@@ -1176,7 +1210,7 @@ describe("work that does not hold the lock", () => {
       expect(done.kind).toBe(ResultKind.Error);
       expect(done.code).toBe("SF056");
       expect(done.error?.message).toBe(
-        `meter: the result reducer gotTrack of meter.idle returned a transition or a failed; it answers with next only${suffix("SF056")}`,
+        `meter: the row gotTrack of meter.idle returned a transition or a failed; it answers with next only${suffix("SF056")}`,
       );
       expect([variantOf(target.mic), String(target.meter)]).toEqual(["mic.live", "meter.idle(n=0)"]);
     });
@@ -1185,6 +1219,7 @@ describe("work that does not hold the lock", () => {
       const mic = defineMic();
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
+        .holds({ mics: mic })
         .variant("open", { initial: true })
         .build();
       const { calls, implementation } = controlled<OpenTrack>();
@@ -1209,6 +1244,7 @@ describe("work that does not hold the lock", () => {
           const meter = defineMeter(moves ? (m) => meter.busy(m) : (m) => StateResult.ok(meter.busy(m), meter.idle(m)));
           const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
             .name("room")
+            .holds({ mics: mic })
             .variant("open", { initial: true })
             .build();
           const { calls, implementation } = controlled<OpenTrack>();
@@ -1237,7 +1273,7 @@ describe("work that does not hold the lock", () => {
           await tick();
           expect(String(target.meter), String(count)).toBe("meter.idle(n=0)");
           for (const warmUp of warmUps) {
-            warmUp(HandlerResult.ok());
+            warmUp();
             await tick();
           }
           await send[Symbol.asyncDispose]();
@@ -1272,8 +1308,8 @@ describe("work that does not hold the lock", () => {
           })
           .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
           .build();
-        defineFlow(deck.off, { go: (d) => deck.playing(d) });
-        defineFlow(deck.playing, {}, { spun: (d) => deck.spun(d) });
+        defineFlow(deck.off, { signals: { go: (d) => deck.playing(d) } });
+        defineFlow(deck.playing, { outcomes: { spun: (d) => deck.spun(d) } });
         defineFlow(deck.spun, {});
         const amp = defineState<{ n: number }>()
           .name("amp")
@@ -1288,7 +1324,7 @@ describe("work that does not hold the lock", () => {
             },
           })
           .build();
-        defineFlow(amp.off, { go: (a) => StateResult.transition(amp.on(a), amp.warming(a), amp.off(a)) });
+        defineFlow(amp.off, { signals: { go: (a) => StateResult.transition(amp.on(a), amp.warming(a), amp.off(a)) } });
         defineFlow(amp.warming, {});
         defineFlow(amp.on, {});
         const { lamps, warmUps, register } = warmingLamps(pending);
@@ -1306,7 +1342,7 @@ describe("work that does not hold the lock", () => {
         send(warm());
         const sent = send(go());
         for (const warmUp of warmUps) {
-          warmUp(HandlerResult.ok());
+          warmUp();
         }
         const done = await sent.done();
 
@@ -1342,17 +1378,20 @@ describe("work that does not hold the lock", () => {
         .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
         .build();
       defineFlow(deck.off, {});
-      defineFlow(deck.playing, {}, { spun: (d) => deck.spun(d) });
+      defineFlow(deck.playing, { outcomes: { spun: (d) => deck.spun(d) } });
       defineFlow(deck.spun, {});
       const rack = defineState<{ decks: ReturnType<typeof deck.items> }>()
         .name("rack")
+        .holds({ decks: deck })
         .signals({ prime, go })
         .variant("open", { initial: true })
         .build();
       // go restarts b's work, its arguments changed, before it enters a: the works start b first.
       defineFlow(rack.open, {
-        prime: (r) => ({ decks: r.decks.with("b", deck.playing({ n: 0 })) }),
-        go: (r) => ({ decks: r.decks.with("a", deck.playing({ n: 0 })).with("b", deck.playing({ n: 1 })) }),
+        signals: {
+          prime: (r) => ({ decks: r.decks.with("b", deck.playing({ n: 0 })) }),
+          go: (r) => ({ decks: r.decks.with("a", deck.playing({ n: 0 })).with("b", deck.playing({ n: 1 })) }),
+        },
       });
       const { calls, implementation } = controlled<typeof deck.playing.handlers.spin>();
       const off = deck.off({ n: 0 });
@@ -1388,24 +1427,29 @@ describe("work that does not hold the lock", () => {
         .signals({ warm, stop })
         .variant("off", { initial: true })
         .variant("warming", { transitional: true })
-        .variant("on", { async: true })
+        .variant("on", {
+          async: true,
+          handlers: { heat: { on: "transition", args: () => ({}), outcomes: { kilnHot: ok() } } },
+        })
         .variant("cooling", { handlers: { vent: { on: "background", args: () => ({}), outcomes: { vented: ok() } } } })
         .variant("cold")
         .build();
       defineFlow(kiln.off, {
-        warm: (k) => StateResult.transition(kiln.on(k), kiln.warming(k), kiln.off(k), { timeoutMs: 60_000 }),
+        signals: {
+          warm: (k) => StateResult.transition(kiln.on(k), kiln.warming(k), kiln.off(k), { timeoutMs: 60_000 }),
+        },
       });
-      defineFlow(kiln.warming, { stop: (k) => kiln.cooling(k) });
+      defineFlow(kiln.warming, { signals: { stop: (k) => kiln.cooling(k) } });
       defineFlow(kiln.on, {});
-      defineFlow(kiln.cooling, {}, { vented: (k) => kiln.cold(k) });
+      defineFlow(kiln.cooling, { outcomes: { vented: (k) => kiln.cold(k) } });
       defineFlow(kiln.cold, {});
       const vents = controlled<typeof kiln.cooling.handlers.vent>();
       const target = { kiln: { n: 0 } };
       applyFlow(target, [kiln], (sm) => {
         sm.addHandler(kiln.cooling.handlers.vent, vents.implementation);
-        sm.addTransitionHandler(
-          kiln.on,
-          (_next, _snapshot, _prev, _key, signal) =>
+        sm.addHandler(
+          kiln.on.handlers.heat,
+          (_args, { signal }) =>
             new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
         );
       });
@@ -1435,7 +1479,9 @@ describe("work that does not hold the lock", () => {
           handlers: { heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } } },
         })
         .build();
-      defineFlow(lamp.off, { warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l)) });
+      defineFlow(lamp.off, {
+        signals: { warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l)) },
+      });
       defineFlow(lamp.warming, {});
       defineFlow(lamp.on, {});
       const target = { lamp: { n: 0 } };
@@ -1462,7 +1508,7 @@ describe("work that does not hold the lock", () => {
         const target = { mic: blank, lamp: { n: 0 } };
         applyFlow(target, [mic, lamp], (sm) => {
           sm.addHandler(mic.live.handlers.openTrack, implementation);
-          sm.addTransitionHandler(lamp.on, () => new Promise(() => {}));
+          sm.addHandler(lamp.on.handlers.heat, () => new Promise(() => {}));
         });
         await wait(target);
         const track = new Track();
@@ -1504,7 +1550,7 @@ describe("work that does not hold the lock", () => {
       );
     });
 
-    it("one name given twice among a variant's named results and its works' outcomes throws (SF097)", () => {
+    it("one name given twice among a variant's works' outcomes throws (SF097)", () => {
       const twoWorks = () =>
         defineState<Props>()
           .name("mic")
@@ -1514,17 +1560,9 @@ describe("work that does not hold the lock", () => {
               second: { on: "background", args: () => ({}), outcomes: { done: rejected() } },
             },
           });
-      const resultAndWork = () =>
-        defineState<Props>()
-          .name("mic")
-          .variant("live", {
-            results: { done: () => ({}) },
-            handlers: { first: { on: "background", args: () => ({}), outcomes: { done: ok() } } },
-          });
-      const message = `live: done is declared twice among its named results and its handlers' outcomes${suffix("SF097")}`;
+      const message = `live: done is declared twice among its handlers' outcomes${suffix("SF097")}`;
 
       expect(twoWorks).toThrow(message);
-      expect(resultAndWork).toThrow(message);
     });
 
     it("a work's arguments, its outcomes and its records are typed from its declaration", () => {

@@ -464,7 +464,7 @@ describe("DisposableBox", () => {
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toMatch(
-        /^link\.conn and gate\.conn hold Box\(Conn#\d+\) when the named results fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
+        /^link\.conn and gate\.conn hold Box\(Conn#\d+\) when the outcomes fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
       );
       expect([String(target.link), String(target.gate)]).toEqual(["link.down(conn=N spare=N)", "gate.shut(conn=N)"]);
 
@@ -493,7 +493,7 @@ describe("DisposableBox", () => {
       const result = dispatch(target, rewrap({ conn: fresh }));
 
       expect(result.error?.message).toMatch(
-        /^link\.spare holds Box\(Conn#\d+\) when the named results fold, which the engine disposed already \[SF028\] Make a new box for the resource instead of reusing the disposed one\.$/,
+        /^link\.spare holds Box\(Conn#\d+\) when the outcomes fold, which the engine disposed already \[SF028\] Make a new box for the resource instead of reusing the disposed one\.$/,
       );
       expect(target.link.spare).toBeNull();
       expect([old.disposed, fresh.disposed]).toEqual([1, 0]);
@@ -533,7 +533,7 @@ describe("DisposableBox", () => {
       const outcome = await done;
 
       expect(outcome.error?.message).toMatch(
-        /^crane\.conn and hook\.conn hold Box\(Conn#\d+\) when the named results fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
+        /^crane\.conn and hook\.conn hold Box\(Conn#\d+\) when the outcomes fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
       );
       expect([String(target.crane), String(target.hook)]).toEqual(["crane.failed(conn=N)", "hook.empty(conn=N)"]);
       expect([conn.disposed, spare.disposed]).toEqual([1, 1]);

@@ -7,7 +7,6 @@ import {
   defineState,
   dispatch,
   type HandlerRef,
-  HandlerResult,
   ignored,
   ok,
   type Result,
@@ -19,6 +18,7 @@ import {
   type StateManager,
   StateResult,
 } from "..";
+import { Verdict } from "../result";
 
 /**
  * A declared enter, exit or update handler's rejected outcome or throw refuses the dispatch: nothing commits, the
@@ -539,19 +539,19 @@ describe("handler result", () => {
         "returns nothing",
         () => undefined,
         (id) =>
-          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
       ],
       [
         "returns a reducer's StateResult",
         () => StateResult.rejected("refused"),
         (id) =>
-          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
       ],
       [
         "returns a merge",
-        () => HandlerResult.ok().merge(HandlerResult.ok()),
+        () => Verdict.ok().merge(Verdict.ok()),
         (id) =>
-          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
       ],
     ];
 
@@ -626,7 +626,7 @@ describe("handler result", () => {
       const entries: StateFlowLogEntry[] = [];
       const target = { light: { n: 0 } };
       applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-      using _standIns = replaceHandlers(target, () => () => HandlerResult.ok());
+      using _standIns = replaceHandlers(target, () => () => Verdict.ok());
 
       expect(dispatch(target, toggle()).kind).toBe(ResultKind.OK);
 
@@ -637,7 +637,7 @@ describe("handler result", () => {
           type: "commit",
           stateName: "light",
           result:
-            "StateFlowError: Handler 'light.on.announce' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+            "StateFlowError: Handler 'light.on.announce' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
         }),
       ]);
     });

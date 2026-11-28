@@ -16,7 +16,6 @@ import {
   type StateFlowLogEntry,
   type StateManager,
   StateResult,
-  watch,
 } from "..";
 
 /**
@@ -106,20 +105,16 @@ describe("a flow that starts from a given state", () => {
     );
   });
 
-  it("an event and a watch compare their first commit with the given state: an event on entering its variant stays silent, and a watch's prev is the given state", async () => {
+  it("an event compares its first commit with the given state: an event on entering its variant stays silent", async () => {
     const target = new Target();
-    const watched = vi.fn();
     applyFlow(target, [lamp], lampHandlers(), { start: { lamp: lamp.on({ watts: 5 }) } });
     const heard: number[] = [];
     listen(target, lamp.events.lit, (watts) => heard.push(watts));
-    watch(target, (cur, prev) => cur.lamp.watts !== prev.lamp.watts, watched);
 
     dispatch(target, signals.bump());
     await tick();
 
     expect(heard).toEqual([]);
-    expect(watched).toHaveBeenCalledTimes(1);
-    expect(watched.mock.calls[0].map((s: { lamp: Lamp }) => s.lamp.watts)).toEqual([6, 5]);
   });
 
   it("a given tree keeps its nested states, which take signals from the first dispatch", () => {
@@ -178,7 +173,7 @@ describe("a flow that starts from a given state", () => {
 
     // The engine's message calls a declared outcome a result.
     expect(() => applyFlow(target, [lamp, meter], () => {}, { start: { lamp: sw.up({ watts: 5 }) } })).toThrow(
-      "switch and meter both declare a result named switched",
+      "switch and meter both declare an outcome named switched",
     );
   });
 

@@ -11,7 +11,10 @@ import {
   dispatch,
   type InstanceOf,
   type Items,
+  noOutcome,
+  ok,
   ResultKind,
+  replaceHandlers,
   type StateDefinition,
   type StateFlowLogEntry,
   stateVar,
@@ -36,7 +39,7 @@ describe("nested states declared", () => {
       .variant("waiting", { initial: true })
       .variant("active")
       .build();
-    defineFlow(member.waiting, { promote: (m) => member.active(m) });
+    defineFlow(member.waiting, { signals: { promote: (m) => member.active(m) } });
     defineFlow(member.active, {});
     return member;
   }
@@ -121,6 +124,33 @@ describe("nested states declared", () => {
     );
   });
 
+  it("a state that declares nothing it holds holds no nested state: an instance or Items in any prop throws SF102", () => {
+    const member = defineMember();
+    const lobby = defineState<{ visitor: unknown }>().name("lobby").variant("open", { initial: true }).build();
+
+    expect(lobby.open({ visitor: { id: 1 } }).visitor).toEqual({ id: 1 });
+    expect(() => lobby.open({ visitor: member.waiting({ id: 1 }) })).toThrow(
+      `lobby.open: visitor holds member; lobby declares none there${suffix("SF102")}`,
+    );
+    expect(() => lobby.open({ visitor: member.items() })).toThrow(
+      `lobby.open: visitor holds member; lobby declares none there${suffix("SF102")}`,
+    );
+  });
+
+  it("a prop named as a member of Object.prototype is declared by .holds() alone: a nested state there throws SF102", () => {
+    const member = defineMember();
+    const lobby = defineState<{ constructor: unknown }>().name("lobby").variant("open", { initial: true }).build();
+    // An own enumerable __proto__ key, as JSON.parse makes one.
+    const proto = Object.defineProperty({}, "__proto__", { value: member.waiting({ id: 1 }), enumerable: true });
+
+    expect(() => lobby.open({ constructor: member.waiting({ id: 1 }) })).toThrow(
+      `lobby.open: constructor holds member; lobby declares none there${suffix("SF102")}`,
+    );
+    expect(() => lobby.open(proto as { constructor: unknown })).toThrow(
+      `lobby.open: __proto__ holds member; lobby declares none there${suffix("SF102")}`,
+    );
+  });
+
   it("a declared prop may be undefined, and a getter the parser derives may return a nested state: neither is a position", () => {
     const member = defineMember();
     type Member = InstanceOf<typeof member>;
@@ -168,10 +198,14 @@ describe("nested states declared", () => {
     expect(entries[0].stateChanges.map((change) => change.stateName)).toEqual(["pair", "pair.first", "pair.second"]);
   });
 
-  it("applyFlow claims the result names of the states a declaration names, held or not: a clash throws SF014", () => {
+  /** An enter handler that declares the outcome loaded, which carries `D`. */
+  const loading = <D extends object>() =>
+    ({ load: { on: "enter", args: () => ({}), outcomes: { loaded: ok<D>() } } }) as const;
+
+  it("applyFlow claims the outcome names of a definition only .holds() names, even while its prop is null: a clash throws SF014", () => {
     const book = defineState<{ title: string }>()
       .name("book")
-      .variant("open", { initial: true, results: { loaded: (data) => data as { title: string } } })
+      .variant("open", { initial: true, handlers: loading<{ title: string }>() })
       .build();
     const shelf = defineState<{ book: InstanceOf<typeof book> | null }>()
       .name("shelf")
@@ -180,11 +214,11 @@ describe("nested states declared", () => {
       .build();
     const driver = defineState<{ url: string }>()
       .name("driver")
-      .variant("idle", { initial: true, results: { loaded: (data) => data as { url: string } } })
+      .variant("idle", { initial: true, handlers: loading<{ url: string }>() })
       .build();
 
     expect(() => applyFlow({ shelf: { book: null }, driver: { url: "" } }, [shelf, driver], () => {})).toThrow(
-      "book and driver both declare a result named loaded",
+      "book and driver both declare an outcome named loaded",
     );
   });
 
@@ -198,14 +232,14 @@ describe("nested states declared", () => {
       .name("folder")
       .signals({ promote })
       .holds({ folders: () => folder })
-      .variant("waiting", { initial: true, results: { loaded: (data) => data as Folder } })
+      .variant("waiting", { initial: true, handlers: loading<Folder>() })
       .variant("active")
       .build();
-    defineFlow(folder.waiting, { promote: (f) => folder.active(f) });
+    defineFlow(folder.waiting, { signals: { promote: (f) => folder.active(f) }, outcomes: { loaded: (f) => f } });
     defineFlow(folder.active, {});
     const driver = defineState<{ url: string }>()
       .name("driver")
-      .variant("idle", { initial: true, results: { loaded: (data) => data as { url: string } } })
+      .variant("idle", { initial: true, handlers: loading<{ url: string }>() })
       .build();
     const leaf = folder.waiting({ folders: folder.items<number>() });
     const target = {
@@ -214,13 +248,16 @@ describe("nested states declared", () => {
       },
     };
     applyFlow(target, [folder], () => {});
+    // addHandler types an implementation by the handlers a definition's type names, and the folder's type, written
+    // out, names none; so a stand-in answers for its declared handler.
+    using _standIns = replaceHandlers(target, () => () => noOutcome);
 
     expect(dispatch(target, promote()).kind).toBe(ResultKind.OK);
     expect(String(stateVar(target.folder.folders.get(1)?.folders.get(2)))).toBe("folder.active");
-    // The clash with the folder's result shows that applyFlow walked the folder's declared tree, and returned.
+    // The clash with the folder's outcome shows that applyFlow walked the folder's declared tree, and returned.
     expect(() =>
       applyFlow({ folder: { folders: folder.items<number>() }, driver: { url: "" } }, [folder, driver], () => {}),
-    ).toThrow("folder and driver both declare a result named loaded");
+    ).toThrow("folder and driver both declare an outcome named loaded");
   });
 
   it("a function in .holds() is called only for a prop that holds a nested state: a holder built before the state it returns exists may hold null there", () => {

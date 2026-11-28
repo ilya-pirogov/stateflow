@@ -1,5 +1,5 @@
 import errorCodes from "./error-codes.json";
-import type { StateSignal } from "./signal";
+import type { Signal } from "./signal";
 import type { StateDefinition, StateVariant } from "./state";
 import { VARIANT } from "./symbols";
 
@@ -9,21 +9,15 @@ import { VARIANT } from "./symbols";
  * check does not distribute, a union payload would infer never.
  */
 export type Infer<T> =
-  T extends StateDefinition<infer TProps, infer _TVariants, infer _TSignals, infer _TName, infer _TResults>
+  T extends StateDefinition<infer TProps, infer _TVariants, infer _TSignals, infer _TName>
     ? TProps
-    : T extends StateVariant<
-          infer TProps,
-          infer _TVariants,
-          infer _TSignals,
-          infer _TName,
-          infer _TVariant,
-          infer _TResults
-        >
+    : T extends StateVariant<infer TProps, infer _TVariants, infer _TSignals, infer _TName, infer _TVariant>
       ? TProps
-      : T extends (props: infer TArgs) => StateSignal
+      : T extends (props: infer TArgs) => Signal
         ? TArgs
         : never;
 
+/** The name of `ctx` (its toStringTag or its constructor's name) when it is an object that has one, else of `func`. */
 // biome-ignore lint/complexity/noBannedTypes: Utility function accepts any function type
 export function buildName(ctx: unknown, func?: Function): string {
   let fnName: unknown = null;
@@ -39,16 +33,7 @@ export function buildName(ctx: unknown, func?: Function): string {
     ctxName = Symbol.toStringTag in ctx ? ctx[Symbol.toStringTag] : ctx.constructor?.name;
   }
 
-  if (ctxName == null) {
-    return String(fnName);
-  } else if (fnName == null) {
-    return String(ctxName);
-  }
-
-  if (String(fnName).startsWith(String(ctxName))) {
-    return String(fnName);
-  }
-  return `${ctxName}.${fnName}`;
+  return String(ctxName ?? fnName);
 }
 
 /**
@@ -86,9 +71,9 @@ export class StateFlowError extends Error {
  * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a node work did not answer within its
  *   timedOut, which the engine answered in its place.
  * - `disposed`: disposeFlow ran during the work.
- * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit
- *   (a handler refused it, a result reducer failed, a DisposableBox rule broke, or a string form threw while it
- *   was logged), and the failed end has run: "failed: <the refusal's message>".
+ * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit (a
+ *   handler refused it, a row of an outcome failed, a DisposableBox rule broke, or a string form threw while it was
+ *   logged), and the failed end has run: "failed: <the refusal's message>".
  * - `dropped`: a step left the variant that declares the work, at the work's node, before its answer was taken
  *   (SF096), or gave the node an instance from which the work's arguments differ, and the work starts again (SF101):
  *   `code` tells the two apart.

@@ -301,11 +301,11 @@ describe("commit handlers", () => {
   });
 
   it("it fires for entered nested states with their key (undefined for a single nested state), after the parent's", () => {
-    const record = {
-      on: "commit",
-      args: (s: object, ctx: ReducerContext) => ({ state: String(s), key: ctx.key }),
-      outcomes: { recorded: ok() },
-    } as const;
+    // A handler that records its node; the room's outcome has a name of its own, since one definition of a flow
+    // declares an outcome name.
+    const recordArgs = (s: object, ctx: ReducerContext) => ({ state: String(s), key: ctx.key });
+    const record = { on: "commit", args: recordArgs, outcomes: { recorded: ok() } } as const;
+    const roomRecord = { on: "commit", args: recordArgs, outcomes: { roomRecorded: ok() } } as const;
     const member = defineState<{ name: string }>()
       .name("member")
       .variant("waiting", { initial: true, handlers: { record } })
@@ -315,9 +315,10 @@ describe("commit handlers", () => {
     const set = defineSignal<{ members: Items<typeof member>; host?: Member }>("set");
     const room = defineState<{ members?: Items<typeof member>; host?: Member }>()
       .name("room")
+      .holds({ members: member, host: member })
       .signals({ set })
       .variant("closed", { initial: true })
-      .variant("open", { handlers: { record } })
+      .variant("open", { handlers: { record: roomRecord } })
       .stringRepr((r) => [...(r.members?.keys() ?? [])].join(","))
       .build();
     defineFlow(room.closed, { signals: { set: (_s, { members, host }) => room.open({ members, host }) } });
@@ -327,7 +328,7 @@ describe("commit handlers", () => {
     applyFlow(t, [room], (sm) => {
       sm.addHandler(room.open.handlers.record, (args, { answer }) => {
         fired.push({ label: "room", ...args });
-        return answer.recorded();
+        return answer.roomRecorded();
       });
       sm.addHandler(member.waiting.handlers.record, (args, { answer }) => {
         fired.push({ label: "member", ...args });

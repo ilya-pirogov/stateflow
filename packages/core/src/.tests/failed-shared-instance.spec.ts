@@ -48,6 +48,7 @@ describe("a failed that holds the instance the step before it entered or updated
     } as const;
     const room = defineState<{ lamp: InstanceOf<typeof lamp> }>()
       .name("room")
+      .holds({ lamp })
       .signals({ switchOn })
       .variant("dark", { initial: true })
       .variant("dimming", { transitional: true, handlers: { power } })
@@ -256,6 +257,7 @@ describe("a failed that holds the instance the step before it entered or updated
       .build();
     const host = defineState<{ els: Items<typeof el> }>()
       .name("host")
+      .holds({ els: el })
       .signals({ add })
       .variant("idle", { initial: true })
       .variant("busy", {

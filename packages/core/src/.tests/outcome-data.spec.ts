@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   applyFlow,
@@ -8,7 +8,6 @@ import {
   dispatch,
   type FlowChange,
   type HandlerRef,
-  HandlerResult,
   type InstanceOf,
   type Items,
   isIn,
@@ -255,6 +254,7 @@ describe("outcomes with data", () => {
         .build();
       const grid = defineState<{ cells: Items<typeof cell> }>()
         .name("grid")
+        .holds({ cells: cell })
         .signals({ add })
         .variant("open", { initial: true })
         .build();
@@ -328,6 +328,7 @@ describe("outcomes with data", () => {
       });
       const grid = defineState<{ cells: Items<typeof cell> }>()
         .name("grid")
+        .holds({ cells: cell })
         .signals({ add })
         .variant("open", { initial: true })
         .build();
@@ -611,46 +612,11 @@ describe("outcomes with data", () => {
   });
 
   describe("entry failures", () => {
-    // An implementation answers through its own handler's factories only, so it cannot answer another variant's
-    // outcome: the case is written on the older API: a named result, an added handler and defineFlow's positional
-    // rows.
-    it("another variant's named result from an enter handler is an Error, and nothing commits", () => {
-      const driver = defineState<DriverProps>()
-        .name("driver")
-        .signals({ load, stop })
-        .variant("idle", { initial: true })
-        .variant("active", {
-          results: {
-            loaded: (data) => parseLoaded(data),
-            noted: (data) => String(data),
-          },
-        })
-        .variant("failed")
-        .build();
-      defineFlow(driver.idle, { load: (s) => driver.failed(s) });
-      const target = { driver: { url: "", manifest: null, seen: [] } };
-      applyFlow(target, [driver], (sm) => {
-        // A sibling variant's result does not type-check, hence the cast.
-        sm.addEnterHandler(driver.failed, function enter() {
-          return driver.active.results.loaded({ manifest: { url: "m" } }) as never;
-        });
-      });
-      const before = target.driver;
-
-      const result = dispatch(target, load());
-
-      expect(result.kind).toBe(ResultKind.Error);
-      expect(result.error?.message).toBe(
-        "Handler 'enter' on driver.failed returned driver.active's named result loaded [SF054] Return a named result of the handler's own variant.",
-      );
-      expect(target.driver).toBe(before);
-    });
-
     it.each([
       [
         "a row returning another variant",
         (driver: Driver) => (s: DriverProps) => driver.failed(s),
-        "driver: the result reducer loaded of driver.active returned driver.failed(url=u manifest=N seen=[]), not an instance of driver.active [SF061] Return an instance of the reducer's own state, made by one of its variants.",
+        "driver: the row loaded of driver.active returned driver.failed(url=u manifest=N seen=[]), not an instance of driver.active [SF061] Return an instance of the reducer's own state, made by one of its variants.",
       ],
       [
         "a row that throws",
@@ -662,12 +628,12 @@ describe("outcomes with data", () => {
       [
         "a row returning neither props nor an instance",
         () => () => undefined,
-        "driver: the result reducer loaded of driver.active returned undefined, not an instance of driver.active [SF061] Return an instance of the reducer's own state, made by one of its variants.",
+        "driver: the row loaded of driver.active returned undefined, not an instance of driver.active [SF061] Return an instance of the reducer's own state, made by one of its variants.",
       ],
       [
         "a name without a row",
         () => (s: DriverProps) => s,
-        "driver: driver.active has no result reducer for noted [SF062] Add the result reducer to the variant's defineFlow, or return the result from the variant that has it.",
+        "driver: driver.active has no row for noted [SF062] Add the row under outcomes in the variant's defineFlow.",
       ],
     ])("%s is an entry failure: an Error, and nothing commits", (_what, rowOf, message) => {
       const driver = defineDriver();
@@ -715,7 +681,7 @@ describe("outcomes with data", () => {
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        `s: s.active has no result reducer for ${name} [SF062] Add the result reducer to the variant's defineFlow, or return the result from the variant that has it.`,
+        `s: s.active has no row for ${name} [SF062] Add the row under outcomes in the variant's defineFlow.`,
       );
       expect(target.s).toBe(before);
     });
@@ -725,6 +691,7 @@ describe("outcomes with data", () => {
       const badge = defineState<{ n: number }>().name("badge").variant("on", { initial: true }).build();
       const member = defineState<{ badge: InstanceOf<typeof badge>; joined: boolean }>()
         .name("member")
+        .holds({ badge })
         .variant("waiting", { initial: true })
         .variant("active", {
           handlers: { join: { on: "enter", args: () => ({}), outcomes: { joined: ok<{ joined: boolean }>() } } },
@@ -735,6 +702,7 @@ describe("outcomes with data", () => {
       });
       const room = defineState<{ member: InstanceOf<typeof member> }>()
         .name("room")
+        .holds({ member })
         .signals({ add })
         .variant("open", { initial: true })
         .build();
@@ -749,7 +717,7 @@ describe("outcomes with data", () => {
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "room.member: the result reducer joined of member.active changed a nested state; nested states change only through a step [SF063] Keep the nested states as they are; change them with a signal their own reducers take.",
+        "room.member: the row joined of member.active changed a nested state; nested states change only through a step [SF063] Keep the nested states as they are; change them with a signal their own reducers take.",
       );
       expect(target.room).toBe(before);
     });
@@ -778,67 +746,6 @@ describe("outcomes with data", () => {
     });
   });
 
-  // A named result's parser has no counterpart among outcomes, whose data is what the answer is given: the case is
-  // written on the older API, a variant's named results.
-  it("a factory runs the parser when it is called and returns a named OK; invalid data throws", () => {
-    const parse = vi.fn((data: unknown) => parseLoaded(data));
-    const job = defineState<{ n: number }>()
-      .name("job")
-      .variant("done", { initial: true, results: { loaded: parse } })
-      .build();
-
-    const result = job.done.results.loaded({ manifest: { url: "m" } });
-
-    expect(parse).toHaveBeenCalledTimes(1);
-    expect(result).toBeInstanceOf(HandlerResult);
-    expect(result.kind).toBe(ResultKind.OK);
-    expect(String(result)).toBe("OK(loaded)");
-    // Invalid data breaks the factory's type on purpose, hence the cast.
-    expect(() => job.done.results.loaded({ manifest: { url: 1 } } as never)).toThrow("a manifest needs a url");
-  });
-
-  // An exit handler declares no ok outcome with data, so its implementation has nothing to answer that would fold:
-  // the case is written on the older API: a named result, an added handler and defineFlow's positional rows.
-  it("a named result from an exit handler is an Error: the node it leaves holds no instance of that variant to fold it into", () => {
-    const driver = defineState<DriverProps>()
-      .name("driver")
-      .signals({ load, stop })
-      .variant("idle", { initial: true })
-      .variant("active", {
-        results: {
-          loaded: (data) => parseLoaded(data),
-          noted: (data) => String(data),
-        },
-      })
-      .variant("failed")
-      .build();
-    defineFlow(driver.idle, { load: (s) => driver.active({ ...s, url: "u" }) });
-    defineFlow(
-      driver.active,
-      { stop: (s) => driver.idle({ ...s, manifest: null }) },
-      {
-        loaded: (s, data) => ({ ...s, manifest: data.manifest }),
-        noted: (s, note) => ({ ...s, seen: [...s.seen, note] }),
-      },
-    );
-    const target = { driver: { url: "", manifest: null, seen: [] } };
-    // Exit handlers take plain results only, hence the cast.
-    applyFlow(target, [driver], (sm) => {
-      sm.addExitHandler(driver.active, function onExit() {
-        return driver.active.results.noted("x") as never;
-      });
-    });
-    dispatch(target, load());
-    const before = target.driver;
-
-    const exited = dispatch(target, stop());
-
-    expect(exited.error?.message).toBe(
-      "exit handler 'onExit' returned the named result noted; only an enter, update or transition handler may [SF051] Return the named result from an enter, update or transition handler.",
-    );
-    expect(target.driver).toBe(before);
-  });
-
   it("a state without signals takes its rows under outcomes alone", () => {
     const open = defineSignal("open");
     const transport = defineState<{ socket: string | null }>()
@@ -851,6 +758,7 @@ describe("outcomes with data", () => {
     defineFlow(transport.connected, { outcomes: { opened: (t, { socket }) => ({ ...t, socket }) } });
     const media = defineState<{ transport: InstanceOf<typeof transport> }>()
       .name("media")
+      .holds({ transport })
       .signals({ open })
       .variant("idle", { initial: true })
       .variant("active")

@@ -58,9 +58,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "watch": "tsup --watch"
   },
-  "dependencies": {
-    "events": "^3.3.0"
-  },
   "devDependencies": {
     "@types/node": "^22.19.21",
     "@vitest/coverage-v8": "^2.1.9",

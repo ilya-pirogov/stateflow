@@ -1,7 +1,6 @@
 // A compile fixture for typing.spec.ts, never run: every line marked EXPECT ERROR must fail to compile, and no
 // other line may. The comment above a marked line says why it must fail. It holds declared handlers, their outcomes
-// and the rows of defineFlow's grouped form first, then what only the adders, named results, mocks, observers and
-// defineFlow's positional form type.
+// and the rows of defineFlow.
 import {
   type Answers,
   defineFact,
@@ -10,22 +9,16 @@ import {
   defineState,
   FAILURE,
   type FailureData,
-  HandlerResult,
   type Implementation,
   type InstanceOf,
-  type Items,
   ignored,
-  mockHandlers,
   noOutcome,
-  observe,
   ok,
   passedByCaller,
   type Result,
   rejected,
-  type StateDefinition,
   type StateManager,
   StateResult,
-  type StateVariant,
 } from "../..";
 
 declare const sm: StateManager;
@@ -208,11 +201,10 @@ defineFlow(player.active, {
 defineFlow(encoder.active, {
   outcomes: { created: (e) => e, [FAILURE]: (e, failure, ctx) => ({ ...e, id: `${ctx.key}` }) },
 });
-// A variant with neither signals nor outcomes that fold has FAILURE's row alone to define.
+// A variant with neither signals nor outcomes that fold may define FAILURE's row, or nothing.
 export const bulb = defineState<{ on: boolean }>().name("bulb").variant("idle", { initial: true }).build();
 defineFlow(bulb.idle, { outcomes: { [FAILURE]: (b, { reason }) => ({ ...b, on: reason === undefined }) } });
-// Without it, it has nothing to define.
-defineFlow(bulb.idle, {}); // EXPECT ERROR
+defineFlow(bulb.idle, {});
 // Its data is { kind, reason?: string, error?: unknown, ... }.
 defineFlow(bulb.idle, { outcomes: { [FAILURE]: (b, failure: { reason: number }) => b } }); // EXPECT ERROR
 defineFlow(bulb.idle, {
@@ -349,216 +341,7 @@ defineFlow(player.failed, {
 export const torch = defineState<{ on: boolean }>().name("torch").variant("idle", { initial: true }).build();
 export const sameProps: InstanceOf<typeof bulb> = torch.idle({ on: true }); // EXPECT ERROR
 
-// What only the adders, named results, mocks, observers and defineFlow's positional form type, below.
-
-const parseLoaded = (data: unknown): Loaded => data as Loaded;
-
-export const driver = defineState<{ url: string; manifest: string | null }>()
-  .name("driver")
-  .signals(signals)
-  .variant("idle", { initial: true })
-  .variant("active", { async: true, results: { loaded: (d) => parseLoaded(d) } })
-  .variant("seeking", { async: true })
-  .variant("failed")
-  .build();
-
-export const producer = defineState<{ id: string }>()
-  .name("producer")
-  .variant("active", { initial: true, results: { created: (d) => d as { id: string } } })
-  .build();
-
-// Result reducers: a state with signals takes them second, one without signals first.
-defineFlow(
-  driver.active,
-  { stop: (s) => driver.idle(s) },
-  { loaded: (s, data) => ({ ...s, manifest: data.manifest }) },
-);
-defineFlow(producer.active, { created: (p, data) => ({ ...p, id: data.id }) });
-
-// A variant's named result fits only its own handlers; the four plain results fit all.
-sm.addEnterHandler(driver.active, () => driver.active.results.loaded({ manifest: "m" }));
-sm.addUpdateHandler(driver.active, () => driver.active.results.loaded({ manifest: "m" }));
-sm.addEnterHandler(driver.failed, () => HandlerResult.rejected("no"));
-sm.addExitHandler(driver.active, () => HandlerResult.ok());
-// The wrong data shape.
-sm.addEnterHandler(driver.active, () => driver.active.results.loaded({ manifest: 1 })); // EXPECT ERROR
-// An unknown result name.
-sm.addEnterHandler(driver.active, () => driver.active.results.nope({ manifest: "m" })); // EXPECT ERROR
-// A sibling variant's result: the variant comes from the first argument only.
-sm.addEnterHandler(driver.failed, () => driver.active.results.loaded({ manifest: "m" })); // EXPECT ERROR
-sm.addUpdateHandler(driver.failed, () => driver.active.results.loaded({ manifest: "m" })); // EXPECT ERROR
-// An exit handler takes no named result.
-sm.addExitHandler(driver.active, () => driver.active.results.loaded({ manifest: "m" })); // EXPECT ERROR
-// StateResult and HandlerResult do not mix: a StateResult from a handler.
-sm.addEnterHandler(driver.idle, () => StateResult.ok(driver.idle({ url: "", manifest: null }))); // EXPECT ERROR
-
-// An enter handler is synchronous: a promise from it does not compile.
-sm.addEnterHandler(driver.active, async () => HandlerResult.ok()); // EXPECT ERROR
-
-// Enter and update handlers get the step's AbortSignal fifth.
-sm.addEnterHandler(driver.active, (_state, _snapshot, _prev, _key, signal) => {
-  signal.addEventListener("abort", () => {});
-  return HandlerResult.ok();
-});
-sm.addUpdateHandler(driver.active, (_state, _snapshot, _prev, _key, signal) => {
-  signal.addEventListener("abort", () => {});
-  return HandlerResult.ok();
-});
-// A sixth parameter: nothing passes one.
-sm.addEnterHandler(driver.active, (_state, _snapshot, _prev, _key, _signal, _more: unknown) => HandlerResult.ok()); // EXPECT ERROR
-sm.addUpdateHandler(driver.active, (_state, _snapshot, _prev, _key, _signal, _more: unknown) => HandlerResult.ok()); // EXPECT ERROR
-// An exit handler gets no signal.
-sm.addExitHandler(driver.active, (_state, _snapshot, _prev, _key, _signal: unknown) => HandlerResult.ok()); // EXPECT ERROR
-
-// Transition handlers: a promise of a plain result, or of a named result of their own variant.
-sm.addTransitionHandler(driver.active, async () => driver.active.results.loaded({ manifest: "m" }));
-sm.addTransitionHandler(driver.active, async () => HandlerResult.rejected("no manifest"));
-sm.addTransitionHandler(driver.active, async (next, _snapshot, _prev, _key, signal) => {
-  signal.throwIfAborted();
-  return next.url === "" ? HandlerResult.rejected("no url") : driver.active.results.loaded({ manifest: next.url });
-});
-// A sibling variant's result: the variant comes from the first argument only.
-sm.addTransitionHandler(driver.seeking, async () => driver.active.results.loaded({ manifest: "m" })); // EXPECT ERROR
-// A result that is no promise.
-sm.addTransitionHandler(driver.active, () => HandlerResult.ok()); // EXPECT ERROR
-// Only a variant declared with { async: true } takes transition handlers.
-sm.addTransitionHandler(driver.failed, async () => HandlerResult.ok()); // EXPECT ERROR
-// Only a literal true marks a variant asynchronous in its type: a boolean flag may be false when the code runs.
-declare const flag: boolean;
-export const flagged = defineState<{ n: number }>()
-  .name("flagged")
-  .variant("idle", { initial: true })
-  .variant("maybe", { async: flag })
-  .build();
-sm.addTransitionHandler(flagged.maybe, async () => HandlerResult.ok()); // EXPECT ERROR
-
-// Handlers written as class methods without return annotations, as services write them.
-class Service {
-  onActivate() {
-    return driver.active.results.loaded({ manifest: "m" });
-  }
-  onCreate() {
-    return producer.active.results.created({ id: "p" });
-  }
-  async onLoad() {
-    return driver.active.results.loaded({ manifest: "m" });
-  }
-  async onCreated() {
-    return producer.active.results.created({ id: "p" });
-  }
-}
-sm.addEnterHandler(driver.active, new Service().onActivate);
-// Another state's result, from an unannotated method.
-sm.addEnterHandler(driver.active, new Service().onCreate); // EXPECT ERROR
-sm.addTransitionHandler(driver.active, new Service().onLoad);
-// Another state's result, from an unannotated async method.
-sm.addTransitionHandler(driver.active, new Service().onCreated); // EXPECT ERROR
-
-// Mocks are typed as the handlers they replace.
-export const mocked = mockHandlers(driver.active, { enter: () => driver.active.results.loaded({ manifest: "m" }) });
-export const mockedUpdate = mockHandlers(driver.active, {
-  update: () => driver.active.results.loaded({ manifest: "m" }),
-});
-export const mockedWork = mockHandlers(driver.active, {
-  transition: async () => driver.active.results.loaded({ manifest: "m" }),
-});
-// Another state's result from a mock.
-mockHandlers(producer.active, { enter: () => driver.active.results.loaded({ manifest: "m" }) }); // EXPECT ERROR
-mockHandlers(driver.active, { transition: async () => producer.active.results.created({ id: "p" }) }); // EXPECT ERROR
-// A variant that is not asynchronous takes mocks of every kind but transition.
-export const mockedEntry = mockHandlers(driver.failed, { enter: () => HandlerResult.ok() });
-mockHandlers(driver.failed, { transition: async () => HandlerResult.ok() }); // EXPECT ERROR
-
-// A union of asynchronous variants, as indexing definitions by a union of kinds gives, takes one transition mock: a
-// function whose answer is a named result of any of them, with no cast.
-export const scanner = defineState<{ url: string; manifest: string | null }>()
-  .name("scanner")
-  .variant("idle", { initial: true })
-  .variant("active", { async: true, results: { loaded: (d) => parseLoaded(d) } })
-  .build();
-declare const eitherActive: typeof driver.active | typeof scanner.active;
-declare const load: () => Promise<HandlerResult<"driver.active" | "scanner.active">>;
-export const mockedEither = mockHandlers(eitherActive, { transition: load });
-
-// A union with a variant that is not asynchronous takes no transition mock.
-declare const activeOrFailed: typeof driver.active | typeof driver.failed;
-mockHandlers(activeOrFailed, { transition: async () => HandlerResult.ok() }); // EXPECT ERROR
-
-// StateResult and HandlerResult do not mix: a HandlerResult from a reducer.
-defineFlow(driver.failed, { play: () => HandlerResult.ok() }); // EXPECT ERROR
-
-// observe() takes variants of the target's states: the target's type must have a prop under each variant's state
-// name, of that state's props or a subtype of them, where applyFlow puts the instance, or hold that state's instances
-// below its top-level props, in a prop or an Items, at any depth.
-export const part = defineState<{ n: number }>().name("part").variant("on", { initial: true }).build();
-export const twin = defineState<{ n: number }>().name("twin").variant("on", { initial: true }).build();
-export const solo = defineState<{ n: number }>().name("solo").variant("on", { initial: true }).build();
-export const holder = defineState<{ part: InstanceOf<typeof part>; n: number }>()
-  .name("holder")
-  .variant("x", { initial: true })
-  .variant("y")
-  .build();
-declare const target: { holder: { part: InstanceOf<typeof part>; n: number }; solo: InstanceOf<typeof solo> };
-observe(target, [holder.x, holder.y, solo.on], () => {});
-observe(
-  target,
-  [holder.x],
-  (state) => state.part,
-  (a, b) => a.n !== b.n,
-);
-// A variant of a nested state the target holds, alone or with top-level ones; the callback gets the node's path.
-observe(target, [part.on], (state, path) => `${path}: ${state.n}`);
-observe(target, [holder.x, part.on], () => {});
-// A variant of a state outside the target, though its props are those of a top-level state.
-observe(target, [twin.on], () => {}); // EXPECT ERROR
-// One variant of the array outside the target is enough.
-observe(target, [solo.on, twin.on], () => {}); // EXPECT ERROR
-// The elements of an Items, two levels below the target's props.
-export const cam = defineState<{ id: string }>().name("cam").variant("live", { initial: true }).build();
-export const rack = defineState<{ cams: Items<typeof cam> }>().name("rack").variant("up", { initial: true }).build();
-declare const site: { hall: { rack: InstanceOf<typeof rack> } };
-observe(site, [cam.live, rack.up], () => {});
-observe(site, [twin.on], () => {}); // EXPECT ERROR
-// A nested state in an optional or nullable prop is held too.
-declare const maybe: { hall: { rack?: InstanceOf<typeof rack> | null } };
-observe(maybe, [cam.live, rack.up], () => {});
-// So is an Items in an optional or nullable prop.
-declare const crowd: { hall: { cams?: Items<typeof cam> | null } };
-observe(crowd, [cam.live], () => {});
-observe(crowd, [twin.on], () => {}); // EXPECT ERROR
-// A prop typed any holds no state the types can name, so it lets no variant through.
-declare const loose: { holder: { part: InstanceOf<typeof part>; n: number; extra: any } };
-observe(loose, [twin.on], () => {}); // EXPECT ERROR
-// A state whose props hold its own instances is searched down to a bounded depth.
-interface NodeProps {
-  label: string;
-  children: Items<NodeDef>;
-}
-type NodeDef = StateDefinition<NodeProps, "leaf", unknown, "node">;
-declare const node: NodeDef;
-export const tree = defineState<{ root: InstanceOf<NodeDef> }>().name("tree").variant("on", { initial: true }).build();
-declare const forest: { tree: { root: InstanceOf<NodeDef> } };
-observe(forest, [tree.on, node.leaf], () => {});
-observe(forest, [twin.on], () => {}); // EXPECT ERROR
-// Inside a class the target is `this`, which the check resolves through the class for a top-level state's variant;
-// the search for nested states cannot resolve it, so a nested state's variant needs a reference typed as the class.
-export class Owner {
-  readonly holder: { part: InstanceOf<typeof part>; n: number } = { part: part.on({ n: 0 }), n: 0 };
-  readonly solo: InstanceOf<typeof solo> = solo.on({ n: 0 });
-  constructor() {
-    observe(this, [holder.x, solo.on], (state) => state);
-    observe(this, [twin.on], () => {}); // EXPECT ERROR
-    observe(this, [part.on], () => {}); // EXPECT ERROR
-    observe(this as Owner, [part.on, solo.on], (state) => state);
-  }
-}
-// A prop narrower than the state's props, as an initial value infers it, is still where applyFlow puts the instance.
-declare const narrow: { solo: { n: 0 } };
-observe(narrow, [solo.on], () => {});
-// A target whose type leaves its props open has no prop for the state.
-declare const open: Record<string, unknown>;
-observe(open, [solo.on], () => {}); // EXPECT ERROR
-// A variant whose type names no state, as generic code types them, leaves nothing to check: the call compiles, and its
-// observer fires for whatever node of the target holds its state.
-declare const unnamed: StateVariant<{ n: number }>;
-observe(target, [unnamed], () => {});
+// A reducer's answer and a handler's answer do not mix: a StateResult from an implementation, and an outcome from a
+// row.
+sm.addHandler(lamp.on.handlers.light, () => StateResult.ignored("dark")); // EXPECT ERROR
+defineFlow(lamp.off, { signals: { toggle: () => dark } }); // EXPECT ERROR
