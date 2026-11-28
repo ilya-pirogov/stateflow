@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { applyFlow, dispatch } from "../flow";
-import { ok, rejected } from "../outcomes";
-import { HandlerResult, ResultKind, StateResult } from "../result";
+import { ignored, ok, rejected } from "../outcomes";
+import { ResultKind, StateResult } from "../result";
 import { defineSignal } from "../signal";
 import { defineFlow, defineState } from "../state";
 
@@ -31,8 +31,11 @@ describe("expect() on async dispatch transitions", () => {
 
   type Ctx = { test: { n: number } };
 
-  /** A target whose `go` declares loaded through loading, with failed, and `work` as loaded's transition handler. */
-  function makeContext(work: () => Promise<HandlerResult>): {
+  /**
+   * A target whose `go` declares loaded through loading, with failed; loaded's transition handler work, the whole work,
+   * answers `outcome`: worked, refused ("nope"), skipped (ignored) or expected (a refusal the caller expects).
+   */
+  function makeContext(outcome: "worked" | "refused" | "skipped" | "expected"): {
     context: Ctx;
     signals: { go: () => any };
   } {
@@ -45,28 +48,44 @@ describe("expect() on async dispatch transitions", () => {
       .signals(signals)
       .variant("idle", { initial: true })
       .variant("loading")
-      .variant("loaded", { async: true })
+      .variant("loaded", {
+        async: true,
+        handlers: {
+          work: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: {
+              worked: ok(),
+              refused: rejected("nope"),
+              skipped: ignored("skipped"),
+              expected: rejected("expected"),
+            },
+          },
+        },
+      })
       .variant("failed")
       .build();
 
     const context: Ctx = { test: { n: 0 } };
 
     defineFlow(testState.idle, {
-      go: () =>
-        StateResult.transition(testState.loaded({ n: 1 }), testState.loading({ n: 1 }), testState.failed({ n: 1 }), {
-          timeoutMs: 200,
-        }),
+      signals: {
+        go: () =>
+          StateResult.transition(testState.loaded({ n: 1 }), testState.loading({ n: 1 }), testState.failed({ n: 1 }), {
+            timeoutMs: 200,
+          }),
+      },
     });
 
     applyFlow(context, [testState], (sm) => {
-      sm.addTransitionHandler(testState.loaded, work);
+      sm.addHandler(testState.loaded.handlers.work, async (_args, { answer }) => answer[outcome]());
     });
 
     return { context, signals };
   }
 
   it("expect(OK).done() on a declared transition whose work rejects REJECTS once and leaks no unhandledRejection", async () => {
-    const { context, signals } = makeContext(async () => HandlerResult.rejected("nope"));
+    const { context, signals } = makeContext("refused");
 
     // Pending first: otherwise a synchronous Error would also make expect(OK) throw inside the try below.
     const r = dispatch(context, signals.go());
@@ -90,7 +109,7 @@ describe("expect() on async dispatch transitions", () => {
   });
 
   it("expect(OK).done() on a declared transition whose work resolves OK resolves OK", async () => {
-    const { context, signals } = makeContext(async () => HandlerResult.ok());
+    const { context, signals } = makeContext("worked");
 
     const final = await dispatch(context, signals.go()).expect(ResultKind.OK).done();
 
@@ -100,7 +119,7 @@ describe("expect() on async dispatch transitions", () => {
   });
 
   it("expect(OK, Ignored).done() multi-kind accepts a work resolving Ignored, which reaches next", async () => {
-    const { context, signals } = makeContext(async () => HandlerResult.ignored("skipped"));
+    const { context, signals } = makeContext("skipped");
 
     const final = await dispatch(context, signals.go()).expect(ResultKind.OK, ResultKind.Ignored).done();
 
@@ -111,7 +130,7 @@ describe("expect() on async dispatch transitions", () => {
   });
 
   it("expect(OK, Rejected).done() multi-kind accepts a work resolving Rejected (no throw)", async () => {
-    const { context, signals } = makeContext(async () => HandlerResult.rejected("expected"));
+    const { context, signals } = makeContext("expected");
 
     const final = await dispatch(context, signals.go()).expect(ResultKind.OK, ResultKind.Rejected).done();
 
@@ -137,8 +156,10 @@ describe("expect() on async dispatch transitions", () => {
       })
       .variant("done")
       .build();
-    defineFlow(job.idle, { go: (j) => job.busy(j) });
-    defineFlow(job.busy, {}, { finished: (j) => job.done(j), refused: () => StateResult.rejected("not now") });
+    defineFlow(job.idle, { signals: { go: (j) => job.busy(j) } });
+    defineFlow(job.busy, {
+      outcomes: { finished: (j) => job.done(j), refused: () => StateResult.rejected("not now") },
+    });
     defineFlow(job.done, {});
     const context = { job: { n: 0 } };
     applyFlow(context, [job], (sm) =>

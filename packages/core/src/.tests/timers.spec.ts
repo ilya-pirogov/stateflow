@@ -1,28 +1,31 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type Answers,
   applyFlow,
   defineFlow,
   defineSignal,
   defineState,
   disposeFlow,
   type FlowConfig,
-  HandlerResult,
+  listen,
   lock,
-  observe,
+  ok,
   ResultKind,
+  rejected,
   type StateInstance,
   StateResult,
   stateVar,
   subscribeFlow,
   type TransitionAborted,
-  type TransitionHandler,
 } from "..";
+// An implementation's answer, a type the package does not export.
+import type { AnswerOf } from "../outcomes";
 
 /**
  * FlowConfig.timers: every timer of a flow goes through the timers its config names, so a simulation controls time
  * without faking globals. A declared transition times out when that clock reaches its timeout, an accepted abort
- * waits for the work no longer than what is left of the timeout on that clock, and observers and subscribers are
+ * waits for the work no longer than what is left of the timeout on that clock, and declared events and subscribers are
  * delivered on its turns. Absent, the flow uses the global setTimeout and clearTimeout, looked up at each call.
  */
 describe("FlowConfig.timers", () => {
@@ -75,27 +78,39 @@ describe("FlowConfig.timers", () => {
     .signals({ start, stop, tick })
     .variant("idle", { initial: true })
     .variant("running", { transitional: true })
-    .variant("done", { async: true })
+    .variant("done", {
+      async: true,
+      handlers: {
+        work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no route") } },
+      },
+    })
     .variant("failed")
     .variant("stopped")
+    // The n a commit gave the job, when it changed it.
+    .events({ ticked: (before, after) => (after !== undefined && after.n !== before?.n ? after.n : undefined) })
     .build();
   defineFlow(job.idle, {
-    start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s), { timeoutMs: 100 }),
-    tick: (s) => ({ n: s.n + 1 }),
+    signals: {
+      start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s), { timeoutMs: 100 }),
+      tick: (s) => ({ n: s.n + 1 }),
+    },
   });
-  defineFlow(job.running, { stop: (s) => job.stopped(s) });
+  defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
 
   type Target = { job: StateInstance<{ n: number }> };
+  type WorkRef = typeof job.done.handlers.work;
+  /** An implementation of done's transition handler work, the whole work of the transition. */
+  type Work = (args: object, tools: { answer: Answers<WorkRef>; signal: AbortSignal }) => Promise<AnswerOf<WorkRef>>;
 
   /** A target on `timers` whose transition into done has `work` as its work. */
-  function make(timers: FlowConfig["timers"], work: TransitionHandler<typeof job.done>): Target {
+  function make(timers: FlowConfig["timers"], work: Work): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addTransitionHandler(job.done, work), { timers });
+    applyFlow(target, [job], (sm) => sm.addHandler(job.done.handlers.work, work), { timers });
     return target as unknown as Target;
   }
 
   /** A work that ignores its signal and never settles. */
-  const never: TransitionHandler<typeof job.done> = () => new Promise<HandlerResult>(() => {});
+  const never: Work = () => new Promise(() => {});
 
   afterEach(() => {
     vi.useRealTimers();
@@ -105,9 +120,9 @@ describe("FlowConfig.timers", () => {
     vi.useFakeTimers();
     const clock = new ManualClock();
     let signal: AbortSignal | undefined;
-    const target = make(clock, (_next, _snapshot, _prev, _key, s) => {
+    const target = make(clock, (_args, { signal: s }) => {
       signal = s;
-      return new Promise<HandlerResult>(() => {});
+      return new Promise(() => {});
     });
     await using send = await lock(target);
     const started = send(start());
@@ -127,19 +142,22 @@ describe("FlowConfig.timers", () => {
 
   it("every other end clears the timer through the flow's timers: the work's result or refusal, an abort the work wins, and disposeFlow", async () => {
     const clock = new ManualClock();
-    let finish: (result: HandlerResult) => void = () => {};
-    const settling = make(clock, () => new Promise<HandlerResult>((resolve) => (finish = resolve)));
+    let finish: () => void = () => {};
+    const settling = make(
+      clock,
+      (_args, { answer }) => new Promise((resolve) => (finish = () => resolve(answer.worked()))),
+    );
     {
       await using send = await lock(settling);
       const started = send(start());
       expect(clock.size).toBe(1);
-      finish(HandlerResult.ok());
+      finish();
       expect((await started.done()).kind).toBe(ResultKind.OK);
       expect(stateVar(settling.job)).toBe(job.done);
       expect(clock.size).toBe(0);
     }
 
-    const refused = make(clock, async () => HandlerResult.rejected("no route"));
+    const refused = make(clock, async (_args, { answer }) => answer.refused());
     {
       await using send = await lock(refused);
       const started = send(start());
@@ -151,8 +169,7 @@ describe("FlowConfig.timers", () => {
     // The work rejects as soon as the abort aborts its signal, long before the deadline.
     const honouring = make(
       clock,
-      (_next, _snapshot, _prev, _key, s) =>
-        new Promise<HandlerResult>((_resolve, reject) => s.addEventListener("abort", () => reject(s.reason))),
+      (_args, { signal: s }) => new Promise((_resolve, reject) => s.addEventListener("abort", () => reject(s.reason))),
     );
     {
       await using send = await lock(honouring);
@@ -197,9 +214,9 @@ describe("FlowConfig.timers", () => {
     // The global clock stands still, so only the flow's clock can end the wait.
     vi.useFakeTimers();
     const clock = new ManualClock();
-    const target = make(clock, (_next, _snapshot, _prev, _key, s) => {
+    const target = make(clock, (_args, { signal: s }) => {
       s.addEventListener("abort", () => clock.advance(100)); // the world's cancel takes the rest of the timeout
-      return new Promise<HandlerResult>(() => {});
+      return new Promise(() => {});
     });
     await using send = await lock(target);
     const started = send(start());
@@ -209,23 +226,26 @@ describe("FlowConfig.timers", () => {
     expect((await started.done()).message).toBe("aborted by stop");
   });
 
-  it("observers and subscribers are delivered on turns of the flow's timers", async () => {
+  it("declared events and subscribers are delivered on turns of the flow's timers", async () => {
     const clock = new ManualClock();
     const target = make(clock, never);
-    const observed: number[] = [];
+    const heard: number[] = [];
     const subscribed: string[] = [];
-    using _observer = observe(target, [job.idle], (s) => observed.push(s.n));
+    using _listener = listen(target, job.events.ticked, (n) => heard.push(n));
     using _subscriber = subscribeFlow(target, (change) => subscribed.push(change.nextVariant));
-    await using send = await lock(target);
-    send(tick()).expect(ResultKind.OK);
+    {
+      // The lock's release decides the event.
+      await using send = await lock(target);
+      send(tick()).expect(ResultKind.OK);
+    }
 
     // A turn of the global timers passes: nothing is delivered before the flow's clock runs its own.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(observed).toEqual([]);
+    expect(heard).toEqual([]);
     expect(subscribed).toEqual([]);
 
     clock.advance(0);
-    expect(observed).toEqual([1]);
+    expect(heard).toEqual([1]);
     expect(subscribed).toEqual(["idle"]);
   });
 

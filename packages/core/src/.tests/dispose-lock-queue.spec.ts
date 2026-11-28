@@ -7,11 +7,12 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
   lock,
+  ok,
   ResultKind,
   StateFlowError,
   type StateFlowLogEntry,
+  type StateManager,
   StateResult,
   setConsoleLogSilenced,
 } from "..";
@@ -30,13 +31,23 @@ describe("disposeFlow and the lock queue", () => {
     .signals(signals)
     .variant("idle", { initial: true })
     .variant("loading")
-    .variant("loaded", { async: true })
+    .variant("loaded", {
+      async: true,
+      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
+    })
     .build();
   defineFlow(s.idle, {
-    go: (state) => ({ n: state.n + 1 }),
-    load: (state) => StateResult.transition(s.loaded(state), s.loading(state), s.idle(state)),
+    signals: {
+      go: (state) => ({ n: state.n + 1 }),
+      load: (state) => StateResult.transition(s.loaded(state), s.loading(state), s.idle(state)),
+    },
   });
-  defineFlow(s.loaded, { go: (state) => ({ n: state.n + 1 }) });
+  defineFlow(s.loaded, { signals: { go: (state) => ({ n: state.n + 1 }) } });
+
+  /** The setup of every target here but the one that lets its load end: loaded's transition handler fetch, which the
+   * first send checks is set even when nothing loads, never answers. */
+  const fetchNever = (sm: StateManager): void =>
+    sm.addHandler(s.loaded.handlers.fetch, () => new Promise<never>(() => {}));
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -73,7 +84,7 @@ describe("disposeFlow and the lock queue", () => {
   it("a lock taken before the dispose answers each send after it Rejected and logs nothing; its release flushes the entries its label buffered before, which a labeled lock() the dispose woke leaves alone, and a lock() after the release still gets a sender that holds no lock", async () => {
     const entries: StateFlowLogEntry[] = [];
     const app = { dq: { n: 0 } };
-    applyFlow(app, [s], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+    applyFlow(app, [s], fetchNever, { logHandlers: [(entry) => entries.push(entry)] });
 
     const holder = await lock(app, "holder");
     const waiting = lock(app, "waiter");
@@ -106,13 +117,16 @@ describe("disposeFlow and the lock queue", () => {
     }
     const player = new Player();
 
-    // The work of the load ends when the spec says so.
-    let endWork: (result: HandlerResult) => void = () => {};
-    const work = new Promise<HandlerResult>((resolve) => {
+    // The work of the load answers once the spec ends it.
+    let endWork: () => void = () => {};
+    const ended = new Promise<void>((resolve) => {
       endWork = resolve;
     });
     applyFlow(player, [s], (sm) => {
-      sm.addTransitionHandler(s.loaded, () => work);
+      sm.addHandler(s.loaded.handlers.fetch, async (_args, { answer }) => {
+        await ended;
+        return answer.fetched();
+      });
     });
 
     // A method that loads holds the lock until the transition ends; the dispose waits its turn behind it.
@@ -135,7 +149,7 @@ describe("disposeFlow and the lock queue", () => {
       await send(signals.go()).expect(ResultKind.OK).done();
     })();
 
-    endWork(HandlerResult.ok());
+    endWork();
     await loading;
     await disposing;
 
@@ -154,9 +168,7 @@ describe("disposeFlow and the lock queue", () => {
     // The work of the load never ends: only the dispose ends the transition.
     const entries: StateFlowLogEntry[] = [];
     const app = { dq: { n: 0 } };
-    applyFlow(app, [s], (sm) => sm.addTransitionHandler(s.loaded, () => new Promise<HandlerResult>(() => {})), {
-      logHandlers: [(entry) => entries.push(entry)],
-    });
+    applyFlow(app, [s], fetchNever, { logHandlers: [(entry) => entries.push(entry)] });
 
     // A bare dispatch starts the transition with no lock held; lock() takes the free lock and waits for its end.
     dispatch(app, signals.load());
