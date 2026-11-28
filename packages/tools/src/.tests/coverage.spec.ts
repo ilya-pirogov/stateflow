@@ -62,11 +62,11 @@ it("measures the examples' scenarios, lists what they miss, and gates on a level
     "variant producer.failed",
     "refusal driver.active enter",
     "refusal driver.active exit",
-    "refusal transport.open transition",
-    "refusal transport.open exit",
     "refusal producer.active transition",
     "refusal producer.active update",
     "refusal producer.active exit",
+    "refusal transport.open transition",
+    "refusal transport.open exit",
   ]);
   expect(report.level).toBe(31 / 47);
   expect(() => coverageGate(report, 32 / 47)).toThrow(

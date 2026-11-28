@@ -455,7 +455,8 @@ describe("the command, from a shell, on the engine's examples", { timeout: 60_00
     expect(JSON.parse(answer.stdout)).toMatchObject({
       result: { kind: "OK" },
       changes: [{ node: "media" }, { node: "media.producers[cam]" }],
-      handlers: [],
+      // The declared handler the step would call, which the dry run stands in for.
+      handlers: [{ variant: "producer.active", kind: "exit", name: "closeProducer" }],
     });
     writeFileSync(states, printStates(session).replace('"$state":"media.active"', '"$state":"media.opening"'));
     const refused = run("dry-run", module, states, "close", "{}");

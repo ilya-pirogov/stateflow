@@ -21,16 +21,20 @@ describe("the list of effects", () => {
     expect(readFileSync(checkedIn, "utf8").replaceAll("\r\n", "\n")).toBe(`${listed(source).sort().join("\n")}\n`);
   });
 
-  it("lists the handlers listHandlers gives for the examples' objects, by kind and name", () => {
+  it("lists the handlers listHandlers gives for the examples' objects, by variant and name", () => {
     const { world } = recordingWorld();
+    // effects.txt names a handler's state by its variable (driverState) and listHandlers by its name (driver), so both
+    // sides compare by variant and handler.
     const registered = [new Player(world), new Session(world)]
       .flatMap((target) => listHandlers(target))
-      .map(({ kind, name }) => `${kind} ${name}`);
+      .map(({ variant, name }) => `${variant.slice(variant.indexOf(".") + 1)} ${name}`);
     const statics = listed(source)
       // The counter registers its handlers inside its run function, on a target no caller reaches.
       .filter((line) => !line.startsWith("second."))
-      // "<variant> <kind> <name>: <uses>": the variant is the registration's text, which the engine does not know.
-      .map((line) => line.slice(line.indexOf(" ") + 1, line.indexOf(":")));
+      .map((line) => {
+        const [, variant, , name] = line.slice(0, line.indexOf(":")).split(".");
+        return `${variant} ${name}`;
+      });
     expect(statics.sort()).toEqual(registered.sort());
   });
 

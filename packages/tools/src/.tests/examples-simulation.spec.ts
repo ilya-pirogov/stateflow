@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { recordingWorld, runCounterExample, runPlayerExample, runSessionExample } from "../../examples/examples";
-import { setHandlersDisabled } from "..";
+import {
+  recordingWorld,
+  runCounterExample,
+  runPlayerExample,
+  runSessionExample,
+} from "../../../core/examples/examples";
+import { handlersOff } from "..";
 
 /**
- * The test of a correct target: with every handler off and no mock, a full run from start to end is a
- * simulation of the flow's own logic and changes nothing outside StateFlow. Each scenario of examples.ts reaches
- * the world only through the `world` it is given, so a recording world shows every call it would make. With
- * handlers off every declared transition has no work and commits its next at once, with the props the world
- * would fill left at their defaults, so code that runs only after a failed end or an abort is not exercised:
- * examples.spec.ts reaches those paths with mocks.
+ * The test of a correct target: with every declared handler stood in by one that does nothing (handlersOff), a full
+ * run from start to end is a simulation of the flow's own logic and changes nothing outside StateFlow. Each scenario
+ * of examples.ts reaches the world only through the `world` it is given, so a recording world shows every call it
+ * would make. With handlers off every declared transition's work answers no outcome, so its next commits a turn after
+ * its send, with the props the world would fill left at their defaults, and code that runs only after a failed end or
+ * an abort is not exercised: core's examples.spec.ts reaches those paths with stand-ins that give the world's answers.
  */
 describe("simulation of the examples", () => {
   /** Runs every scenario with its own recording world, on fake timers run until the scenarios end: the player's slow
@@ -35,19 +40,18 @@ describe("simulation of the examples", () => {
   });
 
   afterEach(() => {
-    setHandlersDisabled(false);
     vi.useRealTimers();
   });
 
   it("with every handler off, every example runs to its end states and makes no call on its world", async () => {
-    setHandlersDisabled(true);
+    using _off = handlersOff();
 
     const runs = await runAll();
 
     expect(runs).toEqual({
       counter: { ends: ["first.zero(allowed)", "second.done(c=2;m=still bad state)"], calls: [] },
-      // Every play commits active at once with no manifest, and the last stop finds nothing pending, so it stops
-      // as any signal does.
+      // Every play commits active once its work answered no outcome, with no manifest, and the last stop finds
+      // nothing pending, so it stops as any signal does.
       player: {
         ends: [
           "driver.active(https://example.com/ok)",
@@ -57,8 +61,8 @@ describe("simulation of the examples", () => {
         ],
         calls: [],
       },
-      // open and every addProducer commit at once with no socket and no producer, and close finds nothing
-      // pending, so it closes as any signal does.
+      // open and every addProducer commit once their work answered no outcome, with no socket and no producer, and
+      // close finds nothing pending, so it closes as any signal does.
       session: {
         ends: [
           "media.active(transport=transport.open(no socket) producers=Items(1){cam=producer.active(no rtp paused)})",
@@ -102,7 +106,7 @@ describe("simulation of the examples", () => {
           "connect",
           "produce cam",
           "produce mic",
-          // pause: cam stays active, and its update handler pauses the producer
+          // pause: cam stays active, and pauseOrResume pauses its producer
           "pause producer cam",
           // removeProducer
           "close producer mic",

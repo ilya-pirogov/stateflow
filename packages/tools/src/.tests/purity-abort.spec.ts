@@ -20,7 +20,7 @@ import {
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import * as examples from "../../../core/examples/examples";
-import { checkAbort, checkPurity, neverAnswers } from "..";
+import { checkAbort, checkPurity, dummies } from "..";
 
 const { driverState, producer, recordingWorld, transport } = examples;
 const scenarios = [examples.runCounterExample, examples.runPlayerExample, examples.runSessionExample];
@@ -193,33 +193,77 @@ it("names the nested node whose reducer answered differently, not its parent", a
   };
   expect(await checkPurity(run)).toEqual({ state: "holder.items[b]", signal: "tick" });
 });
-it("passes every reducer the examples' scenarios reach, on a recording world and with mocks for the world", async () => {
+it("passes every reducer the examples' scenarios reach, on a recording world and played again on dummies that give the world's answers", async () => {
   for (const run of scenarios) {
     expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
   }
-  // The examples' handlers are added ones, which run in both takes on the recording world above. With mocks the
-  // transitions answer as scripted, so the scenarios also reach loaded, opened, created, driver.failed's FAILURE
-  // reducer (a missing manifest, a timeout), driver.activating's stop and media.active's close as abort reducers. The
-  // clock is varied in the FAILURE reducer on the missing manifest's end, not on the timeout's. No scenario reaches driver.failed's play, producer.active's resume, producer.failed's FAILURE, media.opening's close.
-  using _driver = mockHandlers(driverState.active, {
-    transition: async (next, _snapshot, _prev, _key, signal) =>
-      next.url.endsWith("/ok")
-        ? driverState.active.results.loaded({ manifest: { url: next.url, tracks: ["video"] } })
-        : next.url.endsWith("/missing")
-          ? HandlerResult.rejected("no manifest")
-          : neverAnswers(0, 0, 0, 0, signal),
-  });
-  using _transport = mockHandlers(transport.open, {
-    transition: async () => transport.open.results.opened({ socket: Box.of({ close() {} }) }),
-  });
-  using _producer = mockHandlers(producer.active, {
-    transition: async (p, _snapshot, _prev, _key, signal) =>
-      p.track.deref().id === "slow"
-        ? neverAnswers(0, 0, 0, 0, signal)
-        : producer.active.results.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
-  });
-  for (const run of scenarios.slice(1)) {
-    expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
+  // checkPurity stands in for every declared handler, so above every work answers no outcome. Below, the player's and
+  // the session's scenarios are played again on dummies that give the world's answers, so they also reach loaded,
+  // opened, created, driver.failed's FAILURE row (a missing manifest, a timeout), driver.activating's stop and
+  // media.active's close as abort reducers. Unscripted, a dummy leaves a transition's call open, and an abort waits
+  // for its work, so each scenario answers the open call once its abort began; the engine drops that late answer. The
+  // clock is varied in the FAILURE row on the missing manifest's end, not on the timeout's. No run reaches
+  // driver.failed's play, producer.active's resume, producer.failed's FAILURE, media.opening's close.
+  const { world } = recordingWorld();
+  const { fetchManifest } = driverState.active.handlers;
+  const { produce } = producer.active.handlers;
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const playerScenario = async () => {
+    const player = new examples.Player(world);
+    {
+      using answered = dummies(player);
+      answered.answer(fetchManifest, ({ url }, answer) =>
+        url.endsWith("/ok") ? answer.loaded({ manifest: { url, tracks: ["video"] } }) : answer.noManifest(),
+      );
+      await player.play("https://example.com/ok");
+      await player.stop();
+      await player.play("https://example.com/missing").catch(() => {});
+      await player.stop();
+    }
+    // The world no longer answers: fetchManifest leaves each call open.
+    using silent = dummies(player);
+    await player.play("https://example.com/slow", 50).catch(() => {});
+    await player.stop();
+    const playing = player.play("https://example.com/slow").catch(() => {});
+    await turn(); // play holds the lock and its transition is pending
+    const stopping = player.stop();
+    silent
+      .pending(fetchManifest)
+      .at(-1)
+      ?.resolve((answer) => answer.noManifest());
+    await stopping;
+    await playing;
+  };
+  const sessionScenario = async () => {
+    const session = new examples.Session(world);
+    {
+      using answered = dummies(session);
+      answered.answer(transport.open.handlers.connect, (_args, answer) =>
+        answer.opened({ socket: Box.of({ close() {} }) }),
+      );
+      answered.answer(produce, (_args, answer) =>
+        answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
+      );
+      await session.open();
+      await session.addProducer("cam", { id: "cam" });
+      await session.addProducer("mic", { id: "mic" });
+      await session.pause("cam");
+      await session.removeProducer("mic");
+    }
+    // The world no longer answers: produce leaves each call open.
+    using silent = dummies(session);
+    const adding = session.addProducer("slow", { id: "slow" }).catch(() => {});
+    await turn(); // addProducer holds the lock and its transition is pending
+    const closing = session.close();
+    silent
+      .pending(produce)
+      .at(-1)
+      ?.resolve((answer) => answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }));
+    await closing;
+    await adding;
+  };
+  for (const run of [playerScenario, sessionScenario]) {
+    expect(await checkPurity(run)).toBeNull();
   }
 });
 // A job's transition handler, load, loads from a world that answers on a timer and rejects once its signal aborts, as fetch.

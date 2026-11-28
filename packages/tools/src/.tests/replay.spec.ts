@@ -547,7 +547,7 @@ describe("recordSessions and replay", () => {
     const player = await firstTarget(() => runPlayerExample(recordingWorld().world));
     const record = recording.record(player);
     recording[Symbol.dispose]();
-    expect(record).toContain('{"data":{"$undefined":true},"rejected":"no manifest"}');
+    expect(record).toContain('{"data":{"$undefined":true},"outcome":"noManifest"}');
     expect(record).toContain('{"abort":true,'); // stop during play
     expect(record).toContain('"outcome":{"unsettled":true}'); // the timeout's work, whose late answer came after
     const file = join(mkdtempSync(join(tmpdir(), "record-")), "player.json");

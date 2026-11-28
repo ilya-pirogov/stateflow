@@ -16,21 +16,24 @@ import {
 import {
   addGlobalLogHandler,
   Box,
-  HandlerResult,
-  mockHandlers,
+  type HandlerRef,
+  type Implementation,
+  noOutcome,
   ResultKind,
+  replaceHandlers,
   type StateFlowLogEntry,
-  setHandlersDisabled,
   stateVar,
   TransitionAborted,
 } from "..";
 
 /**
  * The library's acceptance: the player and the session of examples.ts are tested through their real constructors
- * and methods with every handler off, mocks giving the world's answers. A method resolves only when its signal
- * reached its end; a refusal, a timeout or an abort rejects, and the test then reads the state it left. After each
- * test the recording world must have no call: a world call, answered or thrown, could end in a failed state and let a
- * wrong test pass.
+ * and methods with a stand-in for every declared handler, set by `standIns` below over replaceHandlers, since core
+ * cannot use the dummies of @state-flow/tools, which depend on it. A handler the test scripts answers as scripted, the
+ * world's answers among them; any other does nothing, and an unscripted transition's work answers no outcome at once,
+ * so its transition reaches its end. A method resolves only when its signal reached its end; a refusal, a timeout or
+ * an abort rejects, and the test then reads the state it left. After each test the recording world must have no call:
+ * a world call, answered or thrown, could end in a failed state and let a wrong test pass.
  */
 describe("acceptance", () => {
   let world: World;
@@ -38,27 +41,53 @@ describe("acceptance", () => {
 
   beforeEach(() => {
     ({ world, calls: worldCalls } = recordingWorld());
-    setHandlersDisabled(true);
   });
 
   afterEach(() => {
-    try {
-      expect(worldCalls).toEqual([]);
-    } finally {
-      setHandlersDisabled(false);
-    }
+    expect(worldCalls).toEqual([]);
   });
 
-  /** A transition mock that answers only when its signal aborts, by rejecting with the reason. `working` resolves
-   * to that signal once the mock was called, so the transition is pending from then on. */
+  const { fetchManifest, attach, detach } = driverState.active.handlers;
+  const { produce, pauseOrResume, closeProducer } = producer.active.handlers;
+  const { connect, closeSocket } = transport.open.handlers;
+
+  /** What a test scripts for one declared handler: the handler's id and what stands in for it. A function of `never`
+   * parameters accepts an implementation of any handler; standIns calls it with what the engine passes for its id. */
+  type Scripted = readonly [id: string, standIn: (args: never, tools: never) => unknown];
+
+  /** `standIn` as the script of `handler`, typed as an implementation of it. */
+  const scripted = <R extends HandlerRef>(handler: R, standIn: Implementation<R>): Scripted => [handler.id, standIn];
+
+  /**
+   * Stands in for every declared handler of `target` until disposed: a handler `scripts` names runs its script with
+   * what an implementation gets; any other answers noOutcome, by a promise at a transition, so its work ends with no
+   * outcome. `calls` records each call as "<handler id> <path of its node>".
+   */
+  function standIns(target: object, ...scripts: Scripted[]): Disposable & { calls: string[] } {
+    const byId = new Map(scripts);
+    const calls: string[] = [];
+    const standing = replaceHandlers(target, (handler, { on, path }) => (args, tools) => {
+      calls.push(`${handler.id} ${path}`);
+      // The script was typed for the handler of this id, so it takes what the engine passes for it.
+      const script = byId.get(handler.id) as ((args: object, tools: object) => unknown) | undefined;
+      if (script !== undefined) {
+        return script(args, tools);
+      }
+      return on === "transition" ? Promise.resolve(noOutcome) : noOutcome;
+    });
+    return { calls, [Symbol.dispose]: () => standing[Symbol.dispose]() };
+  }
+
+  /** A transition's stand-in that answers only when its signal aborts, by rejecting with the reason. `working`
+   * resolves to that signal once it was called, so the transition is pending from then on. */
   function waitingForAbort() {
     let started: (signal: AbortSignal) => void = () => {};
     const working = new Promise<AbortSignal>((resolve) => {
       started = resolve;
     });
-    const transition = (_next: unknown, _snapshot: unknown, _prev: unknown, _key: unknown, signal: AbortSignal) => {
+    const transition = (_args: object, { signal }: { readonly signal: AbortSignal }) => {
       started(signal);
-      return new Promise<HandlerResult>((_resolve, reject) => {
+      return new Promise<never>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
     };
@@ -70,10 +99,11 @@ describe("acceptance", () => {
     const fakeManifest: Manifest = { url, tracks: ["video", "audio"] };
 
     it("play reaches active with the manifest the world gave", async () => {
-      using _mocks = mockHandlers(driverState.active, {
-        transition: async () => driverState.active.results.loaded({ manifest: fakeManifest }),
-      });
       const player = new Player(world);
+      using _standIns = standIns(
+        player,
+        scripted(fetchManifest, async (_args, { answer }) => answer.loaded({ manifest: fakeManifest })),
+      );
 
       const result = await player.play(url);
 
@@ -83,23 +113,24 @@ describe("acceptance", () => {
     });
 
     it("play with a world that refuses rejects with the refusal, once the driver is failed with it as its reason", async () => {
-      using _mocks = mockHandlers(driverState.active, {
-        transition: async () => HandlerResult.rejected("no manifest"),
-      });
       const player = new Player(world);
+      using _standIns = standIns(
+        player,
+        scripted(fetchManifest, async (_args, { answer }) => answer.noManifest()),
+      );
 
       await expect(player.play(url)).rejects.toThrow("no manifest");
 
       expect(stateVar(player.driver)).toBe(driverState.failed);
-      // Put there by failed's FAILURE reducer, with the kind of the failure.
+      // Put there by failed's FAILURE row, with the kind of the failure.
       expect(player.driver.reason).toBe("no manifest");
       expect(player.driver.failure).toBe("rejected");
     });
 
     it("a play the world does not answer is activating for the default 500 ms, then rejects with the timeout, once the driver is failed", async () => {
       const { working, transition } = waitingForAbort();
-      using _mocks = mockHandlers(driverState.active, { transition });
       const player = new Player(world);
+      using _standIns = standIns(player, scripted(fetchManifest, transition));
       vi.useFakeTimers();
       try {
         const timeout =
@@ -124,8 +155,8 @@ describe("acceptance", () => {
 
     it("stop during play aborts it: the work's signal says 'aborted by stop', play rejects with that, the driver is idle, and stop resolves", async () => {
       const { working, transition } = waitingForAbort();
-      using _mocks = mockHandlers(driverState.active, { transition });
       const player = new Player(world);
+      using _standIns = standIns(player, scripted(fetchManifest, transition));
 
       const playing = player.play(url);
       const rejected = expect(playing).rejects.toThrow("aborted by stop");
@@ -143,23 +174,16 @@ describe("acceptance", () => {
       expect((await stopped).kind).toBe(ResultKind.OK);
     });
 
-    it("stop from active runs the exit mock with the active instance", async () => {
-      const exited: unknown[] = [];
-      using _mocks = mockHandlers(driverState.active, {
-        exit: (state) => {
-          exited.push(state);
-          return HandlerResult.ok();
-        },
-      });
+    it("stop from active runs detach once, on the driver, and the driver is idle", async () => {
       const player = new Player(world);
+      using standing = standIns(player);
       await player.play(url);
-      const active = player.driver;
+      standing.calls.length = 0;
 
       const result = await player.stop();
 
       expect(result.kind).toBe(ResultKind.OK);
-      expect(exited).toHaveLength(1);
-      expect(exited[0]).toBe(active);
+      expect(standing.calls).toEqual([`${detach.id} driver`]);
       expect(stateVar(player.driver)).toBe(driverState.idle);
     });
 
@@ -170,11 +194,12 @@ describe("acceptance", () => {
       expect(stateVar(player.driver)).toBe(driverState.idle);
     });
 
-    it("with no mock play has no work and commits active at once, the manifest left null", async () => {
+    it("with every handler doing nothing, play's work answers no outcome: active commits at its end with the manifest left null", async () => {
       const entries: StateFlowLogEntry[] = [];
       const removeLogHandler = addGlobalLogHandler((entry) => entries.push(entry));
       try {
         const player = new Player(world);
+        using _standIns = standIns(player);
 
         const result = await player.play(url);
         // Log entries are delivered after their dispatch returns.
@@ -183,11 +208,18 @@ describe("acceptance", () => {
         expect(result.kind).toBe(ResultKind.OK);
         expect(stateVar(player.driver)).toBe(driverState.active);
         expect(player.driver.manifest).toBeNull();
-        // The temp step and the end, both inside play's send: no transition handler ran, and neither entry ended
-        // after the send returned.
+        // The temp step inside play's send; the end once the work answered, with no outcome of either handler; then
+        // the lock's release, an entry of its own.
+        const handled = (type: string, handlerName: string) => ({
+          type,
+          handlerName,
+          stateName: "driver",
+          result: "OK",
+        });
         expect(entries.map((entry) => [entry.transition, entry.isAsync, entry.handlerResults])).toEqual([
           ["temp", false, []],
-          ["final", false, []],
+          ["final", true, [handled("transition", fetchManifest.id), handled("enter", attach.id)]],
+          [undefined, false, []],
         ]);
       } finally {
         removeLogHandler();
@@ -201,26 +233,13 @@ describe("acceptance", () => {
     const fakeProducer: RtpProducer = { close() {}, pause() {}, resume() {} };
     const fakeSocket: WireSocket = { close() {} };
 
-    /** A session whose media is active: open has no work, so it commits at once. */
-    async function openSession(): Promise<Session> {
-      const session = new Session(world);
-      await session.open();
-      return session;
-    }
-
-    /** A handler mock that records "<label> <key>" in `log`, the key left out when undefined. */
-    const recording =
-      (log: string[], label: string) =>
-      (_state: unknown, _snapshot: unknown, _prev: unknown, key: unknown): HandlerResult => {
-        log.push(key === undefined ? label : `${label} ${String(key)}`);
-        return HandlerResult.ok();
-      };
-
     it("addProducer puts the producer the world created into the element", async () => {
-      using _mocks = mockHandlers(producer.active, {
-        transition: async () => producer.active.results.created({ producer: Box.of(fakeProducer) }),
-      });
-      const session = await openSession();
+      const session = new Session(world);
+      using _standIns = standIns(
+        session,
+        scripted(produce, async (_args, { answer }) => answer.created({ producer: Box.of(fakeProducer) })),
+      );
+      await session.open();
 
       const result = await session.addProducer("cam", cam);
 
@@ -229,25 +248,30 @@ describe("acceptance", () => {
       expect(session.media.producers.get("cam")?.producer?.deref()).toBe(fakeProducer);
     });
 
-    it("addProducer the world refuses rejects with the refusal, once the element is failed, not creating, with the refusal as its reason", async () => {
-      using _mocks = mockHandlers(producer.active, {
-        transition: async () => HandlerResult.rejected("no room for cam"),
-      });
-      const session = await openSession();
+    it("addProducer whose work throws rejects with the error, once the element is failed, not creating, with the error's message as its reason", async () => {
+      const session = new Session(world);
+      using _standIns = standIns(
+        session,
+        scripted(produce, async () => {
+          throw new Error("no room for cam");
+        }),
+      );
+      await session.open();
 
       await expect(session.addProducer("cam", cam)).rejects.toThrow("no room for cam");
 
       expect(stateVar(session.media.producers.get("cam"))).toBe(producer.failed);
       // The failed is media's; FAILURE reaches the element the failed end enters inside it.
       expect(session.media.producers.get("cam")?.reason).toBe("no room for cam");
-      expect(session.media.producers.get("cam")?.failure).toBe("rejected");
+      expect(session.media.producers.get("cam")?.failure).toBe("error");
       expect(stateVar(session.media)).toBe(media.active);
     });
 
     it("addProducer the world does not answer is creating for 5000 ms, then rejects with the timeout, once the element is failed", async () => {
       const { working, transition } = waitingForAbort();
-      using _mocks = mockHandlers(producer.active, { transition });
-      const session = await openSession();
+      const session = new Session(world);
+      using _standIns = standIns(session, scripted(produce, transition));
+      await session.open();
       vi.useFakeTimers();
       try {
         const adding = session.addProducer("cam", cam);
@@ -273,7 +297,9 @@ describe("acceptance", () => {
     });
 
     it("addProducer on a closed session throws: no reducer takes it in media.idle", async () => {
-      const session = await openSession();
+      const session = new Session(world);
+      using _standIns = standIns(session);
+      await session.open();
       await session.close();
 
       await expect(session.addProducer("cam", cam)).rejects.toThrow(
@@ -284,7 +310,9 @@ describe("acceptance", () => {
     });
 
     it("addProducer under a key a producer already has throws with the reducer's refusal, and the first producer stays as it was", async () => {
-      const session = await openSession();
+      const session = new Session(world);
+      using _standIns = standIns(session);
+      await session.open();
       await session.addProducer("cam", cam);
       const first = session.media.producers.get("cam");
 
@@ -300,28 +328,19 @@ describe("acceptance", () => {
       expect(stateVar(session.media)).toBe(media.idle);
     });
 
-    it("pause flips only the keyed producer's flag: it stays active, active's update runs for it alone, and media gets no call", async () => {
-      const session = await openSession();
+    it("pause flips only the keyed producer's flag: it stays active, and its pauseOrResume is the step's only handler call", async () => {
+      const session = new Session(world);
+      using standing = standIns(session);
+      await session.open();
       await session.addProducer("cam", cam);
       await session.addProducer("mic", mic);
       const before = session.media;
-      const calls: string[] = [];
-      using _media = mockHandlers(media.active, {
-        enter: recording(calls, "media.active enter"),
-        exit: recording(calls, "media.active exit"),
-        update: recording(calls, "media.active update"),
-        commit: recording(calls, "media.active commit"),
-      });
-      using _active = mockHandlers(producer.active, {
-        enter: recording(calls, "producer.active enter"),
-        exit: recording(calls, "producer.active exit"),
-        update: recording(calls, "producer.active update"),
-      });
+      standing.calls.length = 0;
 
       const result = await session.pause("cam");
 
       expect(result.kind).toBe(ResultKind.OK);
-      expect(calls).toEqual(["producer.active update cam"]);
+      expect(standing.calls).toEqual([`${pauseOrResume.id} media.producers[cam]`]);
       expect(stateVar(session.media.producers.get("cam"))).toBe(producer.active);
       expect(session.media.producers.get("cam")?.paused).toBe(true);
       expect(session.media.producers.get("mic")).toBe(before.producers.get("mic"));
@@ -329,7 +348,9 @@ describe("acceptance", () => {
     });
 
     it("pause of a key no producer has throws: every producer's reducer ignores it, and nothing changes", async () => {
-      const session = await openSession();
+      const session = new Session(world);
+      using _standIns = standIns(session);
+      await session.open();
       await session.addProducer("cam", cam);
       const before = session.media;
 
@@ -338,23 +359,28 @@ describe("acceptance", () => {
       expect(session.media).toBe(before);
     });
 
-    it("with the session's own handlers on and only the world's answers mocked: pause and resume make active's update handler pause and resume the producer, and its exit closes the producer on a removal and on a close, never on a pause", async () => {
-      setHandlersDisabled(false);
-      // The world's producers, one per key, recording what the session's handlers call on them.
+    it("with the session's own handlers on a world that records its producers and its socket: pause and resume make pauseOrResume pause and resume the producer, and the exits close the producers and the socket on a removal and on a close, each once its step committed, never on a pause", async () => {
+      // What the session's handlers call on the world's producers, one per key, and on its socket. A close made before
+      // its step committed would find the session's media still holding what it closes, and says so.
       const producerCalls: string[] = [];
       const recordingProducer = (key: string): RtpProducer => ({
-        close: () => producerCalls.push(`close ${key}`),
+        close: () =>
+          producerCalls.push(session.media.producers.has(key) ? `close ${key} before the commit` : `close ${key}`),
         pause: () => producerCalls.push(`pause ${key}`),
         resume: () => producerCalls.push(`resume ${key}`),
       });
-      using _transport = mockHandlers(transport.open, {
-        transition: async () => transport.open.results.opened({ socket: Box.of(fakeSocket) }),
+      const recordingSocket: WireSocket = {
+        close: () =>
+          producerCalls.push(
+            stateVar(session.media.transport) === transport.open ? "close socket before the commit" : "close socket",
+          ),
+      };
+      const session = new Session({
+        ...world,
+        connect: async () => recordingSocket,
+        produce: async (track) => recordingProducer(track.id),
       });
-      using _producer = mockHandlers(producer.active, {
-        transition: async (_p, _snapshot, _prev, key) =>
-          producer.active.results.created({ producer: Box.of(recordingProducer(String(key))) }),
-      });
-      const session = await openSession();
+      await session.open();
       await session.addProducer("cam", cam);
       await session.addProducer("mic", mic);
 
@@ -367,47 +393,58 @@ describe("acceptance", () => {
       await session.removeProducer("cam");
       await session.close();
 
-      expect(producerCalls).toEqual(["pause cam", "resume cam", "close cam", "close mic"]);
+      expect(producerCalls).toEqual(["pause cam", "resume cam", "close cam", "close mic", "close socket"]);
     });
 
-    it("with the session's own handlers on, a close another handler refuses leaves the producer and the socket open: the exits close them only once their step commits", async () => {
-      setHandlersDisabled(false);
+    it("a close an exit handler throws in commits nothing, and the release another exit left to the commit does not run: each runs once its step commits", async () => {
       const closed: string[] = [];
-      using _transport = mockHandlers(transport.open, {
-        transition: async () =>
-          transport.open.results.opened({ socket: Box.of({ close: () => closed.push("close socket") }) }),
-      });
-      using _producer = mockHandlers(producer.active, {
-        transition: async () =>
-          producer.active.results.created({
-            producer: Box.of({ close: () => closed.push("close cam"), pause() {}, resume() {} }),
-          }),
-      });
-      const session = await openSession();
+      let refuse = true;
+      const session = new Session(world);
+      using _standIns = standIns(
+        session,
+        scripted(connect, async (_args, { answer }) =>
+          answer.opened({ socket: Box.of({ close: () => closed.push("close socket") }) }),
+        ),
+        scripted(produce, async (_args, { answer }) =>
+          answer.created({ producer: Box.of({ close: () => closed.push("close cam"), pause() {}, resume() {} }) }),
+        ),
+        // The stand-ins replace the session's own exits too, so each is scripted to release as its exit does: once the
+        // step commits.
+        scripted(closeProducer, ({ rtp }, { answer }) => answer.closed().onCommit(() => rtp.deref().close())),
+        scripted(closeSocket, ({ socket }, { answer }) => {
+          if (refuse) {
+            throw new Error("not now");
+          }
+          return answer.disconnected().onCommit(() => socket.deref().close());
+        }),
+      );
+      await session.open();
       await session.addProducer("cam", cam);
 
-      {
-        // Exits run before enters, so both exits have run when idle's enter refuses the step.
-        using _refusing = mockHandlers(media.idle, { enter: () => HandlerResult.rejected("not now") });
-        await expect(session.close()).rejects.toThrow("not now");
-      }
+      // Later siblings exit first: the producers before the transport, so cam's exit has run when the transport's throws.
+      await expect(session.close()).rejects.toThrow("not now");
       expect(stateVar(session.media)).toBe(media.active);
       expect(closed).toEqual([]);
 
+      refuse = false;
       await session.close();
       expect(closed).toEqual(["close cam", "close socket"]);
     });
 
-    it("close during addProducer aborts it: the producer's transition mock sees the abort, addProducer rejects, close resolves, the session ends idle, and the exits run producers, transport, media", async () => {
-      const session = await openSession();
-      // Added before the mocks, so it commits at once.
-      await session.addProducer("mic", mic);
+    it("close during addProducer aborts it: the producer's work sees the abort, addProducer rejects, close resolves, the session ends idle, and the exits run producers before the transport", async () => {
       const { working, transition } = waitingForAbort();
-      const exits: string[] = [];
-      using _active = mockHandlers(producer.active, { transition, exit: recording(exits, "producer.active exit") });
-      using _creating = mockHandlers(producer.creating, { exit: recording(exits, "producer.creating exit") });
-      using _transport = mockHandlers(transport.open, { exit: recording(exits, "transport.open exit") });
-      using _media = mockHandlers(media.active, { exit: recording(exits, "media.active exit") });
+      const session = new Session(world);
+      using standing = standIns(
+        session,
+        scripted(produce, (args, tools) =>
+          args.track.deref().id === "mic"
+            ? Promise.resolve(tools.answer.created({ producer: Box.of(fakeProducer) }))
+            : transition(args, tools),
+        ),
+      );
+      await session.open();
+      await session.addProducer("mic", mic);
+      standing.calls.length = 0;
 
       const adding = session.addProducer("cam", cam);
       const rejected = expect(adding).rejects.toThrow("aborted by close");
@@ -425,24 +462,24 @@ describe("acceptance", () => {
       expect(stateVar(session.media)).toBe(media.idle);
       expect(stateVar(session.media.transport)).toBe(transport.closed);
       expect(session.media.producers.size).toBe(0);
-      // Children before their parent, later siblings first.
-      expect(exits).toEqual([
-        "producer.creating exit cam",
-        "producer.active exit mic",
-        "transport.open exit",
-        "media.active exit",
+      // cam, still creating, has no exit handler; later siblings exit first: the producers before the transport.
+      expect(standing.calls).toEqual([
+        `${produce.id} media.producers[cam]`,
+        `${closeProducer.id} media.producers[mic]`,
+        `${closeSocket.id} media.transport`,
       ]);
     });
 
-    it("open: media is opening while the transport connects, then active with the socket filled in through the transport's result reducer", async () => {
+    it("open: media is opening while the transport connects, then active with the socket filled in through the transport's row of opened", async () => {
       let mediaWhileConnecting: unknown;
-      using _mocks = mockHandlers(transport.open, {
-        transition: async () => {
-          mediaWhileConnecting = stateVar(session.media);
-          return transport.open.results.opened({ socket: Box.of(fakeSocket) });
-        },
-      });
       const session = new Session(world);
+      using _standIns = standIns(
+        session,
+        scripted(connect, async (_args, { answer }) => {
+          mediaWhileConnecting = stateVar(session.media);
+          return answer.opened({ socket: Box.of(fakeSocket) });
+        }),
+      );
 
       const result = await session.open();
 
@@ -453,9 +490,14 @@ describe("acceptance", () => {
       expect(session.media.transport.socket?.deref()).toBe(fakeSocket);
     });
 
-    it("open the world refuses rejects with the refusal, once media is back in idle with its transport closed", async () => {
-      using _mocks = mockHandlers(transport.open, { transition: async () => HandlerResult.rejected("no route") });
+    it("open whose work throws rejects with the error, once media is back in idle with its transport closed", async () => {
       const session = new Session(world);
+      using _standIns = standIns(
+        session,
+        scripted(connect, async () => {
+          throw new Error("no route");
+        }),
+      );
 
       await expect(session.open()).rejects.toThrow("no route");
 
@@ -463,10 +505,10 @@ describe("acceptance", () => {
       expect(stateVar(session.media.transport)).toBe(transport.closed);
     });
 
-    it("close during open aborts it: the transport's transition mock sees the abort, and the session ends idle", async () => {
+    it("close during open aborts it: the transport's work sees the abort, and the session ends idle", async () => {
       const { working, transition } = waitingForAbort();
-      using _mocks = mockHandlers(transport.open, { transition });
       const session = new Session(world);
+      using _standIns = standIns(session, scripted(connect, transition));
 
       const opening = session.open();
       const rejected = expect(opening).rejects.toThrow("aborted by close");

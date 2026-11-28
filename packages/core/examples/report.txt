@@ -4,7 +4,6 @@ driver.activating transitional
 driver.active
 driver.active async
 driver.active reducer stop
-driver.active result loaded
 driver.failed
 driver.failed reducer play
 driver.failed reducer stop
@@ -25,7 +24,6 @@ producer.active
 producer.active async
 producer.active reducer pause
 producer.active reducer resume
-producer.active result created
 producer.creating
 producer.creating transitional
 producer.failed
@@ -33,4 +31,3 @@ transport.closed
 transport.closed initial
 transport.open
 transport.open async
-transport.open result opened
