@@ -27,7 +27,7 @@ import {
 import type { Signal } from "./signal";
 import { isState, type StateInstance } from "./state";
 import { DEF, MESSAGE_KIND, VARIANT } from "./symbols";
-import { StateFlowError } from "./utils";
+import { checkTimeout, StateFlowError } from "./utils";
 
 export enum ResultKind {
   /**
@@ -108,9 +108,6 @@ interface NamedData {
   data: unknown;
 }
 
-// The largest delay setTimeout accepts; a larger one overflows its 32-bit field and fires at once.
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
 // The order merge() ranks kinds in: a later kind wins over an earlier one.
 const MERGE_ORDER: readonly ResultKind[] = [ResultKind.Ignored, ResultKind.OK, ResultKind.Rejected, ResultKind.Error];
 
@@ -135,7 +132,7 @@ export abstract class Result {
   // otherwise. Not readonly: #verdictWith sets it on the copies it makes.
   #outcomeName: string | undefined;
 
-  // What done() waits for: set only on the result of a send whose end, or the fold of a work its step started, is
+  // What done() waits for: set only on the result of a send whose end, or the fold of a work its steps started, is
   // still to come.
   readonly #pending: Promise<Result> | null;
 
@@ -195,14 +192,14 @@ export abstract class Result {
    * own result once it is reduced, or the Error of disposeFlow when it ended the transition first); resolves to the
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
    *
-   * When the send's step started background handlers (see `handlers` in the options of a variant), it resolves once
-   * each answer has folded or the handler ended, to the merge (see merge) of the outcome above with the result of each
-   * answer's fold. Its `outcomes` hold the records of the send's step (a transition's temp step), of each end, and
-   * then, per background handler in the order they started, the handler's own record and those of its fold's step.
-   * Background handlers that a fold, or a transition's end, started are not waited for. An answer folds under the lock
-   * whose send started its handler while that lock is held, so done() awaited inside that lock resolves; awaited under
-   * a later lock of the same target, it waits for that lock's release and never resolves, as settled() does under one's
-   * own lock.
+   * When the send's steps, its own and the ends of the transitions it declared, started background handlers (see
+   * `handlers` in the options of a variant), it resolves once each answer has folded or the handler ended, to the merge
+   * (see merge) of the outcome above with the result of each answer's fold. Its `outcomes` hold the records of the
+   * send's step (a transition's temp step), of each end, and then, per background handler in the order they started,
+   * the handler's own record and those of its fold's step. Background handlers that a fold started are not waited for.
+   * An answer folds under the lock whose send started its handler while that lock is held, so done() awaited inside
+   * that lock resolves; awaited under a later lock of the same target, it waits for that lock's release and never
+   * resolves, as settled() does under one's own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
@@ -592,12 +589,7 @@ export class StateResult<TCallId extends string = never> extends Result {
       throw new StateFlowError("SF075", `StateResult.transition: the options take timeoutMs only, not ${other}`);
     }
     const timeoutMs = options.timeoutMs ?? 500;
-    if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
-      throw new StateFlowError(
-        "SF076",
-        `StateResult.transition: timeoutMs must be a positive finite number <= ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
-      );
-    }
+    checkTimeout("StateResult.transition", timeoutMs);
     return new StateResult(ResultKind.InTransition, "", { next, failed, transition: { temp, timeoutMs } });
   }
 

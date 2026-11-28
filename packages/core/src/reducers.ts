@@ -296,17 +296,12 @@ function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state:
  * node it runs on.
  */
 function addReducers(byName: Record<string, Reducible[]>, records: object, node: Omit<Reducible, "reducer">): void {
-  const reducers = records as Readonly<Record<string, Reducible["reducer"] | undefined>>;
+  const reducers = records as Readonly<Record<string, Reducible["reducer"]>>;
   // The record has no prototype (a variant gets it from build()), so for-in visits its own names only; and no symbol,
   // so FAILURE's reducer, which the engine runs only for a failed step's own nodes, has no list.
   for (const name in reducers) {
-    const reducer = reducers[name];
-    // defineFlow takes undefined under a result's name without a cast; it means no reducer, as an absent name does.
-    // (defineFlow drops it from a signal record.)
-    if (reducer !== undefined) {
-      byName[name] ??= [];
-      byName[name].push({ ...node, reducer });
-    }
+    byName[name] ??= [];
+    byName[name].push({ ...node, reducer: reducers[name] });
   }
 }
 

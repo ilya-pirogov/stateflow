@@ -128,10 +128,12 @@ describe("State Management Module", () => {
       expect(s.a.handlers.done.id).toBe("s.a.done");
     });
 
-    it("build() refuses a variant named items, which is the definition's items() method", () => {
-      expect(() => defineState<{ n: number }>().name("bag").variant("items", { initial: true }).build()).toThrow(
-        "bag: a variant cannot be named items, which is the definition's items() method",
-      );
+    it("build() refuses a variant named items, name, length, caller or arguments, members the definition has already (SF091)", () => {
+      for (const name of ["items", "name", "length", "caller", "arguments"]) {
+        expect(() => defineState<{ n: number }>().name("bag").variant(name, { initial: true }).build(), name).toThrow(
+          `bag: a variant cannot be named ${name}: the definition has a member of that name`,
+        );
+      }
     });
 
     it("should throw error when building without variants", () => {

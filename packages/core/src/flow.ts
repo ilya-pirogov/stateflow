@@ -571,7 +571,9 @@ type DispatchRun = {
   /** The id of the lock whose send made the run, null for a bare dispatch; a queued send keeps the id it was queued
    * under. The node works its steps start fold under that lock while it is held (see foldAnswer). */
   lockId: symbol | null;
-  /** The node works its steps started, which the done() of its result waits for (see awaitNodeWorks). */
+  /** The node works its steps started, which the done() of its result waits for (see awaitNodeWorks). The run of a
+   * transition's end shares its send's list (see endTransition), so the works an end starts join it, even after the
+   * send returned. */
   nodeWorks: NodeWork[];
   /** The records of the outcomes its steps' declared exit, update, enter and call handlers answered, in the order of
    * their calls, which the result of its entry reports (see finish). */
@@ -880,7 +882,8 @@ function prepareSnapshot(target: object, meta: StateFlowMeta): FlowSnapshot {
  *
  * @param target - Object containing the states to be updated
  * @param signal - Signal object that triggers state transitions
- * @param options - `abort`: abort the pending transition with this signal; `mute`: write no log entry
+ * @param options - `abort`: abort the pending transitions this signal's rows answer for (see DispatchOptions);
+ *   `mute`: write no log entry
  * @returns Result object indicating success, failure, or transition status; while a declared transition
  *   runs, a pending result whose `done()` resolves to the end it reached
  * @throws StateFlowError inside a reducer or inside this target's own dispatch, under a held lock, or
@@ -900,7 +903,7 @@ function prepareSnapshot(target: object, meta: StateFlowMeta): FlowSnapshot {
  * // (e.g. page-unload, or a constructor before any lock exists):
  * dispatch(player, signals.dispose({ reason: "page unloaded" }));
  *
- * // Abort a transition that another caller's lock is waiting on:
+ * // Abort the transitions another caller's lock is waiting on, those stop's rows answer for:
  * dispatch(player, signals.stop(), { abort: true });
  * ```
  */
@@ -1177,14 +1180,13 @@ function dispatchNow(
     return takeAnswer(run, committed, answer.work, answer.outcome);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction, []));
-  return run.nodeWorks.length === 0 ? result : awaitNodeWorks(result, run.nodeWorks);
+  return awaitNodeWorks(runPlan(run, committed, prepareDispatch(meta, committed, reduction, [])), run.nodeWorks);
 }
 
 /**
  * Runs the step of `outcome`, the answer of the node work `work`, on the committed snapshot: the row of the work's
  * variant decides it at the work's node, and other states' rows of its name take it (see {@link reduceResult}). The
- * node works that step starts join no done(): only the works a send's step starts do. An answer whose work ended
+ * node works that step starts join no done(): only the works a send's steps start do. An answer whose work ended
  * while it waited for its turn, so that it is no longer its node's work, is Ignored: unlike one that arrives after its
  * work ended (see onNodeWorkAnswered), it was sent already, so its turn has an entry, as every queued send's has.
  */
@@ -2080,8 +2082,9 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  *   handler gets none.
  * - Which run: all of them, but an update handler only when its arguments changed: when what its builder makes from the
  *   new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from, differ
- *   (see {@link sameArgs}). Otherwise it is not called, logged or recorded. In a later round too the instance before is
- *   the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold made.
+ *   (see {@link argsChanged}). Otherwise it is not called, logged or recorded. In a later round too the instance
+ *   before is the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold
+ *   made.
  * - What is collected: each handler's result is logged and its outcome recorded in `run.outcomes`; the outcomes with
  *   data go to `named` with their calls, and the commit delegates the outcomes carry, whatever their kind, to
  *   `delegates`, in the order of the calls.
@@ -2119,12 +2122,8 @@ function runPhase(
       let answered: unknown;
       let result: Result;
       try {
-        const args = asked?.args ?? argsOf(declared, call.instance, call, snapshot);
-        // A round updates only a node no earlier round changed (see runStep), so `from` holds it in this variant.
-        if (
-          kind === "update" &&
-          sameArgs(argsOf(declared, instanceAt(from, call.path) as StateInstance, call, from), args)
-        ) {
+        const args = asked?.args ?? argsOf(declared.spec, call.instance, call, snapshot);
+        if (kind === "update" && !argsChanged(declared.spec, call, from, () => args)) {
           continue;
         }
         answered = callDeclared(declared, args, stepSignal);
@@ -2153,11 +2152,11 @@ function runPhase(
 }
 
 /**
- * The arguments the builder of `declared` makes from `instance`, an instance of the node of `call`, and a reducer's ctx
+ * The arguments the builder of `spec` makes from `instance`, an instance of the node of `call`, and a reducer's ctx
  * on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads the instance and the
  * snapshot and nothing else, as a reducer does. A throw goes to the caller.
  */
-function argsOf({ spec }: Declared, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
+function argsOf(spec: HandlerSpec, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
   const parentPath = above(call.path);
   const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
   // runPhase passes a call's own arguments and never builds them here, so `spec` is another moment's.
@@ -2221,7 +2220,7 @@ function runCommitHandlers(
       const name = declared.ref.id;
       let result: Result = Verdict.ok();
       try {
-        const returned = callDeclared(declared, argsOf(declared, call.instance, call, snapshot), undefined);
+        const returned = callDeclared(declared, argsOf(declared.spec, call.instance, call, snapshot), undefined);
         if (isThenable(returned)) {
           // Not awaited: the step's entry may be delivered before the promise settles, so a rejection can no
           // longer be its handler result.
@@ -2303,7 +2302,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
     declaredFor(meta, call.instance[VARIANT], "transition", call.name).map((declared) => ({
       call,
       ref: declared.ref,
-      invoke: () => callDeclared(declared, argsOf(declared, call.instance, call, end.to), signal),
+      invoke: () => callDeclared(declared, argsOf(declared.spec, call.instance, call, end.to), signal),
     })),
   );
   return { to: end.to, planned };
@@ -2546,12 +2545,11 @@ function endTransition(
 ): { outcome: Result; refused: Refused | null } {
   const cause = reason?.kind === "timeout" ? "timeout" : null;
   const run = {
+    // Keeps the send's nodeWorks: the works this end starts join the send's done() (see awaitNodeWorks).
     ...t.run,
     collector: new ResultCollector(t.run.meta.name, t.run.signal),
     works: t.works,
     committed: undefined,
-    // The node works the end step starts join no done(): only those of the dispatch's own step do.
-    nodeWorks: [],
     outcomes: workRecords(t.works, reason),
   };
   const { target, meta } = run;
@@ -2854,8 +2852,8 @@ function completeAbort(
   let outcome: Result | Promise<Result>;
   try {
     const result = reduction.declared.length > 0 ? startTransition(run, now) : runOk(run, now);
-    // As for any send, the abort's done() waits for the node works its own step started.
-    outcome = (run.nodeWorks.length === 0 ? result : awaitNodeWorks(result, run.nodeWorks)).done();
+    // As for any send, the abort's done() waits for the node works its own steps started.
+    outcome = awaitNodeWorks(result, run.nodeWorks).done();
   } catch (err) {
     // The step threw before its commit (a string form that throws while its changes are logged); no caller is on
     // the stack to take it.
@@ -2930,32 +2928,44 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
 
 /**
  * Restarts each running node work at a node that `done`, a committed step, gave another instance of the same variant,
- * when the work's builder makes other arguments from the new instance, on what the step committed, than from the
- * instance before, on the snapshot the step started from, compared as an update handler's are (see sameArgs): the
- * running work ends as dropped (see endNodeWork), and the work starts again on the new instance. A builder that
- * throws cannot show its arguments are the same, so its work restarts too, and the new start records the throw.
+ * when its arguments changed (see argsChanged): the running work ends as dropped (see endNodeWork), whatever is set for
+ * its handler, and starts again on the new instance when an implementation or a stand-in is set for it.
  */
 function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
   const { meta } = run;
   for (const call of done.update) {
-    for (const declared of declaredFor(meta, call.instance[VARIANT], "background", call.name)) {
-      const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
-      if (running !== undefined && argsChanged(declared, call, done)) {
-        const reason = `the arguments of ${call.name}'s background handler ${declared.ref.id} changed; the handler starts again`;
+    const variant = call.instance[VARIANT];
+    const specs = variant[HANDLERS] as HandlerSpecs;
+    // Every declared handler, not declaredFor's list: that leaves out one with nothing set, whose work must end too.
+    for (const [name, ref] of Object.entries(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
+      const running = meta.nodeWorks.get(nodeWorkKey(call, ref));
+      const spec = specs[name];
+      if (
+        running !== undefined &&
+        argsChanged(spec, call, done.from, () => argsOf(spec, call.instance, call, done.to))
+      ) {
+        const reason = `the arguments of ${call.name}'s background handler ${ref.id} changed; the handler starts again`;
         endNodeWork(meta, running, new TransitionAborted("dropped", "SF101", reason));
-        startNodeWork(run, done.to, call, declared);
+        const again = declaredFor(meta, variant, "background", call.name).find((declared) => declared.ref === ref);
+        if (again !== undefined) {
+          startNodeWork(run, done.to, call, again);
+        }
       }
     }
   }
 }
 
-/** Whether the builder of `declared` makes other arguments for the node of `call`, an update call of `done`, before
- * the step than after it; true when it throws. */
-function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean {
+/**
+ * Whether the builder `spec` makes other arguments for the node of `call`, an update call of the step that started
+ * from `from`, from its instance in `from`, on `from`, than `after` builds from the new instance: when the two differ
+ * in a key one of them lacks, or in a key's value by Object.is (see sameArgs). `after` runs inside the check, so a
+ * throw from either side cannot show they are the same and counts as a change: the handler then runs, or starts, on
+ * the new instance, where a throw is its Error.
+ */
+function argsChanged(spec: HandlerSpec, call: HandlerCall, from: FlowSnapshot, after: () => object): boolean {
   try {
     // An update call's node holds an instance of the same variant on the snapshot the step started from (see runStep).
-    const before = argsOf(declared, instanceAt(done.from, call.path) as StateInstance, call, done.from);
-    return !sameArgs(before, argsOf(declared, call.instance, call, done.to));
+    return !sameArgs(argsOf(spec, instanceAt(from, call.path) as StateInstance, call, from), after());
   } catch {
     return true;
   }
@@ -2997,7 +3007,7 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
   let answered: Promise<Outcome>;
   try {
     // A work may answer at once (see Implementation); its answer is a step of its own either way.
-    const args = argsOf(declared, call.instance, call, snapshot);
+    const args = argsOf(declared.spec, call.instance, call, snapshot);
     answered = Promise.resolve(callDeclared(declared, args, work.controller.signal)).then((value) =>
       checkedOutcome(value, ref.id),
     );
@@ -3142,20 +3152,27 @@ function disposeAnswer(target: object, meta: StateFlowMeta, work: NodeWork, outc
 }
 
 /**
- * `result`, the result of a send whose steps started the node works `started`, as a result whose done() also waits for
+ * `result`, the result of a send whose steps start the node works `started`, as a result whose done() also waits for
  * each of them to fold or end, and resolves to the merge of its own outcome with the result of each fold, carrying the
- * records of what it waited for, then for each work its record and those of its fold's step (see Result.done).
+ * records of what it waited for, then for each work its record and those of its fold's step (see Result.done); `result`
+ * itself when it started none and no end of its transitions is still to come. `started` is read once those ends ran,
+ * since an end that commits after the send returned adds the works it starts to it (see DispatchRun.nodeWorks).
  */
 function awaitNodeWorks(result: Result, started: readonly NodeWork[]): Result {
-  const folds = Promise.all([result.done(), ...started.map((work) => work.fold.promise)]);
-  return result.awaiting(
-    folds.then(([final, ...folded]) =>
-      mergeResults([final, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
-        ...final.outcomes,
-        ...folded.flatMap((each) => [...each.records, ...(each.result?.outcomes ?? [])]),
-      ]),
-    ),
-  );
+  if (started.length === 0 && result.kind !== ResultKind.InTransition) {
+    return result;
+  }
+  const final = result.done().then(async (outcome) => {
+    const folded = await Promise.all(started.map((work) => work.fold.promise));
+    // A merge makes a copy: with nothing to merge, done() gives the end's own Result, the one FlowTap.ended was told.
+    return folded.length === 0
+      ? outcome
+      : mergeResults([outcome, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
+          ...outcome.outcomes,
+          ...folded.flatMap((each) => [...each.records, ...(each.result?.outcomes ?? [])]),
+        ]);
+  });
+  return result.awaiting(final);
 }
 
 /** The message that carries `outcome`, an answer of the node work `work`, to its step (see AnswerMessage). */
@@ -3212,7 +3229,7 @@ function drainQueue(target: object, meta: StateFlowMeta): void {
     }
     try {
       // done() is the result itself, or the end of a transition the send declared, and the folds of the node works
-      // its step started.
+      // its steps started.
       queued.settle(dispatchNow(target, meta, queued.signal, queued.options, queued.lockId).done());
     } catch (err) {
       queued.settle(Verdict.error(err).withSignal(queued.signal));

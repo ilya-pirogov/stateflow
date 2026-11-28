@@ -19,6 +19,7 @@ import {
   rejected,
   type StateManager,
   StateResult,
+  timedOut,
 } from "../..";
 
 declare const sm: StateManager;
@@ -119,6 +120,13 @@ p.variant("a", { handlers: { h: { on: "exit", args: () => ({}), outcomes: { o: o
 p.variant("b", { handlers: { h: { on: "commit", args: () => ({}), outcomes: { o: ok<{ n: 1 }>() } } } }); // EXPECT ERROR
 // A commit handler declares no refusal: it runs after the commit and cannot refuse it.
 p.variant("c", { handlers: { h: { on: "commit", args: () => ({}), outcomes: { o: rejected() } } } }); // EXPECT ERROR
+// The engine answers a timedOut for a background handler only, so no other handler declares one.
+p.variant("d", { handlers: { h: { on: "background", args: () => ({}), outcomes: { late: timedOut(5) } } } });
+p.variant("e", { handlers: { h: { on: "enter", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
+p.variant("f", { handlers: { h: { on: "update", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
+p.variant("g", { handlers: { h: { on: "exit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
+p.variant("i", { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
+p.variant("j", { async: true, handlers: { h: { on: "transition", args: () => ({}), outcomes: { t: timedOut(5) } } } }); // EXPECT ERROR
 
 // The row of an enter or update outcome with data folds it, typed by the outcome's data.
 defineFlow(lamp.on, { outcomes: { lit: (l, { watts }) => ({ ...l, level: watts }) } });
@@ -153,6 +161,20 @@ const close = defineSignal("close");
 const closed = defineFact("close");
 defineState().name("door").signals({ close }).facts({ close: closed }); // EXPECT ERROR
 defineState().name("door").facts({ close: closed }).signals({ close }); // EXPECT ERROR
+// .signals() takes signals and .facts() facts: a fact's factory carries its kind in its type, as a signal's does.
+defineState().name("door").signals({ close }).facts({ closed });
+defineState().name("door").signals({ closed }); // EXPECT ERROR
+defineState().name("door").facts({ close }); // EXPECT ERROR
+// A set typed by an interface, which has no index signature, is taken too.
+interface DoorSignals {
+  readonly close: typeof close;
+}
+interface DoorFacts {
+  readonly closed: typeof closed;
+}
+const doorSignals: DoorSignals = { close };
+const doorFacts: DoorFacts = { closed };
+defineState().name("door").signals(doorSignals).facts(doorFacts);
 
 type Loaded = { manifest: string };
 const signals = { play: defineSignal<{ url: string }>("play"), stop: defineSignal("stop") };

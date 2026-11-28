@@ -40,10 +40,10 @@ export type Signal<TArgs = unknown> = {
   [Symbol.toStringTag]: string;
 } & TArgs;
 
-/** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact, never a background handler's
- * outcome. */
-export interface Message extends Signal {
-  readonly [MESSAGE_KIND]: "signal" | "fact";
+/** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact (`K` says which), never a
+ * background handler's outcome. */
+export interface Message<K extends "signal" | "fact" = "signal" | "fact"> extends Signal {
+  readonly [MESSAGE_KIND]: K;
 }
 
 /**
@@ -63,14 +63,18 @@ export interface OutcomeMessage extends Signal {
 }
 
 /**
- * What defineSignal and defineFact return: the factory of the message, named by its toStringTag, which takes the
- * payload `TArgs` when the message has one and nothing otherwise. The check wraps `TArgs` in a one-element tuple so
+ * What defineSignal and defineFact return: the factory of the message of kind `K`, a signal or a fact, named by its
+ * toStringTag, which takes the payload `TArgs` when the message has one and nothing otherwise. The kind is in the type
+ * so that `.signals()` takes signals only and `.facts()` facts only; `K` defaults to a signal, what defineSignal makes,
+ * where a `Message` with no `K` is either kind. The check wraps `TArgs` in a one-element tuple so
  * that it does not distribute over a union: a union payload gives one factory that takes any member of the union,
  * where a bare `TArgs extends ...` would give a union of factories, one per member, which no argument can call.
  */
-export type SignalDefinition<TArgs = void> = [TArgs] extends [Record<string, unknown>]
-  ? { [Symbol.toStringTag]: string } & ((props: TArgs) => Message & TArgs)
-  : { [Symbol.toStringTag]: string } & (() => Message);
+export type SignalDefinition<TArgs = void, K extends "signal" | "fact" = "signal"> = [TArgs] extends [
+  Record<string, unknown>,
+]
+  ? { [Symbol.toStringTag]: string } & ((props: TArgs) => Message<K> & TArgs)
+  : { [Symbol.toStringTag]: string } & (() => Message<K>);
 
 /**
  * Creates a new signal definition that can trigger state transitions.
@@ -119,17 +123,17 @@ export function defineSignal<TArgs extends Record<string, unknown> | void = void
 export function defineFact<TArgs extends Record<string, unknown> | void = void>(
   name: string,
   stringRepr?: (args: TArgs) => string,
-): SignalDefinition<TArgs> {
+): SignalDefinition<TArgs, "fact"> {
   return defineMessage("fact", name, stringRepr);
 }
 
 /** The factory of the messages of kind `kind` named `name` (see defineSignal and defineFact). */
 // biome-ignore lint/suspicious/noConfusingVoidType: `void` is the intended "no payload" marker for parameterless messages.
-function defineMessage<TArgs extends Record<string, unknown> | void>(
-  kind: "signal" | "fact",
+function defineMessage<TArgs extends Record<string, unknown> | void, K extends "signal" | "fact">(
+  kind: K,
   name: string,
   stringRepr = (args: TArgs) => serializeDebug(args),
-): SignalDefinition<TArgs> {
+): SignalDefinition<TArgs, K> {
   const fn = (p?: Record<string, unknown>) => {
     return Object.freeze({
       ...p,
@@ -145,7 +149,7 @@ function defineMessage<TArgs extends Record<string, unknown> | void>(
     configurable: false,
     enumerable: false,
   });
-  return fn as unknown as SignalDefinition<TArgs>;
+  return fn as unknown as SignalDefinition<TArgs, K>;
 }
 
 /**

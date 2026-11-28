@@ -308,6 +308,29 @@ describe("outcomes of declared synchronous handlers", () => {
 
       expect(failures).toMatchObject([{ kind: "rejected", outcome: "refused", data: { code: 1 } }]);
     });
+
+    it("an undefined FAILURE row is no row, as one left out: the refused step's failed commits, and the result is the refusal", () => {
+      const lamp = defineState<{ watts: number }>()
+        .name("lamp")
+        .signals({ start })
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: { bulb: { on: "enter", args: () => ({}), outcomes: { blown: rejected("the bulb blew") } } },
+        })
+        .variant("broken")
+        .build();
+      defineFlow(lamp.off, { signals: { start: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
+      defineFlow(lamp.broken, { outcomes: { [FAILURE]: undefined } });
+      const target = { lamp: { watts: 60 } };
+      applyFlow(target, [lamp], (sm) => sm.addHandler(lamp.on.handlers.bulb, (_args, { answer }) => answer.blown()), {
+        logHandlers: [() => {}],
+      });
+
+      const result = dispatch(target, start());
+
+      expect([result.kind, result.message]).toEqual([ResultKind.Rejected, "the bulb blew"]);
+      expect(variantOf(target.lamp)).toBe("lamp.broken");
+    });
   });
 
   describe("a commit handler's outcome", () => {

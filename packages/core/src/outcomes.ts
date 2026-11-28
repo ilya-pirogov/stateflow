@@ -32,7 +32,7 @@
  * ```
  */
 import type { ReducerContext } from "./signal";
-import { StateFlowError } from "./utils";
+import { checkTimeout, StateFlowError } from "./utils";
 
 /** What an outcome says of the world: it now matches the state (ok), there was nothing to do (ignored), or it refused. */
 export type OutcomeKind = "ok" | "ignored" | "rejected";
@@ -87,10 +87,12 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
 /**
  * An outcome of kind rejected that the engine answers for a background handler that has not answered within `ms` of its
  * start: the outcome folds as the handler's answer would, and its signal aborts with a TransitionAborted of kind
- * timeout. Only a background handler's timedOut is ever answered, and of several only the first declared; no
- * implementation has a factory for one. It declares no reason: the TransitionAborted says what happened.
+ * timeout. Of several, only the first declared is answered; no implementation has a factory for one. It declares no
+ * reason: the TransitionAborted says what happened.
+ * @throws StateFlowError unless `ms` is a positive finite number up to 2_147_483_647, as a transition's timeoutMs
  */
 export function timedOut(ms: number): TimedOutSpec {
+  checkTimeout("timedOut", ms);
   return Object.freeze({ kind: "rejected", reason: undefined, timeoutMs: ms });
 }
 
@@ -108,6 +110,9 @@ export interface BackgroundSpec<TProps = any, TDefs = any> {
 
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
+
+/** The outcome `O`, but not a timedOut, which the engine answers for a background handler only. */
+type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
 
 // Type-only key: no object holds it at run time.
 declare const BY_CALLER: unique symbol;
@@ -132,7 +137,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 export interface CallSpec {
   readonly on: "call";
   readonly args: PassedByCaller<object>;
-  readonly outcomes: Readonly<Record<string, OutcomeSpec<OutcomeKind, undefined>>>;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec<OutcomeKind, undefined>>>>;
 }
 
 /**
@@ -142,11 +147,8 @@ export interface CallSpec {
  * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
  *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
  *   one refuses the step. An update handler runs only when its arguments changed: when what its builder makes from the
- *   new instance, on the step's target, and from the instance before, on the snapshot the step started from, differ:
- *   in a key one of them lacks, or in a key's value by Object.is. A value the builder reads through its ctx (the
- *   parent, another state) is compared too, but a change there alone gives the node no other instance, so it runs no
- *   update handler. The builder runs on both instances, so a throw on the instance before refuses the step as the
- *   handler's Error;
+ *   new instance, on the step's target, and from the instance before, on the snapshot the step started from, differ
+ *   (see below), or the builder throws on the instance before; a throw on the new instance is the handler's Error;
  * - `exit`, before the commit of a step that leaves the variant at a node: a rejected outcome refuses the step, and an
  *   ok one carries no data, since the node keeps no instance of the variant to fold it into;
  * - `commit`, right after a step that entered the variant committed: it cannot refuse, so it answers ok or ignored,
@@ -160,6 +162,14 @@ export interface CallSpec {
  *
  * `background` declares a handler that runs while the lock is free; see {@link BackgroundSpec}. `call` declares a handler a
  * row runs by answering `StateResult.call`; see {@link CallSpec}.
+ *
+ * Arguments differ, for an update handler and for the restart of a background one, in a key one of them lacks or in a
+ * key's value by Object.is, so a builder returns flat values: a fresh object or array under a key is a change every
+ * time. What a builder reads
+ * through its ctx (the parent, another state) or from a nested state of the node is not watched: a change there alone
+ * is no update of the node, so it runs no update handler and restarts no background handler, and a later update of
+ * the node does not count it as a change either, since the instance before is then built on a snapshot that holds it
+ * already.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | BackgroundSpec<TProps, TDefs>
@@ -167,12 +177,12 @@ export type HandlerSpec<TProps = any, TDefs = any> =
   | {
       readonly on: "enter" | "update" | "transition";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
+      readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
     }
   | {
       readonly on: "exit";
       readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, Plain | OutcomeSpec<"rejected">>>;
+      readonly outcomes: Readonly<Record<string, NotTimedOut<Plain | OutcomeSpec<"rejected">>>>;
     }
   | {
       readonly on: "commit";
@@ -283,14 +293,18 @@ function outcome(fields: Outcome, delegates: ReadonlyArray<() => void>): Delegat
 
 /**
  * @internal Checks that `returned`, what an implementation of the declared handler `id` answered, is an outcome an
- * answer factory made, and returns it as one; any other value throws SF053. Every outcome a factory makes carries its
- * commit delegates, so that key tells it from any other value.
+ * answer factory of that handler made, or {@link noOutcome}, and returns it as one; any other value throws SF053. Every
+ * outcome a factory makes carries its commit delegates, so that key tells it from any other value, and the id of its
+ * handler; noOutcome names no handler, since a stand-in answers it for any.
  */
 export function checkedOutcome(returned: unknown, id: string): Outcome {
   // Cast first: the check below narrows `returned` to an object with a symbol key, which TypeScript will not cast to
   // an Outcome.
   const answered = returned as Outcome;
-  if (typeof returned !== "object" || returned === null || !(DELEGATES in returned)) {
+  if (
+    returned !== noOutcome &&
+    (typeof returned !== "object" || returned === null || !(DELEGATES in returned) || answered.handler !== id)
+  ) {
     throw new StateFlowError("SF053", `Handler '${id}' did not answer with one of its outcomes`);
   }
   return answered;

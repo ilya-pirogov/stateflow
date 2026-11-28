@@ -340,9 +340,9 @@
     "fix": "Pass timeoutMs only."
   },
   "SF076": {
-    "message": "StateResult.transition: timeoutMs must be a positive finite number <= <max>, got <value>",
-    "cause": "timeoutMs is not a positive finite number up to the largest delay setTimeout honours.",
-    "fix": "Pass a timeoutMs above 0 and at most 2147483647."
+    "message": "<where>: timeoutMs must be a positive finite number <= <max>, got <value>",
+    "cause": "A transition's timeoutMs, or the ms of timedOut(ms), is not a positive finite number up to the largest delay setTimeout honours.",
+    "fix": "Pass a timeout above 0 and at most 2147483647."
   },
   "SF078": {
     "message": "State prop `<key>` holds a non-plain class instance `<class>`; wrap live resources in `Box(...)` or expose frozen plain data.",
@@ -410,8 +410,8 @@
     "fix": "Declare at least one variant, one of them initial."
   },
   "SF091": {
-    "message": "<name>: a variant cannot be named items, which is the definition's items() method",
-    "cause": "A variant was named items, the name of the definition's own method.",
+    "message": "<name>: a variant cannot be named <variant>: the definition has a member of that name",
+    "cause": "A variant was named after a member the definition, a function, has already: its items() method, the name and length every function has, or caller and arguments, which a function inherits and which throw when set.",
     "fix": "Name the variant otherwise."
   },
   "SF092": {

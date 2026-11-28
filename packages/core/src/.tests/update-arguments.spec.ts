@@ -9,6 +9,7 @@ import {
   type InstanceOf,
   type Items,
   ok,
+  ResultKind,
   rejected,
   type StateFlowLogEntry,
   type StateManager,
@@ -142,6 +143,73 @@ describe("update handlers run when their arguments changed", () => {
       dispatch(target, pick({ side: "right" }));
 
       expect(moved).toEqual([{ right: undefined }]);
+    });
+
+    it("a builder that throws on the instance before counts as a change: the handler runs on the new arguments, and only a throw on the new instance refuses the step", () => {
+      const dial = defineState<{ level: number }>()
+        .name("dial")
+        .signals({ turn })
+        .variant("set", {
+          initial: true,
+          handlers: {
+            apply: {
+              on: "update",
+              args: ({ level }) => {
+                if (level < 0) {
+                  throw new Error("no level yet");
+                }
+                return { level };
+              },
+              outcomes: { applied: ok() },
+            },
+          },
+        })
+        .build();
+      defineFlow(dial.set, { signals: { turn: (_d, { level }) => ({ level }) } });
+      const target = { dial: { level: -1 } };
+      const levels: number[] = [];
+      apply(target, [dial], (sm) => {
+        sm.addHandler(dial.set.handlers.apply, ({ level }, { answer }) => {
+          levels.push(level);
+          return answer.applied();
+        });
+      });
+
+      expect(dispatch(target, turn({ level: 1 })).kind).toBe(ResultKind.OK);
+      expect(dispatch(target, turn({ level: -2 })).kind).toBe(ResultKind.Error);
+
+      expect(levels).toEqual([1]);
+      expect(target.dial.level).toBe(1);
+    });
+
+    it("the builder runs once on each instance: twice for an update that runs the handler, as for one that does not", () => {
+      let built = 0;
+      const dial = defineState<{ level: number }>()
+        .name("dial")
+        .signals({ turn })
+        .variant("set", {
+          initial: true,
+          handlers: {
+            apply: {
+              on: "update",
+              args: ({ level }) => {
+                built++;
+                return { level };
+              },
+              outcomes: { applied: ok() },
+            },
+          },
+        })
+        .build();
+      defineFlow(dial.set, { signals: { turn: (_d, { level }) => ({ level }) } });
+      const target = { dial: { level: 0 } };
+      apply(target, [dial], (sm) => sm.addHandler(dial.set.handlers.apply, (_args, { answer }) => answer.applied()));
+
+      dispatch(target, turn({ level: 1 }));
+      const changed = built;
+      dispatch(target, turn({ level: 1 }));
+
+      expect([changed, built - changed]).toEqual([2, 2]);
     });
 
     it("a failed step's instance of the same variant runs the handler when its arguments differ from the committed one's, and not when they are equal", () => {

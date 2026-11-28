@@ -36,7 +36,7 @@ import { definitionOf, emptyItems, type Items, isItems } from "./collections";
 import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import type { StateResult } from "./result";
 import { sealProps } from "./seal-props";
-import type { ReducerContext, SignalReducers } from "./signal";
+import type { Message, ReducerContext, SignalReducers } from "./signal";
 import {
   DEF,
   EVENTS,
@@ -538,9 +538,10 @@ interface VariantOptions<TAsync extends boolean, THandlers> {
    * a start instance, which no step entered. The node stays in the variant and takes signals meanwhile. A step that
    * gives the node another instance of the variant keeps the handler running while the builder makes the same
    * arguments from the instance before, on the snapshot the step started from, and from the new one, on what it
-   * committed (compared as an update handler's are); when they differ, the run is aborted and the handler starts again
-   * with the new arguments, and when the builder throws, the run is aborted and the new start records the throw. It
-   * runs once per entry: once it answered or threw, another instance of the variant does not start it again. A step
+   * committed (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the run
+   * is aborted, and the handler starts again with the new arguments when an implementation or a stand-in is set for
+   * it; a new start records a throw on the new instance. It runs once per entry: once it answered or threw, another
+   * instance of the variant does not start it again. A step
    * that leaves the variant at the node aborts the run, and so does disposeFlow; an answer after an abort is dropped.
    * A `timedOut(ms)` among the outcomes is answered by the engine when the handler has not answered within `ms`, and
    * its signal then aborts; the implementation's answer after that is dropped. Otherwise the answer is a step of its
@@ -614,10 +615,11 @@ class StateBuilder<
   }
 
   /**
-   * The signals the state takes, each keyed by its name: a variant's reducer keyed by a signal's name runs for it.
-   * Optional: a state without signals has no signal reducers. No name may be one of its facts' (see `.facts()`).
+   * The signals the state takes, what defineSignal makes, each keyed by its name: a variant's reducer keyed by a
+   * signal's name runs for it. Optional: a state without signals has no signal reducers. No name may be one of its
+   * facts' (see `.facts()`).
    */
-  signals<TArgSignals>(
+  signals<TArgSignals extends { readonly [K in keyof TArgSignals]: (...args: never[]) => Message<"signal"> }>(
     signals: TArgSignals & { readonly [K in keyof TFacts]?: never },
   ): StateBuilder<TProps, TVariants, TArgSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents> {
     const self = this as unknown as StateBuilder<
@@ -636,12 +638,12 @@ class StateBuilder<
   }
 
   /**
-   * The facts the state takes (see defineFact), each keyed by its name: a variant's reducer under `facts` keyed by a
-   * fact's name runs for it (see defineFlow). Optional: a state without facts has no fact reducers. A variant keeps the
-   * reducers of its signals and of its facts in one record by name, so no name may be one of its signals'. The kind
-   * a log entry names comes from the message's factory, defineFact or defineSignal, not from this list.
+   * The facts the state takes, what defineFact makes, each keyed by its name: a variant's reducer under `facts` keyed
+   * by a fact's name runs for it (see defineFlow). Optional: a state without facts has no fact reducers. A variant
+   * keeps the reducers of its signals and of its facts in one record by name, so no name may be one of its signals'.
+   * The kind a log entry names is the message's factory's.
    */
-  facts<TArgFacts>(
+  facts<TArgFacts extends { readonly [K in keyof TArgFacts]: (...args: never[]) => Message<"fact"> }>(
     facts: TArgFacts & { readonly [K in keyof TSignals]?: never },
   ): StateBuilder<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TArgFacts, TEvents> {
     const self = this as unknown as StateBuilder<
@@ -801,9 +803,10 @@ class StateBuilder<
   }
 
   /**
-   * @throws StateFlowError when the state has no name or no variant, a variant is named "items" (the definition's
-   *   own method), or a key of the signals or the facts is not the name of the signal or fact listed under it: a
-   *   reducer is keyed by the name of the message it takes, so a reducer keyed by that key would never run.
+   * @throws StateFlowError when the state has no name or no variant, a variant takes the name of one of the
+   *   definition's own members (items, name, length, caller, arguments), or a key of the signals or the facts is not the name of the signal or fact
+   *   listed under it: a reducer is keyed by the name of the message it takes, so a reducer keyed by that key would
+   *   never run.
    */
   build(): StateDefinition<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents> {
     // A state built without .signals() or .facts() takes none; its rows for them stay empty.
@@ -819,10 +822,13 @@ class StateBuilder<
       throw new StateFlowError("SF090", "No state variants are defined");
     }
 
-    if (this.#variants.some((spec) => spec.name === "items")) {
+    const taken = this.#variants.find((spec) =>
+      ["items", "name", "length", "caller", "arguments"].includes(String(spec.name)),
+    );
+    if (taken !== undefined) {
       throw new StateFlowError(
         "SF091",
-        `${name}: a variant cannot be named items, which is the definition's items() method`,
+        `${name}: a variant cannot be named ${String(taken.name)}: the definition has a member of that name`,
       );
     }
 
@@ -1190,14 +1196,23 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
   if (Object.isFrozen(variant[SIGNAL_REDUCERS])) {
     throw new StateFlowError("SF093", `Flow is already defined: ${String(variant)}`);
   }
-  // The engine reduces a fact as a signal, so a fact's reducer joins the signal reducers by its name. defineFlow takes
-  // undefined under a signal's name without a cast; it means no reducer, so it is not kept.
-  const messages: Readonly<Record<string, unknown>> = { ...rows.signals, ...rows.facts };
-  Object.assign(
-    variant[SIGNAL_REDUCERS],
-    Object.fromEntries(Object.entries(messages).filter(([, reducer]) => reducer !== undefined)),
-  );
+  // The engine reduces a fact as a signal, so a fact's reducer joins the signal reducers by its name.
+  Object.assign(variant[SIGNAL_REDUCERS], definedRows({ ...rows.signals, ...rows.facts }));
   Object.freeze(variant[SIGNAL_REDUCERS]);
-  Object.assign(variant[RESULT_REDUCERS], rows.outcomes);
+  Object.assign(variant[RESULT_REDUCERS], definedRows(rows.outcomes ?? {}));
   Object.freeze(variant[RESULT_REDUCERS]);
+}
+
+/**
+ * `rows` without the names whose row is undefined: defineFlow takes undefined under a name without a cast, and it
+ * means no row, as a name left out does. Reflect.ownKeys, unlike Object.entries, lists symbol keys, so FAILURE's row
+ * is kept, or dropped when undefined.
+ */
+function definedRows(rows: object): object {
+  const byName = rows as Readonly<Record<PropertyKey, unknown>>;
+  return Object.fromEntries(
+    Reflect.ownKeys(byName)
+      .filter((name) => byName[name] !== undefined)
+      .map((name) => [name, byName[name]]),
+  );
 }

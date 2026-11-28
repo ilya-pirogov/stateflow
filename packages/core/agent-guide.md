@@ -337,9 +337,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: The options of StateResult.transition have a key other than timeoutMs.
 - Fix: Pass timeoutMs only.
 
-**SF076** StateResult.transition: timeoutMs must be a positive finite number <= <max>, got <value>
-- Cause: timeoutMs is not a positive finite number up to the largest delay setTimeout honours.
-- Fix: Pass a timeoutMs above 0 and at most 2147483647.
+**SF076** <where>: timeoutMs must be a positive finite number <= <max>, got <value>
+- Cause: A transition's timeoutMs, or the ms of timedOut(ms), is not a positive finite number up to the largest delay setTimeout honours.
+- Fix: Pass a timeout above 0 and at most 2147483647.
 
 **SF078** State prop `<key>` holds a non-plain class instance `<class>`; wrap live resources in `Box(...)` or expose frozen plain data.
 - Cause: A state's props hold a Set, a Map, or an unfrozen instance of a class.
@@ -393,8 +393,8 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: build() was called on a state with no .variant().
 - Fix: Declare at least one variant, one of them initial.
 
-**SF091** <name>: a variant cannot be named items, which is the definition's items() method
-- Cause: A variant was named items, the name of the definition's own method.
+**SF091** <name>: a variant cannot be named <variant>: the definition has a member of that name
+- Cause: A variant was named after a member the definition, a function, has already: its items() method, the name and length every function has, or caller and arguments, which a function inherits and which throw when set.
 - Fix: Name the variant otherwise.
 
 **SF092** <name>: the <kind> <message> is listed under the key <key>; a reducer keyed <key> would never run

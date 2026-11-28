@@ -18,6 +18,7 @@ import {
   type StateManager,
   StateResult,
 } from "..";
+import { answersOf } from "../outcomes";
 import { Verdict } from "../result";
 
 /**
@@ -509,7 +510,8 @@ describe("handler result", () => {
   /**
    * Returns a declared implementation cannot give, since its type answers through its outcomes' factories and refuses a
    * promise from an exit, update or enter handler. A stand-in is untyped, so the engine checks what it returns: a
-   * promise from those moments (SF050) or a value that no answer factory made (SF053) is an Error, as a throw is.
+   * promise from those moments (SF050) or a value that no answer factory of the handler made (SF053) is an Error, as a
+   * throw is.
    */
   describe("returns of a stand-in", () => {
     /** What stands in for a declared handler: untyped, as replaceHandlers takes it. */
@@ -544,6 +546,12 @@ describe("handler result", () => {
       [
         "returns a reducer's StateResult",
         () => StateResult.rejected("refused"),
+        (id) =>
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
+      ],
+      [
+        "returns another handler's outcome",
+        () => answersOf("lamp.on.h", outcomes).done(),
         (id) =>
           `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
       ],

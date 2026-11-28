@@ -53,8 +53,8 @@ import { isThenable, StateFlowError } from "./utils";
  * - a commit handler runs right after the commit, may return a promise, and cannot fail the step: a throw is logged as
  *   its Error, and a promise is not awaited, its rejection reported with console.error.
  * Every one of them runs inside a step, so it may not dispatch to or dispose its own target synchronously: that throws.
- * At every moment, an answer that no answer factory made is an Error (SF053) and counts as a throw of that moment; a
- * commit handler's promise is not awaited, so what it settles to is not checked.
+ * At every moment, an answer that no answer factory of the handler made is an Error (SF053) and counts as a throw of
+ * that moment; a commit handler's promise is not awaited, so what it settles to is not checked.
  *
  * While `R` is a type parameter the moment is not known, so no function is assignable to the type: code generic over a
  * ref types its function by the parts every moment shares, `Parameters<Implementation<R>>` and
@@ -181,7 +181,7 @@ export function stateManager(implementations: Implementations): StateManager {
 /**
  * What the answer of an exit, update, enter or call handler counts as in its step: the Result its outcome becomes (see
  * outcomeResult), or an Error for an answer the engine cannot use. These handlers are synchronous, so a promise is an
- * Error; so is a value that no answer factory made (see checkedOutcome), which throws.
+ * Error; so is a value that no answer factory of the handler made (see checkedOutcome), which throws.
  */
 export function stepResult(answered: unknown, handlerName: string): Result {
   if (isThenable(answered)) {

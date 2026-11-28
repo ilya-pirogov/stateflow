@@ -70,16 +70,17 @@ describe("dummies", () => {
     expect(boiling.kind).toBe(ResultKind.InTransition);
     expect(world.pending(boil).map(({ args }) => args)).toEqual([{ from: 20 }]);
     world.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 100 }));
-    const ended = await boiling.done();
+    // done() would wait for cool too, which the end starts: wait for the end itself.
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect([isIn(k.kettle, "hot"), k.kettle.temp]).toEqual([true, 100]);
-    expect(ended.outcomesOf(beep)).toEqual([]);
     expect(world.calls(beep)).toEqual([{}]);
     expect(world.pending(boil)).toEqual([]);
     expect(world.pending(cool).map(({ args }) => args)).toEqual([{ temp: 100 }]);
 
     world.pending(cool)[0]?.resolve((answer) => answer.cooled({ temp: 30 }));
-    await new Promise((resolve) => setTimeout(resolve, 0)); // the answer folds as a step of its own
+    const ended = await boiling.done();
+    expect(ended.outcomesOf(beep)).toEqual([]);
     expect([isIn(k.kettle, "cold"), k.kettle.temp]).toEqual([true, 30]);
     expect(world.pending(cool)).toEqual([]);
   });
@@ -95,8 +96,12 @@ describe("dummies", () => {
 
     world.answer(boil, ({ from }, answer) => answer.boiled({ temp: from + 80 }));
     world.answer(beep, (_args, answer) => answer.muted());
-    const boiled = await dispatch(k, signals.boil()).done();
+    const boiling = dispatch(k, signals.boil());
+    // done() would wait for cool too, which the end starts: wait for the end itself.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect([isIn(k.kettle, "hot"), k.kettle.temp]).toEqual([true, 100]);
+    world.pending(cool)[0]?.resolve((answer) => answer.cooled({ temp: 30 }));
+    const boiled = await boiling.done();
     expect(boiled.outcomesOf(beep).map(({ name }) => name)).toEqual(["muted"]);
     expect(world.calls(boil)).toEqual([{ from: 20 }, { from: 20 }]);
   });

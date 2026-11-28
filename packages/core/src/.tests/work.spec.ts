@@ -984,9 +984,56 @@ describe("work that does not hold the lock", () => {
       expect(calls).toHaveLength(1);
       expect(String(target.job)).toBe("job.busy(tries=1)");
     });
+
+    it("a running work whose arguments changed ends as dropped (SF101) whatever is set for it, and starts again only when something is: after its stand-in's dispose it does not, and its late answer folds nothing", async () => {
+      const feeder = defineState<{ n: number; seen: number | null }>()
+        .name("feeder")
+        .signals({ open })
+        .variant("off", { initial: true })
+        .variant("live", {
+          handlers: {
+            feed: { on: "background", args: () => ({}), outcomes: { fed: ok<{ n: number }>() } },
+            watch: { on: "background", args: ({ n }) => ({ n }), outcomes: { seen: ok() } },
+          },
+        })
+        .build();
+      defineFlow(feeder.off, { signals: { open: (f) => feeder.live(f) } });
+      defineFlow(feeder.live, { outcomes: { fed: (f, { n }) => ({ ...f, n }), seen: (f) => ({ ...f, seen: f.n }) } });
+      const target = { feeder: { n: 0, seen: null } };
+      applyFlow(target, [feeder], () => {}, { logHandlers: [() => {}] });
+      // Each stand-in's call stays open until the test answers it through the factories of its handler.
+      type Tools = { answer: Readonly<Record<string, (data?: object) => unknown>>; signal: AbortSignal };
+      const calls: Array<{ tools: Tools; resolve: (answer: unknown) => void }> = [];
+      const standIns = replaceHandlers(
+        target,
+        () => (_args, tools) => new Promise((resolve) => calls.push({ tools: tools as Tools, resolve })),
+      );
+      dispatch(target, open());
+      const [feed, watch] = calls;
+      standIns[Symbol.dispose]();
+
+      // feed's answer folds n, which watch's arguments read, while nothing is set for watch any more.
+      feed.resolve(feed.tools.answer.fed({ n: 5 }));
+      await tick();
+      expect(watch.tools.signal.reason).toMatchObject({ kind: "dropped", code: "SF101" });
+      watch.resolve(watch.tools.answer.seen());
+      await tick();
+
+      expect(calls).toHaveLength(2);
+      expect(target.feeder).toMatchObject({ n: 5, seen: null });
+    });
   });
 
   describe("timedOut", () => {
+    it("timedOut takes what a transition's timeoutMs takes: a positive finite number up to 2_147_483_647, and throws otherwise (SF076)", () => {
+      for (const ms of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+        expect(() => timedOut(ms), String(ms)).toThrow(
+          `timedOut: timeoutMs must be a positive finite number <= 2147483647, got ${ms}${suffix("SF076")}`,
+        );
+      }
+      expect(timedOut(2_147_483_647).timeoutMs).toBe(2_147_483_647);
+    });
+
     /**
      * A door whose open enters opening, whose work swing answers swung, or the engine tooSlow after 50 ms; with
      * `transitions` lamps beside it (see warmingLamps).
@@ -1360,6 +1407,85 @@ describe("work that does not hold the lock", () => {
           "deck.spun.show showed",
         ]);
       }
+    });
+
+    it("done() of a send waits for the fold of a background handler that the end of its transition starts, when the transition has work and so ends later", async () => {
+      const tune = defineSignal("tune");
+      const radio = defineState<{ heard: boolean }>()
+        .name("radio")
+        .signals({ tune })
+        .variant("off", { initial: true })
+        .variant("tuning", { transitional: true })
+        .variant("listening", {
+          async: true,
+          handlers: {
+            find: { on: "transition", args: () => ({}), outcomes: { found: ok() } },
+            listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } },
+          },
+        })
+        .build();
+      defineFlow(radio.off, {
+        signals: { tune: (r) => StateResult.transition(radio.listening(r), radio.tuning(r), radio.off(r)) },
+      });
+      defineFlow(radio.tuning, {});
+      defineFlow(radio.listening, { outcomes: { heard: () => ({ heard: true }) } });
+      const listens = controlled<typeof radio.listening.handlers.listen>();
+      const target = { radio: { heard: false } };
+      applyFlow(target, [radio], (sm) => {
+        sm.addHandler(radio.listening.handlers.find, async (_args, { answer }) => answer.found());
+        sm.addHandler(radio.listening.handlers.listen, listens.implementation);
+      });
+      await using send = await lock(target);
+      const resolved = vi.fn();
+      const tuned = send(tune()).done();
+      void tuned.then(resolved);
+      await tick();
+      expect([String(stateVar(target.radio)), target.radio.heard]).toEqual(["radio.listening", false]);
+      expect(resolved).not.toHaveBeenCalled();
+
+      listens.calls[0].resolve(listens.calls[0].tools.answer.heard());
+      const done = await tuned;
+
+      expect(target.radio.heard).toBe(true);
+      expect(done.outcomes.map(({ handler, name }) => `${handler} ${name}`)).toEqual([
+        "radio.listening.find found",
+        "radio.listening.listen heard",
+      ]);
+    });
+
+    it("done() of a send waits for the fold of a background handler that the end of its transition starts, when the transition has no work and so ends inside the send", async () => {
+      const tune = defineSignal("tune");
+      const radio = defineState<{ heard: boolean }>()
+        .name("radio")
+        .signals({ tune })
+        .variant("off", { initial: true })
+        .variant("tuning", { transitional: true })
+        .variant("listening", {
+          async: true,
+          handlers: { listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } } },
+        })
+        .build();
+      defineFlow(radio.off, {
+        signals: { tune: (r) => StateResult.transition(radio.listening(r), radio.tuning(r), radio.off(r)) },
+      });
+      defineFlow(radio.tuning, {});
+      defineFlow(radio.listening, { outcomes: { heard: () => ({ heard: true }) } });
+      const listens = controlled<typeof radio.listening.handlers.listen>();
+      const target = { radio: { heard: false } };
+      applyFlow(target, [radio], (sm) => sm.addHandler(radio.listening.handlers.listen, listens.implementation));
+      await using send = await lock(target);
+      const resolved = vi.fn();
+      const tuned = send(tune()).done();
+      void tuned.then(resolved);
+      await tick();
+      expect([String(stateVar(target.radio)), target.radio.heard]).toEqual(["radio.listening", false]);
+      expect(resolved).not.toHaveBeenCalled();
+
+      listens.calls[0].resolve(listens.calls[0].tools.answer.heard());
+      const done = await tuned;
+
+      expect(target.radio.heard).toBe(true);
+      expect(done.outcomes.map(({ handler, name }) => `${handler} ${name}`)).toEqual(["radio.listening.listen heard"]);
     });
 
     it("done() gives the works' records, each with its fold step's, in the order the works started, neither in the order of their nodes nor in the order they answered", async () => {

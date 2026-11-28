@@ -88,6 +88,23 @@ export class TransitionAborted extends StateFlowError {
   }
 }
 
+// The largest delay setTimeout accepts; a larger one overflows its 32-bit field and fires at once.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Checks `timeoutMs`, which the API named `where` took for a timer on the flow's timers; the message names it as the
+ * field a transition and a timedOut store it in.
+ * @throws StateFlowError unless it is a positive finite number up to the largest delay setTimeout honours
+ */
+export function checkTimeout(where: string, timeoutMs: number): void {
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
+    throw new StateFlowError(
+      "SF076",
+      `${where}: timeoutMs must be a positive finite number <= ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
+    );
+  }
+}
+
 const maxArrayItems = 10;
 const maxStringLen = 25;
 const maxDepth = 3;
