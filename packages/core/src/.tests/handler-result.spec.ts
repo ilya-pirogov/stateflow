@@ -13,6 +13,7 @@ import {
   type Result,
   ResultKind,
   rejected,
+  replaceHandlers,
   type StateFlowLogEntry,
   type StateInstance,
   type StateManager,
@@ -46,13 +47,13 @@ describe("handler result", () => {
   type Answer = (answer: Readonly<Record<string, () => object>>) => unknown;
 
   /**
-   * An implementation of any handler that answers by `answer`. Cast where it is registered: a function written for
-   * every handler does not fit the type addHandler gives one handler's implementation.
+   * An implementation of any handler that answers by `answer`, untyped as a stand-in is. Cast where addHandler registers
+   * it: a function written for every handler does not fit the type addHandler gives one handler's implementation.
    */
   const answering =
     (answer: Answer) =>
-    (_args: object, tools: { answer: object }): unknown =>
-      answer(tools.answer as Readonly<Record<string, () => object>>);
+    (_args: object, tools: object): unknown =>
+      answer((tools as { answer: Readonly<Record<string, () => object>> }).answer);
 
   /**
    * A light whose one declared handler, `h`, is at the moment `kind`: off's exit, on's enter, or on's update, which
@@ -506,92 +507,70 @@ describe("handler result", () => {
   });
 
   /**
-   * Returns that only a handler an adder registered can give: a declared implementation answers through the factories
-   * of its outcomes, and its type refuses a promise from an exit, update or enter handler. The engine checks these
-   * returns of an added handler.
+   * Returns a declared implementation cannot give, since its type answers through its outcomes' factories and refuses a
+   * promise from an exit, update or enter handler. A stand-in is untyped, so the engine checks what it returns: a
+   * promise from those moments (SF050) or a value that no answer factory made (SF053) is an Error, as a throw is.
    */
-  describe("returns of an added handler", () => {
-    const light = defineState<{ n: number }>()
-      .name("light")
-      .signals({ toggle, bump })
-      .variant("off", { initial: true })
-      .variant("on")
-      .build();
-    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
-    defineFlow(light.on, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
+  describe("returns of a stand-in", () => {
+    /** What stands in for a declared handler: untyped, as replaceHandlers takes it. */
+    type StandIn = (args: object, tools: object) => unknown;
 
-    function makeAdded(init: Parameters<typeof applyFlow>[2], entries: StateFlowLogEntry[]): Target {
+    /** A target of `light` whose `h` is `h` and whose mend is `mend`, its entries going to `entries`. The stand-ins stay
+     * in force for the target's life, which is its case's. */
+    function makeStandIns(light: Light, h: StandIn, mend: StandIn, entries: StateFlowLogEntry[] = []): Target {
       const target = { light: { n: 0 } };
-      applyFlow(target, [light], init, { logHandlers: [(entry) => entries.push(entry)] });
+      applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      replaceHandlers(target, (handler) => (handler === light.broken.handlers.mend ? mend : h));
       return target as unknown as Target;
     }
 
-    type Handler = () => HandlerResult;
+    // defineLight declares `h` on off for an exit and on on otherwise.
+    const idOf = (kind: "exit" | "enter" | "update"): string => (kind === "exit" ? "light.off.h" : "light.on.h");
 
-    const addedKinds: [string, (sm: StateManager, h: Handler) => void, (t: Target) => Result, string][] = [
-      ["exit", (sm, h) => sm.addExitHandler(light.off, h), (t) => dispatch(t, toggle()), "light.off(n=0)"],
-      ["enter", (sm, h) => sm.addEnterHandler(light.on, h), (t) => dispatch(t, toggle()), "light.off(n=0)"],
-      [
-        "update",
-        (sm, h) => sm.addUpdateHandler(light.on, h),
-        (t) => {
-          dispatch(t, toggle());
-          return dispatch(t, bump());
-        },
-        "light.on(n=1)",
-      ],
-    ];
-
-    const returns: [string, Handler, ResultKind, string][] = [
+    // What a stand-in returns, and the string form of the Error it gives for the handler `id`.
+    const returns: [string, StandIn, (id: string) => string][] = [
       [
         "returns a promise",
-        // Only a cast gets an async handler past the type: enter, exit and update handlers are synchronous.
-        async function later() {
-          return HandlerResult.ok();
-        } as unknown as Handler,
-        ResultKind.Error,
-        "StateFlowError: Handler 'later' returned a promise; enter, exit and update handlers are synchronous [SF050] Return a HandlerResult synchronously; put the waiting in a transition handler.",
+        answering(async (answer) => answer.done()),
+        (id) =>
+          `StateFlowError: Handler '${id}' returned a promise; enter, exit, update and call handlers are synchronous [SF050] Answer synchronously; put the waiting in a transition or background handler.`,
       ],
       [
-        "returns no HandlerResult",
-        // Only a cast gets a handler that returns nothing past the type, as plain JavaScript would.
-        function forgetful() {} as unknown as Handler,
-        ResultKind.Error,
-        "StateFlowError: Handler 'forgetful' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
+        "returns nothing",
+        () => undefined,
+        (id) =>
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
       ],
       [
         "returns a reducer's StateResult",
-        // This and the merge below need a cast too: a StateResult or an engine result is no HandlerResult to the
-        // type either, and the engine's check refuses them in plain JavaScript.
-        function reducerResult() {
-          return StateResult.rejected("refused");
-        } as unknown as Handler,
-        ResultKind.Error,
-        "StateFlowError: Handler 'reducerResult' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
+        () => StateResult.rejected("refused"),
+        (id) =>
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
       ],
       [
         "returns a merge",
-        function merged() {
-          return HandlerResult.ok().merge(HandlerResult.ok());
-        } as unknown as Handler,
-        ResultKind.Error,
-        "StateFlowError: Handler 'merged' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
+        () => HandlerResult.ok().merge(HandlerResult.ok()),
+        (id) =>
+          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.`,
       ],
     ];
 
     it.each(
-      addedKinds.flatMap(([kind, add, run, before]) =>
-        returns.map(
-          ([what, handler, resultKind, text]) => [kind, what, add, run, before, handler, resultKind, text] as const,
-        ),
+      kinds.flatMap(([kind, run, before]) =>
+        returns.map(([what, standIn, text]) => [kind, what, run, before, standIn, text(idOf(kind))] as const),
       ),
-    )("an %s handler that %s refuses the dispatch: nothing commits, the result is the failure, and its handler result carries it", async (kind, _what, add, run, before, handler, resultKind, text) => {
+    )("an %s stand-in that %s refuses the dispatch: nothing commits, the result is the failure, and its handler result carries it", async (kind, _what, run, before, standIn, text) => {
       const entries: StateFlowLogEntry[] = [];
-      const target = makeAdded((sm) => add(sm, handler), entries);
+      const target = makeStandIns(
+        defineLight(kind),
+        standIn,
+        answering((a) => a.done()),
+        entries,
+      );
 
       const result = run(target);
 
-      expect(result.kind).toBe(resultKind);
+      expect(result.kind).toBe(ResultKind.Error);
       expect(String(result)).toBe(text);
       expect(String(target.light)).toBe(before);
       await tick();
@@ -601,74 +580,66 @@ describe("handler result", () => {
       expect(entry.handlerResults).toEqual([expect.objectContaining({ type: kind, stateName: "light", result: text })]);
     });
 
-    /** A light like the one above whose reducers declare failed: toggle and bump go to broken when a handler refuses. */
-    function defineFailingLight() {
-      const lamp = defineState<{ n: number }>()
-        .name("light")
-        .signals({ toggle, bump })
-        .variant("off", { initial: true })
-        .variant("on")
-        .variant("broken")
-        .build();
-      defineFlow(lamp.off, { signals: { toggle: (s) => StateResult.ok(lamp.on({ n: s.n + 1 }), lamp.broken(s)) } });
-      defineFlow(lamp.on, { signals: { bump: (s) => StateResult.ok(lamp.on({ n: s.n + 1 }), lamp.broken(s)) } });
-      return lamp;
-    }
-    type FailingLight = ReturnType<typeof defineFailingLight>;
-
-    const failingAddedKinds: [
-      string,
-      (sm: StateManager, lamp: FailingLight, h: Handler) => void,
-      (t: Target) => Result,
-      string,
-    ][] = [
-      ["enter", (sm, lamp, h) => sm.addEnterHandler(lamp.on, h), (t) => dispatch(t, toggle()), "light.broken(n=0)"],
-      [
-        "update",
-        (sm, lamp, h) => sm.addUpdateHandler(lamp.on, h),
-        (t) => {
-          dispatch(t, toggle());
-          return dispatch(t, bump());
-        },
-        "light.broken(n=1)",
-      ],
-    ];
-
     it.each(
-      failingAddedKinds.flatMap(([kind, add, run, end]) =>
-        returns.map(
-          ([what, handler, resultKind, text]) => [kind, what, add, run, end, handler, resultKind, text] as const,
-        ),
+      failingKinds.flatMap(([kind, run, end]) =>
+        returns.map(([what, standIn, text]) => [kind, what, run, end, standIn, text(idOf(kind))] as const),
       ),
-    )("with failed declared, an %s handler that %s takes the state to failed, and the result is the failure", (_kind, _what, add, run, end, handler, resultKind, text) => {
-      const lamp = defineFailingLight();
-      const target = { light: { n: 0 } };
-      applyFlow(target, [lamp], (sm) => add(sm, lamp, handler));
-      const typed = target as unknown as Target;
+    )("with failed declared, an %s stand-in that %s takes the state to failed, and the result is the failure", (kind, _what, run, end, standIn, text) => {
+      const target = makeStandIns(
+        defineLight(kind, true),
+        standIn,
+        answering((a) => a.done()),
+      );
 
-      const result = run(typed);
+      const result = run(target);
 
-      expect(result.kind).toBe(resultKind);
+      expect(result.kind).toBe(ResultKind.Error);
       expect(String(result)).toBe(text);
-      expect(String(typed.light)).toBe(end);
+      expect(String(target.light)).toBe(end);
     });
 
     it.each(
       returns,
-    )("a failed step's handler that %s does not stop its commit: failed commits, and the result is an Error", (_what, handler, _kind, text) => {
-      const lamp = defineFailingLight();
-      const target = { light: { n: 0 } };
-      applyFlow(target, [lamp], (sm) => {
-        sm.addEnterHandler(lamp.on, () => HandlerResult.rejected("not now"));
-        sm.addEnterHandler(lamp.broken, handler);
-      });
+    )("a failed step's stand-in that %s does not stop its commit: failed commits, and the result is an Error", (_what, standIn, text) => {
+      const target = makeStandIns(
+        defineLight("enter", true),
+        answering((a) => a.refused()),
+        standIn,
+      );
 
       const result = dispatch(target, toggle());
 
-      expect(String((target as unknown as Target).light)).toBe("light.broken(n=0)");
+      expect(String(target.light)).toBe("light.broken(n=0)");
       // The failed step's failure outranks the step's Rejected: an Error stays itself, a Rejected becomes an Error.
       expect(result.kind).toBe(ResultKind.Error);
-      expect(String(result)).toBe(text);
+      expect(String(result)).toBe(text("light.broken.mend"));
+    });
+
+    it("a commit handler's stand-in that returns a value no answer factory made cannot refuse: its handler result carries the Error (SF053), the commit stands and the result is OK", async () => {
+      const light = defineState<{ n: number }>()
+        .name("light")
+        .signals({ toggle })
+        .variant("off", { initial: true })
+        .variant("on", { handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } } })
+        .build();
+      defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+      const entries: StateFlowLogEntry[] = [];
+      const target = { light: { n: 0 } };
+      applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      using _standIns = replaceHandlers(target, () => () => HandlerResult.ok());
+
+      expect(dispatch(target, toggle()).kind).toBe(ResultKind.OK);
+
+      expect(String(target.light)).toBe("light.on(n=1)");
+      await tick();
+      expect(entries[0].handlerResults).toEqual([
+        expect.objectContaining({
+          type: "commit",
+          stateName: "light",
+          result:
+            "StateFlowError: Handler 'light.on.announce' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        }),
+      ]);
     });
   });
 });

@@ -459,7 +459,19 @@ describe("abort", () => {
       });
     });
 
-    it("a stand-in that returns no promise rolls the transition back at once, without waiting for the others", async () => {
+    // A stand-in is untyped, so nothing refuses these returns before the engine does.
+    it.each([
+      [
+        "no promise",
+        () => HandlerResult.ok(),
+        "failed: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its HandlerResult. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+      ],
+      [
+        "a promise of a value that is no outcome",
+        async () => 42,
+        "failed: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+      ],
+    ])("a stand-in that returns %s rolls the transition back at once, without waiting for the others", async (_what, standIn, message) => {
       const job = defineJob(
         jobShape({
           done: {
@@ -470,15 +482,33 @@ describe("abort", () => {
       );
       let workSignal: AbortSignal | undefined;
       const t = make(job, () => {});
-      // A stand-in is untyped, so nothing refuses a return that is no promise before the engine does.
       using _standIns = replaceHandlers(t, (handler) =>
         handler === job.done.handlers.waits
           ? (_args, tools) => {
               workSignal = (tools as { signal: AbortSignal }).signal;
               return new Promise<never>(() => {});
             }
-          : () => HandlerResult.ok(),
+          : standIn,
       );
+
+      const r = dispatch(t, start());
+      const outcome = await r.done();
+
+      expect(outcome.kind).toBe(ResultKind.Error);
+      expect(String(t.job)).toBe("job.failed(n=0)");
+      expect(workSignal?.reason).toMatchObject({ kind: "failed", message });
+    });
+
+    it("an added handler that settles to HandlerResult.error rolls the transition back at once, without waiting for the others", async () => {
+      const job = defineJob(jobShape());
+      let workSignal: AbortSignal | undefined;
+      const t = make(job, (sm) => {
+        sm.addTransitionHandler(job.done, (_next, _snapshot, _prev, _key, signal) => {
+          workSignal = signal;
+          return new Promise<HandlerResult>(() => {});
+        });
+        sm.addTransitionHandler(job.done, async () => HandlerResult.error(new Error("broken")));
+      });
 
       const r = dispatch(t, start());
       const outcome = await r.done();
@@ -487,42 +517,8 @@ describe("abort", () => {
       expect(String(t.job)).toBe("job.failed(n=0)");
       expect(workSignal?.reason).toMatchObject({
         kind: "failed",
-        message:
-          "failed: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its HandlerResult. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+        message: "failed: broken [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       });
-    });
-
-    // Returns the engine checks only from an added transition handler: a declared implementation answers through its
-    // factories, and a stand-in's answer is taken as an outcome.
-    it.each([
-      [
-        "an Error",
-        async () => HandlerResult.error(new Error("broken")),
-        "failed: broken [SF034] Read the refusal in the message; stop the work and release what it acquired.",
-      ],
-      [
-        "a value that is no HandlerResult",
-        async () => 42,
-        "failed: Handler 'work' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
-      ],
-    ])("an added handler that settles to %s rolls the transition back at once, without waiting for the others", async (_what, settle, message) => {
-      const job = defineJob(jobShape());
-      let workSignal: AbortSignal | undefined;
-      const t = make(job, (sm) => {
-        sm.addTransitionHandler(job.done, (_next, _snapshot, _prev, _key, signal) => {
-          workSignal = signal;
-          return new Promise<HandlerResult>(() => {});
-        });
-        // The cases break the handler type on purpose, hence the cast.
-        sm.addTransitionHandler(job.done, Object.defineProperty(settle, "name", { value: "work" }) as never);
-      });
-
-      const r = dispatch(t, start());
-      const outcome = await r.done();
-
-      expect(outcome.kind).toBe(ResultKind.Error);
-      expect(String(t.job)).toBe("job.failed(n=0)");
-      expect(workSignal?.reason).toMatchObject({ kind: "failed", message });
     });
 
     it.each([

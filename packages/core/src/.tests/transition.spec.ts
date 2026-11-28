@@ -792,6 +792,37 @@ describe("transition", () => {
         text: "Error: then getter boom",
         reason: "then getter boom",
       },
+      {
+        what: "a promise of a value that is no outcome",
+        standIn: async () => 42,
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        reason:
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+      },
+      {
+        // A result of the engine's own kinds is no outcome either.
+        what: "a promise of a pending result",
+        standIn: async () => Verdict.pending(Promise.resolve(Verdict.ok())),
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        reason:
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+      },
+      {
+        // The engine reads no prototype to tell an outcome: the value is simply no outcome.
+        what: "a promise of a value whose prototype throws when it is read",
+        standIn: async () =>
+          new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                throw new Error("proto boom");
+              },
+            },
+          ),
+        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+        reason:
+          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
+      },
     ])("a stand-in work that returns $what takes the node to failed, whose FAILURE reducer, when its variant has one, gets the refusal's reason; done() gives the refusal, and the failed entry the work's handler result", async ({
       standIn,
       text,
@@ -831,22 +862,10 @@ describe("transition", () => {
       }
     });
 
-    // Returns the engine checks only from an added transition handler: a declared implementation answers through its
-    // factories, and a stand-in's answer is taken as an outcome.
+    // What only an added transition handler gives: a HandlerResult.error, and a value whose prototype throws while
+    // the engine reads it to tell a HandlerResult.
     it.each([
       ["an Error", () => settling(10, () => HandlerResult.error(new Error("broken")))(), "Error: broken", "broken"],
-      [
-        "a value that is no HandlerResult",
-        async () => 42,
-        "StateFlowError: Handler 'work' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
-        "Handler 'work' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
-      ],
-      [
-        "a pending result",
-        async () => Verdict.pending(Promise.resolve(Verdict.ok())),
-        "StateFlowError: Handler 'work' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
-        "Handler 'work' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
-      ],
       [
         "a value whose prototype throws when it is checked",
         async () =>
@@ -2113,46 +2132,48 @@ describe("transition", () => {
       expect(String(both.job)).toBe("job.done(n=1)");
     });
 
-    // Returns the engine checks only from an added handler: a declared implementation answers through its factories,
-    // and its type refuses a promise from an exit, update or enter handler; a stand-in's answer is taken as an outcome.
-    it("a handler that returns a reducer's StateResult, or an enter handler that returns a promise, is an Error that refuses the dispatch", async () => {
+    // A stand-in is untyped, so nothing refuses these returns before the engine does.
+    it("a stand-in that returns a reducer's StateResult, or an enter stand-in that returns a promise, is an Error that refuses the dispatch", async () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown): void => {
         unhandled.push(reason);
       };
       process.on("unhandledRejection", onUnhandled);
       try {
-        const lamp = defineState<{ n: number }>()
-          .name("lamp")
-          .signals({ start })
-          .variant("off", { initial: true })
-          .variant("on")
-          .variant("broken")
-          .build();
-        defineFlow(lamp.off, { start: (s) => lamp.on(s) });
-        const cases: [string, Parameters<typeof applyFlow>[2], string][] = [
+        /** A lamp whose one declared handler, `h`, is off's exit or on's enter; start switches it on. */
+        const defineLamp = (kind: "exit" | "enter") => {
+          const h = { on: kind, args: () => ({}), outcomes: { done: ok() } };
+          const lamp = defineState<{ n: number }>()
+            .name("lamp")
+            .signals({ start })
+            .variant("off", { initial: true, handlers: kind === "exit" ? { h } : {} })
+            .variant("on", { handlers: kind === "enter" ? { h } : {} })
+            .variant("broken")
+            .build();
+          defineFlow(lamp.off, { signals: { start: (s) => lamp.on(s) } });
+          return lamp;
+        };
+        type Lamp = ReturnType<typeof defineLamp>;
+        const cases: ["exit" | "enter", (lamp: Lamp) => () => unknown, string][] = [
           [
             "exit",
-            (sm) =>
-              sm.addExitHandler(lamp.off, function declares() {
-                // A reducer's result breaks the handler type on purpose, hence the cast.
-                return StateResult.transition(lamp.on({ n: 1 }), lamp.broken({ n: 1 }), lamp.off({ n: 1 })) as never;
-              }),
-            "StateFlowError: Handler 'declares' did not return a HandlerResult [SF053] Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.",
+            (lamp) => () => StateResult.transition(lamp.on({ n: 1 }), lamp.broken({ n: 1 }), lamp.off({ n: 1 })),
+            "StateFlowError: Handler 'lamp.off.h' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.",
           ],
           [
             "enter",
-            (sm) =>
-              sm.addEnterHandler(lamp.on, async function asyncEnter() {
-                throw new Error("rejected later");
-              } as never),
-            "StateFlowError: Handler 'asyncEnter' returned a promise; enter, exit and update handlers are synchronous [SF050] Return a HandlerResult synchronously; put the waiting in a transition handler.",
+            () => async () => {
+              throw new Error("rejected later");
+            },
+            "StateFlowError: Handler 'lamp.on.h' returned a promise; enter, exit, update and call handlers are synchronous [SF050] Answer synchronously; put the waiting in a transition or background handler.",
           ],
         ];
-        for (const [type, init, text] of cases) {
+        for (const [type, standIn, text] of cases) {
+          const lamp = defineLamp(type);
           const entries: StateFlowLogEntry[] = [];
           const target = { lamp: { n: 0 } };
-          applyFlow(target, [lamp], init, { logHandlers: [(entry) => entries.push(entry)] });
+          applyFlow(target, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+          using _standIns = replaceHandlers(target, () => standIn(lamp));
 
           const r = dispatch(target, start());
 

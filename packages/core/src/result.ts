@@ -296,8 +296,8 @@ export abstract class Result {
     return this.#data;
   }
 
-  /** @internal The name of the declared outcome a handler answered, which this result reports, as `data` is kept: a
-   * copy or a merge keeps the winner's. Undefined for every other result. */
+  /** The name of the declared outcome this result reports (a merge keeps the winning result's), or undefined when no
+   * declared handler answered it. */
   get outcomeName(): string | undefined {
     return this.#outcomeName;
   }

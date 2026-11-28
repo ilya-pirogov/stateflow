@@ -247,9 +247,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A transition handler was registered or mocked on a variant not marked async.
 - Fix: Declare the variant with { async: true }, or use an enter handler.
 
-**SF050** Handler '<handler>' returned a promise; enter, exit and update handlers are synchronous
-- Cause: An enter, exit or update handler is async or returned a promise.
-- Fix: Return a HandlerResult synchronously; put the waiting in a transition handler.
+**SF050** Handler '<handler>' returned a promise; enter, exit, update and call handlers are synchronous
+- Cause: An enter, exit, update or call handler is async or returned a promise.
+- Fix: Answer synchronously; put the waiting in a transition or background handler.
 
 **SF051** exit handler '<handler>' returned the named result <name>; only an enter, update or transition handler may
 - Cause: An exit handler returned a named result; the node it leaves holds no instance to fold it into.
@@ -259,9 +259,9 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A transition handler returned a value that is not a promise.
 - Fix: Make the transition handler async, or return a promise of its HandlerResult.
 
-**SF053** Handler '<handler>' did not return a HandlerResult
-- Cause: A handler returned, or its promise resolved to, something other than a HandlerResult.
-- Fix: Return HandlerResult.ok(), a refusal, an error, or a named result of the variant.
+**SF053** Handler '<handler>' did not answer with one of its outcomes
+- Cause: A handler returned, or its promise resolved to, a value no answer factory made (for a declared handler) or that is no HandlerResult (for one an adder registered).
+- Fix: Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult.
 
 **SF054** Handler '<handler>' on <variant> returned <variant>'s named result <name>
 - Cause: A handler returned a named result of another variant than the one it was registered on.

@@ -22,6 +22,7 @@ import {
   type Result,
   ResultKind,
   rejected,
+  replaceHandlers,
   StateFlowError,
   type StateFlowLogEntry,
   type StateManager,
@@ -702,6 +703,30 @@ describe("work that does not hold the lock", () => {
       ]);
       expect(fromRejection.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "error", data: rejection }]);
       expect([variantOf(target.mic), variantOf(other.target.mic)]).toEqual(["mic.live", "mic.live"]);
+      expect(entries).toHaveLength(1);
+    });
+
+    it("a stand-in's answer that no answer factory made is an Error (SF053), as a throw is: it folds nothing, the node stays, and done() records it as an error", async () => {
+      const mic = defineMic();
+      const { target, entries } = applyMic(mic, (_args, { answer }) => answer.alreadyOpen());
+      // The stand-in runs in place of that implementation. It is untyped, so nothing refuses its answer before the
+      // engine does: an object shaped as the outcome gotTrack that no answer factory made.
+      using _standIns = replaceHandlers(target, () => async () => ({ kind: "ok", name: "gotTrack" }));
+
+      const done = await dispatch(target, open()).done();
+      await tick();
+
+      expect(done.kind).toBe(ResultKind.OK);
+      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([
+        {
+          kind: "error",
+          data: {
+            code: "SF053",
+            message: `Handler 'mic.live.openTrack' did not answer with one of its outcomes${suffix("SF053")}`,
+          },
+        },
+      ]);
+      expect(variantOf(target.mic)).toBe("mic.live");
       expect(entries).toHaveLength(1);
     });
 

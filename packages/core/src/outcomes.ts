@@ -32,6 +32,7 @@
  * ```
  */
 import type { ReducerContext } from "./signal";
+import { StateFlowError } from "./utils";
 
 /** What an outcome says of the world: it now matches the state (ok), there was nothing to do (ignored), or it refused. */
 export type OutcomeKind = "ok" | "ignored" | "rejected";
@@ -273,6 +274,21 @@ function outcome(fields: Outcome, delegates: ReadonlyArray<() => void>): Delegat
     [DELEGATES]: delegates,
     onCommit: (...more: Array<() => void>) => outcome(fields, [...delegates, ...more]),
   });
+}
+
+/**
+ * @internal Checks that `returned`, what an implementation of the declared handler `id` answered, is an outcome an
+ * answer factory made, and returns it as one; any other value throws SF053. Every outcome a factory makes carries its
+ * commit delegates, so that key tells it from any other value.
+ */
+export function checkedOutcome(returned: unknown, id: string): Outcome {
+  // Cast first: the check below narrows `returned` to an object with a symbol key, which TypeScript will not cast to
+  // an Outcome.
+  const answered = returned as Outcome;
+  if (typeof returned !== "object" || returned === null || !(DELEGATES in returned)) {
+    throw new StateFlowError("SF053", `Handler '${id}' did not answer with one of its outcomes`);
+  }
+  return answered;
 }
 
 /** @internal The commit delegates `answered`, an outcome an answer factory made, carries, in the order they run. */

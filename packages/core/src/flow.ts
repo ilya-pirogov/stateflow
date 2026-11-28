@@ -75,6 +75,7 @@ import {
 import {
   answersOf,
   type CallSpec,
+  checkedOutcome,
   type HandlerRef,
   type HandlerSpec,
   type HandlerSpecs,
@@ -2320,8 +2321,10 @@ function runPhase(
         if (answered === UNCHANGED) {
           continue;
         }
-        // A declared handler's outcome becomes the HandlerResult the step takes.
-        const returned = ref === null ? answered : outcomeResult(answered as Outcome, variant);
+        // A declared handler's outcome becomes the HandlerResult the step takes; a promise goes on as it is, and
+        // stepResult refuses it.
+        const returned =
+          ref === null || isThenable(answered) ? answered : outcomeResult(checkedOutcome(answered, name), variant);
         result = stepResult(returned, name, kind, variant);
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw.
@@ -2437,7 +2440,7 @@ function runCommitHandlers(
           });
         } else if (ref !== null) {
           // An added commit handler's return is ignored; a declared one's is the outcome the entry logs.
-          result = outcomeResult(returned as Outcome, variant);
+          result = outcomeResult(checkedOutcome(returned, name), variant);
         }
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw either.
@@ -2646,7 +2649,7 @@ function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly Planned
           return work.ref === null || !isThenable(returned)
             ? returned
             : Promise.resolve(returned).then((answered) => {
-                work.answered = answered as Outcome;
+                work.answered = checkedOutcome(answered, work.name);
                 return outcomeResult(work.answered, variant);
               });
         },
@@ -3203,9 +3206,9 @@ function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
 /**
  * Starts the node work `declared` on the node of `call`, an enter or update call of a step that committed `snapshot`:
  * its implementation gets the arguments its builder makes from the node's committed instance, with the work's signal
- * (see argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, or a rejection, to onNodeWorkFailed. The
- * first timedOut declared among its outcomes sets its timer on the flow's timers once the implementation returned (see
- * onNodeWorkTimedOut).
+ * (see argsOf). Its answer goes to onNodeWorkAnswered; a throw from either, a rejection, or an answer that no answer
+ * factory made (SF053) to onNodeWorkFailed. The first timedOut declared among its outcomes sets its timer on the
+ * flow's timers once the implementation returned (see onNodeWorkTimedOut).
  */
 function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
@@ -3224,7 +3227,9 @@ function startNodeWork(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCa
   try {
     // A work may answer at once (see Implementation); its answer is a step of its own either way.
     const args = argsOf(declared, call.instance, call, snapshot);
-    answered = Promise.resolve(callDeclared(declared, args, work.controller.signal) as Outcome | Promise<Outcome>);
+    answered = Promise.resolve(callDeclared(declared, args, work.controller.signal)).then((value) =>
+      checkedOutcome(value, ref.id),
+    );
   } catch (error) {
     onNodeWorkFailed(meta, work, error);
     return;

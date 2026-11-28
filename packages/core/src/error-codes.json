@@ -245,9 +245,9 @@
     "fix": "Declare the variant with { async: true }, or use an enter handler."
   },
   "SF050": {
-    "message": "Handler '<handler>' returned a promise; enter, exit and update handlers are synchronous",
-    "cause": "An enter, exit or update handler is async or returned a promise.",
-    "fix": "Return a HandlerResult synchronously; put the waiting in a transition handler."
+    "message": "Handler '<handler>' returned a promise; enter, exit, update and call handlers are synchronous",
+    "cause": "An enter, exit, update or call handler is async or returned a promise.",
+    "fix": "Answer synchronously; put the waiting in a transition or background handler."
   },
   "SF051": {
     "message": "exit handler '<handler>' returned the named result <name>; only an enter, update or transition handler may",
@@ -260,9 +260,9 @@
     "fix": "Make the transition handler async, or return a promise of its HandlerResult."
   },
   "SF053": {
-    "message": "Handler '<handler>' did not return a HandlerResult",
-    "cause": "A handler returned, or its promise resolved to, something other than a HandlerResult.",
-    "fix": "Return HandlerResult.ok(), a refusal, an error, or a named result of the variant."
+    "message": "Handler '<handler>' did not answer with one of its outcomes",
+    "cause": "A handler returned, or its promise resolved to, a value no answer factory made (for a declared handler) or that is no HandlerResult (for one an adder registered).",
+    "fix": "Answer through the factories the implementation gets, answer.<outcome>(); an added handler returns a HandlerResult."
   },
   "SF054": {
     "message": "Handler '<handler>' on <variant> returned <variant>'s named result <name>",

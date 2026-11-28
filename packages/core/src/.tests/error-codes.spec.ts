@@ -367,7 +367,10 @@ describe("error codes", () => {
         code: "SF053",
         errors: [
           { name: "Error", message: "no bulb" },
-          { name: "StateFlowError", message: `Handler 'notAResult' did not return a HandlerResult${suffix("SF053")}` },
+          {
+            name: "StateFlowError",
+            message: `Handler 'notAResult' did not answer with one of its outcomes${suffix("SF053")}`,
+          },
         ],
       },
     ]);

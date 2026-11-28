@@ -146,6 +146,8 @@ export type CommitHandler<V> = (
  *   addHandler refuses any other return in its type; a return that is no promise (SF052), a throw or a rejection is
  *   an Error that ends the transition in its failed.
  * Every one of them runs inside a step, so it may not dispatch to or dispose its own target synchronously: that throws.
+ * At every moment, an answer that no answer factory made is an Error (SF053) and counts as a throw of that moment; a
+ * commit handler's promise is not awaited, so what it settles to is not checked.
  *
  * It is one function type for every moment, which differ in the tools only, so code generic over a ref can write an
  * implementation: a return type that depended on the moment would refuse every function while the ref is not known.
@@ -552,7 +554,7 @@ export function stepResult(
     return Verdict.error(
       new StateFlowError(
         "SF050",
-        `Handler '${handlerName}' returned a promise; enter, exit and update handlers are synchronous`,
+        `Handler '${handlerName}' returned a promise; enter, exit, update and call handlers are synchronous`,
       ),
     );
   }
@@ -594,10 +596,13 @@ export function transitionResult(call: () => unknown, handlerName: string, varia
 }
 
 /** What a handler's (resolved) return counts as for an entry into `variant`: the HandlerResult itself, or an
- * Error for any other value and for a named result of another variant. */
+ * Error for any other value and for a named result of another variant. Its SF053 is the one a declared handler's
+ * answer that no answer factory made raises too (see checkedOutcome). */
 function entryResult(value: unknown, handlerName: string, variant: StateVariant): Result {
   if (!(value instanceof HandlerResult)) {
-    return Verdict.error(new StateFlowError("SF053", `Handler '${handlerName}' did not return a HandlerResult`));
+    return Verdict.error(
+      new StateFlowError("SF053", `Handler '${handlerName}' did not answer with one of its outcomes`),
+    );
   }
   const named = value.named;
   if (named !== null && named.variant !== variant) {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  type Answers,
   addFlowTap,
   addGlobalLogHandler,
   applyFlow,
@@ -257,14 +258,21 @@ describe("the data of a handler's refusal", () => {
   });
 
   it("a tap is told the data on the handler's result; an outcome rebuilt from the recorded plain data reaches the same state", async () => {
-    // What a recorder keeps of each transition handler's outcome: its kind, message and data, as a file holds them.
+    // What a recorder keeps of each transition handler's outcome: its name, kind, message and data, as a file holds them.
     const recorded: string[] = [];
     removals.push(
       addFlowTap({
         dispatched: () => {},
         handled: (_target, kind, _call, result: Result) => {
           if (kind === "transition") {
-            recorded.push(JSON.stringify({ kind: result.kind, message: result.message, data: result.data }));
+            recorded.push(
+              JSON.stringify({
+                name: result.outcomeName,
+                kind: result.kind,
+                message: result.message,
+                data: result.data,
+              }),
+            );
           }
         },
         ended: () => {},
@@ -276,14 +284,18 @@ describe("the data of a handler's refusal", () => {
     await dispatch(live, load()).done();
 
     expect(recorded).toEqual([
-      JSON.stringify({ kind: ResultKind.Rejected, message: "gone for good", data: { final: true, code: 410 } }),
+      JSON.stringify({
+        name: "gone",
+        kind: ResultKind.Rejected,
+        message: "gone for good",
+        data: { final: true, code: 410 },
+      }),
     ]);
 
-    // A recording holds the reason gone declares, not the outcome's name, so the replay names gone itself and answers
-    // it with the recorded data.
-    const outcome = JSON.parse(recorded[0]);
+    // The replay answers the outcome the recording names, with the recorded data.
+    const record: { name: keyof Answers<typeof job.loaded.handlers.fetch>; data: Refusal } = JSON.parse(recorded[0]);
     const replayed = make((sm) =>
-      sm.addHandler(job.loaded.handlers.fetch, async (_args, { answer }) => answer.gone(outcome.data)),
+      sm.addHandler(job.loaded.handlers.fetch, async (_args, { answer }) => answer[record.name](record.data)),
     );
     await dispatch(replayed, load()).done();
 
