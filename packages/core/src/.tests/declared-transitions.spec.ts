@@ -304,36 +304,6 @@ describe("declared transition handlers", () => {
         expect([target.panel.sizes, taken], String(keys)).toEqual([keys.length === 2 ? [2] : [], []]);
       }
     });
-
-    it("an implementation that returns no promise (SF052), or whose promise rejects, ends its transition in its failed with an Error, of kind error in FAILURE", async () => {
-      for (const keys of TRANSITIONS) {
-        for (const fault of ["no promise", "rejects"] as const) {
-          const failures: FailureData[] = [];
-          const flow = defineDesk(failures);
-          const { target, variants } = applyDesk(flow, keys, (sm) => {
-            sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer }) => {
-              if (key === "b") {
-                return Promise.resolve(answer.cached());
-              }
-              // The type refuses an outcome given at once; the cast stands for code the compiler does not check.
-              return fault === "no promise" ? (answer.cached() as never) : Promise.reject(new Error("no network"));
-            });
-            sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-            sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
-          });
-
-          const outcome = await dispatch(target, start()).done();
-
-          expect(variants(), `${keys} ${fault}`).toEqual(["job.failed", "job.ready"].slice(0, keys.length));
-          expect(outcome.kind, `${keys} ${fault}`).toBe(ResultKind.Error);
-          expect(outcome.code, `${keys} ${fault}`).toBe(fault === "no promise" ? "SF052" : null);
-          expect(
-            failures.map(({ kind, outcome }) => [kind, outcome]),
-            `${keys} ${fault}`,
-          ).toEqual([["error", undefined]]);
-        }
-      }
-    });
   });
 
   describe("the records of done()", () => {

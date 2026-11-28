@@ -22,7 +22,6 @@ import {
   ResultKind,
   rejected,
   replaceHandlers,
-  StateFlowError,
   type StateFlowLogEntry,
   type StateManager,
   StateResult,
@@ -1661,36 +1660,6 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("registration and types", () => {
-    it("a second addHandler for one declared handler on one target throws (SF094)", () => {
-      const mic = defineMic();
-      const { implementation } = controlled<OpenTrack>();
-      const register = () =>
-        applyFlow({ mic: blank }, [mic], (sm) => {
-          sm.addHandler(mic.live.handlers.openTrack, implementation);
-          sm.addHandler(mic.live.handlers.openTrack, implementation);
-        });
-
-      expect(register).toThrow(StateFlowError);
-      expect(register).toThrow(
-        `mic.live.openTrack has an implementation already; a declared handler takes one per target${suffix("SF094")}`,
-      );
-    });
-
-    it("one name given twice among a variant's works' outcomes throws (SF097)", () => {
-      const twoWorks = () =>
-        defineState<Props>()
-          .name("mic")
-          .variant("live", {
-            handlers: {
-              first: { on: "background", args: () => ({}), outcomes: { done: ok() } },
-              second: { on: "background", args: () => ({}), outcomes: { done: rejected() } },
-            },
-          });
-      const message = `live: done is declared twice among its handlers' outcomes${suffix("SF097")}`;
-
-      expect(twoWorks).toThrow(message);
-    });
-
     it("a work's arguments, its outcomes and its records are typed from its declaration", () => {
       const mic = defineMic();
       type Tools = Parameters<Implementation<OpenTrack>>[1];

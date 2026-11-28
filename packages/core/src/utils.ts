@@ -17,25 +17,6 @@ export type Infer<T> =
         ? TArgs
         : never;
 
-/** The name of `ctx` (its toStringTag or its constructor's name) when it is an object that has one, else of `func`. */
-// biome-ignore lint/complexity/noBannedTypes: Utility function accepts any function type
-export function buildName(ctx: unknown, func?: Function): string {
-  let fnName: unknown = null;
-  let ctxName: unknown = null;
-
-  if (func != null) {
-    fnName =
-      Symbol.toStringTag in func && func[Symbol.toStringTag] !== "AsyncFunction" ? func[Symbol.toStringTag] : func.name;
-  }
-
-  if (ctx != null && typeof ctx === "object") {
-    // A null-prototype object (Object.create(null)) has no constructor.
-    ctxName = Symbol.toStringTag in ctx ? ctx[Symbol.toStringTag] : ctx.constructor?.name;
-  }
-
-  return String(ctxName ?? fnName);
-}
-
 /**
  * An error the engine raises. Its message is the text the engine wrote, then always the same form: one space, the
  * message's code in brackets, one space, the short fix of that code's entry in error-codes.json ("Lock has been
@@ -65,18 +46,18 @@ export class StateFlowError extends Error {
 
 /**
  * Why a transition's AbortSignal aborted: the reason of every abort of the signal its transition handlers get, and of
- * the signal a work gets (see `handlers` in the options of a variant). On every kind the result of the work will not
- * commit, so a handler releases what it acquired:
+ * a background handler's signal (see HandlerSpec). On every kind the result of the work or
+ * of the background handler will not commit, so a handler releases what it acquired:
  * - `aborted`: an abort of the transition (`send(signal, { abort: true })`) was accepted: "aborted by <signal>".
- * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a node work did not answer within its
- *   timedOut, which the engine answered in its place.
- * - `disposed`: disposeFlow ran during the work.
+ * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a background handler did not answer
+ *   within the timeout its timedOut outcome declares, and the engine answered timedOut for it.
+ * - `disposed`: disposeFlow ran during the work or the background handler's run.
  * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit (a
  *   handler refused it, a row of an outcome failed, a DisposableBox rule broke, or a string form threw while it was
  *   logged), and the failed end has run: "failed: <the refusal's message>".
- * - `dropped`: a step left the variant that declares the work, at the work's node, before its answer was taken
- *   (SF096), or gave the node an instance from which the work's arguments differ, and the work starts again (SF101):
- *   `code` tells the two apart.
+ * - `dropped`: a step left the variant that declares the background handler, at its node, before its answer was taken
+ *   (SF096), or gave the node an instance from which the handler's arguments differ, and the handler starts again
+ *   (SF101): `code` tells the two apart.
  */
 export class TransitionAborted extends StateFlowError {
   readonly kind: "aborted" | "timeout" | "disposed" | "failed" | "dropped";

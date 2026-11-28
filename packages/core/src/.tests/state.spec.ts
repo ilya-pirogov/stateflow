@@ -16,7 +16,7 @@ import {
   stateVar,
 } from "..";
 import { getInitialState, getName } from "../state";
-import { FACTS, IS_ASYNC, RESULT_REDUCERS, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
+import { FACTS, IS_ASYNC, OUTCOME_ROWS, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
 
 describe("State Management Module", () => {
   describe("defineState", () => {
@@ -279,9 +279,9 @@ describe("State Management Module", () => {
       defineFlow(mic.live, { signals: { increment }, facts: { trackEnded: ended }, outcomes: { [FAILURE]: failure } });
 
       expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment, trackEnded: ended });
-      expect(mic.live[RESULT_REDUCERS][FAILURE]).toBe(failure);
+      expect(mic.live[OUTCOME_ROWS][FAILURE]).toBe(failure);
       expect(Object.isFrozen(mic.live[SIGNAL_REDUCERS])).toBe(true);
-      expect(Object.isFrozen(mic.live[RESULT_REDUCERS])).toBe(true);
+      expect(Object.isFrozen(mic.live[OUTCOME_ROWS])).toBe(true);
     });
 
     it("should freeze reducers after definition", () => {

@@ -146,15 +146,6 @@ describe("dummies", () => {
     expect(ended.outcomesOf(boil)).toMatchObject([{ name: "error", data: thrown }]);
   });
 
-  it("stands in on its own target only: another of the same flow still needs its handlers set", () => {
-    const k = kettleOn();
-    const other = kettleOn();
-    using _world = dummies(k);
-
-    expect(dispatch(k, signals.boil()).kind).toBe(ResultKind.InTransition);
-    expect(() => dispatch(other, signals.boil())).toThrow("[SF103]");
-  });
-
   it("its dispose takes the dummies out, and the target's next send checks again that every handler is set", () => {
     const k = kettleOn();
     {

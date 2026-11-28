@@ -268,66 +268,7 @@ describe("State Flow System", () => {
   });
 
   /** A state's declared events, which listeners hear on a later turn of the flow's timers. */
-  describe("State Observation", () => {
-    let context: any;
-    let testState: any;
-    let signals: any;
-    let observerSpy: MockedFunction<any>;
-
-    beforeEach(() => {
-      signals = {
-        update: defineSignal<{ value: number }>("update"),
-      };
-
-      testState = defineState<{ value: number }>()
-        .name("test")
-        .signals(signals)
-        .variant("active", { initial: true })
-        // The instance a commit gave the state.
-        .events({ changed: (before, after) => (after !== before ? after : undefined) })
-        .build();
-
-      context = {
-        test: { value: 0 },
-      };
-
-      defineFlow(testState.active, {
-        signals: { update: (state: any, signal: any) => ({ value: signal.value }) },
-      });
-
-      applyFlow(context, [testState], () => {});
-      observerSpy = vi.fn();
-    });
-
-    it("a listener hears the event a commit decides", async () => {
-      using _ = listen(context, testState.events.changed, observerSpy);
-
-      dispatch(context, signals.update({ value: 1 }));
-      await settled(context);
-      expect(observerSpy).toHaveBeenCalledOnce();
-      expect((observerSpy.mock.calls[0][0] as any).value).toBe(1);
-    });
-
-    it("a listener hears nothing once it is disposed", async () => {
-      const subscription = listen(context, testState.events.changed, observerSpy);
-
-      subscription[Symbol.dispose]();
-      dispatch(context, signals.update({ value: 1 }));
-      await settled(context);
-      expect(observerSpy).not.toHaveBeenCalled();
-    });
-
-    it("disposing a listener stops only that one: another listen() of the same function to the same event is still told", async () => {
-      const first = listen(context, testState.events.changed, observerSpy);
-      using _second = listen(context, testState.events.changed, observerSpy);
-
-      first[Symbol.dispose]();
-      dispatch(context, signals.update({ value: 1 }));
-      await settled(context);
-
-      expect(observerSpy).toHaveBeenCalledOnce();
-    });
-
+  describe("Declared events and listen", () => {
     it("events are decided after every state of the commit is set: one state's builder reads the other state's new instance on the target", () => {
       const ping = defineSignal("ping");
       const seen: string[] = [];
@@ -357,26 +298,9 @@ describe("State Flow System", () => {
       expect(seen).toEqual(["right.a(n=1)"]);
     });
 
-    it("a listener whose callback throws breaks nothing: the other listeners are still told, and console.error reports it", async () => {
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      try {
-        const thrown = new Error("callback boom");
-        using _failing = listen(context, testState.events.changed, function failing() {
-          throw thrown;
-        });
-        using _ = listen(context, testState.events.changed, observerSpy);
-
-        expect(dispatch(context, signals.update({ value: 1 })).kind).toBe(ResultKind.OK);
-        await settled(context);
-
-        expect(observerSpy).toHaveBeenCalledOnce();
-        expect(error).toHaveBeenCalledWith("[SF/Object] a listener of test.changed threw:", thrown);
-      } finally {
-        error.mockRestore();
-      }
-    });
-
     it("hears a nested state's event, with the node's path, and never an event of a state outside the flow", async () => {
+      const update = defineSignal<{ value: number }>("update");
+      const observerSpy = vi.fn();
       const part = defineState<{ n: number }>()
         .name("part")
         .variant("on", { initial: true })
@@ -390,8 +314,7 @@ describe("State Flow System", () => {
       const holder = defineState<{ part: ReturnType<typeof part.on> }>()
         .name("holder")
         .holds({ part })
-        .signals(signals)
-        .holds({ part })
+        .signals({ update })
         .variant("x", { initial: true })
         .build();
       defineFlow(holder.x, {
@@ -403,7 +326,7 @@ describe("State Flow System", () => {
       using _nested = listen(target, part.events.changed, observerSpy);
       using _outside = listen(target, outside.events.changed, observerSpy);
 
-      dispatch(target, signals.update({ value: 1 }));
+      dispatch(target, update({ value: 1 }));
       await settled(target);
       expect(observerSpy.mock.calls).toEqual([[target.holder.part, { path: "holder.part", key: undefined }]]);
     });

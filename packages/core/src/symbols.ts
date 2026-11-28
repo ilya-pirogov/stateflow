@@ -1,4 +1,3 @@
-export const SIGNAL = Symbol.for("SIGNAL");
 /** On a message: its kind, which its step's log entry names (see MessageKind in signal.ts). */
 export const MESSAGE_KIND = Symbol.for("MESSAGE_KIND");
 export const DEF = Symbol.for("DEF");
@@ -16,7 +15,7 @@ export const FACTS = Symbol.for("FACTS");
 export const SIGNAL_REDUCERS = Symbol.for("SIGNAL_REDUCERS");
 /** On a variant: its rows of outcomes, set once by defineFlow, which fold its handlers' outcomes with data into an
  * entered or updated instance, FAILURE into a failed one, and take other states' outcomes of their names. */
-export const RESULT_REDUCERS = Symbol.for("RESULT_REDUCERS");
+export const OUTCOME_ROWS = Symbol.for("OUTCOME_ROWS");
 /**
  * The key of the row by which a variant takes what led to a failure. A refused step, or the failure of a declared
  * transition, takes nodes to the failed their reducers declared; the engine folds `{ kind, reason, error }` (see
@@ -25,13 +24,8 @@ export const RESULT_REDUCERS = Symbol.for("RESULT_REDUCERS");
  * registry, so no symbol user code makes, `Symbol.for("FAILURE")` included, can be either.
  */
 export const FAILURE = Symbol("FAILURE");
-/**
- * Type-only: the key of the optional member that carries a variant's id ("<state>.<variant>") in its type, so a row of
- * one variant asks only for that variant's calls. No object holds it at run time.
- */
-export const VARIANT_ID = Symbol.for("VARIANT_ID");
-/** On a definition that declares what it holds: by prop, a function that returns the definition whose nested states
- * the prop holds (see `.holds()`). */
+/** On a definition: by prop, a function that returns the definition whose nested states the prop holds (see
+ * `.holds()`); empty when it declares nothing it holds. */
 export const HOLDS = Symbol.for("HOLDS");
 /** On a definition: the builders of its declared events, by name (see `.events()`). */
 export const EVENTS = Symbol.for("EVENTS");

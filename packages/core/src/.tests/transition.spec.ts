@@ -33,7 +33,6 @@ import {
 } from "..";
 // Types the package does not export: an implementation's answer, and a variant's `handlers`, which jobShape takes.
 import type { AnswerOf, HandlerSpec, HandlerSpecs } from "../outcomes";
-import { Verdict } from "../result";
 
 /**
  * A reducer declares an entry that waits for the world with `StateResult.transition(next, temp, failed, options?)`.
@@ -781,30 +780,6 @@ describe("transition", () => {
       {
         what: "a promise of a value that is no outcome",
         standIn: async () => 42,
-        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
-        reason:
-          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
-      },
-      {
-        // A result of the engine's own kinds is no outcome either.
-        what: "a promise of a pending result",
-        standIn: async () => Verdict.pending(Promise.resolve(Verdict.ok())),
-        text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
-        reason:
-          "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
-      },
-      {
-        // The engine reads no prototype to tell an outcome: the value is simply no outcome.
-        what: "a promise of a value whose prototype throws when it is read",
-        standIn: async () =>
-          new Proxy(
-            {},
-            {
-              getPrototypeOf() {
-                throw new Error("proto boom");
-              },
-            },
-          ),
         text: "StateFlowError: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
         reason:
           "Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
@@ -1959,7 +1934,7 @@ describe("transition", () => {
   });
 
   describe("refusals", () => {
-    it("declarations the reducers or the plan refuse are Errors that commit nothing: a pending result, another state's instances, an invalid timeoutMs", () => {
+    it("declarations the reducers or the plan refuse are Errors that commit nothing: another state's instances, an invalid timeoutMs", () => {
       const other = defineState<{ n: number }>()
         .name("other")
         .signals({ start })
@@ -1968,8 +1943,6 @@ describe("transition", () => {
         .variant("c")
         .build();
       const cases: Array<[string, (job: JobDef, s: { n: number }) => StateResult]> = [
-        // A pending result is the engine's, not a reducer's, and its type is no StateResult, hence the cast.
-        ["returned no StateResult, instance or props", () => Verdict.pending(Promise.resolve(Verdict.ok())) as never],
         [
           "not an instance of job",
           () => StateResult.transition(other.a({ n: 1 }), other.b({ n: 0 }), other.c({ n: 0 })),
@@ -2027,56 +2000,37 @@ describe("transition", () => {
     });
 
     // A stand-in is untyped, so nothing refuses these returns before the engine does.
-    it("a stand-in that returns a reducer's StateResult, or an enter stand-in that returns a promise, is an Error that refuses the dispatch", async () => {
+    it("an enter stand-in that returns a promise is an Error that refuses the dispatch", async () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown): void => {
         unhandled.push(reason);
       };
       process.on("unhandledRejection", onUnhandled);
       try {
-        /** A lamp whose one declared handler, `h`, is off's exit or on's enter; start switches it on. */
-        const defineLamp = (kind: "exit" | "enter") => {
-          const h = { on: kind, args: () => ({}), outcomes: { done: ok() } };
-          const lamp = defineState<{ n: number }>()
-            .name("lamp")
-            .signals({ start })
-            .variant("off", { initial: true, handlers: kind === "exit" ? { h } : {} })
-            .variant("on", { handlers: kind === "enter" ? { h } : {} })
-            .variant("broken")
-            .build();
-          defineFlow(lamp.off, { signals: { start: (s) => lamp.on(s) } });
-          return lamp;
-        };
-        type Lamp = ReturnType<typeof defineLamp>;
-        const cases: ["exit" | "enter", (lamp: Lamp) => () => unknown, string][] = [
-          [
-            "exit",
-            (lamp) => () => StateResult.transition(lamp.on({ n: 1 }), lamp.broken({ n: 1 }), lamp.off({ n: 1 })),
-            "StateFlowError: Handler 'lamp.off.h' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().",
-          ],
-          [
-            "enter",
-            () => async () => {
-              throw new Error("rejected later");
-            },
-            "StateFlowError: Handler 'lamp.on.h' returned a promise; enter, exit, update and call handlers are synchronous [SF050] Answer synchronously; put the waiting in a transition or background handler.",
-          ],
-        ];
-        for (const [type, standIn, text] of cases) {
-          const lamp = defineLamp(type);
-          const entries: StateFlowLogEntry[] = [];
-          const target = { lamp: { n: 0 } };
-          applyFlow(target, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-          using _standIns = replaceHandlers(target, () => standIn(lamp));
+        /** A lamp whose one declared handler, `h`, is on's enter; start switches it on. */
+        const lamp = defineState<{ n: number }>()
+          .name("lamp")
+          .signals({ start })
+          .variant("off", { initial: true })
+          .variant("on", { handlers: { h: { on: "enter", args: () => ({}), outcomes: { done: ok() } } } })
+          .build();
+        defineFlow(lamp.off, { signals: { start: (s) => lamp.on(s) } });
+        const text =
+          "StateFlowError: Handler 'lamp.on.h' returned a promise; enter, exit, update and call handlers are synchronous [SF050] Answer synchronously; put the waiting in a transition or background handler.";
+        const entries: StateFlowLogEntry[] = [];
+        const target = { lamp: { n: 0 } };
+        applyFlow(target, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+        using _standIns = replaceHandlers(target, () => async () => {
+          throw new Error("rejected later");
+        });
 
-          const r = dispatch(target, start());
+        const r = dispatch(target, start());
 
-          expect(r.kind).toBe(ResultKind.Error);
-          expect(String(r)).toBe(text);
-          expect(String(target.lamp)).toBe("lamp.off(n=0)");
-          await flush();
-          expect(entries[0].handlerResults).toEqual([expect.objectContaining({ type, result: text })]);
-        }
+        expect(r.kind).toBe(ResultKind.Error);
+        expect(String(r)).toBe(text);
+        expect(String(target.lamp)).toBe("lamp.off(n=0)");
+        await flush();
+        expect(entries[0].handlerResults).toEqual([expect.objectContaining({ type: "enter", result: text })]);
         // Real timers would let an unhandled rejection surface on the next macrotask; run one.
         vi.useRealTimers();
         await new Promise((resolve) => setTimeout(resolve, 0));

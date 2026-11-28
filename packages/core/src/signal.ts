@@ -18,7 +18,7 @@
  */
 
 import type { InstanceOf, ReducerReturn, StateInstance } from "./state";
-import { MESSAGE_KIND, SIGNAL } from "./symbols";
+import { MESSAGE_KIND } from "./symbols";
 import { type Infer, serializeDebug } from "./utils";
 
 /**
@@ -35,7 +35,6 @@ export type MessageKind = "signal" | "fact" | "outcome" | "release";
  * the events it decided. Its string tag is its name.
  */
 export type Signal<TArgs = unknown> = {
-  [SIGNAL]: true;
   readonly [MESSAGE_KIND]: MessageKind;
   [Symbol.toStringTag]: string;
 } & TArgs;
@@ -137,7 +136,6 @@ function defineMessage<TArgs extends Record<string, unknown> | void, K extends "
   const fn = (p?: Record<string, unknown>) => {
     return Object.freeze({
       ...p,
-      [SIGNAL]: true,
       [MESSAGE_KIND]: kind,
       [Symbol.toStringTag]: name,
       [Symbol.toPrimitive]: () => `${name}{${stringRepr(p as TArgs)}}`,

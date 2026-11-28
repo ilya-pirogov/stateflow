@@ -31,12 +31,13 @@ import { checkTimeout, StateFlowError } from "./utils";
 
 export enum ResultKind {
   /**
-   * The signal committed: a reducer returned a state, or a declared transition's next committed.
+   * The signal committed: a reducer returned a state, or asked only for calls, which change no state; or a declared
+   * transition's next committed. Also a handler's ok outcome.
    */
   OK,
 
   /**
-   * No reducer handled the signal; nothing committed.
+   * Nothing changed: no reducer took the signal, or a handler answered an ignored outcome.
    */
   Ignored,
 
@@ -132,14 +133,14 @@ export abstract class Result {
   // otherwise. Not readonly: #verdictWith sets it on the copies it makes.
   #outcomeName: string | undefined;
 
-  // What done() waits for: set only on the result of a send whose end, or the fold of a work its steps started, is
-  // still to come.
+  // What done() waits for: set only on the result of a send whose end, or the fold of a background handler's answer
+  // its steps started, is still to come.
   readonly #pending: Promise<Result> | null;
 
   // The records of the outcomes of the declared handlers a send ran (see outcomes).
   #outcomes: readonly OutcomeRecord[] = [];
 
-  // kinds the caller asserted via expect() on an InTransition result or one whose done() waits for works.
+  // kinds the caller asserted via expect() on an InTransition result or one whose done() waits for background handlers.
   // The assertion is deferred to the FINAL resolved result and enforced in done().
   #expectedKinds: ResultKind[] | null = null;
 
@@ -193,13 +194,13 @@ export abstract class Result {
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
    *
    * When the send's steps, its own and the ends of the transitions it declared, started background handlers (see
-   * `handlers` in the options of a variant), it resolves once each answer has folded or the handler ended, to the merge
-   * (see merge) of the outcome above with the result of each answer's fold. Its `outcomes` hold the records of the
-   * send's step (a transition's temp step), of each end, and then, per background handler in the order they started,
-   * the handler's own record and those of its fold's step. Background handlers that a fold started are not waited for.
-   * An answer folds under the lock whose send started its handler while that lock is held, so done() awaited inside
-   * that lock resolves; awaited under a later lock of the same target, it waits for that lock's release and never
-   * resolves, as settled() does under one's own lock.
+   * HandlerSpec), it resolves once each answer has folded or the handler ended, to the merge (see merge) of the outcome
+   * above with the result of each answer's fold. Its `outcomes` hold the records of the send's step (a transition's
+   * temp step), of each end, and then, per background handler in the order they started, the handler's own record and
+   * those of its fold's step. Background handlers that a fold started are not waited for. An answer folds under the
+   * lock whose send started its handler while that lock is held, so done() awaited inside that lock resolves; awaited
+   * under a later lock of the same target, it waits for that lock's release and never resolves, as settled() does under
+   * one's own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
@@ -266,7 +267,7 @@ export abstract class Result {
 
   /**
    * @internal A new Verdict of this result's kind, reason, data, signal, handler, state, times and records, whose
-   * done() resolves to `final`: the result of a send whose step started works, which done() waits for.
+   * done() resolves to `final`: the result of a send whose step started background handlers, which done() waits for.
    */
   awaiting(final: Promise<Result>): Verdict {
     return this.#verdictWith(this.#reason, this.#code, final)
@@ -290,10 +291,10 @@ export abstract class Result {
 
   expect(...kinds: ResultKind[]): this {
     if (this.kind === ResultKind.InTransition || this.#pending != null) {
-      // A transition, or a result that still waits for a work's fold: defer the assertion to the FINAL resolved
-      // result. No side promise is parked here: one that rejected would be an unhandled rejection whenever done() is
-      // never called. done() applies #expectedKinds to whatever the result resolves to, so `.expect(...).done()`
-      // composes in any order.
+      // A transition, or a result that still waits for a background handler's fold: defer the assertion to the FINAL
+      // resolved result. No side promise is parked here: one that rejected would be an unhandled rejection whenever
+      // done() is never called. done() applies #expectedKinds to whatever the result resolves to, so
+      // `.expect(...).done()` composes in any order.
       this.#expectedKinds = kinds;
       return this;
     }
@@ -309,9 +310,8 @@ export abstract class Result {
   }
 
   /**
-   * Applies the kinds expect() stored on an InTransition result, or one whose done() waits for works, to the FINAL
-   * resolved result. Throws if the final kind is not allowed. No-op when no
-   * expectation was registered.
+   * Applies the kinds expect() stored on an InTransition result, or one whose done() waits for background handlers, to
+   * the FINAL resolved result. Throws if the final kind is not allowed. No-op when no expectation was registered.
    * @internal
    */
   #assertExpected(final: Result): Result {
@@ -497,10 +497,10 @@ export class StateResult<TCallId extends string = never> extends Result {
    *
    * @example
    * ```ts
-   * // on's enter handler switches the bulb on; when it refuses or throws, the lamp goes to broken.
-   * defineFlow(lamp.off, { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) });
+   * // When an enter handler of lamp.on refuses or throws, the lamp goes to broken.
+   * defineFlow(lamp.off, { signals: { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) } });
    * // broken takes the refusal's reason into its props.
-   * defineFlow(lamp.broken, {}, { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
+   * defineFlow(lamp.broken, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) } });
    * ```
    */
   // `any` in every slot: a concrete instance is not assignable to `StateInstance` with its defaults, because
@@ -599,7 +599,7 @@ export class StateResult<TCallId extends string = never> extends Result {
    * outcome is recorded and logged and folds nowhere, since a call's outcomes carry no data; a rejected one refuses the
    * step, as an enter handler's does. The other nodes the signal reaches answer as they would, and a dispatch whose
    * answers are calls only is OK. Returned by the row of a signal, a fact or a background handler's outcome; a row of
-   * another state's result that returns it is an Error.
+   * another state's outcome that returns it is an Error.
    *
    * @example
    * ```ts
@@ -626,20 +626,11 @@ export class StateResult<TCallId extends string = never> extends Result {
   }
 }
 
-/**
- * The HandlerResult a step takes for `answered`, an outcome an exit, update, enter, call, commit or transition handler
- * answered: of its kind, its reason the message, with its commit delegates. An ok one with data folds by its variant's
- * row of the outcome's name, and other states' rows of that name take it; a rejected one carries its data as the
- * refusal's `data`, which the failed step's FAILURE gets, with the outcome's name (see `outcomeName`).
- * @internal
- */
-export let outcomeResult: (answered: Outcome) => HandlerResult;
-
 // The result kind of each kind of outcome.
 const KIND_OF_OUTCOME = { ok: ResultKind.OK, ignored: ResultKind.Ignored, rejected: ResultKind.Rejected } as const;
 
 /**
- * What a handler's outcome becomes in its step (see outcomeResult): a Result of the outcome's kind, whose message is
+ * What a handler's outcome becomes in its step (see HandlerResult.of): a Result of the outcome's kind, whose message is
  * the reason its declaration gives and whose `outcomeName` is its name, carrying the data an ok outcome folds and the
  * commit delegates the outcome carries. A tap is told it as the handler's result; a tap or a tool tells it by
  * `instanceof` from a result the engine made in the handler's place.
@@ -665,19 +656,23 @@ export class HandlerResult extends Result {
     Object.freeze(this);
   }
 
-  // Assigns outcomeResult, declared above this class: the one place that reaches its private constructor.
-  static {
-    outcomeResult = (answered) => {
-      const { kind, name, data, reason } = answered;
-      return new HandlerResult(
-        KIND_OF_OUTCOME[kind],
-        reason ?? "",
-        kind === "ok" && data !== undefined ? { name, data } : null,
-        delegatesOf(answered),
-        kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
-        name,
-      );
-    };
+  /**
+   * @internal The HandlerResult a step takes for `answered`, an outcome an exit, update, enter, call, commit or
+   * transition handler answered: of its kind, its reason the message, with its commit delegates. An ok one with data
+   * folds by its variant's row of the outcome's name, and other states' rows of that name take it; a rejected one
+   * carries its data as the refusal's `data`, which the failed step's FAILURE gets, with the outcome's name (see
+   * `outcomeName`).
+   */
+  static of(answered: Outcome): HandlerResult {
+    const { kind, name, data, reason } = answered;
+    return new HandlerResult(
+      KIND_OF_OUTCOME[kind],
+      reason ?? "",
+      kind === "ok" && data !== undefined ? { name, data } : null,
+      delegatesOf(answered),
+      kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
+      name,
+    );
   }
 
   /** @internal The row name and data of an ok outcome with data, read by the engine; null for any other. */

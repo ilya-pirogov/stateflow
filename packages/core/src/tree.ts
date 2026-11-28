@@ -3,6 +3,9 @@
  * states it holds, at any depth. Pure functions over frozen instances: where a node is, how a node is rebuilt
  * around changed nested states, how the reducers' answers compose into a snapshot, and how two snapshots differ
  * node by node. Nothing here touches a target or calls a handler.
+ *
+ * A face is the snapshot that one side of the reducers' answers (each answer's next, temp or failed) would commit: the
+ * committed snapshot with that side of every answer composed in (see {@link face}).
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
@@ -105,10 +108,10 @@ function heldIn(x: object, prop: string): unknown {
  */
 export function childPositions(x: StateInstance | undefined): Position[] {
   const positions: Position[] = [];
-  const holds = x?.[VARIANT][DEF][HOLDS];
-  if (x === undefined || holds === undefined) {
+  if (x === undefined) {
     return positions;
   }
+  const holds = x[VARIANT][DEF][HOLDS];
   // The props' order, not the declaration's: positions keep the order of the props they are in.
   for (const prop of Object.keys(x)) {
     if (!(prop in holds)) {
@@ -174,7 +177,7 @@ function addDeclaredTree(def: AnyDefinition, defs: Set<AnyDefinition>): void {
     return;
   }
   defs.add(def);
-  for (const held of Object.values(def[HOLDS] ?? {})) {
+  for (const held of Object.values(def[HOLDS])) {
     addDeclaredTree(held(), defs);
   }
 }
@@ -295,15 +298,15 @@ export function compose(d: Decided, pick: (answer: Answer) => StateInstance, hel
   return subs.length > 0 ? rebuild(base, subs) : base;
 }
 
-/** The snapshot `C` with every decided top-level state composed (see {@link compose}), frozen. */
+/** The snapshot `committed` with every decided top-level state composed (see {@link compose}), frozen. */
 export function face(
-  C: FlowSnapshot,
+  committed: FlowSnapshot,
   decided: ReadonlyMap<string, Decided>,
   pick: (answer: Answer) => StateInstance,
 ): FlowSnapshot {
-  const composed: Record<string, StateInstance> = { ...C };
+  const composed: Record<string, StateInstance> = { ...committed };
   for (const [state, d] of decided) {
-    composed[state] = compose(d, pick, C[state]);
+    composed[state] = compose(d, pick, committed[state]);
   }
   return Object.freeze(composed);
 }

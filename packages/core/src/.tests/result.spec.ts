@@ -12,7 +12,7 @@ import {
   rejected,
 } from "..";
 import { answersOf, type OutcomeKind } from "../outcomes";
-import { mergeResults, outcomeResult, Result, ResultKind, StateResult, Verdict } from "../result";
+import { mergeResults, Result, ResultKind, StateResult, Verdict } from "../result";
 import { defineSignal } from "../signal";
 import { defineState } from "../state";
 
@@ -44,7 +44,7 @@ describe("Result", () => {
    */
   function answered(kind: OutcomeKind, name: string, reason?: string): Result {
     const declared = { ok, ignored, rejected }[kind](reason);
-    return outcomeResult(answersOf("job.idle.check", { [name]: declared })[name]());
+    return HandlerResult.of(answersOf("job.idle.check", { [name]: declared })[name]());
   }
 
   // An OK of a reducer's, to merge with.

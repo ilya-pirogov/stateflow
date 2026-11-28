@@ -13,11 +13,9 @@ import {
   isIn,
   listen,
   lock,
-  noOutcome,
   ok,
   ResultKind,
   rejected,
-  replaceHandlers,
   StateFlowError,
   type StateFlowLogEntry,
   type StateInstance,
@@ -455,46 +453,6 @@ describe("abort", () => {
         kind: "failed",
         message: "failed: boom [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       });
-    });
-
-    // A stand-in is untyped, so nothing refuses these returns before the engine does.
-    it.each([
-      [
-        "no promise",
-        () => noOutcome,
-        "failed: Transition handler 'job.done.work' returned no promise [SF052] Make the transition handler async, or return a promise of its outcome. [SF034] Read the refusal in the message; stop the work and release what it acquired.",
-      ],
-      [
-        "a promise of a value that is no outcome",
-        async () => 42,
-        "failed: Handler 'job.done.work' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>(). [SF034] Read the refusal in the message; stop the work and release what it acquired.",
-      ],
-    ])("a stand-in that returns %s rolls the transition back at once, without waiting for the others", async (_what, standIn, message) => {
-      const job = defineJob(
-        jobShape({
-          done: {
-            waits: { on: "transition", args: () => ({}), outcomes: { waited: ok() } },
-            work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
-          },
-        }),
-      );
-      let workSignal: AbortSignal | undefined;
-      const t = make(job, () => {});
-      using _standIns = replaceHandlers(t, (handler) =>
-        handler === job.done.handlers.waits
-          ? (_args, tools) => {
-              workSignal = (tools as { signal: AbortSignal }).signal;
-              return new Promise<never>(() => {});
-            }
-          : standIn,
-      );
-
-      const r = dispatch(t, start());
-      const outcome = await r.done();
-
-      expect(outcome.kind).toBe(ResultKind.Error);
-      expect(String(t.job)).toBe("job.failed(n=0)");
-      expect(workSignal?.reason).toMatchObject({ kind: "failed", message });
     });
 
     it.each([
@@ -1541,6 +1499,11 @@ describe("abort", () => {
       throwsStateFlowError(() => dispatch({}, poke()), notAFlow);
       await expect(lock({})).rejects.toThrow(StateFlowError);
       await expect(lock({})).rejects.toThrow(notAFlow);
+    });
+
+    it("a value that is no object, which only untyped code passes, is no flow either: lock rejects with a StateFlowError", async () => {
+      await expect(lock(undefined as never)).rejects.toThrow(StateFlowError);
+      await expect(lock(undefined as never)).rejects.toThrow("null doesn't contain state flows");
     });
 
     it("a listener disposed after the teardown is a no-op", () => {

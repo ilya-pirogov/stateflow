@@ -59,7 +59,8 @@ export class Box<T> {
     this.#value = value;
     this.#n = boxCounter++;
     this.#displayName = resolveDisplayName(value, opts);
-    Object.defineProperty(this, BOX, { value: true, enumerable: false }); // brand — NEVER VARIANT
+    // The Box brand; never VARIANT, which would make isState take a Box for an instance.
+    Object.defineProperty(this, BOX, { value: true, enumerable: false });
     Object.freeze(this);
   }
 

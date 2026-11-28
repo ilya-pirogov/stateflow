@@ -24,9 +24,9 @@ import { Verdict } from "../result";
 /**
  * A declared enter, exit or update handler's rejected outcome or throw refuses the dispatch: nothing commits, the
  * dispatch's result is the failure (a throw becomes an Error), and the handler's result in the log entry carries it.
- * Handlers run phase by phase, exit, then update, then enter: every handler of the failing phase runs, its failures
+ * Handlers run moment by moment, exit, then update, then enter: every handler of the failing moment runs, its failures
  * merge in call order (states in the flow's order, one variant's handlers in the order it declares them), and the
- * later phases, the commit and the commit handlers do not. A commit handler runs after the commit and cannot refuse
+ * later moments, the commit and the commit handlers do not. A commit handler runs after the commit and cannot refuse
  * it. When the reducer declared a failed, the refused step goes to it with the same merged refusal as the result, and
  * the failed step's own handlers cannot refuse it: their failure, a failing exit's included, which the failed step
  * calls again where it leaves the same instance, is an Error of the result (failed.spec.ts has the failed path itself).
@@ -339,7 +339,7 @@ describe("handler result", () => {
     sm.addHandler(light.on.handlers.announce, (_args, { answer }) => answer.announced());
   }
 
-  it("every handler of the failing phase runs, of every state, and of two rejected outcomes the first is the result; the later phases, the commit and the commit handlers do not", () => {
+  it("every handler of the failing moment runs, of every state, and of two rejected outcomes the first is the result; the later moments, the commit and the commit handlers do not", () => {
     const light = defineTwoExits();
     const fan = defineFan();
     const ran: string[] = [];
@@ -374,7 +374,7 @@ describe("handler result", () => {
     expect([String(target.light), String(target.fan)]).toEqual(["light.off(n=0)", "fan.off(n=0)"]);
   });
 
-  it("a phase's refusals merge in call order: an Error wins over a rejected outcome, the first rejected outcome over a later one, and states go in the flow's order whatever the registration order", () => {
+  it("a moment's refusals merge in call order: an Error wins over a rejected outcome, the first rejected outcome over a later one, and states go in the flow's order whatever the registration order", () => {
     const throws = (message: string) => () => {
       throw new Error(message);
     };
@@ -552,12 +552,6 @@ describe("handler result", () => {
       [
         "returns another handler's outcome",
         () => answersOf("lamp.on.h", outcomes).done(),
-        (id) =>
-          `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
-      ],
-      [
-        "returns a merge",
-        () => Verdict.ok().merge(Verdict.ok()),
         (id) =>
           `StateFlowError: Handler '${id}' did not answer with one of its outcomes [SF053] Answer through the factories the implementation gets, answer.<outcome>().`,
       ],

@@ -213,7 +213,7 @@ describe("the call", () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);
   });
 
-  it("a row of another state's result that answers a call is an Error that refuses the step (SF056)", () => {
+  it("a row of another state's outcome that answers a call is an Error that refuses the step (SF056)", () => {
     const lamp = defineLamp();
     const socket = defineState<{ id: string }>()
       .name("socket")

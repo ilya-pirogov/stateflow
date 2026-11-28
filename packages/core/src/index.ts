@@ -69,8 +69,8 @@ export {
   StateVariant,
   stateVar,
 } from "./state";
-// PARSER and STRING_REPR key members of an exported type (StateDefinition): exported so a consumer can name them in
-// its own declarations.
+// FAILURE keys a failure's row; the others key members of exported types. Exported so that a consumer's declarations
+// can name them.
 export { FAILURE, PARSER, SIGNALS, STRING_REPR, VARIANT } from "./symbols";
 export { Infer, StateFlowError, serializeDebug, TransitionAborted } from "./utils";
 

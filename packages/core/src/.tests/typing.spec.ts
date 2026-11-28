@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import { defineState, type HandlerResult, type InstanceOf, type Result, StateResult } from "..";
+import { defineState, type InstanceOf, StateResult } from "..";
 import { type DEF, IS_ASYNC, type VARIANT } from "../symbols";
 
 /**
@@ -72,13 +72,6 @@ describe("typing", () => {
       expectTypeOf<
         InstanceOf<typeof driver>[typeof VARIANT][typeof DEF][typeof Symbol.toStringTag]
       >().toEqualTypeOf<"driver">();
-    });
-
-    it("StateResult and HandlerResult are both Results and neither is the other", () => {
-      expectTypeOf<StateResult>().toMatchTypeOf<Result>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<Result>();
-      expectTypeOf<StateResult>().not.toMatchTypeOf<HandlerResult>();
-      expectTypeOf<HandlerResult>().not.toMatchTypeOf<StateResult>();
     });
   });
 });

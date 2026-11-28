@@ -33,7 +33,7 @@
  */
 
 import { definitionOf, emptyItems, type Items, isItems } from "./collections";
-import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
+import type { CallSpec, DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import type { StateResult } from "./result";
 import { sealProps } from "./seal-props";
 import type { Message, ReducerContext, SignalReducers } from "./signal";
@@ -47,14 +47,13 @@ import {
   IS_ASYNC,
   IS_INITIAL,
   IS_TRANSITIONAL,
+  OUTCOME_ROWS,
   PARSER,
-  RESULT_REDUCERS,
   SIGNAL_REDUCERS,
   SIGNALS,
   SNAPSHOT,
   STRING_REPR,
   VARIANT,
-  type VARIANT_ID,
 } from "./symbols";
 import { declaredTree } from "./tree";
 import { type Infer, isPlainObject, StateFlowError, serializeDebug } from "./utils";
@@ -96,7 +95,7 @@ type StringRepr<TProps, TVariants extends PropertyKey, TSignals> = (
   val: StateInstance<TProps, TVariants, TSignals>,
 ) => string;
 
-/** A flow's state instances by state name: a handler's `snapshot` argument, and what a reducer's ctx carries. */
+/** A flow's state instances by state name: what a reducer's ctx carries. */
 export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
 
 /**
@@ -104,7 +103,7 @@ export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
  * signal reducer's state is), and returns props or an instance of the same variant. A nested element's key is
  * `ctx.key`.
  */
-export type ResultReducer<TProps, TData, TDefs = any> = (
+export type FoldRow<TProps, TData, TDefs = any> = (
   next: TProps,
   data: TData,
   ctx: ReducerContext<TDefs>,
@@ -118,14 +117,10 @@ export type ResultReducer<TProps, TData, TDefs = any> = (
  * (any annotation fits, and without one there is nothing to read), since nothing ties a name to the state that declares
  * it.
  */
-type OtherResultReducers<V> = {
-  // The index also covers the variant's work rows (see WorkRows), which may answer a call, so a call of the variant
-  // types here too; a row of another state's result that answers one is an Error (SF056).
-  readonly [name: string]: (
-    state: Infer<V>,
-    data: never,
-    ctx: ReducerContext<DefsOf<V>>,
-  ) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
+type OtherOutcomeRows<V> = {
+  // Typed as a background handler's row, which the index also covers (see BackgroundRows): that row may answer a call,
+  // so a call of the variant types here too; a row of another state's outcome that answers one is an Error (SF056).
+  readonly [name: string]: BackgroundRow<V, never>;
 };
 
 /** The flow's definitions a variant's reducers read siblings by (`ctx.read`); `any` when the state declared none. */
@@ -270,11 +265,11 @@ export type StateDefinition<
   readonly [Symbol.toStringTag]: TName;
   readonly [SIGNALS]: TSignals;
   readonly [FACTS]: TFacts;
-  /** By prop, a function that returns the definition whose nested states the prop holds (see `.holds()`); absent when
+  /** By prop, a function that returns the definition whose nested states the prop holds (see `.holds()`); empty when
    * the state declares nothing it holds. */
   // AnyDefinition written out: the alias names this type, and TypeScript reports a definition type of nine parameters
   // that refers to it through that alias as circular.
-  readonly [HOLDS]?: Readonly<Record<string, () => StateDefinition<any, never, any, any>>>;
+  readonly [HOLDS]: Readonly<Record<string, () => StateDefinition<any, never, any, any>>>;
   readonly [PARSER]: Parser<TProps>;
   readonly [STRING_REPR]: StringRepr<TProps, TVariants, TSignals>;
   /** The builders of its declared events, by name (see `.events()`). */
@@ -307,7 +302,8 @@ export type StateVariant<
   TProps = any,
   TVariants extends PropertyKey = string,
   TSignals = unknown,
-  // `string`, not "", by default: the variant id below is then any "<state>.<variant>", which every variant's is.
+  // `string`, not "", by default: the ids of the handler refs below are then any "<state>.<variant>.<name>", which
+  // every variant's are.
   TName extends string = string,
   TVariant extends string = string,
   // true for a variant declared with { async: true }, false for any other; `boolean` for a variant of any kind.
@@ -320,15 +316,18 @@ export type StateVariant<
   TFacts = unknown,
 > = {
   readonly [Symbol.toStringTag]: string;
-  // StateDefinition's defaults up to its last parameter, the facts.
+  // Its definition, typed by the props, signals, name and facts it shares with the variant.
   readonly [DEF]: StateDefinition<TProps, "", TSignals, TName, string, any, NoHandlers, TFacts>;
   readonly [SIGNAL_REDUCERS]: SignalReducers<TProps, TSignals, TDefs>;
-  readonly [RESULT_REDUCERS]: Partial<{ readonly [FAILURE]: ResultReducer<TProps, FailureData, TDefs> }>;
+  /** Its rows of outcomes by outcome name, and its row of FAILURE, as defineFlow gave them: fold rows (see FoldRow),
+   * which return props, and rows of a background handler's or another state's outcome, which answer as a signal's
+   * reducer does. */
+  readonly [OUTCOME_ROWS]: Readonly<
+    Partial<Record<string | typeof FAILURE, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => unknown>>
+  >;
   readonly [IS_INITIAL]: boolean;
   readonly [IS_TRANSITIONAL]: boolean;
   readonly [IS_ASYNC]: TAsync;
-  /** Type-only: "<state>.<variant>", which ties the calls this variant's rows may ask for to its handlers. */
-  readonly [VARIANT_ID]?: `${TName}.${TVariant}`;
   /** The declarations of the handlers the variant declares, by name. */
   readonly [HANDLERS]: THandlers;
   /** One ref per handler the variant declares, by name: what code registers its implementation by and names it by. */
@@ -338,9 +337,6 @@ export type StateVariant<
 
   (props: TProps): StateInstance<TProps, TVariants, TSignals, TName>;
 };
-
-/** The id "<state>.<variant>" of a variant, which the ids of its handlers begin with. */
-type VariantId<V> = V extends { readonly [VARIANT_ID]?: infer I } ? Extract<I, string> : never;
 
 /**
  * Represents an instance of specific state.
@@ -441,7 +437,7 @@ function checkHolds(variant: StateVariant, props: object): void {
     // A getter is a value the parser derived; the engine never calls it, so it holds no node.
     const value: unknown = Object.getOwnPropertyDescriptor(props, prop)?.value;
     const held = isState(value) ? value[VARIANT][DEF] : isItems(value) ? definitionOf(value) : undefined;
-    const declared = variant[DEF][HOLDS]?.[prop];
+    const declared = variant[DEF][HOLDS][prop];
     // Called only here: it may return a definition not built yet when the instance is.
     if (held !== undefined && held !== declared?.()) {
       throw new StateFlowError(
@@ -516,41 +512,8 @@ interface VariantOptions<TAsync extends boolean, THandlers> {
   async?: TAsync;
   /**
    * The handlers the variant declares, by name, each `{ on, args, outcomes }`: when it runs, how its arguments are
-   * built, and what it may answer (see HandlerSpec). The engine calls the implementation registered for it (see
-   * StateManager.addHandler) with what `args(instance, ctx)` builds, in reducer scope, from the node's instance and a
-   * reducer's ctx, so a builder reads the instance and the snapshot and nothing else, and a Box.deref there throws.
-   *
-   * `on: "enter"`, `"update"` and `"exit"` run in the step's phase of that name (see StateManager), on the instance
-   * entered, updated or left and the snapshot the step prepared. An update handler runs only when its arguments changed
-   * (see HandlerSpec). An ok outcome with data folds into the node through the variant's row of the outcome's name (see
-   * defineFlow), and every other state with a row of that name takes it; a rejected outcome refuses the step, and the
-   * failed step's FAILURE gets its name and its data (see FailureData); an ignored outcome, or an ok one without data,
-   * changes nothing. `on: "commit"` runs right after the commit of a step that entered the variant, with the committed
-   * instance and snapshot; its outcome is logged.
-   *
-   * `on: "transition"`, only on an asynchronous variant, is part of a declared transition's work (see HandlerSpec).
-   *
-   * `{ on: "background", args, outcomes }` declares a background handler, which runs while the target's lock is free.
-   * It starts once a step that enters the variant at a node has committed, still inside that step, so its synchronous
-   * part may not dispatch to or dispose the target: `args(instance, ctx)` builds its arguments from the committed
-   * instance, in reducer scope, and the implementation registered for it (see StateManager.addHandler) gets them with
-   * its AbortSignal. A background handler with no implementation does not start, and nothing starts for an initial or
-   * a start instance, which no step entered. The node stays in the variant and takes signals meanwhile. A step that
-   * gives the node another instance of the variant keeps the handler running while the builder makes the same
-   * arguments from the instance before, on the snapshot the step started from, and from the new one, on what it
-   * committed (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the run
-   * is aborted, and the handler starts again with the new arguments when an implementation or a stand-in is set for
-   * it; a new start records a throw on the new instance. It runs once per entry: once it answered or threw, another
-   * instance of the variant does not start it again. A step
-   * that leaves the variant at the node aborts the run, and so does disposeFlow; an answer after an abort is dropped.
-   * A `timedOut(ms)` among the outcomes is answered by the engine when the handler has not answered within `ms`, and
-   * its signal then aborts; the implementation's answer after that is dropped. Otherwise the answer is a step of its
-   * own, decided by the variant's row of the outcome's name and by other states' rows of that name (see defineFlow),
-   * and the `done()` of the send whose step started the handler waits for it. The DisposableBoxes of an answer's data
-   * that no committed state holds afterwards are disposed.
-   *
-   * `{ on: "call", args: passedByCaller<A>(), outcomes }` declares a call, which runs only when a row of the variant
-   * answers `StateResult.call(ref, args)` with arguments of type `A` (see StateResult.call).
+   * built, and what it may answer. HandlerSpec says what each moment does. The engine calls the implementation
+   * registered for a handler (see StateManager.addHandler).
    */
   handlers?: THandlers;
 }
@@ -586,7 +549,7 @@ class StateBuilder<
 
   readonly #variants: Array<VariantSpec<TVariants>> = [];
 
-  #holds?: Readonly<Record<string, () => AnyDefinition>>;
+  #holds: Readonly<Record<string, () => AnyDefinition>> = {};
 
   #events: Readonly<Record<string, EventBuilder<any>>> = {};
 
@@ -747,6 +710,7 @@ class StateBuilder<
    * when each key is a prop typed as that state's instance, its Items, null or undefined. Building an instance checks
    * it: a prop holds a nested state or an Items only where it is declared here, of the definition named, and an Items
    * is checked by its definition, not item by item. A state that declares nothing it holds holds no nested state.
+   * Only string-keyed props are looked at: a nested state under a symbol-keyed prop is neither checked nor a node.
    */
   holds<THolds extends Readonly<Record<string, Held>>>(
     // A definition is a function too, of the snapshot: the type tells the function form by its taking no argument, the
@@ -863,6 +827,14 @@ class StateBuilder<
         configurable: false,
         writable: false,
       },
+      // checkHolds reads `holds[prop]` for every prop: without a prototype, a prop named like an Object.prototype
+      // member (toString) finds no inherited member there.
+      [HOLDS]: {
+        value: Object.freeze(Object.assign(Object.create(null), this.#holds)),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      },
       [EVENTS]: { value: Object.freeze({ ...this.#events }), enumerable: false, configurable: false, writable: false },
       events: {
         value: Object.freeze(
@@ -875,11 +847,6 @@ class StateBuilder<
         writable: false,
       },
     });
-    if (this.#holds !== undefined) {
-      // checkHolds reads `holds[prop]` for every prop: without a prototype, a prop named like an Object.prototype
-      // member (toString) finds no inherited member there.
-      Object.defineProperty(def, HOLDS, { value: Object.freeze(Object.assign(Object.create(null), this.#holds)) });
-    }
 
     return Object.freeze(def);
   }
@@ -904,7 +871,7 @@ class StateBuilder<
         // Reducers are looked up by a signal's or an outcome's name; without a prototype, a name like toString or
         // constructor finds only a reducer defined under it, never an Object.prototype member.
         [SIGNAL_REDUCERS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
-        [RESULT_REDUCERS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
+        [OUTCOME_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
         [IS_INITIAL]: { value: isInitial, enumerable: false, writable: false, configurable: false },
         [IS_TRANSITIONAL]: { value: isTransitional, enumerable: false, writable: false, configurable: false },
         [IS_ASYNC]: { value: isAsync, enumerable: false, writable: false, configurable: false },
@@ -948,22 +915,6 @@ function checkKeys(state: string, kind: "signal" | "fact", messages: unknown): v
 }
 
 /**
- * Defines a new state type with associated variants and properties.
- *
- * @returns StateBuilder instance for fluent configuration of the state
- *
- * @example
- * ```ts
- * const audioState = defineState<{volume: number}>()
- *   .name("audio")
- *   .signals(audioSignals)
- *   .variant("playing", { initial: true })
- *   .variant("paused")
- *   .stringRepr(s => `vol=${s.volume}`)
- *   .build();
- * ```
- */
-/**
  * Starts a state definition: `defineState<Props>().name("audio").signals(signals).variant("muted").build()`. A second
  * type argument names the flow's definitions by state name (`defineState<Props, PlayerStates>()`, a type-only import),
  * so the state's reducers read siblings by name through `ctx.read` with full types and import no other definition.
@@ -995,7 +946,7 @@ export function listStates(states: readonly AnyDefinition[]) {
       name: String(def),
       signals: Object.keys(def[SIGNALS] as object),
       facts,
-      holds: Object.fromEntries(Object.entries(def[HOLDS] ?? {}).map(([prop, held]) => [prop, String(held())])),
+      holds: Object.fromEntries(Object.entries(def[HOLDS]).map(([prop, held]) => [prop, String(held())])),
       events: Object.keys(def[EVENTS]),
       variants: Object.entries(def).map(([name, variant]) => {
         // Both groups' rows are kept in one record by message name, since the engine reduces a fact as a signal.
@@ -1008,7 +959,7 @@ export function listStates(states: readonly AnyDefinition[]) {
           async: variant[IS_ASYNC],
           signals: rows.filter((row) => !facts.includes(row)),
           facts: rows.filter((row) => facts.includes(row)),
-          outcomeRows: Object.keys(variant[RESULT_REDUCERS]),
+          outcomeRows: Object.keys(variant[OUTCOME_ROWS]),
           handlers: Object.entries(variant[HANDLERS] as HandlerSpecs).map(([handler, { on, outcomes }]) => ({
             name: handler,
             id: refs[handler].id,
@@ -1049,18 +1000,19 @@ export function isIn<I extends StateInstance<any, any, any, any>, N extends Vari
   return instance !== undefined && (names as string[]).includes(stateVar(instance)[Symbol.toStringTag]);
 }
 
-/** The reducer of the FAILURE result for the variant `V`: it folds what led to a failure into props. */
-type FailureReducer<V> = ResultReducer<Infer<V>, FailureData, DefsOf<V>>;
+/** The row of FAILURE for the variant `V`: it folds what led to a failure into props. */
+type FailureRow<V> = FoldRow<Infer<V>, FailureData, DefsOf<V>>;
 
 /** The handlers the variant `V` declares, by name. */
 type HandlersOfVariant<V> = V extends { readonly [HANDLERS]: infer H } ? H : NoHandlers;
 
-/** The ids of the call handlers the variant `V` declares: the calls its rows may answer (see StateResult.call). */
-type CallIdsOf<V> = {
-  [K in keyof HandlersOfVariant<V>]: HandlersOfVariant<V>[K] extends { readonly on: "call" }
-    ? `${VariantId<V>}.${K & string}`
-    : never;
-}[keyof HandlersOfVariant<V>];
+/** The ids of the call handlers the variant `V` declares: the calls its rows may answer (see StateResult.call). Each
+ * is read from the type of the handler's ref, `<state>.<variant>.<name>`. */
+type CallIdsOf<V> = V extends { readonly handlers: infer Refs }
+  ? {
+      [K in keyof Refs]: Refs[K] extends HandlerRef<infer Id, CallSpec> ? Id : never;
+    }[keyof Refs]
+  : never;
 
 /** The intersection of the members of the union `U`. */
 type Intersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
@@ -1075,8 +1027,8 @@ type OutcomesOn<V, M> = Intersection<
   }[keyof HandlersOfVariant<V>]
 >;
 
-/** The outcomes the works of the variant `V` declare, by outcome name, of all its works together. */
-type WorkOutcomesOf<V> = OutcomesOn<V, "background">;
+/** The outcomes the background handlers of the variant `V` declare, by outcome name, of all of them together. */
+type BackgroundOutcomesOf<V> = OutcomesOn<V, "background">;
 
 /** The outcomes the enter, update and transition handlers of the variant `V` declare, by outcome name. */
 type StepOutcomesOf<V> = OutcomesOn<V, "enter" | "update" | "transition">;
@@ -1088,9 +1040,9 @@ type Folded<O> = {
 }[keyof O];
 
 /** The rows by which the variant `V` folds the outcomes of its enter, update and transition handlers that carry data
- * (see Folded), each a row of the outcome's data (see ResultReducer). */
+ * (see Folded), each a row of the outcome's data (see FoldRow). */
 type FoldRows<V, O = StepOutcomesOf<V>> = {
-  readonly [K in keyof O as K extends Folded<O> ? K : never]: ResultReducer<Infer<V>, DataOf<O[K]>, DefsOf<V>>;
+  readonly [K in keyof O as K extends Folded<O> ? K : never]: FoldRow<Infer<V>, DataOf<O[K]>, DefsOf<V>>;
 };
 
 /** The names among the outcomes `O` that need a row: one that carries data, which only a row takes into props, and a
@@ -1100,30 +1052,30 @@ type RowRequired<O> = {
 }[keyof O];
 
 /**
- * The row of the variant `V` for an outcome of one of its works, which takes the outcome's data: the outcome is a step
- * of its own, which the row decides as a signal's reducer decides (see {@link ReducerReturn}), so it may move the node,
- * a transition included. `state` is the node's instance when the outcome's step runs.
+ * The row of the variant `V` for an outcome of one of its background handlers, which takes the outcome's data: the
+ * outcome is a step of its own, which the row decides as a signal's reducer decides (see {@link ReducerReturn}), so it
+ * may move the node, a transition included. `state` is the node's instance when the outcome's step runs.
  */
-type WorkRow<V, TData> = (
+type BackgroundRow<V, TData> = (
   state: Infer<V>,
   data: TData,
   ctx: ReducerContext<DefsOf<V>>,
 ) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
 
-/** The rows of the outcomes of the variant's works: required for an outcome that carries data or refuses (see
- * RowRequired), optional for any other, which changes nothing without one. */
-type WorkRows<V, O = WorkOutcomesOf<V>> = {
-  readonly [K in keyof O as K extends RowRequired<O> ? K : never]: WorkRow<V, DataOf<O[K]>>;
-} & { readonly [K in keyof O as K extends RowRequired<O> ? never : K]?: WorkRow<V, DataOf<O[K]>> };
+/** The rows of the outcomes of the variant's background handlers: required for an outcome that carries data or
+ * refuses (see RowRequired), optional for any other, which changes nothing without one. */
+type BackgroundRows<V, O = BackgroundOutcomesOf<V>> = {
+  readonly [K in keyof O as K extends RowRequired<O> ? K : never]: BackgroundRow<V, DataOf<O[K]>>;
+} & { readonly [K in keyof O as K extends RowRequired<O> ? never : K]?: BackgroundRow<V, DataOf<O[K]>> };
 
 /** The rows under `outcomes` (see Rows): one for FAILURE if the variant takes it; one for each outcome with data of its
  * enter, update and transition handlers (see FoldRows), a missing one does not compile; one for each outcome of its
- * works (see WorkRows); and one for each other state's outcome it takes. */
-type OutcomeRows<V> = { readonly [FAILURE]?: FailureReducer<V> } & FoldRows<V> & WorkRows<V> & OtherResultReducers<V>;
+ * background handlers (see BackgroundRows); and one for each other state's outcome it takes. */
+type OutcomeRows<V> = { readonly [FAILURE]?: FailureRow<V> } & FoldRows<V> & BackgroundRows<V> & OtherOutcomeRows<V>;
 
-/** The names of the outcome rows the variant `V` must define: the outcomes to fold (see FoldRows) and the work
- * outcomes that need a row (see WorkRows). */
-type RequiredOutcomeRows<V> = Folded<StepOutcomesOf<V>> | RowRequired<WorkOutcomesOf<V>>;
+/** The names of the outcome rows the variant `V` must define: the outcomes to fold (see FoldRows) and the background
+ * handlers' outcomes that need a row (see BackgroundRows). */
+type RequiredOutcomeRows<V> = Folded<StepOutcomesOf<V>> | RowRequired<BackgroundOutcomesOf<V>>;
 
 /** The facts the state of the variant `V` takes, by name (see `.facts()`). */
 type FactsOf<V> = V extends { readonly [DEF]: { readonly [FACTS]: infer F } } ? F : unknown;
@@ -1146,13 +1098,13 @@ type Rows<V> = {
  * reducer decides a signal's; under `outcomes`, the rows of outcomes. Each group is optional but `outcomes` when the
  * variant must define a row there.
  *
- * The row of an outcome with data of an enter, update or transition handler (see `handlers` in the options of a
- * variant) folds the outcome's data into the instance the handler entered or updated (see {@link ResultReducer}), and
- * every such outcome needs one. The row of a background handler's outcome decides the outcome's step at the node whose
- * handler answered, as a signal's reducer decides, so it may move the node.
+ * The row of an outcome with data of an enter, update or transition handler (see HandlerSpec) folds the outcome's data
+ * into the instance the handler entered or updated (see {@link FoldRow}), and every such outcome needs one. The row
+ * of a background handler's outcome decides the outcome's step at the node whose handler answered, as a signal's
+ * reducer decides, so it may move the node.
  *
  * An outcome is the whole flow's: a row under a name the variant does not declare takes another state's outcome of that
- * name (see OtherResultReducers). When a handler answers one, its node folds it first, by its own row; then, in the
+ * name (see OtherOutcomeRows). When a handler answers one, its node folds it first, by its own row; then, in the
  * same step, every node of another state whose variant has a row of that name answers on the snapshot the step started
  * from, and the answers commit with the step, as a signal's do: next only, a transition, a failed or a call being an
  * Error; the other nodes of the answering node's state do not take it. A refusal among them refuses the step, and an
@@ -1199,8 +1151,8 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
   // The engine reduces a fact as a signal, so a fact's reducer joins the signal reducers by its name.
   Object.assign(variant[SIGNAL_REDUCERS], definedRows({ ...rows.signals, ...rows.facts }));
   Object.freeze(variant[SIGNAL_REDUCERS]);
-  Object.assign(variant[RESULT_REDUCERS], definedRows(rows.outcomes ?? {}));
-  Object.freeze(variant[RESULT_REDUCERS]);
+  Object.assign(variant[OUTCOME_ROWS], definedRows(rows.outcomes ?? {}));
+  Object.freeze(variant[OUTCOME_ROWS]);
 }
 
 /**

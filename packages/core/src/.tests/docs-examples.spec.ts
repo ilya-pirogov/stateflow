@@ -100,8 +100,6 @@ const standIns: Record<string, string> = {
     const app: any = { player: player.on({ position: 0 }) };
     applyFlow(app, [player], () => {});
     const sm = new Proxy({}, { get: () => () => {} }) as StateManager;
-    const email = "alice@example.com";
-    const password = "a long password";
     function switchTo(id: string): void {}
     function updateUi(position: number): void {}`,
   "docs/src/app/docs/media-player-example/page.md": `

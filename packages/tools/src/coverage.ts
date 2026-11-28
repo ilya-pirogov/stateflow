@@ -115,8 +115,8 @@ export function startCoverage(states: Parameters<typeof listStates>[0]) {
       }
     },
     handled(_target, kind, call, result) {
-      // A declared handler's rejected outcome comes as Rejected (core src/result.ts outcomeResult). A work that gives back
-      // its signal's abort reason, a TransitionAborted, refused nothing.
+      // A declared handler's rejected outcome comes as Rejected (core src/result.ts HandlerResult.of). A work that
+      // gives back its signal's abort reason, a TransitionAborted, refused nothing.
       if (result.in(ResultKind.Rejected, ResultKind.Error) && !(result.error instanceof TransitionAborted)) {
         reached.add(`refusal ${variantOf(call.instance)} ${kind}`);
       }

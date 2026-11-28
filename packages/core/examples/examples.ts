@@ -245,7 +245,7 @@ export async function runCounterExample(world: World): Promise<string[]> {
   const target = { first: { perm: false }, second: { counter: 0, msg: "" } };
 
   // the order of the states is the order their reducers run and their handlers are called in, within each
-  // phase. The callback registers an implementation for each handler the states declare, by its name: it gets the
+  // moment. The callback registers an implementation for each handler the states declare, by its name: it gets the
   // arguments its declaration builds and answers one of its outcomes
   applyFlow(target, [first, second] as const, (sm) => {
     sm.addHandler(second.good.handlers.lightOn, (_args, { answer }) => {
