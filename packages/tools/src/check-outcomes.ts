@@ -9,6 +9,7 @@
  * a method of an interface, an overloaded function, `make()()`, `fn.bind(this)`) is listed as not followed.
  */
 import ts from "typescript";
+import { compile } from "./program";
 
 /** A declared outcome that no walked body answers. */
 interface OutcomeFinding {
@@ -27,28 +28,6 @@ interface OutcomeFinding {
 }
 
 /**
- * Test and benchmark files, by the names vitest and jest look for by default: they register implementations that are
- * not shipped. They stay out of the program unless shipped code imports one.
- */
-const testFile = /\.(test|spec|bench|benchmark)\.[cm]?[jt]sx?$/;
-
-const formatHost: ts.FormatDiagnosticsHost = {
-  getCanonicalFileName: (name) => name,
-  getCurrentDirectory: ts.sys.getCurrentDirectory,
-  getNewLine: () => ts.sys.newLine,
-};
-
-/**
- * Throws `diagnostics`, if any: the check reads the program's types, which mean nothing while its tsconfig cannot be
- * read or it does not compile (an import that does not resolve is `any`, which answers no outcome).
- */
-function refuse(diagnostics: readonly ts.Diagnostic[]): void {
-  if (diagnostics.length > 0) {
-    throw new Error(ts.formatDiagnostics(diagnostics, formatHost));
-  }
-}
-
-/**
  * Lists every declared outcome that no walked body answers, but a `timedOut`, which the engine answers. It builds a
  * TypeScript program of the files `tsconfig` names, test files left out, and throws when that program does not
  * compile. In the program's own sources (its files but declaration files and those of packages, found through
@@ -59,22 +38,7 @@ function refuse(diagnostics: readonly ts.Diagnostic[]): void {
  * checked on its own, so two implementations of one handler are each reported.
  */
 export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFinding[] {
-  const config = ts.getParsedCommandLineOfConfigFile(options.tsconfig, undefined, {
-    ...ts.sys,
-    // It throws, so the result is never undefined.
-    onUnRecoverableConfigFileDiagnostic: (diagnostic) => refuse([diagnostic]),
-  }) as ts.ParsedCommandLine;
-  const program = ts.createProgram(
-    config.fileNames.filter((file) => !testFile.test(file)),
-    config.options,
-  );
-  refuse([...config.errors, ...program.getSyntacticDiagnostics(), ...program.getSemanticDiagnostics()]);
-  const checker = program.getTypeChecker();
-  const sources = new Set(
-    program
-      .getSourceFiles()
-      .filter((file) => !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file)),
-  );
+  const { checker, sources } = compile(options.tsconfig);
 
   function at(node: ts.Node): string {
     const file = node.getSourceFile();

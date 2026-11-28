@@ -1,0 +1,34 @@
+stateDiagram-v2
+  state microphone {
+    state "off" as microphone.off
+    state "live" as microphone.live
+    state "failed" as microphone.failed
+    [*] --> microphone.off
+    microphone.off --> microphone.live: open
+    microphone.off --> microphone.off: setEnabled
+    microphone.live --> microphone.off: close
+    microphone.live --> microphone.live: setEnabled
+    microphone.live --> microphone?: resetEcho
+    microphone.live --> microphone.failed: streamEnded
+    microphone.live --> microphone.live: gotStream
+    microphone.live --> microphone.live: gotFallbackStream
+    microphone.live --> microphone.off: nothingAsked
+    microphone.live --> microphone.failed: refused
+    microphone.failed --> microphone.live: open
+    microphone.failed --> microphone.failed: setEnabled
+    note right of microphone.live
+      openStream on background: gotStream ok, gotFallbackStream ok, nothingAsked ignored, refused rejected
+      applyEnabled on update: applied ok, noStream ignored, ended ignored
+      resetCanceller on call: reset ok, noCanceller rejected
+    end note
+  }
+  note right of microphone
+    events: opened, failed
+  end note
+%% only the moves a walk took: microphone.off open
+%% only the moves a walk took: microphone.live close
+%% not read, drawn to microphone?: microphone.live resetEcho
+%% only the moves a walk took: microphone.live streamEnded
+%% only the moves a walk took: microphone.live nothingAsked
+%% only the moves a walk took: microphone.live refused
+%% only the moves a walk took: microphone.failed open

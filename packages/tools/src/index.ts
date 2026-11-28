@@ -4,6 +4,7 @@ import { doNothingOn, onFirstDispatch } from "./dummies";
 export { checkAbort } from "./abort";
 export { checkOutcomes } from "./check-outcomes";
 export { coverageGate, startCoverage } from "./coverage";
+export { drawStates } from "./draw-states";
 export { dryRun } from "./dry-run";
 export { dummies, standInBox } from "./dummies";
 export { printStates, printValue } from "./print";
