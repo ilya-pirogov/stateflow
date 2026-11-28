@@ -3,18 +3,28 @@ title: Testing
 description: Testing strategies and patterns for StateFlow applications
 ---
 
-Reducers are pure, every signal returns an explicit result, and every effect lives in a handler. A test therefore drives the real object through its real methods, gives the world's answers with mocks, and can switch every handler off to run the pure state logic alone. {% .lead %}
+A product on StateFlow is tested twice. The logic test drives the real object through its real methods while the tools' dummies stand in for every declared handler: it proves what the states do with every answer the world may give, before any real handler exists. The handlers' test runs the real handlers on a fake world: it proves that each answers what the logic expects. {% .lead %}
 
 {% callout title="Complete files" %}
-Each block below is a complete test file. The ones that import `./player` use the player of [Testing Declared Transitions](#testing-declared-transitions), and `./quality` is the `quality` state of [Design Principles](/docs/design-principles#the-reducer-decides-the-handler-applies), exported.
+Each block below that imports `vitest` is a complete test file. The microphone's files are those of the [README](https://github.com/ilya-pirogov/stateflow#quick-start-a-microphone), in `packages/core/examples/microphone`; `./player` is the player of [Transitions and Time](#transitions-and-time).
 {% /callout %}
 
 ## Testing Philosophy
 
-- **Reducers are pure functions:** an invalid request is `Rejected` and a redundant one changes nothing, with no effect to stub.
-- **Results are explicit:** a test asserts the kind, the message and the state that committed.
-- **Effects live in handlers:** switch them all off, mock the one service a test needs, and run the real methods.
+- **Rows are pure functions:** an invalid request is `Rejected` and a redundant one changes nothing, with no effect to stub.
+- **Results are explicit:** a test asserts the kind, the message, the outcome records and the state that committed.
+- **Effects live in declared handlers:** the dummies stand in for all of them, so the logic runs on the answers a test scripts.
 - **Time is the flow's:** every timer of a flow goes through its config, so a test controls it.
+
+## What Each Test Proves
+
+| | The logic test, on dummies | The handlers' test, on a fake world |
+|---|---|---|
+| Runs | the product's real states, rows and methods; every declared handler a dummy | the real handlers, the real states and methods; the world a fake |
+| Proves | what every outcome, refusal, throw, timeout and abort does to the state, the results and the events | that each handler asks the world what its arguments say and answers the outcome the world's reply means |
+| Cannot prove | that a real handler answers what its dummy's script does | every path of the logic: the fake world reaches only some |
+
+A dummy answers what its script says, so the logic test cannot notice a real handler that answers otherwise: a script can drift from the handler it stands for. The handlers' own test is what catches that drift, so each outcome a handler declares is reached by one of its cases; `checkOutcomes` of the tools reports an outcome that no implementation answers at all.
 
 ## Definitions
 
@@ -48,13 +58,13 @@ describe("definitions", () => {
 });
 ```
 
-## Reducers
+## Rows
 
-A flow is exercised by sending signals to a target it was applied to:
+A flow is exercised by sending messages to a target it was applied to. A state that declares no handler needs no dummies:
 
 ```typescript
 import { describe, expect, test } from "vitest";
-import { applyFlow, defineFlow, defineSignal, defineState, lock, ResultKind, StateResult, stateVar } from "@state-flow/core";
+import { applyFlow, defineFlow, defineSignal, defineState, isIn, lock, ResultKind, StateResult } from "@state-flow/core";
 
 const signals = {
   login: defineSignal<{ email: string; password: string }>("login"),
@@ -71,19 +81,23 @@ const userState = defineState<{ id: string; email: string; loginAttempts: number
   .build();
 
 defineFlow(userState.guest, {
-  login: (s, { email, password }) =>
-    password === "correct"
-      ? userState.authenticated({ id: "user123", email, loginAttempts: 0 })
-      : StateResult.rejected("invalid credentials"),
-  failedLogin: (s) =>
-    s.loginAttempts + 1 >= 3
-      ? userState.locked({ ...s, loginAttempts: s.loginAttempts + 1 })
-      : { ...s, loginAttempts: s.loginAttempts + 1 },
+  signals: {
+    login: (s, { email, password }) =>
+      password === "correct"
+        ? userState.authenticated({ id: "user123", email, loginAttempts: 0 })
+        : StateResult.rejected("invalid credentials"),
+    failedLogin: (s) =>
+      s.loginAttempts + 1 >= 3
+        ? userState.locked({ ...s, loginAttempts: s.loginAttempts + 1 })
+        : { ...s, loginAttempts: s.loginAttempts + 1 },
+  },
 });
-defineFlow(userState.authenticated, { logout: () => userState.guest({ id: "", email: "", loginAttempts: 0 }) });
+defineFlow(userState.authenticated, {
+  signals: { logout: () => userState.guest({ id: "", email: "", loginAttempts: 0 }) },
+});
 
 function createApp() {
-  const app = { user: { id: "", email: "", loginAttempts: 0 } };
+  const app = { user: userState.guest({ id: "", email: "", loginAttempts: 0 }) };
   applyFlow(app, [userState], () => {});
   return app;
 }
@@ -96,7 +110,7 @@ describe("user flow", () => {
     const result = send(signals.login({ email: "test@example.com", password: "correct" }));
 
     expect(result.kind).toBe(ResultKind.OK);
-    expect(stateVar(app.user)).toBe(userState.authenticated);
+    expect(isIn(app.user, "authenticated")).toBe(true);
     expect(app.user.email).toBe("test@example.com");
   });
 
@@ -120,56 +134,193 @@ describe("user flow", () => {
     send(signals.failedLogin());
     send(signals.failedLogin());
 
-    expect(stateVar(app.user)).toBe(userState.locked);
+    expect(isIn(app.user, "locked")).toBe(true);
     expect(app.user.loginAttempts).toBe(3);
   });
 });
 ```
 
-A send that declares no transition returns its final result at once; `await send(signal).done()` fits both kinds.
+A send that declares no transition and starts no background handler returns its final result at once; `await send(signal).done()` fits every kind.
 
-### The Reducer's Decisions
+## The Logic Test, on Dummies
 
-Because the reducer holds the decision, its every branch is asserted on the result and the state, and the handler on what it applied:
+The logic is written and tested first, before any real handler exists: the product is built as production builds it, with no handler registered, and `dummies(target)` stands in for every handler its flow declares. Each dummy records its calls and answers what the test scripts:
+
+- `answer(handler, script)`: from now on the handler answers what `script` picks with its outcome factories; a transition or a background handler answers without waiting for the test.
+- Unscripted, a handler that runs inside its step answers `noOutcome`: the step goes on and nothing folds. A transition or a background handler leaves its call open until the test resolves it from `pending(handler)`.
+- `calls(handler)`: the arguments of every call, oldest first.
+- A script that throws is a handler that threw.
+
+`standInBox(name)` stands in for a world object a state holds: a `DisposableBox` the engine can dispose, which counts its disposals. `recordEvents(target, ...events)` records each payload the target delivers for the declared events, in the order delivered.
+
+The microphone of the README, on its dummies (`packages/tools/src/.tests/microphone-example.spec.ts` in the repository holds every case):
 
 ```typescript
-import { expect, test, vi } from "vitest";
-import { applyFlow, HandlerResult, lock, ResultKind } from "@state-flow/core";
-import { quality, qualitySignals } from "./quality";
+import { describe, expect, it } from "vitest";
+import { isIn, lock, settled } from "@state-flow/core";
+import { dummies, recordEvents, standInBox } from "@state-flow/tools";
+import { Microphone } from "./microphone";
+import { microphoneFacts, microphoneState, type OpenStream } from "./microphone.state";
 
-const initial = { qualities: [{ name: "hd", id: "q1" }], currentId: "q1" };
+const { openStream, applyEnabled } = microphoneState.live.handlers;
+const { opened, failed } = microphoneState.events;
 
-test("an unknown quality is rejected, and nothing changes", async () => {
-  const app = { quality: initial };
-  applyFlow(app, [quality], () => {});
+describe("the microphone's logic", () => {
+  it("nothing asked: the microphone goes back to off", async () => {
+    const mic = new Microphone(() => {});
+    using world = dummies(mic);
+    world.answer(openStream, (_args, answer) => answer.nothingAsked());
 
-  await using send = await lock(app);
-  const result = send(qualitySignals.setQuality({ name: "does-not-exist" }));
+    expect(await mic.open(false)).toBe("nothingAsked");
+    expect(world.calls(openStream)).toEqual([{ constraints: false }]);
+    expect(isIn(mic.microphone, "off")).toBe(true);
+  });
 
-  expect(result.kind).toBe(ResultKind.Rejected);
-  expect(app.quality.currentId).toBe("q1");
-});
+  it("openStream threw: open rejects with what it threw, and the microphone stays live without a stream", async () => {
+    const mic = new Microphone(() => {});
+    using world = dummies(mic);
+    const thrown = new Error("no media devices");
+    world.answer(openStream, () => {
+      throw thrown;
+    });
 
-test("the current quality runs no handler", async () => {
-  const switchTo = vi.fn();
-  const app = { quality: initial };
-  applyFlow(app, [quality], (sm) =>
-    sm.addUpdateHandler(quality.active, (s) => {
-      switchTo(s.currentId);
-      return HandlerResult.ok();
-    }),
-  );
+    await expect(mic.open(true)).rejects.toBe(thrown);
+    expect(isIn(mic.microphone, "live")).toBe(true);
+    expect(mic.microphone.stream).toBe(null);
+  });
 
-  await using send = await lock(app);
-  send(qualitySignals.setQuality({ name: "hd" }));
+  it("the browser answers after the app closed the microphone: the answer is dropped and its stream stopped", async () => {
+    const mic = new Microphone(() => {});
+    using world = dummies(mic);
+    const stream = standInBox<OpenStream>("stream");
 
-  expect(switchTo).not.toHaveBeenCalled();
+    const opening = mic.open(true);
+    await mic.close();
+    expect(await opening).toBe("dropped");
+
+    const [call] = world.pending(openStream);
+    call.resolve((answer) => answer.gotStream({ stream }));
+    await settled(mic);
+    expect(isIn(mic.microphone, "off")).toBe(true);
+    expect(stream.deref().disposals).toBe(1);
+  });
+
+  it("the browser ends the stream the microphone holds: it fails, and the app hears it", async () => {
+    const mic = new Microphone(() => {});
+    using world = dummies(mic);
+    const heard = recordEvents(mic, opened, failed);
+    const stream = standInBox<OpenStream>("stream");
+    world.answer(openStream, (_args, answer) => answer.gotStream({ stream }));
+    await mic.open(true);
+
+    // The world reports the end as the real openStream's track will: a fact, under the microphone's lock.
+    {
+      await using send = await lock(mic);
+      send(microphoneFacts.streamEnded({ stream }));
+    }
+
+    expect(mic.microphone.error).toBe("the track ended");
+    expect(stream.deref().disposals).toBe(1);
+    await settled(mic);
+    expect(heard).toEqual([
+      ["microphone.opened", { fallback: false }],
+      ["microphone.failed", { error: "the track ended" }],
+    ]);
+  });
+
+  it("an ended track: setEnabled changes only what the app wants, and the microphone stays live", async () => {
+    const mic = new Microphone(() => {});
+    using world = dummies(mic);
+    const stream = standInBox<OpenStream>("stream");
+    world.answer(openStream, (_args, answer) => answer.gotStream({ stream }));
+    world.answer(applyEnabled, (_args, answer) => answer.ended());
+    await mic.open(true);
+
+    await mic.setEnabled(false);
+    expect(world.calls(applyEnabled)).toEqual([
+      { stream, enabled: true },
+      { stream, enabled: false },
+    ]);
+    expect(isIn(mic.microphone, "live")).toBe(true);
+  });
 });
 ```
 
-## Testing Declared Transitions
+A dummy stands in per target, never for the page: make it after the product is built and before its first send, and other targets keep their handlers. While it is in force every declared handler counts as set; once it is disposed, the target's next send checks again that every declared handler has an implementation.
 
-A testable object keeps its whole state in StateFlow and makes every outside call in a handler; its public methods are plain code over `lock()`, `send()` and an abort. Here is such a player: its driver activates by fetching a manifest, which reaches props as the named result `loaded`, and the reason of a failed activation reaches props through `FAILURE`.
+## The Handlers' Test, on a Fake World
+
+The real handlers come last, on the frame the logic test fixed, and their test drives the same object with them on a fake of the world. It proves what no dummy can: that each handler asks the world what its arguments say, and answers the outcome the world's reply means. The microphone's handlers on a fake browser (`packages/core/src/.tests/microphone-example-handlers.spec.ts` holds every case):
+
+```typescript
+import { describe, expect, it } from "vitest";
+import { Microphone } from "./microphone";
+import { type Browser, microphoneHandlers } from "./microphone.handlers";
+import type { AudioConstraints, AudioTrack } from "./microphone.state";
+
+/** A browser's track that counts how often it was stopped. */
+class FakeTrack implements AudioTrack {
+  enabled = true;
+  readyState: "live" | "ended" = "live";
+  onended: (() => void) | null = null;
+  stops = 0;
+  readonly echoCanceller = null;
+
+  stop(): void {
+    this.stops += 1;
+  }
+}
+
+/** A browser whose getUserMedia answers each call with the next of `answers`: a track, or the name of a refusal. */
+function fakeBrowser(...answers: Array<FakeTrack | string>) {
+  const asked: AudioConstraints[] = [];
+  const browser: Browser = {
+    getUserMedia: async ({ audio }) => {
+      asked.push(audio);
+      const answer = answers[asked.length - 1];
+      if (typeof answer === "string") {
+        throw Object.assign(new Error(answer), { name: answer });
+      }
+      return { getAudioTracks: () => [answer] };
+    },
+  };
+  return { browser, asked };
+}
+
+describe("the microphone's handlers, on a fake browser", () => {
+  it("opens the stream from the constraints, and stops it on close", async () => {
+    const track = new FakeTrack();
+    const { browser, asked } = fakeBrowser(track);
+    const mic = new Microphone(microphoneHandlers(browser));
+
+    expect(await mic.open({ deviceId: "usb" })).toBe("gotStream");
+    expect(asked).toEqual([{ deviceId: "usb" }]);
+
+    await mic.close();
+    expect(track.stops).toBe(1);
+  });
+
+  it("opens the stream from the browser's defaults when the device cannot meet the constraints", async () => {
+    const { browser, asked } = fakeBrowser("OverconstrainedError", new FakeTrack());
+    const mic = new Microphone(microphoneHandlers(browser));
+
+    expect(await mic.open({ deviceId: "gone" })).toBe("gotFallbackStream");
+    expect(asked).toEqual([{ deviceId: "gone" }, true]);
+  });
+
+  it("fails with the name of the browser's refusal", async () => {
+    const { browser } = fakeBrowser("NotAllowedError");
+    const mic = new Microphone(microphoneHandlers(browser));
+
+    expect(await mic.open(true)).toBe("refused");
+    expect(mic.microphone.error).toBe("NotAllowedError");
+  });
+});
+```
+
+## Transitions and Time
+
+A player whose driver activates by fetching a manifest, a declared transition; its handlers are a function of the world, so a test passes either the real ones on a fake world or none, for the dummies:
 
 ```typescript
 // player.ts
@@ -181,10 +332,13 @@ import {
   dispatch,
   FAILURE,
   type FlowConfig,
-  HandlerResult,
+  type InstanceOf,
   lock,
+  ok,
   type Result,
   ResultKind,
+  rejected,
+  type StateManager,
   StateResult,
 } from "@state-flow/core";
 
@@ -204,68 +358,77 @@ export const playerSignals = {
 
 type DriverProps = { url: string; manifest: Manifest | null; reason: string | null };
 
-function parseLoaded(data: unknown): { manifest: Manifest } {
-  const manifest = (data as { manifest?: Manifest } | null)?.manifest;
-  if (typeof manifest?.url !== "string") {
-    throw new TypeError("loaded takes a manifest with a url");
-  }
-  return { manifest };
-}
-
 export const driverState = defineState<DriverProps>()
   .name("driver")
   .signals(playerSignals)
   .variant("idle", { initial: true })
   .variant("activating", { transitional: true })
-  .variant("active", { async: true, results: { loaded: parseLoaded } })
+  .variant("active", {
+    async: true,
+    handlers: {
+      fetchManifest: {
+        on: "transition",
+        args: (d) => ({ url: d.url }),
+        outcomes: { loaded: ok<{ manifest: Manifest }>("the manifest arrived"), noManifest: rejected("no manifest") },
+      },
+      // The end step's enter handlers run after the work's outcome folded, so the manifest is in props.
+      attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok("the media is on") } },
+      detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off") } },
+    },
+  })
   .variant("failed")
   .build();
 
-const idle = () => driverState.idle({ url: "", manifest: null, reason: null });
+const idle = (d: DriverProps) => driverState.idle({ ...d, url: "", manifest: null, reason: null });
 
 // activating commits at once; active's transition handler is the work; a refusal or the timeout commits failed.
-const play = (s: DriverProps, { url }: { url: string }) =>
+const play = (d: DriverProps, { url }: { url: string }) =>
   StateResult.transition(
-    driverState.active({ ...s, url, manifest: null, reason: null }),
-    driverState.activating({ ...s, url, reason: null }),
-    driverState.failed({ ...s, url, manifest: null }),
+    driverState.active({ ...d, url, manifest: null, reason: null }),
+    driverState.activating({ ...d, url, reason: null }),
+    driverState.failed({ ...d, url, manifest: null }),
     { timeoutMs: 5000 },
   );
 
-defineFlow(driverState.idle, { play });
-defineFlow(driverState.activating, { stop: idle }); // the abort reducer
-defineFlow(driverState.active, { stop: idle }, { loaded: (s, { manifest }) => ({ ...s, manifest }) });
-defineFlow(driverState.failed, { play, stop: idle }, { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
+defineFlow(driverState.idle, { signals: { play } });
+defineFlow(driverState.activating, { signals: { stop: idle } }); // the abort row
+defineFlow(driverState.active, {
+  signals: { stop: idle },
+  outcomes: { loaded: (d, { manifest }) => ({ ...d, manifest }) },
+});
+defineFlow(driverState.failed, {
+  signals: { play, stop: idle },
+  outcomes: { [FAILURE]: (d, { reason }) => ({ ...d, reason: reason ?? null }) },
+});
+
+/** The player's handlers on `world`: `new Player(worldHandlers(world))`. */
+export function worldHandlers(world: World) {
+  return (sm: StateManager): void => {
+    sm.addHandler(driverState.active.handlers.fetchManifest, async ({ url }, { answer, signal }) => {
+      const manifest = await world.fetchManifest(url, { signal });
+      signal.throwIfAborted();
+      return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
+    });
+    sm.addHandler(driverState.active.handlers.attach, ({ manifest }, { answer }) => {
+      if (manifest !== null) {
+        world.attach(manifest);
+      }
+      return answer.attached();
+    });
+    sm.addHandler(driverState.active.handlers.detach, (_args, { answer }) => {
+      world.detach();
+      return answer.detached();
+    });
+  };
+}
 
 export class Player {
-  /** The driver's initial props; applyFlow puts its instance here. */
-  readonly driver: DriverProps = { url: "", manifest: null, reason: null };
+  /** applyFlow puts each new instance of the driver here. */
+  driver: InstanceOf<typeof driverState> = driverState.idle({ url: "", manifest: null, reason: null });
 
-  /** `timers`: the flow's timers; the global ones when absent (see Controlling Time). */
-  constructor(world: World, timers?: FlowConfig["timers"]) {
-    applyFlow(
-      this,
-      [driverState],
-      (sm) => {
-        sm.addTransitionHandler(driverState.active, async (next, snapshot, prev, key, signal) => {
-          const manifest = await world.fetchManifest(next.url, { signal });
-          signal.throwIfAborted();
-          return manifest === null ? HandlerResult.rejected("no manifest") : driverState.active.results.loaded({ manifest });
-        });
-        // The end's enter handlers see the work's named result folded in.
-        sm.addEnterHandler(driverState.active, (s) => {
-          if (s.manifest !== null) {
-            world.attach(s.manifest);
-          }
-          return HandlerResult.ok();
-        });
-        sm.addExitHandler(driverState.active, () => {
-          world.detach();
-          return HandlerResult.ok();
-        });
-      },
-      { timers },
-    );
+  /** `config`: the flow's, such as a test's clock as its `timers`. */
+  constructor(handlers: (sm: StateManager) => void, config?: FlowConfig) {
+    applyFlow(this, [driverState], handlers, config);
   }
 
   /** Resolves once active committed; rejects once failed or idle committed when the world refuses, the timeout
@@ -275,107 +438,113 @@ export class Player {
     return send(playerSignals.play({ url })).expect(ResultKind.OK).done();
   }
 
-  /** Aborts a play still waiting for its manifest, or stops as any signal does. The abort skips the lock, which
-   * the pending play holds; a stop of an idle driver rejects, since idle takes no stop. */
+  /** Aborts a play still waiting for its manifest, or stops as any signal does. The abort skips the lock, which the
+   * pending play holds; a stop of an idle driver is ignored, so it rejects. */
   async stop(): Promise<Result> {
     return dispatch(this, playerSignals.stop(), { abort: true }).expect(ResultKind.OK).done();
   }
 }
 ```
 
-A test drives the transition through a world it controls. A transition mock (`mockHandlers`) replaces only the work, while `attach` and `detach` stay real; the mock gets the handler's arguments, the `AbortSignal` included. The timeout is an ordinary timer, so fake timers control it, as does a clock given to the flow (see [Controlling Time](#controlling-time)).
+Every timer of a flow goes through the `timers` of its config: a declared transition's timeout, a background handler's `timedOut`, an accepted abort's wait for the work, the deliveries of events and subscribers, and `settled`'s wait for them. The tools' `TestClock` moves only when the test moves it: `advance(ms)` runs each timer that falls due, earliest first, and `idle()` runs what is due now and fires no timeout. On it, `settled()` resolves only while the clock is driven, so a test waits with `idle()`.
 
 ```typescript
-import { afterEach, expect, test, vi } from "vitest";
-import { HandlerResult, mockHandlers, ResultKind, stateVar, TransitionAborted } from "@state-flow/core";
-import { driverState, type Manifest, Player, type World } from "./player";
+import { describe, expect, it } from "vitest";
+import { isIn, ResultKind } from "@state-flow/core";
+import { dummies, TestClock } from "@state-flow/tools";
+import { driverState, Player } from "./player";
 
-function fakeWorld(manifest: Manifest | null): World {
-  return { fetchManifest: async () => manifest, attach: vi.fn(), detach: vi.fn() };
-}
+const { fetchManifest, attach } = driverState.active.handlers;
+const manifest = { url: "https://example.com/a", tracks: ["video"] };
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+describe("the player's logic, on its dummies", () => {
+  it("play reaches active, and attaches the manifest the world gave", async () => {
+    const player = new Player(() => {});
+    using world = dummies(player);
+    world.answer(fetchManifest, (_args, answer) => answer.loaded({ manifest }));
 
-test("play reaches active and attaches the manifest the world gave", async () => {
-  const world = fakeWorld({ url: "https://example.com/a", tracks: ["video"] });
-  const player = new Player(world);
-
-  const result = await player.play("https://example.com/a");
-
-  expect(result.kind).toBe(ResultKind.OK);
-  expect(stateVar(player.driver)).toBe(driverState.active);
-  expect(world.attach).toHaveBeenCalledWith(player.driver.manifest);
-});
-
-test("a refusal of the work rejects play, once failed committed with the reason", async () => {
-  const player = new Player(fakeWorld(null));
-
-  await expect(player.play("https://example.com/missing")).rejects.toThrow("no manifest");
-
-  expect(stateVar(player.driver)).toBe(driverState.failed);
-  expect(player.driver.reason).toBe("no manifest");
-});
-
-test("the timeout commits failed, then aborts the work with a TransitionAborted of kind timeout", async () => {
-  vi.useFakeTimers();
-  let signal: AbortSignal | undefined;
-  using mocks = mockHandlers(driverState.active, {
-    transition: (next, snapshot, prev, key, s) => {
-      signal = s;
-      return new Promise<HandlerResult>(() => {}); // the world never answers
-    },
+    expect((await player.play(manifest.url)).kind).toBe(ResultKind.OK);
+    expect(isIn(player.driver, "active")).toBe(true);
+    expect(world.calls(attach)).toEqual([{ manifest }]);
   });
-  const player = new Player(fakeWorld(null));
-  const timeout =
-    "driver did not reach driver.active within 5000 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.";
 
-  const playing = player.play("https://example.com/slow");
-  const rejected = expect(playing).rejects.toThrow(timeout); // given its handler before it rejects
-  await vi.advanceTimersByTimeAsync(5000);
-  await rejected;
+  it("a refusal of the work rejects play, once failed committed with the reason", async () => {
+    const player = new Player(() => {});
+    using world = dummies(player);
+    world.answer(fetchManifest, (_args, answer) => answer.noManifest());
 
-  expect(stateVar(player.driver)).toBe(driverState.failed);
-  expect(player.driver.reason).toBe(timeout);
-  expect(signal?.reason).toBeInstanceOf(TransitionAborted);
-  expect((signal?.reason as TransitionAborted).kind).toBe("timeout");
-});
-
-test("stop during play aborts it: the work learns why, and the driver goes idle", async () => {
-  let reason: unknown;
-  using mocks = mockHandlers(driverState.active, {
-    transition: (next, snapshot, prev, key, signal) =>
-      new Promise<HandlerResult>((resolve, reject) => {
-        signal.addEventListener("abort", () => {
-          reason = signal.reason;
-          reject(signal.reason);
-        });
-      }),
+    await expect(player.play("https://example.com/missing")).rejects.toThrow("no manifest");
+    expect(isIn(player.driver, "failed")).toBe(true);
+    expect(player.driver.reason).toBe("no manifest");
   });
-  const player = new Player(fakeWorld(null));
 
-  const playing = player.play("https://example.com/slow");
-  const rejected = expect(playing).rejects.toThrow("aborted by stop");
-  await new Promise((resolve) => setTimeout(resolve, 0)); // play holds the lock; its transition is pending
+  it("play times out when the test moves the clock to its timeout, and not before", async () => {
+    const clock = new TestClock();
+    const player = new Player(() => {}, { timers: clock });
+    using world = dummies(player); // fetchManifest's call stays open
+    const timeout =
+      "driver did not reach driver.active within 5000 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.";
 
-  expect((await player.stop()).kind).toBe(ResultKind.OK);
-  await rejected;
-  expect((reason as TransitionAborted).kind).toBe("aborted");
-  expect(stateVar(player.driver)).toBe(driverState.idle);
+    const failed = expect(player.play("https://example.com/slow")).rejects.toThrow(timeout);
+    await clock.idle(); // play holds the lock; its transition is pending
+    expect(world.pending(fetchManifest)).toHaveLength(1);
+
+    await clock.advance(4999);
+    expect(isIn(player.driver, "activating")).toBe(true);
+
+    await clock.advance(1);
+    await failed;
+    expect(isIn(player.driver, "failed")).toBe(true);
+    expect(player.driver.reason).toBe(timeout);
+  });
+
+  it("stop during play aborts it, and the world's late answer is dropped", async () => {
+    const clock = new TestClock();
+    const player = new Player(() => {}, { timers: clock });
+    using world = dummies(player);
+
+    const aborted = expect(player.play("https://example.com/slow")).rejects.toThrow("aborted by stop");
+    await clock.idle();
+    const stopping = player.stop();
+    // The engine waits for the work to settle before it commits the abort's step.
+    const [call] = world.pending(fetchManifest);
+    call.resolve((answer) => answer.loaded({ manifest }));
+
+    expect((await stopping).kind).toBe(ResultKind.OK);
+    await aborted;
+    expect(isIn(player.driver, "idle")).toBe(true);
+    expect(world.calls(attach)).toEqual([]);
+  });
+});
+```
+
+The same player's handlers, on a fake world:
+
+```typescript
+import { expect, it, vi } from "vitest";
+import { type Manifest, Player, type World, worldHandlers } from "./player";
+
+it("the handlers fetch the manifest of the url and attach what the world gave", async () => {
+  const manifest: Manifest = { url: "https://example.com/a", tracks: ["video"] };
+  const world: World = { fetchManifest: vi.fn(async () => manifest), attach: vi.fn(), detach: vi.fn() };
+  const player = new Player(worldHandlers(world));
+
+  await player.play(manifest.url);
+
+  expect(world.fetchManifest).toHaveBeenCalledWith(manifest.url, { signal: expect.any(AbortSignal) });
+  expect(world.attach).toHaveBeenCalledWith(manifest);
 });
 ```
 
 While a transition is pending, the lock holder's other sends queue behind it and are reduced in order after it ends; `sync(target)` resolves once no transition is pending, and a lock's release waits for that too.
 
-## Observers, Watches and Events
+## Events
 
-Observer callbacks, watch callbacks, events and subscriber changes run on later turns of the flow's timers. `settled(target)` resolves once every delivery set so far has run, the deliveries their commits set in turn included, and once the locks they asked for have been served. It takes the lock itself, so a test awaits it after releasing its own lock: awaited under the target's lock, it never resolves.
+A state's events are decided when the lock is released, or at once after a commit made with no lock held, and delivered on later turns of the flow's timers. `settled(target)` resolves once every delivery set so far has run, the deliveries their commits set in turn included, and once the locks they asked for have been served. It takes the lock itself, so a test awaits it after releasing its own lock. `recordEvents` of the tools gives the payloads in the order delivered, as the microphone's logic test above shows; `listen` serves a case that needs its own listener:
 
 ```typescript
-import { EventEmitter } from "events";
-import { describe, expect, test, vi } from "vitest";
-import { applyFlow, defineFlow, defineSignal, defineState, lock, observe, settled, watch } from "@state-flow/core";
+import { describe, expect, test } from "vitest";
+import { applyFlow, defineFlow, defineSignal, defineState, listen, lock, settled } from "@state-flow/core";
 
 const counterSignals = { increment: defineSignal("increment") };
 
@@ -383,96 +552,65 @@ const counterState = defineState<{ count: number }>()
   .name("counter")
   .signals(counterSignals)
   .variant("active", { initial: true })
+  .events({
+    /** The count is even again; a lock's release tells once, however many commits it made. */
+    // before and after are undefined where the node held no instance of the state.
+    even: (before, after) =>
+      after !== undefined && after.count !== before?.count && after.count % 2 === 0 ? { count: after.count } : undefined,
+  })
   .build();
 
-defineFlow(counterState.active, { increment: (s) => ({ count: s.count + 1 }) });
-
-class Counter extends EventEmitter {
-  readonly counter = { count: 0 };
-
-  constructor() {
-    super();
-    applyFlow(this, [counterState], (sm) => {
-      sm.defineEvent(
-        "even",
-        (cur, prev) => cur.counter.count !== prev.counter.count && cur.counter.count % 2 === 0,
-        (cur) => cur.counter.count,
-      );
-    });
-  }
-}
+defineFlow(counterState.active, { signals: { increment: (s) => ({ count: s.count + 1 }) } });
 
 /** Sends `times` increments under one lock, and releases it. */
-async function increment(target: Counter, times: number): Promise<void> {
+async function increment(target: object, times: number): Promise<void> {
   await using send = await lock(target);
   for (let i = 0; i < times; i += 1) {
     send(counterSignals.increment());
   }
 }
 
-describe("observers, watches and events", () => {
-  test("an observer has its callback once settled resolves", async () => {
-    const counter = new Counter();
-    const seen = vi.fn();
-    using observer = observe(counter, [counterState.active], seen);
+describe("events", () => {
+  test("an event reaches its listener once settled resolves, once per lock's release", async () => {
+    const counter = { counter: { count: 0 } };
+    applyFlow(counter, [counterState], () => {});
+    const heard: number[] = [];
+    using even = listen(counter, counterState.events.even, ({ count }) => heard.push(count));
 
-    await increment(counter, 1);
-    expect(seen).not.toHaveBeenCalled(); // delivered on a later timer turn
-
+    await increment(counter, 2);
+    expect(heard).toEqual([]); // delivered on a later timer turn
     await settled(counter);
-    expect(seen).toHaveBeenCalledWith(expect.objectContaining({ count: 1 }), "counter");
+    await increment(counter, 2);
+    await settled(counter);
+
+    expect(heard).toEqual([2, 4]);
   });
 
-  test("a compare filters the changes the callback sees", async () => {
-    const counter = new Counter();
-    const seen = vi.fn();
-    using observer = observe(counter, [counterState.active], seen, (prev, cur) => cur.count % 2 === 0);
+  test("a listener that sends through the lock is done when settled resolves", async () => {
+    const counter = { counter: { count: 0 } };
+    applyFlow(counter, [counterState], () => {});
+    using onEven = listen(counter, counterState.events.even, async () => {
+      await using send = await lock(counter);
+      send(counterSignals.increment());
+    });
 
-    await increment(counter, 3);
+    await increment(counter, 2);
     await settled(counter);
 
-    expect(seen).toHaveBeenCalledTimes(1);
-  });
-
-  test("an event is emitted after each commit that fires it", async () => {
-    const counter = new Counter();
-    const even = vi.fn();
-    counter.on("even", even);
-
-    await increment(counter, 4);
-    await settled(counter);
-
-    expect(even.mock.calls).toEqual([[2], [4]]);
-  });
-
-  test("a watch callback that sends through the lock is done when settled resolves", async () => {
-    const counter = new Counter();
-    using onFirst = watch(
-      counter,
-      (cur, prev) => prev.counter.count === 0 && cur.counter.count === 1,
-      async () => {
-        await using send = await lock(counter);
-        send(counterSignals.increment());
-      },
-    );
-
-    await increment(counter, 1);
-    await settled(counter);
-
-    expect(counter.counter.count).toBe(2);
+    expect(counter.counter.count).toBe(3);
   });
 });
 ```
 
 ## Error Conditions
 
-Every error the engine raises has a stable `code`, and its message ends with that code in brackets and a short fix; a refusal whose text the engine writes names its code on the result (see [Error Types](/docs/api-reference#error-types)).
+Every error the engine raises has a stable `code`, and its message ends with that code in brackets and a short fix; a refusal whose text the engine writes names its code on the result (see [Error Types](/docs/api-reference#error-types)). What a refusal or a throw does at each moment is on [Refusals](/docs/refusals).
 
-A reducer's throw is an Error result. A handler's throw refuses the step, and its log entry names the handler; entries are delivered after the dispatch returns, so the test lets a timer turn pass:
+A row's throw is an Error result. A handler's throw refuses the step, and its log entry names the handler; entries are delivered after the send returns, so the test lets a timer turn pass:
 
 ```typescript
 import { describe, expect, test } from "vitest";
-import { applyFlow, defineFlow, defineSignal, defineState, HandlerResult, lock, ResultKind, type StateFlowLogEntry } from "@state-flow/core";
+import { applyFlow, defineFlow, defineSignal, defineState, lock, ok, ResultKind, type StateFlowLogEntry } from "@state-flow/core";
 
 const storeSignals = { corrupt: defineSignal("corrupt"), open: defineSignal("open") };
 
@@ -480,22 +618,25 @@ const storeState = defineState<{ items: string[] }>()
   .name("store")
   .signals(storeSignals)
   .variant("ready", { initial: true })
-  .variant("open")
+  .variant("open", { handlers: { openStore: { on: "enter", args: () => ({}), outcomes: { opened: ok() } } } })
   .build();
 
 defineFlow(storeState.ready, {
-  corrupt: () => {
-    throw new Error("data corruption detected");
+  signals: {
+    corrupt: () => {
+      throw new Error("data corruption detected");
+    },
+    open: (s) => storeState.open(s),
   },
-  open: (s) => storeState.open(s),
 });
 
 const nextTimerTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("errors", () => {
-  test("a reducer that throws gives an Error result, and expect() throws with its message", async () => {
+  test("a row that throws gives an Error result, and expect() throws with its message", async () => {
     const app = { store: { items: [] as string[] } };
-    applyFlow(app, [storeState], () => {});
+    // Never entered here, but the engine refuses the first send while a declared handler is unset.
+    applyFlow(app, [storeState], (sm) => sm.addHandler(storeState.open.handlers.openStore, (_args, { answer }) => answer.opened()));
 
     await using send = await lock(app);
     const result = send(storeSignals.corrupt());
@@ -510,11 +651,10 @@ describe("errors", () => {
     applyFlow(
       app,
       [storeState],
-      (sm) => {
-        sm.addEnterHandler(storeState.open, function openStore() {
+      (sm) =>
+        sm.addHandler(storeState.open.handlers.openStore, () => {
           throw new Error("disk full");
-        });
-      },
+        }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
 
@@ -527,7 +667,7 @@ describe("errors", () => {
     await nextTimerTurn();
     expect(entries.at(-1)?.handlerResults).toContainEqual({
       type: "enter",
-      handlerName: "openStore",
+      handlerName: "store.open.openStore",
       stateName: "store",
       result: "Error: disk full",
     });
@@ -535,207 +675,95 @@ describe("errors", () => {
 });
 ```
 
-## Simulating with Handlers Off
+## Starting in the Middle
 
-With every handler switched off, the real object runs its real methods and no handler touches the world. `setHandlersDisabled(true)` is read at every handler call, so it acts on targets built before or after it. Reducers, commits, observers and the log still run; a declared transition has no work, so its next commits inside the send that declared it, with the props the world would fill left at their defaults.
-
-`mockHandlers` gives each test the world's answer it needs: a mock runs whatever the switch says, gets the real arguments, and its named result folds into props as a handler's would. A recording world checks after each test that no call reached it:
+A test that begins in the middle of a session starts the flow from given states with `start` in `applyFlow`'s config, in place of sending the messages that lead there. Nothing runs for it, not even an enter or a background handler, so the instance may be in an asynchronous variant whose work was never done. A box the state would hold from the world is a `standInBox`:
 
 ```typescript
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HandlerResult, mockHandlers, ResultKind, setHandlersDisabled, stateVar } from "@state-flow/core";
-import { driverState, Player, type World } from "./player";
-
-// A stand-in for everything the player calls outside StateFlow, recording each call.
-function recordingWorld() {
-  const calls: string[] = [];
-  const world: World = {
-    fetchManifest: async (url) => {
-      calls.push(`fetchManifest ${url}`);
-      return { url, tracks: ["video"] };
-    },
-    attach: (manifest) => {
-      calls.push(`attach ${manifest.url}`);
-    },
-    detach: () => {
-      calls.push("detach");
-    },
-  };
-  return { world, calls };
-}
-
-const fakeManifest = { url: "https://example.com/a", tracks: ["video"] };
-
-describe("player with every handler off", () => {
-  let recording: ReturnType<typeof recordingWorld>;
-
-  beforeEach(() => {
-    setHandlersDisabled(true);
-    recording = recordingWorld();
-  });
-
-  afterEach(() => {
-    setHandlersDisabled(false);
-    expect(recording.calls).toEqual([]);
-  });
-
-  it("play reaches active with the manifest the mock gave", async () => {
-    using mocks = mockHandlers(driverState.active, {
-      transition: async () => driverState.active.results.loaded({ manifest: fakeManifest }),
-    });
-    const player = new Player(recording.world);
-
-    await player.play(fakeManifest.url);
-
-    expect(stateVar(player.driver)).toBe(driverState.active);
-    expect(player.driver.manifest).toBe(fakeManifest);
-  });
-
-  it("play rejects, and ends in failed, when the mock refuses", async () => {
-    using mocks = mockHandlers(driverState.active, { transition: async () => HandlerResult.rejected("no manifest") });
-    const player = new Player(recording.world);
-
-    await expect(player.play(fakeManifest.url)).rejects.toThrow("no manifest");
-
-    expect(stateVar(player.driver)).toBe(driverState.failed);
-    expect(player.driver.reason).toBe("no manifest");
-  });
-
-  it("with no mock, play commits active at once, and the manifest stays at its default", async () => {
-    const player = new Player(recording.world);
-
-    const result = await player.play(fakeManifest.url);
-
-    expect(result.kind).toBe(ResultKind.OK);
-    expect(stateVar(player.driver)).toBe(driverState.active);
-    expect(player.driver.manifest).toBeNull();
-  });
-});
-
-it("positive control: with handlers on, the same run calls the world", async () => {
-  const { world, calls } = recordingWorld();
-  const player = new Player(world);
-
-  await player.play(fakeManifest.url);
-
-  expect(calls).toEqual([`fetchManifest ${fakeManifest.url}`, `attach ${fakeManifest.url}`]);
-});
-```
-
-Two conditions make any object testable this way, and they double as a refactoring target: all of its state lives in StateFlow, with no field that copies it, and every outside call lives in a handler. Its public methods may hold any logic.
-
-A test that begins in the middle of a session starts the flow from given states with `start` in `applyFlow`'s config, in place of sending the signals that lead there. Nothing runs for it, not even an enter handler, so the instance may be in an asynchronous variant whose work was never done:
-
-```typescript
-const player = { driver: { url: "", manifest: null, reason: null } };
-applyFlow(player, [driverState], () => {}, {
+const resumed = { driver: { url: "", manifest: null, reason: null } };
+applyFlow(resumed, [driverState], () => {}, {
   start: { driver: driverState.active({ url: fakeManifest.url, manifest: fakeManifest, reason: null }) },
 });
 
-expect(stateVar(player.driver)).toBe(driverState.active);
+String(stateVar(resumed.driver)); // "driver.active"
 ```
 
-The start writes no log entry, and events and watches compare the first commit with it. A variant marked transitional is refused, since no transition is pending. Nothing else is checked: a name that matches no state is ignored, and an instance of another definition is taken as it is.
+The start writes no log entry, and events compare the first delivery point with it. A variant marked transitional is refused, since no transition is pending. Nothing else is checked: a name that matches no state is ignored, and an instance of another definition is taken as it is.
 
-A mock's refusal may carry data, as the world's handler would: `HandlerResult.rejected(message, data)` (see [Refusal data](/docs/api-reference#refusal-data)). A failed end that decides from that data, and not from an error's class, reaches the same state when a test or a replay builds the refusal again from the plain data a tap recorded as `result.data`.
+## The Tools
 
-What a run with every handler off and no mock does not cover:
+`@state-flow/tools` reads and runs a product without its real handlers. See [Tools](/docs/api-reference#tools) for each signature.
 
-- Every declared transition reaches its next, so code that runs only after a failed end or an abort is not reached; a mock that refuses reaches the failed end.
-- An abort finds no transition pending, since each ended inside its send: the abort's signal is reduced as an ordinary signal, and abort reducers are not reached.
-- `Box.deref()` works as usual, and the engine still disposes the `DisposableBox`es that commits drop and that `disposeFlow` finds: put recording stand-ins in the target's boxes too.
-
-## Controlling Time
-
-Every timer of a flow goes through the `timers` of its config: a declared transition's timeout, an accepted abort's wait for the work, the deliveries of observers, watches, events and subscribers, and `settled`'s wait for them. A test that must not fake the globals gives the flow a clock of its own: nothing times out and nothing is delivered until the test moves that clock, and `settled` resolves only once the clock has run the deliveries.
+- **`handlersOff()`**: until the scope ends, every target sent to stands in for its declared handlers, each answering `noOutcome`, so a whole run touches no world. A target that has dummies keeps them.
+- **`dryRun(target, signal, build)`**: what a message would do to a target now, without touching it, on a copy `build` makes from the config it is given: the first step's result, whether that step is a declared transition's temp step, the nodes it would commit and the declared handlers it would call, each with its moment as `kind`.
+- **`walk(subject, options)`**: drives a product through every action, every fact a current variant has a row for, and every outcome of an open background call, breadth first and then at random, checking after each step that it settles, that only refusals are thrown, that no engine Error occurs, that a repeated or stale fact changes nothing and that the subject's invariants hold; it names the shortest path to a failure. Each fact and background outcome it moves by needs a sample in the subject.
+- **`checkPurity(run)`**: runs a scenario twice and names the first step whose rows answered differently.
+- **`checkAbort(world, run)`**: checks that the transition handlers a scenario reaches stop using the world once their signal aborts.
+- **`startCoverage(states)`** and **`coverageGate(report, level)`**: what the tests reach of the variants, rows, ends of transitions, refusals of handlers and phases of collections.
+- **`recordSessions()`** and **`replay(record, definitions, build)`**: record a session of every flow of the page, and run it again on new objects, answering each declared handler from the record; the replay lists every difference. A background handler started by a send made inside `build` is not answered from the record.
 
 ```typescript
-import { expect, it } from "vitest";
-import { stateVar } from "@state-flow/core";
-import { driverState, Player, type World } from "./player";
+import { dryRun } from "@state-flow/tools";
 
-// A clock the test moves by hand: advance(ms) runs each timer that falls due, earliest first.
-class ManualClock {
-  #now = 0;
-  readonly #timers = new Set<{ at: number; callback: () => void }>();
-
-  setTimeout(callback: () => void, ms: number): unknown {
-    const timer = { at: this.#now + ms, callback };
-    this.#timers.add(timer);
-    return timer;
-  }
-
-  clearTimeout(timer: unknown): void {
-    this.#timers.delete(timer as { at: number; callback: () => void });
-  }
-
-  advance(ms: number): void {
-    const until = this.#now + ms;
-    for (let due = this.#next(until); due !== undefined; due = this.#next(until)) {
-      this.#timers.delete(due);
-      this.#now = due.at;
-      due.callback();
-    }
-    this.#now = until;
-  }
-
-  #next(until: number) {
-    // A stable sort keeps timers due at the same time in the order they were set.
-    return [...this.#timers].filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0];
-  }
-}
-
-// The world never answers, so only the clock ends a play.
-const silentWorld: World = {
-  fetchManifest: () => new Promise(() => {}),
-  attach: () => {},
-  detach: () => {},
-};
-
-it("play times out when the test moves the clock to its timeout, and not before", async () => {
-  const clock = new ManualClock();
-  const player = new Player(silentWorld, clock);
-  const timeout =
-    "driver did not reach driver.active within 5000 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.";
-
-  const playing = player.play("https://example.com/slow");
-  const rejected = expect(playing).rejects.toThrow(timeout);
-  await new Promise((resolve) => setTimeout(resolve, 0)); // play holds the lock; its transition is pending
-
-  clock.advance(4999);
-  expect(stateVar(player.driver)).toBe(driverState.activating);
-
-  clock.advance(1);
-  await rejected;
-  expect(stateVar(player.driver)).toBe(driverState.failed);
-  expect(player.driver.reason).toBe(timeout);
-});
+const idlePlayer = new Player(() => {});
+const planned = await dryRun(idlePlayer, playerSignals.play({ url: fakeManifest.url }), (config) => new Player(() => {}, config));
+planned.transition; // "temp": the step is the transition's temp step
+planned.handlers; // [{ variant: "driver.active", kind: "transition", name: "fetchManifest" }]
+String(stateVar(idlePlayer.driver)); // "driver.idle"
 ```
 
-## Test Utilities
+Two tools read the source, through the TypeScript program a `tsconfig` names:
+
+- **`checkOutcomes({ tsconfig })`** lists every declared outcome, but a `timedOut`, that no implementation answers: it walks each `addHandler` implementation and every function of the program's own sources it calls, and lists beside a missing outcome the calls it could not follow. Its limits: a function written inside a walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it throws while the program does not compile.
+- **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; a row that can only ignore or refuse draws no arrow. A row it cannot read is listed after the diagram. Its limits: a helper called in two roles in one row is drawn in its first; a function written inside a row's code and called by name inside a transition's argument is drawn twice; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
 
 ```typescript
-// test-utils.ts
-import { lock, type Result, type Signal } from "@state-flow/core";
+import { checkOutcomes, drawStates } from "@state-flow/tools";
+import { microphoneState } from "./microphone.state";
 
-/** Sends `signals` in order under one lock, and returns each outcome, a transition's end included. */
-export async function sendAll(target: object, ...signals: Signal[]): Promise<Result[]> {
-  await using send = await lock(target);
-  const results: Result[] = [];
-  for (const signal of signals) {
-    results.push(await send(signal).done());
-  }
-  return results;
+/** The checks a project runs over its own sources, with its own tsconfig. */
+function checkSources(tsconfig: string) {
+  return { missing: checkOutcomes({ tsconfig }), diagram: drawStates([microphoneState], { tsconfig }) };
 }
+```
 
-/** Resolves on the next turn of the timers, after the log entries of the dispatches before it were delivered. */
-export const nextTimerTurn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+The microphone's diagram, drawn so (`packages/core/examples/microphone/microphone.mmd`):
+
+```mermaid
+stateDiagram-v2
+  state microphone {
+    state "off" as microphone.off
+    state "live" as microphone.live
+    state "failed" as microphone.failed
+    [*] --> microphone.off
+    microphone.off --> microphone.live: open
+    microphone.off --> microphone.off: setEnabled
+    microphone.live --> microphone.off: close
+    microphone.live --> microphone.live: setEnabled
+    microphone.live --> microphone.live: resetEcho
+    microphone.live --> microphone.failed: streamEnded
+    microphone.live --> microphone.live: gotStream
+    microphone.live --> microphone.live: gotFallbackStream
+    microphone.live --> microphone.off: nothingAsked
+    microphone.live --> microphone.failed: refused
+    microphone.failed --> microphone.live: open
+    microphone.failed --> microphone.failed: setEnabled
+    note right of microphone.live
+      openStream on background: gotStream ok, gotFallbackStream ok, nothingAsked ignored, refused rejected
+      applyEnabled on update: applied ok, noStream ignored, ended ignored
+      resetCanceller on call: reset ok, noCanceller rejected
+    end note
+  }
+  note right of microphone
+    events: opened, failed
+  end note
 ```
 
 ## Practices
 
-1. Test reducers through a target: send the signal, assert the result and the state.
-2. Assert refusals as well as successes: the kind, the message, and that nothing else committed.
-3. Give the world's answers with `mockHandlers`, and keep the other handlers real or switched off.
-4. Await `settled(target)`, after releasing the lock, before asserting on observers, watches, events or subscribers.
-5. Control time through the flow's `timers` or fake timers, never by waiting on the wall clock.
+1. Write the state file first, and test its logic on dummies before any real handler exists.
+2. Script only the answers a case is about; an unscripted transition or background call is the world not answering yet.
+3. Test the real handlers on a fake world, one case per outcome each declares, and run `checkOutcomes` over the sources.
+4. Assert refusals as well as successes: the kind, the message, the outcome records, and that nothing else committed.
+5. Await `settled(target)`, after releasing the lock, before asserting on events or subscribers.
+6. Control time through the flow's `timers`, a `TestClock`, never by waiting on the wall clock.

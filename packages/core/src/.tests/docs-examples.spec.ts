@@ -76,7 +76,8 @@ const standIns: Record<string, string> = {
     function hideConnectingIndicator(): void {}
     function loadSource(url: string): void {}
     function createDecoder(codec: string): Decoder { return { close() {} }; }
-    function renderMedia(state: unknown): void {}`,
+    function renderMedia(state: unknown): void {}
+    const services: Services = { analytics: { track() {} } };`,
   "docs/src/app/docs/boxing-live-resources/page.md": `
     const mediaStream = { getTracks: () => [] } as unknown as MediaStream;
     function openConnection(url: string): Connection { return { send() {}, [Symbol.dispose]() {} }; }
@@ -86,7 +87,6 @@ const standIns: Record<string, string> = {
       return { revision: 1 };
     }
     function showError(reason: string | null): void {}
-    function startPoll(url: string): Poll { return { stop() {} }; }
     function subscribe(room: string): Subscription { return { [Symbol.dispose]() {} }; }`,
   "docs/src/app/docs/design-principles/page.md": `
     import { quality } from "./quality";
@@ -96,31 +96,25 @@ const standIns: Record<string, string> = {
       .signals(mediaSignals)
       .variant("on", { initial: true })
       .build();
-    defineFlow(player.on, { play: (s) => s, seek: (s, { position }) => ({ position }) });
+    defineFlow(player.on, { signals: { play: (s) => s, seek: (s, { position }) => ({ position }) } });
     const app: any = { player: player.on({ position: 0 }) };
     applyFlow(app, [player], () => {});
     const sm = new Proxy({}, { get: () => () => {} }) as StateManager;
     const email = "alice@example.com";
     const password = "a long password";
     function switchTo(id: string): void {}
-    function updateUi(state: unknown): void {}`,
+    function updateUi(position: number): void {}`,
   "docs/src/app/docs/media-player-example/page.md": `
     function showLoadingSpinner(): void {}
     function hideLoadingSpinner(): void {}
     function setBufferingIndicator(stalled: boolean): void {}`,
-  "docs/src/app/docs/signal-system/page.md": `
-    function parseHits(data: unknown): { hits: readonly Hit[] } { return data as { hits: readonly Hit[] }; }`,
   "docs/src/app/docs/state-consistency/page.md": `
-    const sm = new Proxy({}, { get: () => () => {} }) as StateManager;
-    function startPoll(url: string): Poll { return { stop() {} }; }
-    async function startMediaPlayback(init: { signal: AbortSignal }): Promise<boolean> { return true; }
-    function hideSpinner(): void {}
-    function showReason(reason: string | null): void {}`,
+    function startPoll(url: string): Poll { return { stop() {} }; }`,
   "docs/src/app/docs/state-visibility/page.md": `
     const app: any = { connection: { url: "", attempts: 0, lastError: null } };
     const errorReporter = { report(message: string, details: object) {} };`,
   "docs/src/app/docs/testing/page.md": `
-    import { driverState, type Manifest } from "./player";
+    import { driverState, type Manifest, Player, playerSignals } from "./player";
     const fakeManifest: Manifest = { url: "https://example.com/a", tracks: ["video"] };`,
 };
 

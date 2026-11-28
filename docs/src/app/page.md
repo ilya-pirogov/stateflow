@@ -3,26 +3,30 @@ title: StateFlow
 description: Type-safe, immutable state management with guaranteed signal handling
 ---
 
-StateFlow is type-safe state management for TypeScript: every change is a signal, pure reducers decide where the
-state goes, handlers apply the decision to the world, and every state is a frozen snapshot. {% .lead %}
+StateFlow is type-safe state management for TypeScript: a state file says what a thing is, what it can be and what
+happens to it, pure rows decide where the state goes, declared handlers act on the world, and every state is a
+frozen snapshot. {% .lead %}
 
 ## Why StateFlow?
 
-- **Every signal has a result.** A signal commits, is ignored, is rejected or fails, and the caller learns which;
-  nothing is dropped silently.
-- **One place for each decision.** Reducers are pure and synchronous. Handlers make the effects and only succeed or
-  refuse: the reducer has named where the state goes either way.
+- **Every message has a result.** A signal or a fact commits, is ignored, is rejected or fails, and the caller learns
+  which; nothing is dropped silently.
+- **One place for each decision.** Rows are pure and synchronous. Each variant declares its handlers, with the
+  arguments each gets and the outcomes each may answer; a handler acts and answers an outcome, and the rows decide
+  what it means.
+- **The logic first.** The tools' dummies stand in for every declared handler, so a product's whole logic is written
+  and tested before any real handler exists.
 - **Immutable snapshots.** Every instance is deep-frozen. A live resource sits in a `Box`, or in a `DisposableBox`
   that the engine disposes once the state drops it.
-- **Waiting for the world is explicit.** An entry that waits is a declared transition with its three ends named:
-  the state held meanwhile, the state reached, and the state taken on failure.
-- **Visible and testable.** Every step writes a log entry, and observers, events and watches report each commit.
-  With every handler switched off a flow runs with no handler's effect, and mocks supply the world's answers.
+- **Waiting for the world is declared.** A transition names its three ends and holds the lock while it waits; a
+  background handler waits with the lock free, and its answer is a step of its own.
+- **Visible.** Every step writes a log entry, and a state declares the events the application hears once an
+  operation committed.
 
 ## Core Architecture
 
 ```typescript
-// 1. Signals: commands that ask for a change
+// 1. Signals: what the application asks for
 const signals = {
   play: defineSignal("play"),
   setVolume: defineSignal<{ level: number }>("setVolume"),
@@ -36,10 +40,12 @@ const playbackState = defineState<{ position: number; volume: number }>()
   .variant("playing")
   .build();
 
-// 3. Flows: the pure reducers of each variant
+// 3. Flows: the pure rows of each variant
 defineFlow(playbackState.paused, {
-  play: (state) => playbackState.playing(state),
-  setVolume: (state, { level }) => ({ ...state, volume: level }),
+  signals: {
+    play: (state) => playbackState.playing(state),
+    setVolume: (state, { level }) => ({ ...state, volume: level }),
+  },
 });
 ```
 
@@ -57,7 +63,7 @@ const counterState = defineState<{ count: number }>()
   .stringRepr((s) => `count=${s.count}`)
   .build();
 
-defineFlow(counterState.active, { increment: (s) => ({ count: s.count + 1 }) });
+defineFlow(counterState.active, { signals: { increment: (s) => ({ count: s.count + 1 }) } });
 
 const app = { counter: { count: 0 } };
 applyFlow(app, [counterState], () => {});
@@ -74,5 +80,6 @@ The types need TypeScript 5.6+, and `await using` an ES2022+ target; see [Instal
 
 ## Next Steps
 
-- [Core Concepts](/docs/core-concepts): signals, states, reducers, handlers, transitions and observation
+- [Core Concepts](/docs/core-concepts): messages, states, rows, declared handlers, transitions and events
+- [Testing](/docs/testing): the logic on dummies, the handlers on a fake world
 - [API Reference](/docs/api-reference): every export, with its rules

@@ -3,7 +3,7 @@ title: State Visibility
 description: Understanding and debugging application state through comprehensive visibility features
 ---
 
-Every instance has a readable string form, every dispatch writes a structured log entry, and observers, watches, events and subscribers are told of every commit. {% .lead %}
+Every instance has a readable string form, every step writes a structured log entry, a state's declared events tell the application what changed, and subscribers see every commit. {% .lead %}
 
 ## String Representations
 
@@ -21,13 +21,25 @@ const connectionState = defineState<{ url: string; attempts: number; lastError: 
   .variant("connecting")
   .variant("connected")
   .stringRepr((s) => (s.lastError === null ? `${s.url} (attempts: ${s.attempts})` : `${s.url} - ${s.lastError}`))
+  .events({
+    /** The connection is up. */
+    connected: (before, after) => (isIn(after, "connected") && !isIn(before, "connected") ? { url: after.url } : undefined),
+    /** Another attempt started; `attempts` counts them. */
+    // before and after are undefined where the node held no instance of the state.
+    attempt: (before, after) =>
+      after !== undefined && after.attempts > (before?.attempts ?? 0) ? { attempts: after.attempts } : undefined,
+  })
   .build();
+
+defineFlow(connectionState.disconnected, {
+  signals: { connect: (s, { url }) => connectionState.connecting({ ...s, url, attempts: s.attempts + 1 }) },
+});
 
 String(connectionState.connecting({ url: "wss://api.example.com", attempts: 2, lastError: null }));
 // "connection.connecting(wss://api.example.com (attempts: 2))"
 ```
 
-An instance prints as `<state>.<variant>(<string form>)`, its variant as `<state>.<variant>` (`String(stateVar(instance))`), and a signal as `<name>{<payload>}`.
+An instance prints as `<state>.<variant>(<string form>)`, its variant as `<state>.<variant>` (`String(stateVar(instance))`), a message as `<name>{<payload>}`, and a background handler's answer as `<handler id>:<outcome>`.
 
 ### The Default Serializer
 
@@ -60,28 +72,29 @@ String(
 
 ### Entry Structure
 
-Each dispatch delivers log entries to the flow's log handlers once it returns:
+Each step delivers a log entry to the flow's log handlers once its send returns:
 
 ```typescript {% shorthand=true %}
 interface StateFlowLogEntry {
   flowName: string; // the target's Symbol.toStringTag, or its constructor's name
-  signal: string; // the signal's string form
-  message: string; // "[SF/<flow>] <signal> - <result>"
+  signal: string; // the message's string form
+  messageKind: MessageKind; // "signal", "fact", "outcome" (a background handler's answer) or "release"
+  message: string; // "[SF/<flow>] <message> - <result>"
   startTime: number;
   isAsync: boolean; // true on the end entry of a transition whose work was asynchronous
   duration?: number; // set with isAsync
   dispatchOrder?: number; // the order in which steps started, shared by every flow on the page
   transition?: "temp" | "final" | "failed"; // on the entries of a declared transition
-  aborted?: string; // on an accepted abort's entry: the path of the node whose transition it aborted
+  aborted?: string[]; // on an accepted abort's entry: the paths of the nodes whose transitions it aborted
   finalStates: Record<string, string>; // every top-level state after the step
   stateChanges: Array<{ stateName: string; oldState: string; newState: string }>;
   handlerResults: Array<{
-    type: "enter" | "exit" | "update" | "commit" | "transition";
-    handlerName: string;
-    stateName: string;
+    type: "enter" | "exit" | "update" | "commit" | "transition" | "call";
+    handlerName: string; // a declared handler's id, "<state>.<variant>.<name>"
+    stateName: string; // the node's path
     result: string;
   }>;
-  observers: Array<{ observerName: string; stateName: string; needObserve: boolean; error?: string }>;
+  events: Array<{ event: string; stateName: string; error?: string }>; // the events this entry's delivery point decided
   finalResult: string; // the result's string form
   finalResultData?: {
     kind: string; // the ResultKind's name: "OK", "Ignored", "Rejected", "InTransition" or "Error"
@@ -96,13 +109,13 @@ interface StateFlowLogEntry {
 
 ### Reading an Entry
 
-- **One entry per step.** A dispatch writes one, its failed step included. A declared transition writes one for its temp step (`transition: "temp"`, `finalResult` `InTransition`), also when the temp changes nothing, and one for its end (`"final"` or `"failed"`). An accepted abort writes one with `aborted` set. A muted dispatch (`send(signal, { mute: true })`) writes none, nor does a transition it declares.
-- **State changes.** One per node that changed, named by its path (`media`, `media.transport`, `media.producers[cam]`), with `(none)` on the side where a nested position is empty. A step that commits shows what committed, named results folded in; a refused step shows what it attempted.
-- **Handler results.** An enter, exit or update handler's result, or the error it threw; a named result prints as `OK(<name>)`. A `commit` result is a commit handler's (`OK`, or its error) or the error a commit delegate threw, named by the handler that returned it. A `transition` result, in the entry that ends a transition, is what the work settled to: its result, `unsettled at timeout`, `unsettled at failure`, or, in an abort's entry, `dropped after abort: <result>`. A work that settles after an abort's entry was written goes to `console.error`; after a timeout, a failure or `disposeFlow`, it is dropped.
-- **Observers.** One per observer whose compare asked for its callback on a node, named by the node's path, with `needObserve` true. Events and watches that fire are here too, as `event:<name>` and `watch:<callback name>` (a named function finds its watch here), with `stateName` listing the top-level states the commit changed. A compare or a predicate that throws is listed with `needObserve` false and the throw as its `error`. One that declines is not listed.
-- **Order.** `dispatchOrder` is the order in which steps started, not the order of their commits: a handler's dispatch to another target starts after the outer step and commits before it. Entries are delivered in the order they finish.
+- **One entry per step.** A send writes one, its failed step included, and a background handler's answer writes one for the step it makes (`messageKind` `outcome`). A declared transition writes one for its temp step (`transition: "temp"`, `finalResult` `InTransition`), also when the temp changes nothing, and one for its end (`"final"` or `"failed"`). An accepted abort writes one with `aborted` set. A muted send (`send(signal, { mute: true })`) writes none, nor does a transition it declares.
+- **State changes.** One per node that changed, named by its path (`media`, `media.transport`, `media.producers[cam]`), with `(none)` on the side where a nested position is empty. A step that commits shows what committed, outcomes folded in; a refused step shows what it attempted.
+- **Handler results.** An enter, exit, update or call handler's outcome, as `OK(<outcome>)` or `Rejected(<outcome>): <reason>`, or the error it threw, named by the handler's id. A `commit` result is a commit handler's, or the error a commit delegate threw, named by the handler that answered it. A `transition` result, in the entry that ends a transition, is what the work settled to: its outcome, `unsettled at timeout`, `unsettled at failure`, or, in an abort's entry, `dropped after abort: <result>`. A work that settles after an abort's entry was written goes to `console.error`; after a timeout, a failure or `disposeFlow`, it is dropped.
+- **Events.** The events the entry's delivery point decided, by id and by the node's path; one whose builder threw carries `error`. A step made with no lock held is a delivery point, and so is a transition's temp step; a lock's release that decided events writes an entry of its own, whose `messageKind` and `signal` are `release`.
+- **Order.** `dispatchOrder` is the order in which steps started, not the order of their commits: a handler's send to another target starts after the outer step and commits before it. Entries are delivered in the order they finish.
 
-`finalResult` starts with the kind for `OK`, `Ignored`, `Rejected` and `InTransition` (`"Rejected: <message>"`); an Error prints its error, which starts with the error's name (`"TypeError: ..."`), not with its kind. A program reads `finalResultData` instead of parsing that text: `kind` is the result's kind, `message` is what an Ignored or Rejected result carries, and `errors` lists an Error result's errors, at least one, by `name` and `message` (a missing name reads `"Error"`, a missing message `""`). Two Errors that merged are listed flat, in merge order; any other error, an `AggregateError` a handler threw included, is one item. `code` is the result's code, `null` where it has none, so a program reads a code without parsing a message (see [Error Types](/docs/api-reference#error-types)). A muted dispatch writes no entry, so no data, and an entry has no `finalResultData` when reading an error's name or message threw while it was built; its text is unaffected. The field is optional in the type because an entry built by hand or recorded by an older build has none; every other entry the engine delivers has it.
+`finalResult` starts with the kind for `OK`, `Ignored`, `Rejected` and `InTransition` (`"Rejected: <message>"`); an Error prints its error, which starts with the error's name (`"TypeError: ..."`), not with its kind. A program reads `finalResultData` instead of parsing that text: `kind` is the result's kind, `message` is what an Ignored or Rejected result carries, and `errors` lists an Error result's errors, at least one, by `name` and `message` (a missing name reads `"Error"`, a missing message `""`). Two Errors that merged are listed flat, in merge order; any other error, an `AggregateError` a handler threw included, is one item. `code` is the result's code, `null` where it has none, so a program reads a code without parsing a message (see [Error Types](/docs/api-reference#error-types)). A muted send writes no entry, so no data, and an entry has no `finalResultData` when reading an error's name or message threw while it was built; its text is unaffected. The field is optional in the type because an entry built by hand or recorded by an older build has none; every other entry the engine delivers has it.
 
 ### Log Handlers
 
@@ -122,104 +135,126 @@ const recorded: StateFlowLogEntry[] = [];
 const removeRecorder = addGlobalLogHandler((entry) => recorded.push(entry));
 ```
 
+An entry names each declared handler that ran by its id, with the outcome it answered:
+
+```typescript
+const lampSignals = { switchOn: defineSignal("switchOn") };
+
+const lamp = defineState<{ watts: number }>()
+  .name("lamp")
+  .signals(lampSignals)
+  .variant("off", { initial: true })
+  .variant("on", {
+    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected("the bulb is out") } } },
+  })
+  .build();
+
+defineFlow(lamp.off, { signals: { switchOn: (s) => lamp.on(s) } });
+
+const entries: StateFlowLogEntry[] = [];
+const desk = { lamp: { watts: 60 } };
+applyFlow(desk, [lamp], (sm) => sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.burntOut()), {
+  logHandlers: [(entry) => entries.push(entry)],
+});
+
+{
+  await using send = await lock(desk);
+  send(lampSignals.switchOn());
+}
+await new Promise((resolve) => setTimeout(resolve, 0)); // entries are delivered after the send returns
+entries[0].handlerResults;
+// [{ type: "enter", handlerName: "lamp.on.light", stateName: "lamp", result: "Rejected(burntOut): the bulb is out" }]
+entries[0].finalResult; // "Rejected: the bulb is out"
+```
+
 The console handler is silent under vitest; `setConsoleLogSilenced(false)` turns it on, and `null` restores the default. Its output for one entry:
 
 ```
-[SF/MediaPlayer] play{} - OK
-  State: media.paused(position=0 duration=180) => media.playing(position=0 duration=180)
-  	enter startPlayback() => OK
-  	observed by updateUi() => true
+[SF/Object] switchOn{} - Rejected: the bulb is out
+  State: lamp.off(watts=60) => lamp.on(watts=60)
+  	enter lamp.on.light() => Rejected(burntOut): the bulb is out
 
   Final States:
-  	media: media.playing(position=0 duration=180)
+  	lamp: lamp.off(watts=60)
 ```
 
 Under a labeled lock, `lock(target, "play request")`, the entries of the critical section are held until the lock is released and then printed under one console group, each with `groupLabel` set. `setGlobalDispatchContextProvider(fn)` adds `fn()`, taken when such a lock is asked for, to those entries as `dispatchContext`.
 
-## Observing Changes
+## Following Changes
 
-Four ways to follow a flow, each told after the commit set every state. Their callbacks run on later turns of the flow's timers, and a throw from one is reported without touching the commit. `settled(target)` resolves once every delivery set so far has run.
+Two ways to follow a flow from application code, each told after the commit and on later turns of the flow's timers; a throw from one is reported without touching the commit. `settled(target)` resolves once every delivery set so far has run.
 
-### Observers of Named Variants
+### Declared Events
 
-`observe` follows the variants it names, of top-level or nested states. The optional compare decides which changes call the callback, which gets the committed instance and the node's path:
+A state declares its events with `.events()`, as `connectionState` above does. A builder gets a node as the last delivery point found it and as this one finds it, each undefined where the node held no instance of the state, and returns the payload, or undefined for none. A nested state's builder runs once per node that changed, so an `Items` tells one event per item; a top-level state's runs at every delivery point that found anything changed, and reads other top-level states through `ctx.read(name)`, which gives `{ before, after }`.
 
-```typescript
-using onConnection = observe(app, [connectionState.connected], (state, path) => {
-  console.log(`${path}: ${String(state)}`); // "connection: connection.connected(...)"
-});
+The delivery points: a lock's release, for every commit made while the lock was held or being taken; a commit made while no lock is held, at once after it; and a declared transition's temp step, as its wait starts, so the application sees the temporary variant. Each compares the states of the last delivery point with the committed ones, so a node changed twice under one lock tells once.
 
-// Only when the attempts grow.
-using onRetry = observe(
-  app,
-  [connectionState.connecting],
-  (state) => console.warn(`attempt ${state.attempts}`),
-  (prev, cur) => cur.attempts > prev.attempts,
-);
-```
-
-A nested state's variants are observed the same way: the observer is told of every node of that state that changes into one of them, at any depth, each with its path. A node that appears at a position that held no instance of its state has nothing to compare, and its callback runs.
+`listen(target, state.events.<name>, listener)` gets each payload, with the node's path and its key, and returns a Disposable:
 
 ```typescript
-const cam = defineState<{ id: string }>().name("cam").variant("off", { initial: true }).variant("live").build();
-const rack = defineState<{ cams: Items<typeof cam> }>().name("rack").variant("up", { initial: true }).build();
-
-const site = { rack: { cams: cam.items({ key: (c) => c.id }) } };
-applyFlow(site, [rack], () => {});
-
-using onLive = observe(site, [cam.live], (state, path) => console.log(`${path} is live`)); // "rack.cams[front] is live"
-```
-
-The target's type must hold each variant's state, which the types look for by name in the target's props. They cannot search the polymorphic `this` of a class: inside a class, pass the target typed as the class, `observe(this as Player, [cam.live], onLive)`.
-
-### Watches on Any Condition
-
-`watch` runs a predicate on the committed states and the states as of the commit before, and its callback when the predicate returns true. It is attached and released at any time:
-
-```typescript
-using onDrop = watch(
-  app,
-  (cur, prev) => stateVar(prev.connection) === connectionState.connected && stateVar(cur.connection) !== connectionState.connected,
-  (cur) => console.warn(`connection lost: ${String(cur.connection)}`),
-);
-```
-
-### Events of the Target
-
-`sm.defineEvent(name, changed, payload?)`, in `applyFlow`'s initializer, makes a public event of the flow: after each commit where `changed(cur, prev)` returns true, the engine calls the target's own `emit(name)`, or `emit(name, payload(cur))` with a payload function, on a later timer turn. `applyFlow` throws when the target has no `emit`:
-
-```typescript
-import { EventEmitter } from "events";
-
-class Client extends EventEmitter {
-  readonly connection = { url: "", attempts: 0, lastError: null as string | null };
+class Client {
+  /** applyFlow puts each new instance of the connection here. */
+  connection: InstanceOf<typeof connectionState> = connectionState.disconnected({ url: "", attempts: 0, lastError: null });
 
   constructor() {
-    super();
-    applyFlow(this, [connectionState], (sm) => {
-      sm.defineEvent(
-        "connected",
-        (cur, prev) =>
-          stateVar(cur.connection) === connectionState.connected && stateVar(prev.connection) !== connectionState.connected,
-      );
-      sm.defineEvent(
-        "attempt",
-        (cur, prev) => cur.connection.attempts > prev.connection.attempts,
-        (cur) => cur.connection.attempts,
-      );
-    });
+    applyFlow(this, [connectionState], () => {});
+  }
+
+  async connect(url: string): Promise<void> {
+    await using send = await lock(this);
+    send(connectionSignals.connect({ url }));
   }
 }
 
 const client = new Client();
-client.on("attempt", (attempts: number) => console.log(`attempt ${attempts}`));
+const attempts: number[] = [];
+using onAttempt = listen(client, connectionState.events.attempt, ({ attempts: n }) => attempts.push(n));
+
+await client.connect("wss://api.example.com");
+await settled(client);
+attempts; // [1]
 ```
 
-An event is defined once, with the flow; a watch comes and goes. Either one, when it fires, is in the commit's entry under `observers`.
+A nested state's events are heard the same way, each with the path of the node that told it:
+
+```typescript
+const cam = defineState<{ id: string }>()
+  .name("cam")
+  .variant("off", { initial: true })
+  .variant("live")
+  .events({ live: (before, after) => (isIn(after, "live") && !isIn(before, "live") ? { id: after.id } : undefined) })
+  .build();
+
+const rackSignals = { goLive: defineSignal<{ id: string }>("goLive") };
+
+const rack = defineState<{ cams: Items<typeof cam> }>()
+  .name("rack")
+  .signals(rackSignals)
+  .holds({ cams: cam })
+  .variant("up", { initial: true })
+  .build();
+
+defineFlow(rack.up, { signals: { goLive: (r, { id }) => ({ cams: r.cams.with(cam.live({ id })) }) } });
+
+const site = { rack: { cams: cam.items({ key: (c) => c.id }) } };
+applyFlow(site, [rack], () => {});
+
+const wentLive: string[] = [];
+using onLive = listen(site, cam.events.live, (_payload, { path }) => wentLive.push(path));
+{
+  await using send = await lock(site);
+  send(rackSignals.goLive({ id: "front" }));
+}
+await settled(site);
+wentLive; // ["rack.cams[front]"]
+```
+
+A throw from a builder is listed in the entry and delivers nothing; a throw from a listener goes to `console.error`.
 
 ### Subscribers to Every Change
 
-`subscribeFlow` delivers a `FlowChange` for every node that changed, each top-level state and then the nested nodes inside it, with the real instances before and after, the signal's string form and the entry's `dispatchOrder`. A subscriber has no way to dispatch or to change anything:
+`subscribeFlow` delivers a `FlowChange` for every node that changed in each commit, each top-level state and then the nested nodes inside it, with the instances before and after, the message's string form and the entry's `dispatchOrder`. It serves a UI binding that must see each commit, where an event tells the changes of a whole lock at its release. A subscriber has no way to send or to change anything:
 
 ```typescript
 using debug = subscribeFlow(app, (change) => {
@@ -230,19 +265,19 @@ using debug = subscribeFlow(app, (change) => {
 
 ## Recording a Session
 
-`addFlowTap` is for tools that record a flow to run it again, for instance with every handler off (see [Testing](/docs/testing#simulating-with-handlers-off)); application code follows a flow with the four ways above. Unlike them, a tap is told inside the step, before it commits and at its end, of the flow of every target on the page:
+`addFlowTap` is for tools that record a flow or stand in from a target's first send; application code follows a flow with events and subscribers. Unlike them, a tap is told inside the step, before it commits and at its end, of the flow of every target on the page:
 
 ```typescript
 const recording: string[] = [];
 const removeTap = addFlowTap({
   dispatched: (target, signal) => {
     if (target === app) {
-      recording.push(`signal ${String(signal)}`);
+      recording.push(`message ${String(signal)}`);
     }
   },
   handled: (target, kind, call, result) => {
     if (target === app) {
-      recording.push(`${kind} ${call.name} ${ResultKind[result.kind]}`);
+      recording.push(`${kind} ${call.name} ${ResultKind[result.kind]} ${result.outcomeName ?? ""}`);
     }
   },
   ended: (target, step) => {
@@ -253,7 +288,9 @@ const removeTap = addFlowTap({
 });
 ```
 
-`dispatched` is told of each dispatch before its reducers run, a muted one and one the reducers refuse or ignore included. `handled` is told of each exit, update, enter or transition handler's result, with the node's path in `call.name` and the data a refusal carries in `result.data`, which a recording keeps so that a replay can give the same refusal back; a transition handler's when its work settles, and a late answer after the transition's end committed. A commit handler is not told. `ended` is told once for each log entry a dispatch writes, a muted one's too, refused steps included, once the step and its commit handlers ran, with what it committed, the observers that fired and the works a transition's end or an accepted abort left unsettled. A tap cannot dispatch to the target or dispose it while it is told, as a handler cannot, and a throw from it goes to `console.error` without stopping the step. `removeTap()` stops it. See [addFlowTap](/docs/api-reference#add-flow-tap).
+`dispatched` is told of each message before its rows run, a muted one, one the rows refuse or ignore, and a background handler's answer included. `handled` is told of each exit, update, enter, call or transition handler's result, with the node's path in `call.name`, the declared outcome in `result.outcomeName` and the data a refusal carries in `result.data`, which a recording keeps so that a replay can answer the same outcome again; a transition handler's when its work settles, and a late answer after the transition's end committed. A commit handler is not told, nor a background handler, whose answer comes to `dispatched`. `ended` is told once for each log entry a step writes, a muted one's too, refused steps included, once the step and its commit handlers ran, with what it committed, the events it decided and the works a transition's end or an accepted abort left unsettled. A tap cannot send to the target or dispose it while it is told, as a handler cannot, and a throw from it goes to `console.error` without stopping the step. `removeTap()` stops it. See [addFlowTap](/docs/api-reference#add-flow-tap).
+
+The tools build on it: `recordSessions()` records every flow of the page as text, and `replay(record, definitions, build)` runs a record again on an object `build` makes, answering each declared handler from the record, and lists every difference from the recorded session. A background handler started by a send made inside `build` is not answered from the record. See [recordSessions and replay](/docs/api-reference#record-sessions-replay-print-states-and-parse-print).
 
 ## Runtime Introspection
 
@@ -271,7 +308,7 @@ function currentStates(target: Record<string, unknown>): Record<string, string> 
 }
 ```
 
-What a flow is made of is listed as plain data: the variants, marks, signals and results of the definitions you name, and the handlers registered on a target. See [listStates and listHandlers](/docs/api-reference#list-states-and-list-handlers).
+What a flow is made of is listed as plain data: `listStates` gives the states, variants, marks, messages, rows, declared handlers with their outcomes, events and nested states of the definitions you name, and `listHandlers` gives the declared handlers of a target and what runs for each. See [listStates and listHandlers](/docs/api-reference#list-states-and-list-handlers). The tools draw the same model as a diagram (`drawStates`) and as a report of one fact per line (`flowReport`).
 
 The running version is on the global object: `globalThis.__STATE_FLOW__.version`.
 
