@@ -1,0 +1,160 @@
+/**
+ * The declared events (see `.events()` of the state builder), decided at a delivery point (a lock's release, a commit
+ * made while no lock is held or being taken, a temp step), the release's log entry, listeners and listen. flow.ts calls
+ * tellEvents from runStep and tellRelease from lock; they call back prepareSnapshot, prepareStep (for its node diff),
+ * stateMeta and finishEntry. None runs while modules load.
+ */
+import { finishEntry, prepareSnapshot, prepareStep, type StateFlowMeta, stateMeta } from "./flow";
+import type { StateFlowLogEntry } from "./logger";
+import { ResultCollector, Verdict } from "./result";
+import type { Signal } from "./signal";
+import { type AnyDefinition, type EventContext, type EventRef, getName, type StateInstance } from "./state";
+import { DEF, EVENTS, MESSAGE_KIND, VARIANT } from "./symbols";
+import { positionKey, type StateChange, topLevel } from "./tree";
+
+/** The node a declared event was decided for, as its listener gets it: its path, as the log names it, and its key in
+ * its parent's Items, undefined elsewhere. */
+type EventPlace = { readonly path: string; readonly key: unknown };
+
+/** A listener of a declared event (see listen). */
+export type Listener = (payload: unknown, at: EventPlace) => void;
+
+/** The message of the log entry a lock's release writes for the declared events it decided: no one sends it, it only
+ * names what wrote the entry, as a signal names a step's. */
+const RELEASE: Signal = Object.freeze({
+  [MESSAGE_KIND]: "release" as const,
+  [Symbol.toStringTag]: "release",
+  [Symbol.toPrimitive]: () => "release",
+});
+
+/**
+ * Tells the declared events of what committed since the last delivery point (see `.events()` of the state builder):
+ * compares `meta.toldStates`, the states at that point, with the committed ones, and for each state, in the flow's
+ * order, tells the events of every node that differs, in pre-order (see tellNode), or, for a top-level state that did
+ * not change, its own events on its instance; nothing when nothing changed. The committed states then become
+ * `meta.toldStates`. Returns what it decided, for the delivery point's log entry.
+ */
+export function tellEvents(target: object, meta: StateFlowMeta): StateFlowLogEntry["events"] {
+  const before = meta.toldStates;
+  const after = prepareSnapshot(target, meta);
+  // Only the step's node diff is read: nothing runs.
+  const { changes } = prepareStep(meta, before, after);
+  if (changes.length === 0) {
+    return [];
+  }
+  meta.toldStates = after;
+  const read = (name: string) => ({ before: before[name], after: after[name] });
+  const decided: StateFlowLogEntry["events"] = [];
+  for (const def of meta.states) {
+    const state = getName(def);
+    const tree = changes.filter((change) => change.path.state === state);
+    // A top-level state that did not change runs its events all the same, its instance as both sides, since one may
+    // read the states that did.
+    const nodes =
+      tree.length > 0 ? tree : [{ path: topLevel(state), stateName: state, old: after[state], next: after[state] }];
+    for (const node of nodes) {
+      decided.push(...tellNode(meta, node, read));
+    }
+  }
+  return decided;
+}
+
+/**
+ * Tells the events of `node`'s definition, in declaration order, built from its instance before and after; a position
+ * holds instances of the one definition `.holds()` names there. Each payload goes to the event's listeners (see
+ * deliverEvent). Returns each event that gave one, and each whose builder threw, with the throw, which also goes to
+ * console.error: a builder cannot break what committed.
+ */
+function tellNode(
+  meta: StateFlowMeta,
+  { path, stateName, old, next }: StateChange,
+  read: EventContext["read"],
+): StateFlowLogEntry["events"] {
+  const last = path.positions[path.positions.length - 1];
+  const ctx: EventContext = Object.freeze({ key: last === undefined ? undefined : positionKey(last), read });
+  const decided: StateFlowLogEntry["events"] = [];
+  // A change has an instance on at least one side.
+  const def = ((next ?? old) as StateInstance)[VARIANT][DEF] as AnyDefinition;
+  for (const [name, build] of Object.entries(def[EVENTS])) {
+    // AnyDefinition types `events` as empty; build() puts one ref under every builder's name.
+    const event: EventRef = Reflect.get(def.events, name);
+    try {
+      const payload = build(old, next, ctx);
+      if (payload !== undefined) {
+        decided.push({ event: event.id, stateName });
+        deliverEvent(meta, event, payload, { path: stateName, key: ctx.key });
+      }
+    } catch (err) {
+      decided.push({ event: event.id, stateName, error: String(Verdict.error(err)) });
+      console.error(`[SF/${meta.name}] the builder of ${event.id} on ${stateName} threw:`, err);
+    }
+  }
+  return decided;
+}
+
+/**
+ * Delivers `payload` of `event` to each of its listeners on its own turn of the flow's timers, counted in the
+ * deliveries settled waits for, and only while the listener is registered. A listener's throw goes to console.error.
+ */
+function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at: EventPlace): void {
+  for (const listener of meta.listeners.get(event) ?? []) {
+    meta.deliveries += 1;
+    meta.timers.setTimeout(() => {
+      meta.deliveries -= 1;
+
+      // Its disposer and disposeFlow take it off.
+      if (!meta.listeners.get(event)?.has(listener)) {
+        return;
+      }
+      try {
+        listener(payload, at);
+      } catch (err) {
+        console.error(`[SF/${meta.name}] a listener of ${event.id} threw:`, err);
+      }
+    }, 0);
+  }
+}
+
+/** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,
+ * of kind `release`, when it decided any. */
+export function tellRelease(target: object, meta: StateFlowMeta): void {
+  const decided = tellEvents(target, meta);
+  if (decided.length > 0) {
+    const collector = new ResultCollector(meta.name, RELEASE);
+    collector.logEvents(decided);
+    finishEntry(meta, collector, meta.toldStates, Verdict.ok(), false);
+  }
+}
+
+/**
+ * Listens to a declared event of the target's flow (see `.events()` of the state builder): each payload the engine
+ * decides for `event` reaches `listener` on a later turn of the flow's timers, with the path of the node it was decided
+ * for, as the log names it, and the node's key. Only while the listener is registered: once the returned Disposable or
+ * disposeFlow removed it, a payload decided before does not reach it. A throw from the listener goes to console.error.
+ * Await settled(target) after releasing your lock to have every payload delivered.
+ *
+ * @throws StateFlowError when the target is no flow, or its flow is disposed
+ *
+ * @example
+ * ```ts
+ * using opened = listen(mediaCtrl, microphone.events.opened, ({ fallback }) => showFallbackHint(fallback));
+ * ```
+ */
+export function listen<P>(
+  target: object,
+  event: EventRef<P>,
+  listener: (payload: P, at: EventPlace) => void,
+): Disposable {
+  const meta = stateMeta(target);
+  const listeners = meta.listeners.get(event) ?? new Set();
+  meta.listeners.set(event, listeners);
+  // A registration of its own per call: one function listened to twice hears each payload twice, and each Disposable
+  // removes only its own registration.
+  const registration: Listener = (payload, at) => listener(payload as P, at);
+  listeners.add(registration);
+  return {
+    [Symbol.dispose]: () => {
+      listeners.delete(registration);
+    },
+  };
+}
