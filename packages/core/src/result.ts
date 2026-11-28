@@ -967,6 +967,7 @@ export class ResultCollector {
       stateChanges: [],
       handlerResults: [],
       observers: [],
+      events: [],
       finalResult: "",
     };
   }
@@ -1027,6 +1028,11 @@ export class ResultCollector {
       needObserve,
       ...(thrown === undefined ? {} : { error: String(thrown) }),
     });
+  }
+
+  /** Adds the declared events a delivery point decided to the entry. */
+  logEvents(events: StateFlowLogEntry["events"]): void {
+    this.entry.events.push(...events);
   }
 
   /** Completes the entry with the final states and the result. It resolves on a later microtask, so an

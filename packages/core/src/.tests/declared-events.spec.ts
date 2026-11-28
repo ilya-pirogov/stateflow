@@ -1,0 +1,596 @@
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+
+import {
+  addFlowTap,
+  applyFlow,
+  consoleLogHandler,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  disposeFlow,
+  type FlowTapStep,
+  HandlerResult,
+  type InstanceOf,
+  type Items,
+  listen,
+  lock,
+  ok,
+  ResultCollector,
+  type StateFlowLogEntry,
+  type StateInstance,
+  StateResult,
+  setConsoleLogSilenced,
+  settled,
+  stateVar,
+} from "..";
+import type { EventRef } from "../state";
+
+/**
+ * Declared events: a state declares its events, `.events({ <name>: (before, after, ctx) => payload | undefined })`,
+ * and `listen(target, state.events.<name>, listener)` hears them. The engine decides them at its delivery points: a
+ * commit made while no lock is held or being taken, at once after it; a declared transition's temp step, as its wait
+ * starts; and a lock's release, for every other commit made while the lock was held or being taken. Each point
+ * compares the states of the last delivery point with the committed ones, and each payload reaches each listener on a
+ * later turn of the flow's timers.
+ */
+describe("declared events", () => {
+  const rename = defineSignal<{ id: string; name: string }>("rename");
+  const renameAll = defineSignal("renameAll");
+  const join = defineSignal<{ id: string }>("join");
+  const leave = defineSignal<{ id: string }>("leave");
+  const warm = defineSignal("warm");
+  const open = defineSignal("open");
+
+  /** The variant `after` holds when it is another than `before`'s: what a state's `variant` event tells. */
+  const entered = <I extends StateInstance<any, any, any, any>>(before: I | undefined, after: I | undefined) =>
+    after !== undefined && stateVar(after) !== (before && stateVar(before)) ? String(stateVar(after)) : undefined;
+
+  /** A member of a room, by key: rename and renameAll change its name. */
+  const member = defineState<{ name: string }>()
+    .name("member")
+    .signals({ rename, renameAll })
+    .variant("in", { initial: true })
+    .events({
+      renamed: (before, after) =>
+        before !== undefined && after !== undefined && before.name !== after.name
+          ? { from: before.name, to: after.name }
+          : undefined,
+      joined: (before, after) => (before === undefined && after !== undefined ? after.name : undefined),
+      left: (before, after) => (before !== undefined && after === undefined ? before.name : undefined),
+    })
+    .build();
+  defineFlow(member.in, {
+    rename: (m, { id, name }, ctx) => (ctx.key === id ? { name } : m),
+    renameAll: (m) => ({ name: `${m.name}!` }),
+  });
+
+  /** A room holding members by key; renameAll counts in `renames` too. */
+  const room = defineState<{ renames: number; members: Items<typeof member> }>()
+    .name("room")
+    .signals({ join, leave, renameAll })
+    .holds({ members: member })
+    .variant("open", { initial: true })
+    .events({
+      renamedAll: (before, after) =>
+        before !== undefined && after !== undefined && before.renames !== after.renames ? after.renames : undefined,
+    })
+    .build();
+  defineFlow(room.open, {
+    join: (r, { id }) => ({ ...r, members: r.members.with(id, member.in({ name: id })) }),
+    leave: (r, { id }) => ({ ...r, members: r.members.without(id) }),
+    renameAll: (r) => ({ ...r, renames: r.renames + 1 }),
+  });
+
+  /** A lamp whose warm is a declared transition, through the temp warming; its work is the test's. */
+  const lamp = defineState<{ n: number }>()
+    .name("lamp")
+    .signals({ warm })
+    .variant("off", { initial: true })
+    .variant("warming", { transitional: true })
+    .variant("on", { async: true })
+    .events({ variant: entered })
+    .build();
+  defineFlow(lamp.off, {
+    warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
+  });
+  defineFlow(lamp.warming, {});
+  defineFlow(lamp.on, {});
+
+  /** A microphone: open enters live, whose work, the test's, answers opened, which takes it to streaming. */
+  const mic = defineState<{ n: number }>()
+    .name("mic")
+    .signals({ open })
+    .variant("off", { initial: true })
+    .variant("live", { handlers: { openTrack: { on: "work", args: () => ({}), outcomes: { opened: ok() } } } })
+    .variant("streaming")
+    .events({ variant: entered })
+    .build();
+  defineFlow(mic.off, { open: (m) => mic.live(m) });
+  defineFlow(mic.live, {}, { opened: (m) => mic.streaming(m) });
+  defineFlow(mic.streaming, {});
+
+  /** A clock that nothing changes: its event reads the room at the two points. */
+  const clock = defineState<{ hour: number }, { room: typeof room }>()
+    .name("clock")
+    .variant("still", { initial: true })
+    .events({
+      roomRenamed: (_before, _after, ctx) => {
+        const { before, after } = ctx.read("room");
+        return before.renames !== after.renames ? `${before.renames}->${after.renames}` : undefined;
+      },
+    })
+    .build();
+
+  /** A target of every state above, the room holding members a and b; its lamp's and mic's works answer when told. */
+  function applyAll() {
+    const entries: StateFlowLogEntry[] = [];
+    const warmUps: Array<(result: HandlerResult) => void> = [];
+    const answers: Array<() => void> = [];
+    const target = {
+      room: {
+        renames: 0,
+        members: member
+          .items()
+          .with("a", member.in({ name: "a" }))
+          .with("b", member.in({ name: "b" })),
+      },
+      lamp: { n: 0 },
+      mic: { n: 0 },
+      clock: { hour: 0 },
+    };
+    applyFlow(
+      target,
+      [room, lamp, mic, clock],
+      (sm) => {
+        sm.addTransitionHandler(lamp.on, () => new Promise<HandlerResult>((resolve) => warmUps.push(resolve)));
+        sm.addHandler(
+          mic.live.handlers.openTrack,
+          (_args, { answer }) => new Promise((resolve) => answers.push(() => resolve(answer.opened()))),
+        );
+      },
+      { logHandlers: [(entry) => entries.push(entry)] },
+    );
+    return { target, entries, warmUps, answers };
+  }
+
+  /** Every payload `event` delivers on `target`, with where it was decided, as `<path>: <payload>`. */
+  function heard(target: object, event: EventRef): string[] {
+    const lines: string[] = [];
+    listen(target, event, (payload, { path }) => lines.push(`${path}: ${JSON.stringify(payload)}`));
+    return lines;
+  }
+
+  // Log entries arrive on later microtasks and payloads on later timer turns; a timer turn is after all of them.
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("the delivery points", () => {
+    it("a commit made while no lock is held is told at once: its entry lists the events, and each payload reaches each listener on a later turn, in order", async () => {
+      const { target, entries } = applyAll();
+      const first = heard(target, member.events.renamed);
+      const second = heard(target, member.events.renamed);
+
+      dispatch(target, renameAll());
+      expect(first).toEqual([]);
+      await tick();
+
+      const renamed = ['room.members[a]: {"from":"a","to":"a!"}', 'room.members[b]: {"from":"b","to":"b!"}'];
+      expect(first).toEqual(renamed);
+      expect(second).toEqual(renamed);
+      expect(entries[0].events).toEqual([
+        { event: "room.renamedAll", stateName: "room" },
+        { event: "member.renamed", stateName: "room.members[a]" },
+        { event: "member.renamed", stateName: "room.members[b]" },
+        { event: "clock.roomRenamed", stateName: "clock" },
+      ]);
+    });
+
+    it("commits made while a lock is held are told at its release, compared with the states of the last delivery point: a node changed twice tells once, and the release writes an entry of its own, of kind release", async () => {
+      const { target, entries } = applyAll();
+      const renamed = heard(target, member.events.renamed);
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }));
+        send(rename({ id: "a", name: "y" }));
+        await tick();
+        expect(renamed).toEqual([]);
+      }
+      await tick();
+
+      expect(renamed).toEqual(['room.members[a]: {"from":"a","to":"y"}']);
+      expect(entries.map((entry) => [entry.signal, entry.messageKind, entry.events.length])).toEqual([
+        [String(rename({ id: "a", name: "x" })), "signal", 0],
+        [String(rename({ id: "a", name: "y" })), "signal", 0],
+        ["release", "release", 1],
+      ]);
+      expect(entries[2]).toMatchObject({
+        finalResult: "OK",
+        events: [{ event: "member.renamed", stateName: "room.members[a]" }],
+      });
+    });
+
+    it("a commit made while a lock is being taken is told at that lock's release, not at once", async () => {
+      const { target, warmUps } = applyAll();
+      const lit = heard(target, lamp.events.variant);
+      dispatch(target, warm());
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"']);
+
+      const taking = lock(target);
+      warmUps[0](HandlerResult.ok());
+      const send = await taking;
+      await tick();
+      expect(String(stateVar(target.lamp))).toBe("lamp.on");
+      expect(lit).toEqual(['lamp: "lamp.warming"']);
+
+      await send[Symbol.asyncDispose]();
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
+    });
+
+    it("a declared transition's temp step under a held lock is told as the wait starts, in the temp's entry; its end at the lock's release", async () => {
+      const { target, entries, warmUps } = applyAll();
+      const lit = heard(target, lamp.events.variant);
+      const send = await lock(target);
+      const warming = send(warm());
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"']);
+      expect(entries[0]).toMatchObject({ transition: "temp", events: [{ event: "lamp.variant", stateName: "lamp" }] });
+
+      warmUps[0](HandlerResult.ok());
+      await warming.done();
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"']);
+
+      await send[Symbol.asyncDispose]();
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
+      expect(entries.map((entry) => [entry.signal, entry.transition, entry.events.length])).toEqual([
+        [String(warm()), "temp", 1],
+        [String(warm()), "final", 0],
+        ["release", undefined, 1],
+      ]);
+    });
+
+    it("a delivery point that finds nothing changed decides nothing: no top-level event runs, and a release writes no entry", async () => {
+      const { target, entries } = applyAll();
+      const read = heard(target, clock.events.roomRenamed);
+      {
+        await using send = await lock(target);
+        send(rename({ id: "nobody", name: "x" }));
+      }
+      await tick();
+
+      expect(read).toEqual([]);
+      expect(entries.map((entry) => [entry.signal, entry.events])).toEqual([
+        [String(rename({ id: "nobody", name: "x" })), []],
+      ]);
+    });
+
+    it("a lock released after disposeFlow decides nothing", async () => {
+      const { target, entries } = applyAll();
+      const send = await lock(target);
+      send(renameAll());
+      disposeFlow(target);
+      await send[Symbol.asyncDispose]();
+      await tick();
+
+      expect(entries.map((entry) => entry.signal)).toEqual([String(renameAll())]);
+    });
+  });
+
+  describe("a work's answer, by where it folds", () => {
+    it("folded while no lock is held, it is told at once", async () => {
+      const { target, entries, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      dispatch(target, open());
+      answers[0]();
+      await settled(target);
+
+      expect(variants).toEqual(['mic: "mic.live"', 'mic: "mic.streaming"']);
+      expect(entries[1]).toMatchObject({
+        signal: "mic.live.openTrack:opened",
+        events: [{ event: "mic.variant", stateName: "mic" }],
+      });
+    });
+
+    it("folded behind a transition a bare dispatch started, at its end, with no lock taken, it is told at once in the fold's own entry", async () => {
+      const { target, entries, warmUps, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      dispatch(target, open());
+      dispatch(target, warm());
+      answers[0]();
+      await tick();
+      warmUps[0](HandlerResult.ok());
+      await tick();
+      await tick();
+
+      expect(variants).toEqual(['mic: "mic.live"', 'mic: "mic.streaming"']);
+      expect(entries.map((entry) => entry.signal)).toEqual([
+        String(open()),
+        String(warm()),
+        String(warm()),
+        "mic.live.openTrack:opened",
+      ]);
+      expect(entries[3].events).toEqual([{ event: "mic.variant", stateName: "mic" }]);
+    });
+
+    it("folded under the lock that started it, while it is held, it is told at that lock's release with the send's commit", async () => {
+      const { target, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      {
+        await using send = await lock(target);
+        const opening = send(open());
+        answers[0]();
+        await opening.done();
+        await tick();
+        expect(variants).toEqual([]);
+      }
+      await tick();
+
+      expect(variants).toEqual(['mic: "mic.streaming"']);
+    });
+
+    it("folded while the lock that started it is being released, waiting for its pending transition, it is told by that release", async () => {
+      const { target, entries, warmUps, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      const send = await lock(target);
+      send(open());
+      send(warm());
+      const releasing = send[Symbol.asyncDispose]();
+      answers[0]();
+      await tick();
+      warmUps[0](HandlerResult.ok());
+      await releasing;
+      await tick();
+
+      expect(variants).toEqual(['mic: "mic.live"', 'mic: "mic.streaming"']);
+      expect(entries.map((entry) => entry.signal)).toEqual([
+        String(open()),
+        String(warm()),
+        String(warm()),
+        "mic.live.openTrack:opened",
+        "release",
+      ]);
+      expect(entries[4].events).toEqual([
+        { event: "lamp.variant", stateName: "lamp" },
+        { event: "mic.variant", stateName: "mic" },
+      ]);
+    });
+
+    it("folded while another holder holds the lock, it is told at the release of the lock the engine takes for it, after the holder's release", async () => {
+      const { target, entries, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      dispatch(target, open());
+      const holder = await lock(target);
+      answers[0]();
+      await tick();
+      holder(renameAll());
+      await holder[Symbol.asyncDispose]();
+      await settled(target);
+
+      expect(variants).toEqual(['mic: "mic.live"', 'mic: "mic.streaming"']);
+      expect(entries.map((entry) => [entry.signal, entry.events.map(({ event }) => event)])).toEqual([
+        [String(open()), ["mic.variant"]],
+        [String(renameAll()), []],
+        ["release", ["room.renamedAll", "member.renamed", "member.renamed", "clock.roomRenamed"]],
+        ["mic.live.openTrack:opened", []],
+        ["release", ["mic.variant"]],
+      ]);
+    });
+  });
+
+  describe("the nodes", () => {
+    it("a nested state's events run once per node that changed, in pre-order: the parent's before its items', items in their order, each with the node's path and key", async () => {
+      const { target } = applyAll();
+      const order: string[] = [];
+      listen(target, room.events.renamedAll, (count, at) => order.push(`${at.path} ${String(at.key)} ${count}`));
+      listen(target, member.events.renamed, ({ to }, at) => order.push(`${at.path} ${String(at.key)} ${to}`));
+
+      dispatch(target, renameAll());
+      await tick();
+
+      expect(order).toEqual(["room undefined 1", "room.members[a] a a!", "room.members[b] b b!"]);
+    });
+
+    it("a node that appears or empties has no instance on that side: its builder gets undefined there", async () => {
+      const { target } = applyAll();
+      const joined = heard(target, member.events.joined);
+      const left = heard(target, member.events.left);
+
+      dispatch(target, join({ id: "c" }));
+      dispatch(target, leave({ id: "a" }));
+      await tick();
+
+      expect(joined).toEqual(['room.members[c]: "c"']);
+      expect(left).toEqual(['room.members[a]: "a"']);
+    });
+
+    it("a position whose instance changes state runs the events of both states, each with the other side empty", async () => {
+      const swap = defineSignal("swap");
+      const cat = defineState<{ n: number }>()
+        .name("cat")
+        .variant("here", { initial: true })
+        .events({ went: (before, after) => (before !== undefined && after === undefined ? "cat" : undefined) })
+        .build();
+      const dog = defineState<{ n: number }>()
+        .name("dog")
+        .variant("here", { initial: true })
+        .events({ came: (before, after) => (before === undefined && after !== undefined ? "dog" : undefined) })
+        .build();
+      const house = defineState<{ pet: InstanceOf<typeof cat> | InstanceOf<typeof dog> }>()
+        .name("house")
+        .signals({ swap })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(house.open, { swap: (h) => ({ ...h, pet: dog.here({ n: 0 }) }) });
+      const target = { house: { pet: cat.here({ n: 0 }) } };
+      applyFlow(target, [house], () => {});
+      const went = heard(target, cat.events.went);
+      const came = heard(target, dog.events.came);
+
+      dispatch(target, swap());
+      await tick();
+
+      expect(went).toEqual(['house.pet: "cat"']);
+      expect(came).toEqual(['house.pet: "dog"']);
+    });
+
+    it("a top-level state's events run at every point that changed anything, its own instance unchanged, and read other states through ctx.read, as the last point and this one find them", async () => {
+      const { target } = applyAll();
+      const read = heard(target, clock.events.roomRenamed);
+
+      dispatch(target, renameAll());
+      dispatch(target, warm());
+      await tick();
+
+      expect(read).toEqual(['clock: "0->1"']);
+    });
+  });
+
+  describe("builders and listeners", () => {
+    it("a builder's throw decides nothing: the entry lists the event with the throw, console.error reports it, and the point's other events are decided and delivered", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const poke = defineSignal("poke");
+      const faulty = defineState<{ n: number }>()
+        .name("faulty")
+        .signals({ poke })
+        .variant("only", { initial: true })
+        .events({
+          broken: () => {
+            throw new Error("no payload");
+          },
+          poked: (before, after) => (before !== after ? after?.n : undefined),
+        })
+        .build();
+      defineFlow(faulty.only, { poke: (f) => ({ n: f.n + 1 }) });
+      const entries: StateFlowLogEntry[] = [];
+      const target = { faulty: { n: 0 } };
+      applyFlow(target, [faulty], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      const broken = heard(target, faulty.events.broken);
+      const poked = heard(target, faulty.events.poked);
+
+      dispatch(target, poke());
+      await tick();
+
+      expect(broken).toEqual([]);
+      expect(poked).toEqual(["faulty: 1"]);
+      expect(entries[0].events).toEqual([
+        { event: "faulty.broken", stateName: "faulty", error: "Error: no payload" },
+        { event: "faulty.poked", stateName: "faulty" },
+      ]);
+      expect(error).toHaveBeenCalledWith(
+        "[SF/Object] the builder of faulty.broken on faulty threw:",
+        expect.any(Error),
+      );
+    });
+
+    it("the console log prints a line per decided event under its node, and the throw of one whose builder threw", () => {
+      const lines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
+      vi.spyOn(console, "groupCollapsed").mockImplementation(() => {});
+      vi.spyOn(console, "groupEnd").mockImplementation(() => {});
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const entry = new ResultCollector("lamp", warm()).entry;
+      entry.events.push(
+        { event: "lamp.variant", stateName: "lamp" },
+        { event: "lamp.broken", stateName: "lamp", error: "Error: no payload" },
+      );
+      setConsoleLogSilenced(false);
+      try {
+        consoleLogHandler(entry);
+      } finally {
+        setConsoleLogSilenced(null);
+      }
+
+      expect(lines).toContain("\tevent lamp.variant");
+      expect(lines).toContain("\tevent lamp.broken threw Error: no payload");
+    });
+
+    it("a listener disposed after its payload was decided, or removed by disposeFlow, gets nothing; a listener's throw goes to console.error and the next listener still gets the payload", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { target } = applyAll();
+      const kept: string[] = [];
+      const disposed: string[] = [];
+      listen(target, room.events.renamedAll, () => {
+        throw new Error("listener");
+      });
+      listen(target, room.events.renamedAll, (count) => kept.push(`kept ${count}`));
+      const listener = listen(target, room.events.renamedAll, (count) => disposed.push(`disposed ${count}`));
+
+      dispatch(target, renameAll());
+      listener[Symbol.dispose]();
+      await tick();
+      expect(kept).toEqual(["kept 1"]);
+      expect(disposed).toEqual([]);
+      expect(error).toHaveBeenCalledWith("[SF/Object] a listener of room.renamedAll threw:", expect.any(Error));
+
+      dispatch(target, renameAll());
+      disposeFlow(target);
+      await tick();
+      expect(kept).toEqual(["kept 1"]);
+    });
+
+    it("each listen() registers on its own: a function listened to twice hears each payload twice, and disposing one registration keeps the other", async () => {
+      const { target } = applyAll();
+      const got: number[] = [];
+      const hear = (count: number) => got.push(count);
+      listen(target, room.events.renamedAll, hear);
+      const second = listen(target, room.events.renamedAll, hear);
+
+      dispatch(target, renameAll());
+      await tick();
+      expect(got).toEqual([1, 1]);
+
+      second[Symbol.dispose]();
+      dispatch(target, renameAll());
+      await tick();
+      expect(got).toEqual([1, 1, 2]);
+    });
+
+    it("settled waits for the deliveries: once it resolves, every payload decided before reached its listeners", async () => {
+      const { target } = applyAll();
+      const renamed = heard(target, member.events.renamed);
+      dispatch(target, renameAll());
+
+      await settled(target);
+
+      expect(renamed).toHaveLength(2);
+    });
+
+    it("a step's tap is told the events its delivery point decided; a step committed under a lock is told none", async () => {
+      const { target } = applyAll();
+      const steps: FlowTapStep[] = [];
+      const remove = addFlowTap({
+        dispatched: () => {},
+        handled: () => {},
+        ended: (_target, step) => steps.push(step),
+      });
+      try {
+        dispatch(target, join({ id: "c" }));
+        await using send = await lock(target);
+        send(join({ id: "d" }));
+      } finally {
+        remove();
+      }
+
+      expect(steps.map((step) => step.events)).toEqual([
+        [{ event: "member.joined", stateName: "room.members[c]" }],
+        [],
+      ]);
+    });
+  });
+
+  describe("the declaration", () => {
+    it("state.events.<name> is typed by the payload its builder returns, and the builder by the state's instances", () => {
+      expectTypeOf(member.events.renamed).toEqualTypeOf<EventRef<{ from: string; to: string }>>();
+      expectTypeOf(member.events.joined).toEqualTypeOf<EventRef<string>>();
+      expectTypeOf(room.events.renamedAll).toEqualTypeOf<EventRef<number>>();
+      expect(member.events.renamed.id).toBe("member.renamed");
+    });
+  });
+});

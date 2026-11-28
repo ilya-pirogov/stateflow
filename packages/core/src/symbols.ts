@@ -34,6 +34,8 @@ export const VARIANT_ID = Symbol.for("VARIANT_ID");
 /** On a definition that declares what it holds: by prop, a function that returns the definition whose nested states
  * the prop holds (see `.holds()`). */
 export const HOLDS = Symbol.for("HOLDS");
+/** On a definition: the builders of its declared events, by name (see `.events()`). */
+export const EVENTS = Symbol.for("EVENTS");
 /** On a variant: the declarations of its handlers, by name (see `handlers` in the options of a variant). */
 export const HANDLERS = Symbol.for("HANDLERS");
 /** On an Items: its brand, by which the engine finds the nested states a prop holds by key. */

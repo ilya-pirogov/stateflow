@@ -23,10 +23,11 @@ import { type Infer, serializeDebug } from "./utils";
 
 /**
  * What sent a message: `signal`, the application asking for something (defineSignal); `fact`, the world reporting
- * what happened (defineFact); `outcome`, a node work answering, which only the engine sends, so no Message has it.
+ * what happened (defineFact); `outcome`, a node work answering, which only the engine sends, so no Message has it;
+ * `release`, a lock's release, whose log entry records the declared events it decided, and which no one sends.
  * The log entry of the message's step names it (see StateFlowLogEntry).
  */
-export type MessageKind = "signal" | "fact" | "outcome";
+export type MessageKind = "signal" | "fact" | "outcome" | "release";
 
 export interface StateSignal {
   [SIGNAL]: true;

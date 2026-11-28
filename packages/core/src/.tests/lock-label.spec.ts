@@ -159,4 +159,56 @@ describe("lock(target, label) — grouped logging", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].groupLabel).toBeUndefined();
   });
+
+  /**
+   * A lock's release decides the declared events of what committed under the lock, and writes them to an entry of its
+   * own, of kind release, once the label's group has closed.
+   */
+  describe("the release's entry of declared events", () => {
+    const counter = defineState<{ n: number }>()
+      .name("counter")
+      .signals(signals)
+      .variant("idle", { initial: true })
+      // Decides nothing at n = 2, so a release after two sends decides no event.
+      .events({ counted: (before, after) => (before?.n !== after?.n && after?.n !== 2 ? after?.n : undefined) })
+      .build();
+    defineFlow(counter.idle, { go: (state) => ({ n: state.n + 1 }) });
+
+    let counting: { counter: { n: number } };
+
+    beforeEach(() => {
+      counting = { counter: { n: 0 } };
+      const handler = (entry: StateFlowLogEntry): void => {
+        entries.push(entry);
+        timeline.push(`entry:${entry.signal.split("{")[0]}`);
+      };
+      applyFlow(counting, [counter], () => {}, { logHandlers: [handler] });
+    });
+
+    it("comes after the labeled group closes, outside it, with no groupLabel", async () => {
+      {
+        await using send = await lock(counting, "count");
+        send(signals.go());
+      }
+      await tick();
+
+      expect(timeline).toEqual(["group:count", "entry:go", "groupEnd", "entry:release"]);
+      expect(entries[1]).toMatchObject({
+        messageKind: "release",
+        events: [{ event: "counter.counted", stateName: "counter" }],
+      });
+      expect(entries[1].groupLabel).toBeUndefined();
+    });
+
+    it("is not written when the release decided no event", async () => {
+      {
+        await using send = await lock(counting, "count twice");
+        send(signals.go());
+        send(signals.go());
+      }
+      await tick();
+
+      expect(timeline).toEqual(["group:count twice", "entry:go", "entry:go", "groupEnd"]);
+    });
+  });
 });

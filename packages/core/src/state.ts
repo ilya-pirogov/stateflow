@@ -37,6 +37,7 @@ import { sealProps } from "./seal-props";
 import type { ReducerContext, SignalReducers } from "./signal";
 import {
   DEF,
+  EVENTS,
   FACTS,
   type FAILURE,
   HANDLERS,
@@ -194,6 +195,44 @@ type HoldsFits<TProps, K, D> = K extends keyof TProps
     : { readonly heldType: "this prop's type is not the held state, its Items or null" }
   : { readonly heldProp: "this state has no such prop" };
 
+/** Type-only: the key of the payload in an {@link EventRef}'s type. No object holds it at run time. */
+declare const PAYLOAD: unique symbol;
+
+/**
+ * A declared event as code names it, `state.events.<name>`, which `listen()` takes; its id, `<state>.<name>`, names it
+ * in the log. `P` is the payload its builder returns.
+ */
+export interface EventRef<P = unknown> {
+  readonly id: string;
+  readonly [PAYLOAD]?: P;
+}
+
+/**
+ * The builder of a declared event (see `.events()`): from a node of the state as the last delivery point found it and
+ * as this one finds it, each undefined where the node held no instance of the state, and the same instance where the
+ * node did not change, the payload to deliver, or undefined for none. A payload is never null, so that null is not
+ * mistaken for none.
+ */
+type EventBuilder<TInstance, TDefs = any> = (
+  before: TInstance | undefined,
+  after: TInstance | undefined,
+  ctx: EventContext<TDefs>,
+) => NonNullable<unknown> | undefined;
+
+/** What an event's builder reads besides its node. */
+export interface EventContext<TDefs = any> {
+  /** The node's key in its parent's Items; undefined at the top level and for a single nested state. */
+  readonly key: unknown;
+  /** A top-level state of the flow by its name, as the last delivery point found it and as this one finds it; typed as
+   * a reducer's `ctx.read` is. */
+  read<K extends keyof TDefs & string>(
+    name: K,
+  ): {
+    readonly before: 0 extends 1 & TDefs ? StateInstance : InstanceOf<TDefs[K]>;
+    readonly after: 0 extends 1 & TDefs ? StateInstance : InstanceOf<TDefs[K]>;
+  };
+}
+
 /** The handlers the definition's handlers map `THandlers` declares for the variant `TVariant`. */
 type HandlersOf<THandlers, TVariant extends PropertyKey> = THandlers extends {
   readonly [P in TVariant]: infer H extends HandlerSpecs;
@@ -234,6 +273,8 @@ export type StateDefinition<
   THandlers = NoHandlers,
   // The facts the state takes, by name (see .facts()).
   TFacts = unknown,
+  // The builders of the state's declared events, by name (see .events()).
+  TEvents = Record<never, never>,
 > = {
   /** This state's instance in a snapshot, or in the snapshot a reducer's ctx carries: `power(ctx)`. */
   (snapshotOrCtx: unknown): StateInstance<TProps, TVariants, TSignals, TName>;
@@ -249,9 +290,19 @@ export type StateDefinition<
   readonly [FACTS]: TFacts;
   /** By prop, a function that returns the definition whose nested states the prop holds (see `.holds()`); absent when
    * the state declares nothing it holds. */
-  readonly [HOLDS]?: Readonly<Record<string, () => AnyDefinition>>;
+  // AnyDefinition written out: the alias names this type, and TypeScript reports a definition type of ten parameters
+  // that refers to it through that alias as circular.
+  readonly [HOLDS]?: Readonly<Record<string, () => StateDefinition<any, never, any, any>>>;
   readonly [PARSER]: Parser<TProps>;
   readonly [STRING_REPR]: StringRepr<TProps, TVariants, TSignals>;
+  /** The builders of its declared events, by name (see `.events()`). */
+  readonly [EVENTS]: Readonly<Record<string, EventBuilder<StateInstance>>>;
+  /** One ref per declared event, by name: what `listen()` takes, typed by the payload its builder returns. */
+  readonly events: {
+    readonly [K in keyof TEvents]: TEvents[K] extends (...args: never[]) => infer P
+      ? EventRef<Exclude<P, undefined>>
+      : never;
+  };
 } & {
   readonly [K in TVariants]: StateVariant<
     TProps,
@@ -580,6 +631,8 @@ class StateBuilder<
   THandlers = NoHandlers,
   // The facts the state takes, by name.
   TFacts = unknown,
+  // The builders of the state's declared events, by name.
+  TEvents = Record<never, never>,
 > {
   #signals?: TSignals;
 
@@ -589,6 +642,8 @@ class StateBuilder<
 
   #holds?: Readonly<Record<string, () => AnyDefinition>>;
 
+  #events: Readonly<Record<string, EventBuilder<any>>> = {};
+
   #parser: Parser<TProps> = (v: object) => ({ ...v }) as TProps;
 
   #stringRepr: StringRepr<TProps, TVariants, TSignals> = (v) => serializeDebug(v);
@@ -597,7 +652,7 @@ class StateBuilder<
 
   name<TNewName extends string>(
     name: TNewName,
-  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  ): StateBuilder<TProps, TVariants, TSignals, TNewName, TResults, TAsync, TDefs, THandlers, TFacts, TEvents> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -607,7 +662,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TEvents
     >;
     self.#name = name;
     return self;
@@ -619,7 +675,7 @@ class StateBuilder<
    */
   signals<TArgSignals>(
     signals: TArgSignals & { readonly [K in keyof TFacts]?: never },
-  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  ): StateBuilder<TProps, TVariants, TArgSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TEvents> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -629,7 +685,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TEvents
     >;
     self.#signals = signals;
     return self;
@@ -643,7 +700,7 @@ class StateBuilder<
    */
   facts<TArgFacts>(
     facts: TArgFacts & { readonly [K in keyof TSignals]?: never },
-  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TArgFacts> {
+  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TArgFacts, TEvents> {
     const self = this as unknown as StateBuilder<
       TProps,
       TVariants,
@@ -653,7 +710,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TArgFacts
+      TArgFacts,
+      TEvents
     >;
     self.#facts = facts;
     return self;
@@ -679,7 +737,8 @@ class StateBuilder<
     TIsAsync extends boolean = false,
     TVariantHandlers extends Readonly<Record<string, HandlerSpec<TProps, TDefs>>> = NoHandlers,
   >(
-    variant: TVariant,
+    // A definition carries its declared events under `events`, so no variant can take that name.
+    variant: TVariant extends "events" ? never : TVariant,
     // The mapped type types each handler's `args` by the state while TVariantHandlers is inferred from the object
     // given: inference leaves out a function whose parameters are untyped, so TVariantHandlers alone would type it by
     // nothing. Off an asynchronous variant it also leaves "transition" out of `on`.
@@ -702,7 +761,8 @@ class StateBuilder<
     TAsync | ([TIsAsync] extends [true] ? TVariant : never),
     TDefs,
     THandlers & { [P in TVariant]: TVariantHandlers },
-    TFacts
+    TFacts,
+    TEvents
   > {
     const self = this as unknown as StateBuilder<
       TProps,
@@ -713,7 +773,8 @@ class StateBuilder<
       TAsync | ([TIsAsync] extends [true] ? TVariant : never),
       TDefs,
       THandlers & { [P in TVariant]: TVariantHandlers },
-      TFacts
+      TFacts,
+      TEvents
     >;
     const isInitial = options.initial === true;
     const isTransitional = options.transitional === true;
@@ -770,6 +831,38 @@ class StateBuilder<
     return this;
   }
 
+  /**
+   * The state's events, each a builder by name; `state.events.<name>` is what `listen()` takes. The engine decides
+   * events at its delivery points: a commit made while no lock is held or being taken, at once after it; a declared
+   * transition's temp step, as its wait starts; and a lock's release, for every other commit made while the lock was
+   * held or being taken. Each compares the states of the last delivery point with the committed ones, so a temp step
+   * also tells what the lock's earlier sends committed, which its release then does not. An event runs for every
+   * node of the state that differs between the two, a nested state's once per such node, so Items tell one per item
+   * that changed, and a top-level state's at every point that found anything changed, which lets it read other states
+   * through `ctx.read`. A builder returns the payload, delivered to the event's listeners on a later turn of the flow's
+   * timers, or undefined for none.
+   */
+  events<
+    TArgEvents extends Readonly<Record<string, EventBuilder<StateInstance<TProps, TVariants, TSignals, TName>, TDefs>>>,
+  >(
+    events: TArgEvents,
+  ): StateBuilder<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TArgEvents> {
+    const self = this as unknown as StateBuilder<
+      TProps,
+      TVariants,
+      TSignals,
+      TName,
+      TResults,
+      TAsync,
+      TDefs,
+      THandlers,
+      TFacts,
+      TArgEvents
+    >;
+    self.#events = events;
+    return self;
+  }
+
   parser(func: (val: object) => TProps): this {
     this.#parser = func;
     return this;
@@ -785,7 +878,7 @@ class StateBuilder<
    *   own method), or a key of the signals or the facts is not the name of the signal or fact listed under it: a
    *   reducer is keyed by the name of the message it takes, so a reducer keyed by that key would never run.
    */
-  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts> {
+  build(): StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TEvents> {
     // A state built without .signals() or .facts() takes none; its rows for them stay empty.
     const signals = this.#signals ?? (Object.freeze({}) as TSignals);
     const facts = this.#facts ?? (Object.freeze({}) as TFacts);
@@ -818,7 +911,8 @@ class StateBuilder<
       TAsync,
       TDefs,
       THandlers,
-      TFacts
+      TFacts,
+      TEvents
     >;
     Object.assign(def, Object.fromEntries(this.#variants.map((spec) => this.buildFactories(def, spec))));
 
@@ -837,6 +931,17 @@ class StateBuilder<
         configurable: false,
         writable: false,
       },
+      [EVENTS]: { value: Object.freeze({ ...this.#events }), enumerable: false, configurable: false, writable: false },
+      events: {
+        value: Object.freeze(
+          Object.fromEntries(
+            Object.keys(this.#events).map((event) => [event, Object.freeze({ id: `${name}.${event}` })]),
+          ),
+        ),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      },
     });
     if (this.#holds !== undefined) {
       // checkHolds reads `holds[prop]` for every prop: without a prototype, a prop named like an Object.prototype
@@ -848,7 +953,7 @@ class StateBuilder<
   }
 
   private buildFactories(
-    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts>,
+    def: StateDefinition<TProps, TVariants, TSignals, TName, TResults, TAsync, TDefs, THandlers, TFacts, TEvents>,
     { name: variant, isInitial, isTransitional, isAsync, results, handlers }: VariantSpec<TVariants>,
   ): [PropertyKey, StateVariant<TProps, TVariants, TSignals>] {
     const fn = Object.defineProperties(

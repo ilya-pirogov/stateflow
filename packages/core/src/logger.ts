@@ -64,6 +64,16 @@ export interface StateFlowLogEntry {
     error?: string;
   }>;
 
+  /** The declared events the entry's delivery point decided, in the order they were decided: `event` the event's id,
+   * `<state>.<name>`, and `stateName` the node's path, as in stateChanges. One whose builder threw is listed with
+   * `error`, the string form of the throw, and delivered nothing. Empty for a step that is no delivery point. A lock's
+   * release that decided events writes an entry of its own for them, whose `messageKind` and signal are "release". */
+  events: Array<{
+    event: string;
+    stateName: string;
+    error?: string;
+  }>;
+
   // Final result
   finalResult: string;
 
@@ -201,6 +211,12 @@ export const consoleLogHandler: StateFlowLogHandler = (entry: StateFlowLogEntry)
     l[r.stateName].push(
       `\tobserved by ${r.observerName}() => ${r.error === undefined ? r.needObserve : `threw ${r.error}`}`,
     );
+    return l;
+  }, logs);
+
+  entry.events.reduce((l, r) => {
+    l[r.stateName] ??= [];
+    l[r.stateName].push(`\tevent ${r.event}${r.error === undefined ? "" : ` threw ${r.error}`}`);
     return l;
   }, logs);
 
