@@ -258,6 +258,63 @@ export function setup(sm: StateManager, first: boolean) {
     ]);
   });
 
+  it("counts an answer factory handed on, as to a library's then, as its call counts", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve().then(answer.seen));
+}
+`;
+    expect(check({ "setup.ts": setup })).toEqual([]);
+  });
+
+  it("lists an addHandler call whose handler a generic helper's type parameter types as not read, in the form of a call not followed", () => {
+    const setup = `import type { HandlerRef, Implementation, StateManager } from "@state-flow/core";
+import { door } from "./door";
+
+type Refs = typeof door.open.handlers;
+
+function register<R extends HandlerRef>(sm: StateManager, ref: R, implementation: Implementation<R>) {
+  sm.addHandler(ref, implementation);
+}
+
+function registerByKey<K extends keyof Refs>(sm: StateManager, key: K, implementation: Implementation<Refs[K]>) {
+  sm.addHandler(door.open.handlers[key], implementation);
+}
+
+function registerById<Id extends string>(
+  sm: StateManager,
+  refById: HandlerRef<Id>,
+  implementation: Implementation<HandlerRef<Id>>,
+) {
+  sm.addHandler(refById, implementation);
+}
+
+export function setup(sm: StateManager) {
+  register(sm, door.open.handlers.latch, (_args, { answer }) => answer.done());
+  registerByKey(sm, "latch", (_args, { answer }) => answer.done());
+  registerById(sm, door.open.handlers.latch, () => {
+    throw new Error("jammed");
+  });
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => answer.done());
+}
+`;
+    const unread = (part: string) => {
+      const registered = lineOf("setup.ts", setup, part);
+      return { registered, unfollowed: [`${registered} sm.addHandler`] };
+    };
+    expect(check({ "setup.ts": setup })).toEqual([
+      unread("sm.addHandler(ref,"),
+      unread("sm.addHandler(door.open.handlers[key]"),
+      unread("sm.addHandler(refById"),
+      {
+        handler: "door.open.release",
+        outcome: "stuck",
+        registered: lineOf("setup.ts", setup, "release,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
   it("throws over a program that does not compile", () => {
     const setup = `${imports}import { missing } from "./missing";
 

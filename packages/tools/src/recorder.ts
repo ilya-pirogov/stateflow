@@ -1,4 +1,13 @@
-import { addFlowTap, type FlowTap, HandlerResult, type Result, type Signal, stateVar } from "@state-flow/core";
+import {
+  addFlowTap,
+  type EventRef,
+  type FlowTap,
+  HandlerResult,
+  listen,
+  type Result,
+  type Signal,
+  stateVar,
+} from "@state-flow/core";
 import { printValue, statesOf } from "./print";
 
 // The print writes a plain object's keys in the object's own order, so each object of a record is made below with its
@@ -39,8 +48,8 @@ export type Recorded = { cannotReplay: string | null; start: object; steps: Step
  * docs/session-record.md, which `replay` runs again; the tap is told inside each step, so a
  * record holds every step that ended before the call. Values are kept as they are and written at the call, so a
  * payload or a result's data changed after its dispatch is written as changed. It holds every recorded value alive
- * until the scope ends. A record of a target told no step is never marked unreplayable, though it was written while a
- * transition was pending: the tap tells nothing that shows it.
+ * until the scope ends. A record of a target told no step is never marked unreplayable, even if it was written while
+ * a transition was pending: the tap tells nothing that shows it.
  */
 export function recordSessions(): Disposable & { record(target: object): string } {
   // `stepOf` pairs an end with its dispatch: the engine tells both with the same signal object. `pending` says
@@ -67,8 +76,9 @@ export function recordSessions(): Disposable & { record(target: object): string 
   ) => {
     const recorded = calls.get(call);
     if (recorded !== undefined) {
-      // Of several handlers of one call, the first that gave something is kept: a replay answers one. An unsettled
-      // call keeps its mark, so its late answer, told later with the same call, changes nothing.
+      // A call is one node's in one step, which several handlers may share: the first that gave something is kept, as
+      // a replay answers one. An unsettled call keeps its mark, so its late answer, told later with the same call,
+      // changes nothing.
       recorded.outcome ??= outcome;
       return;
     }
@@ -129,4 +139,18 @@ function outcomeOf(result: Result): Call["outcome"] {
     return { error: { message: String(result.error.message), name: String(result.error.name) } };
   }
   return null;
+}
+
+/**
+ * Each payload the flow of `target` delivers for the declared `events`, as `[the event's id, payload]`, in the order
+ * delivered across all of them (see listen). A payload is delivered on a turn of the flow's timers after the step that
+ * decided it, so its record appears after `settled(target)`, or after `idle()` for a flow on a TestClock. An event
+ * given twice records each of its payloads twice. It records for as long as the target lives.
+ */
+export function recordEvents(target: object, ...events: EventRef[]): Array<[id: string, payload: unknown]> {
+  const records: Array<[id: string, payload: unknown]> = [];
+  for (const event of events) {
+    listen(target, event, (payload) => records.push([event.id, payload]));
+  }
+  return records;
 }

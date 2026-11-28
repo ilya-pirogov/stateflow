@@ -8,17 +8,16 @@ import {
   type Signal,
   sync,
 } from "@state-flow/core";
-// index.ts re-exports this module; the cycle is safe, as this module uses what it imports only inside its functions.
+import { type Build, TestClock } from "./clock";
 import { doNothingOn, onFirstDispatch } from "./dummies";
-import { TestClock } from "./index";
 import { printValue, statesOf } from "./print";
-import { inertStates, type WalkSubject } from "./walk";
+import { inertStates } from "./walk";
 
 /**
- * What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the engine's reducers
- * decide it. The signal is dispatched to a second object that `build` returns from `target`'s committed states as they
- * are at the call (each DisposableBox holding a stand-in, see inertStates) and a TestClock that never moves, so it
- * costs one build per question. The answer is plain data:
+ * What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the rows decide it.
+ * The signal is dispatched to a second object that `build` returns from `target`'s committed states as they are at the
+ * call (each DisposableBox holding a stand-in, see inertStates) and a TestClock that never moves, so it costs one build
+ * per question. The answer is plain data:
  * - `result`: the step's kind (ResultKind's name), its message (an Error's message for an Error) and its code, as the
  *   tap's FlowTapStep.result gives them; for a declared transition, the temp step's, "InTransition";
  * - `transition`: "temp" when the step is a declared transition's first, absent otherwise;
@@ -27,7 +26,7 @@ import { inertStates, type WalkSubject } from "./walk";
  * - `handlers`: the declared handlers the step would call, in the order the engine calls them: its exit, update, enter
  *   and commit handlers, then the transition and background handlers it starts; each `{ variant, kind, name }` as
  *   listHandlers names it. Which node a call is on is not given;
- * - `fired`: `{ node, event }` for each declared event the step decides, in the order the engine decides them: `node`
+ * - `events`: `{ node, event }` for each declared event the step decides, in the order the engine decides them: `node`
  *   the path of the node it was decided for, as the log names it, and `event` its id, `<state>.<name>`.
  * Not in it: anything a handler would answer (a refusal, an outcome, the failed step it would bring), anything after
  * the first step (a transition's end, a queued send, what a listener would send), and what the build sends. How: every
@@ -38,12 +37,12 @@ import { inertStates, type WalkSubject } from "./walk";
  * the build runs stand in: another caller's objects keep their handlers. Every tap of the page (addFlowTap: a recorder,
  * coverage) is told the dispatch.
  * @throws Error "dryRun: a transition is pending on the target; ask again once sync(target) resolved" when one is:
- *   its committed states hold the temp, and its next step is the transition's end, which no reducer decides.
- * @throws Error "dryRun: a transition the build declared is still pending: its work did not answer" when a work waits
- *   for something no stand-in answers: a call a test's dummies leave open.
+ *   its committed states hold the temp, and its next step is the transition's end, which no row decides.
+ * @throws StateFlowError SF019 when a transition the build declared is still pending because its work waits for
+ *   something no stand-in answers, a call a test's dummies leave open: the dispatch to the second object refuses it.
  * @throws StateFlowError when `target` is no flow or its flow is disposed (sync's)
  */
-export async function dryRun(target: object, signal: Signal, build: WalkSubject<object>["build"]) {
+export async function dryRun(target: object, signal: Signal, build: Build) {
   const start = inertStates(statesOf(target));
   // The engine says a transition is pending only through sync's promise. With none pending that promise is settled
   // when sync returns, so its reaction, queued first, settles the race; a target with no flow rejects it.
@@ -60,11 +59,9 @@ export async function dryRun(target: object, signal: Signal, build: WalkSubject<
     second = build({ start, timers: new TestClock() });
   }
   // A stand-in answers at once, so the transitions the build declared have ended once the promise reactions queued so
-  // far have run, which idle() on a clock with no timers waits for; the clock of `second` never moves.
-  const built = await Promise.race([sync(second).then(() => true), new TestClock().idle().then(() => false)]);
-  if (!built) {
-    throw new Error("dryRun: a transition the build declared is still pending: its work did not answer");
-  }
+  // far have run, which idle() on a clock with no timers waits for; the clock of `second` never moves. One still
+  // pending, its work left open by a test's dummies, makes the dispatch below throw SF019.
+  await new TestClock().idle();
   const handlers: Array<{ variant: string; kind: string; name: string }> = [];
   // Replaces the build's stand-in on `second`, if any: the engine keeps the latest (see replaceHandlers).
   scope.use(
@@ -104,6 +101,6 @@ export async function dryRun(target: object, signal: Signal, build: WalkSubject<
       next: printValue(next),
     })),
     handlers,
-    fired: events.map(({ stateName, event }) => ({ node: stateName, event })),
+    events: events.map(({ stateName, event }) => ({ node: stateName, event })),
   };
 }

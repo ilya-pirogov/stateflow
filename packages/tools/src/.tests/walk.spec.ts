@@ -386,6 +386,34 @@ it("gives a boxed value's own keys and array-ness to a method that reads them", 
   };
   expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, states: 3 });
 });
+it("runs a boxed value's method that reads a private field of its class, the same method on every read", async () => {
+  class Named {
+    readonly #name: string;
+    constructor(name: string) {
+      this.#name = name;
+    }
+    nameOf(): string {
+      return this.#name;
+    }
+  }
+  const subject = feedSubject("none");
+  subject.actions = {
+    "load a": subject.actions["load a"],
+    "connected named": { fact: (f) => ifUrl(f, () => signals.connected({ conn: boxed(new Named("x")) })) },
+    "read name": {
+      call: (f) => {
+        // Two reads of the method, as a listener added with one and removed with the other.
+        const added = (f.feed.conn?.deref() as Named | undefined)?.nameOf;
+        const removed = (f.feed.conn?.deref() as Named | undefined)?.nameOf;
+        if (added !== removed) {
+          throw new TypeError("a method read twice is two functions");
+        }
+        return (f.feed.conn?.deref() as Named | undefined)?.nameOf();
+      },
+    },
+  };
+  expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, states: 3 });
+});
 // A link whose go declares a transition into up, within the default 500 ms; its connect is the world.
 const go = defineSignal("go");
 const link = defineState<{ n: number }>()

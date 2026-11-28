@@ -7,7 +7,7 @@
  * name the caller gives followed by `.member`: an alias (`const w = world`), destructuring (`const { light } =
  * world`), an element access (`world["light"]`); a nested member past its first (`world.audio.mute()` is
  * `world.audio`, unless `world.audio` is given too); an implementation that is neither written in the call nor a
- * name a top-level statement of the file declares (`this.onEnter`, a bound function, a const inside the
+ * name a top-level statement of the file declares (`this.openStream`, a bound function, a const inside the
  * constructor or a block), whose line has no uses. A name is looked up among the file's top-level statements only, so
  * a local declaration of the same name is not seen and the top-level one is listed in its place, and a variable
  * assigned after its declaration has no uses. A registration is matched by its method name, so another API's
@@ -40,7 +40,7 @@ function declared(expression: ts.Expression): ts.Node {
 
 /** The line of `call` when it registers a handler, as listEffects says; none for any other call. */
 function lineOf(call: ts.CallExpression, world: string[]): string[] {
-  // `addHandler(<declared handler>, <implementation>)`, whose declaration holds the variant and the kind.
+  // `addHandler(<declared handler>, <implementation>)`.
   const [registered, implementation] = call.arguments;
   if (
     !/(?:^|\.)addHandler$/.test(call.expression.getText()) ||

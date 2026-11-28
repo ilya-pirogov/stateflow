@@ -277,7 +277,7 @@ describe("dryRun", () => {
       transition: "temp",
       changes: [{ node: "media" }],
       handlers: [{ variant: "transport.open", kind: "transition", name: "connect" }],
-      fired: [],
+      events: [],
     });
     expect(JSON.parse(transition.changes[0]?.next ?? "")).toMatchObject({ $state: "media.opening" });
     const session = new DeclaredSession(calls);
@@ -318,7 +318,7 @@ describe("dryRun", () => {
       return target;
     };
     const answer = await dryRun(build({ timers: new TestClock() }), bump(), build);
-    expect(answer.fired).toEqual([{ node: "counter", event: "counter.grew" }]);
+    expect(answer.events).toEqual([{ node: "counter", event: "counter.grew" }]);
   });
   it("is refused with the reason while a transition is pending", async () => {
     const player = new Player(recordingWorld().world);
@@ -459,7 +459,7 @@ describe("dryRun", () => {
     const closing = await dryRun(new DeclaredSession(calls), close(), opening);
     expect(closing.handlers.map(({ name }) => name)).toEqual(["closeSocket"]);
   });
-  it("is refused when a transition the build declared waits for a work no stand-in answers", async () => {
+  it("is refused by the engine's SF019 when a transition the build declared waits for a work no stand-in answers", async () => {
     const calls: string[] = [];
     // The build's own dummies leave the transition handler's call open.
     const opening = (flow: FlowConfig) => {
@@ -468,9 +468,7 @@ describe("dryRun", () => {
       dispatch(second, open());
       return second;
     };
-    await expect(dryRun(new DeclaredSession(calls), close(), opening)).rejects.toThrow(
-      "a transition the build declared is still pending",
-    );
+    await expect(dryRun(new DeclaredSession(calls), close(), opening)).rejects.toMatchObject({ code: "SF019" });
   });
 });
 

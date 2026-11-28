@@ -14,8 +14,8 @@ import { listStates } from "@state-flow/core";
  * - `<state>.<variant> handler <handler> <moment>` for each handler it declares, with the moment it runs at;
  * - `<state>.<variant>.<handler> outcome <outcome> <kind>` for each outcome of that handler, a timedOut's line ending
  *   in `timedOut <ms>`, its deadline.
- * Not in it: the definition's signals that no variant has a reducer for (signalTable lists them), its facts that no
- * variant has a row for, and transitions, which exist only as what a reducer returns (drawStates draws them).
+ * Not in it: the definition's signals and facts that no variant has a row for (signalTable lists the signals), and
+ * transitions, which exist only as what a row returns (drawStates draws them).
  */
 export function flowReport(states: Parameters<typeof listStates>[0]): string {
   const definitions = listStates(states);

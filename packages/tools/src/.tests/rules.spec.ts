@@ -163,6 +163,17 @@ describe("import-in-state-file", () => {
     ).toEqual([]);
   });
 
+  it("passes a state file that imports its facts from a file that defines facts", () => {
+    const facts = `import { defineFact } from "@state-flow/core";\nexport const facts = { seen: defineFact("seen") };`;
+    const state = `import { defineState } from "@state-flow/core";\nimport { facts } from "./facts";\nexport const s = defineState().name("s").facts(facts).build();`;
+    expect(
+      checkSources([
+        ["facts.ts", facts],
+        ["state.ts", state],
+      ]),
+    ).toEqual([]);
+  });
+
   it("names each finding's file as it was given", () => {
     const text = "dispatch(target, signals.play());\n";
     const files = checkSources([

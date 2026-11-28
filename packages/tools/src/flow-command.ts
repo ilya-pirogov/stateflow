@@ -8,10 +8,10 @@
  *   report now, `{ stale, added, removed }`, and fails when it is stale.
  * - `dry-run <module> <states> <signal> <payload>` builds an object with the module's builder from `<states>`, a file
  *   holding a canonical print of states (printStates writes one), and prints dryRun of the signal named `<signal>` with
- *   `<payload>`, a print given inline (plain JSON is one), on it. That object holds only the handlers the builder
- *   registers. States that hold a transitional variant are refused by the engine as a start; a temp without that mark
- *   is taken as an ordinary state. A state the builder's flow does not have is dropped, as FlowConfig.start drops a
- *   name that matches no state, and the answer is for the object built without it.
+ *   `<payload>`, a print given inline (plain JSON is one), on it. States that hold a transitional variant are refused
+ *   by the engine as a start; a temp without that mark is taken as an ordinary state. A state the builder's flow does
+ *   not have is dropped, as FlowConfig.start drops a name that matches no state, and the answer is for the object
+ *   built without it.
  * - `walk <module> <options>` prints the walk's report of the module's subject, `<options>` being walk's options as
  *   JSON (`{"depth":3,"runs":0,"runLength":0,"seed":1}`), and fails when it found a failure. The options are passed as
  *   parsed: a field left out is undefined, which walks less (no depth: the first state alone) and is no error.
@@ -31,9 +31,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { defineSignal } from "@state-flow/core";
+import { TestClock } from "./clock";
 import { compareJson } from "./compare";
 import { dryRun } from "./dry-run";
-import { TestClock } from "./index";
 import { parsePrint, replay } from "./replay";
 import { flowReport, reportChanges } from "./report";
 import { walk } from "./walk";
@@ -62,7 +62,7 @@ switch (command) {
       start: parsePrint(readFileSync(second, "utf8"), definitions),
       timers: new TestClock(),
     });
-    // a factory made here gives the signal its name, by which its reducers are found
+    // a factory made here gives the signal its name, by which its rows are found
     const signal = defineSignal<Record<string, unknown>>(third)(parsePrint(fourth, definitions));
     answer = await dryRun(target, signal, subject.build);
     break;

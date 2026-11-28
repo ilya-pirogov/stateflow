@@ -1,5 +1,6 @@
 import {
   Box,
+  type DispatchFn,
   DisposableBox,
   defineSignal,
   disposeFlow,
@@ -15,8 +16,8 @@ import {
   settled,
   sync,
 } from "@state-flow/core";
-import { answersLater, type Factories, onFirstDispatch } from "./dummies";
-import { TestClock } from "./index";
+import { advanceUntil, type Build, TestClock } from "./clock";
+import { answersLater, type Factories, type HeldCall, onFirstDispatch } from "./dummies";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
 
 /**
@@ -40,7 +41,7 @@ class StandIn {
  * definition, and they are looked up here. `build` gets the flow's config to pass to applyFlow: the record's start
  * states rebuilt, as `FlowConfig.start` takes them, and a new TestClock as its timers, which this drives. A boxed or
  * referenced value in those states is a stand-in that holds nothing. When the object's own code reads such a value
- * outside a reducer (an event's listener), `build` first gives the stand-in what that code reads, with
+ * outside a row (an event's listener), `build` first gives the stand-in what that code reads, with
  * `Object.assign(box.deref(), members)`: the stand-in stays the one object its number names. Dispatches the object
  * makes while it is built stand for the record's first steps and are compared, not sent again; the rest are sent in
  * order under one lock held for the whole replay, so nothing the object starts on its own sends in between. When an
@@ -56,7 +57,7 @@ class StandIn {
 export async function replay(
   record: string,
   definitions: readonly object[],
-  build: (flow: FlowConfig & { timers: TestClock }) => object,
+  build: Build,
 ): Promise<{ differences: string[]; replayed: string }> {
   const recorded = JSON.parse(record) as Recorded;
   if (recorded.cannotReplay !== null) {
@@ -77,7 +78,7 @@ export async function replay(
   // when the session told it, so a work's answer waits until the replay has sent that step: `sent` resolves once it
   // has, and a work answered right away would settle before an abort it answered.
   const queues = new Map<string, Array<[Call, Promise<void>]>>();
-  const steps = recorded.steps.map((step) => {
+  const steps = recorded.steps.map((step): ReplayStep => {
     // assigned by the promise's executor, which runs at once
     let markSent!: () => void;
     const sent = new Promise<void>((resolve) => {
@@ -92,7 +93,7 @@ export async function replay(
   });
   // The open call of each background handler on each node, by `<handler id> at <path>`: it takes the answer of the
   // record's step that names them when the replay reaches that step.
-  const backgroundCalls = new Map<string, OpenBackgroundCall>();
+  const backgroundCalls = new Map<string, HeldCall>();
   using world = new DisposableStack();
   onFirstDispatch(world, (target) => world.use(answerFromRecord(target, queues, backgroundCalls)));
   using recording = recordSessions();
@@ -111,40 +112,7 @@ export async function replay(
     const taking = lock(target);
     await settle(clock, sync(target));
     await using send = await taking;
-    for (const step of steps.slice(made)) {
-      // An abort was sent while the transition it aborts was pending: only what is due now runs before it, the
-      // answers given to the step before it among them.
-      await (step.abort ? clock.idle() : settle(clock, sync(target)));
-      const { handler, path, outcome, data } = step.payload as {
-        handler?: string;
-        path?: string;
-        outcome?: string;
-        data?: unknown;
-      };
-      if (step.signal === `${handler}:${outcome}`) {
-        // A background handler's answer, a step of its own: its open call on the node the step names answers it now.
-        // With no call open there, the replay went another way, and the step is left to the differences.
-        const call = backgroundCalls.get(`${handler} at ${path}`);
-        backgroundCalls.delete(`${handler} at ${path}`);
-        // The outcome is declared: a record that names one its handler does not declare was refused before the build.
-        const deadline = outcomes.get(step.signal);
-        if (call !== undefined && deadline === undefined) {
-          call.settle(call.answer[outcome as string](data));
-        } else if (call !== undefined) {
-          // A timedOut, which its declaration tells by its deadline: the engine answers it on the work's own timer and
-          // aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
-          for (let due = clock.nextDue; !call.signal.aborted && due !== undefined; due = clock.nextDue) {
-            await clock.advance(due - clock.now);
-          }
-        }
-      } else {
-        // a factory made here gives the signal its name, by which its reducers are found
-        send(defineSignal<Record<string, unknown>>(step.signal)(step.payload as Step["payload"]), {
-          abort: step.abort,
-        });
-      }
-      step.markSent();
-    }
+    await sendSteps(steps.slice(made), target, send, clock, outcomes, backgroundCalls);
     await settle(clock, sync(target));
     // Read while the lock is held: a send of the object's own that waited for the lock is not in it.
     replayed = recording.record(target);
@@ -153,6 +121,52 @@ export async function replay(
   // dispose: a send to a disposed flow is refused, and a transition pending at the dispose is cut.
   await settle(clock, settled(target));
   return { differences: differences(recorded, JSON.parse(replayed) as Recorded), replayed };
+}
+/** A record's step as the replay sends it: `markSent` tells the calls recorded in it that it was sent. */
+type ReplayStep = { abort: boolean; signal: string; payload: unknown; markSent: () => void };
+/**
+ * Sends `steps` in order through `send`, the replay's lock on `target`, each once the steps before it settled (see
+ * settle): a step that holds a background handler's answer is not sent but answers that handler's open call in
+ * `backgroundCalls`. `deadlines` are the declared outcomes, each with a timedOut's deadline (see declaredOutcomes).
+ */
+async function sendSteps(
+  steps: ReplayStep[],
+  target: object,
+  send: DispatchFn,
+  clock: TestClock,
+  deadlines: Map<string, number | undefined>,
+  backgroundCalls: Map<string, HeldCall>,
+): Promise<void> {
+  for (const step of steps) {
+    // An abort was sent while the transition it aborts was pending: only what is due now runs before it, the
+    // answers given to the step before it among them.
+    await (step.abort ? clock.idle() : settle(clock, sync(target)));
+    const { handler, path, outcome, data } = step.payload as {
+      handler?: string;
+      path?: string;
+      outcome?: string;
+      data?: unknown;
+    };
+    if (step.signal === `${handler}:${outcome}`) {
+      // A background handler's answer, a step of its own: its open call on the node the step names answers it now.
+      // With no call open there, the replay went another way, and the step is left to the differences.
+      const call = backgroundCalls.get(`${handler} at ${path}`);
+      backgroundCalls.delete(`${handler} at ${path}`);
+      // The outcome is declared: a record that names one its handler does not declare was refused before the build.
+      const deadline = deadlines.get(step.signal);
+      if (call !== undefined && deadline === undefined) {
+        call.settle(call.answer[outcome as string](data));
+      } else if (call !== undefined) {
+        // A timedOut, which its declaration tells by its deadline: the engine answers it on the work's own timer and
+        // aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
+        await advanceUntil(clock, () => call.signal.aborted);
+      }
+    } else {
+      // a factory made here gives the signal its name, by which its rows are found
+      send(defineSignal<Record<string, unknown>>(step.signal)(step.payload as Step["payload"]), { abort: step.abort });
+    }
+    step.markSent();
+  }
 }
 /**
  * Moves `clock` from one timer to the next, each move after what is due ran, until `ended` resolves: the engine's
@@ -167,9 +181,7 @@ async function settle(clock: TestClock, ended: Promise<void>): Promise<void> {
     pending = false;
   });
   await clock.idle(); // the stand-ins' answers settle on microtasks, which idle runs before it returns
-  for (let due = clock.nextDue; pending && due !== undefined; due = clock.nextDue) {
-    await clock.advance(due - clock.now);
-  }
+  await advanceUntil(clock, () => !pending);
   await ended;
 }
 /**
@@ -286,9 +298,6 @@ function undeclaredIn(recorded: Recorded, declared: Map<string, number | undefin
     return [...answers, ...calls].filter((name) => !declared.has(name));
   });
 }
-/** A background handler's call the replay has not answered yet: its answer factories, its work's signal, and
- * `settle`, which answers it. */
-type OpenBackgroundCall = { answer: Factories; signal: AbortSignal; settle: (answered: unknown) => void };
 /**
  * Stands in for every handler `target`'s flow declares (see replaceHandlers), answering from the record: the n-th call
  * of a variant and moment gets the n-th outcome recorded for them, by the outcome's name, null as noOutcome, an Error
@@ -300,7 +309,7 @@ type OpenBackgroundCall = { answer: Factories; signal: AbortSignal; settle: (ans
 function answerFromRecord(
   target: object,
   queues: Map<string, Array<[Call, Promise<void>]>>,
-  backgroundCalls: Map<string, OpenBackgroundCall>,
+  backgroundCalls: Map<string, HeldCall>,
 ): Disposable {
   return replaceHandlers(target, (handler, { on, path }) => (_args, tools) => {
     const { answer } = tools as { readonly answer: Factories };

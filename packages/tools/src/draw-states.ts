@@ -4,19 +4,17 @@
  */
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
-import { compile, walkCalls } from "./program";
+import { callsOf, compile, engineFolderOf, placeOf, walkCalls } from "./program";
 
 /** One definition as listStates lists it, and one of its variants. */
 type ListedState = ReturnType<typeof listStates>[number];
 type ListedVariant = ListedState["variants"][number];
 
-/** The groups of defineFlow's grouped form. */
+/** The groups of defineFlow's rows object. */
 type Group = "signals" | "facts" | "outcomes";
 
-/**
- * A row as the diagram looks it up: `<state>.<variant> <group> <row>`, its group named as defineFlow's grouped form
- * names it.
- */
+/** A row as the diagram looks it up: `<state>.<variant> <group> <row>`, its group named as defineFlow's rows object
+ * names it. */
 function rowKey(variantId: string, group: Group, row: string): string {
   return `${variantId} ${group} ${row}`;
 }
@@ -56,9 +54,20 @@ interface Built {
 }
 
 /**
- * What a row whose return type is `returned` may answer, by the types that type may be: props, a plain object type; an
- * instance, whose type, StateInstance, is an intersection; a call, a StateResult whose type argument, the id of the
- * handler it asks for, is not never. A StateResult is told by its name.
+ * Whether `type` is a state instance's: it has the engine's `[VARIANT]` member (StateInstance in state.ts), told by the
+ * key's name as the engine's declaration writes it, as this file tells the engine's other declarations by their names.
+ */
+function isInstance(type: ts.Type): boolean {
+  return type.getProperties().some(({ valueDeclaration }) => {
+    const name = ts.getNameOfDeclaration(valueDeclaration);
+    return name !== undefined && ts.isComputedPropertyName(name) && name.expression.getText() === "VARIANT";
+  });
+}
+
+/**
+ * What a row whose return type is `returned` may answer, by the types that type may be: an instance (see isInstance);
+ * props, any other object type, an intersection of them included; a call, a StateResult whose type argument, the id
+ * of the handler it asks for, is not never. A StateResult is told by its name.
  */
 function answersOf(
   returned: ts.Type,
@@ -66,9 +75,10 @@ function answersOf(
 ): Pick<RowCode, "mayBeProps" | "mayBeInstance" | "mayCall"> {
   const types = returned.isUnion() ? returned.types : [returned];
   const isResult = (type: ts.Type) => type.getSymbol()?.name === "StateResult";
+  const isObject = (type: ts.Type) => (type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0;
   return {
-    mayBeProps: types.some((type) => (type.flags & ts.TypeFlags.Object) !== 0 && !isResult(type)),
-    mayBeInstance: types.some((type) => type.isIntersection()),
+    mayBeProps: types.some((type) => isObject(type) && !isResult(type) && !isInstance(type)),
+    mayBeInstance: types.some(isInstance),
     mayCall: types.some(
       (type) =>
         isResult(type) && (checker.getTypeArguments(type as ts.TypeReference)[0].flags & ts.TypeFlags.Never) === 0,
@@ -76,23 +86,16 @@ function answersOf(
   };
 }
 
-/** The calls of defineFlow in `node` and under it, defineFlow told by the name of the function a call resolves to. */
-function flowsIn(node: ts.Node, checker: ts.TypeChecker): ts.CallExpression[] {
-  const below = node.getChildren().flatMap((child) => flowsIn(child, checker));
-  if (!ts.isCallExpression(node)) {
-    return below;
-  }
-  const declaration = checker.getResolvedSignature(node)?.declaration;
-  const defines =
-    declaration !== undefined && ts.isFunctionDeclaration(declaration) && declaration.name?.text === "defineFlow";
-  return defines ? [node, ...below] : below;
+/** Whether `declaration`, the one a call resolves to, is defineFlow's, told by its name. */
+function definesFlow(declaration: ts.Declaration): boolean {
+  return ts.isFunctionDeclaration(declaration) && declaration.name?.text === "defineFlow";
 }
 
 /**
  * The state's and the variant's names of a variant's type, StateVariant<TProps, TVariants, TSignals, TName, TVariant,
  * ...> (state.ts), undefined for any other type.
  */
-function variantOf(type: ts.Type): [state: string, variant: string] | undefined {
+function variantNamesOf(type: ts.Type): [state: string, variant: string] | undefined {
   if (type.aliasSymbol?.name !== "StateVariant") {
     return undefined;
   }
@@ -104,10 +107,24 @@ function variantOf(type: ts.Type): [state: string, variant: string] | undefined 
  * The state's name of a definition's type, StateDefinition<TProps, TVariants, TSignals, TName, ...> (state.ts),
  * undefined for any other type.
  */
-function definitionOf(type: ts.Type): string | undefined {
+function stateNameOfDefinition(type: ts.Type): string | undefined {
   return type.aliasSymbol?.name === "StateDefinition"
     ? (type.aliasTypeArguments?.[3] as ts.StringLiteralType).value
     : undefined;
+}
+
+/**
+ * What a callee may be: each branch of a conditional, `(c ? a : b)(x)`, at any depth, else the callee itself. Each
+ * branch is read on its own, since TypeScript reduces the conditional's type to one variant's when the variants' types
+ * are alike.
+ */
+function calleesOf(callee: ts.Expression): ts.Expression[] {
+  if (ts.isParenthesizedExpression(callee)) {
+    return calleesOf(callee.expression);
+  }
+  return ts.isConditionalExpression(callee)
+    ? [...calleesOf(callee.whenTrue), ...calleesOf(callee.whenFalse)]
+    : [callee];
 }
 
 /**
@@ -122,9 +139,9 @@ function startOf(declared: ts.Declaration | undefined, returned: ts.Type): ts.No
   return ts.isPropertyAssignment(declared) ? declared.initializer : declared;
 }
 
-/** Each row of the grouped form of the defineFlow call `call`, by its key (see rowKey), with its code. */
+/** Each row of the rows object of the defineFlow call `call`, by its key (see rowKey), with its code. */
 function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string, RowCode]> {
-  const [state, variant] = variantOf(checker.getTypeAtLocation(call.arguments[0])) ?? [];
+  const [state, variant] = variantNamesOf(checker.getTypeAtLocation(call.arguments[0])) ?? [];
   const rows = checker.getTypeAtLocation(call.arguments[1]);
   return (["signals", "facts", "outcomes"] as const).flatMap((group) => {
     const rowsOfGroup = checker.getPropertyOfType(rows, group);
@@ -173,11 +190,12 @@ function stateLines(state: ListedState): string[] {
  * variant lists its declared handlers, each with its moment and its outcomes' names and kinds (a timedOut's kind is
  * rejected, written with its deadline); a note beside a definition lists its events and the states its props hold.
  *
- * Each row of defineFlow's grouped form is drawn from its code, wherever its rows object is written. It builds the
- * program of the files `options.tsconfig` names as checkOutcomes does, throws when it does not compile, and reads each
- * row's function as checkOutcomes reads an implementation (see walkCalls). A call of a variant's factory in what it
- * reads is told by its type, never by its text, and so is a call of the row's own definition, `def(ctx)`, which gives
- * the node's own instance, in the row's variant:
+ * Each row of defineFlow's rows object is drawn from its code, wherever the object is written. It builds the program
+ * of the files `options.tsconfig` names as checkOutcomes does, throws when it does not compile, and reads each row's
+ * function as walkCalls does, within its limits. A call of a variant's factory in what it reads is told by its type,
+ * never by its text, and so is a call of the row's own definition, `def(ctx)`, which gives the node's own instance, in
+ * the row's variant; a factory chosen by a conditional, `(c ? s.on : s.dim)(x)`, is each of its branches that is one,
+ * and the call is listed as not followed (below) when a branch is not one:
  * - a factory of the row's own state moves the node there: an arrow from the row's variant, labelled with the row;
  * - inside an argument of `StateResult.transition(next, temp, failed)`, the argument says what is drawn: the row moves
  *   the node to `temp`, and from `temp` the transition ends at `next`, labelled with the row, and at `failed`, its
@@ -193,24 +211,23 @@ function stateLines(state: ListedState): string[] {
  * An arrow drawn twice in a state, by rows that share a function, is drawn once. A row whose function the program does
  * not give, whose return type is any or unknown, or that another definition of its state's name in the program also
  * has, since the diagram knows a row by its state's name, is drawn to a state `<state>?` of its definition and listed
- * after the diagram, `%% not read, drawn to <state>?: <state>.<variant> <row>`; so is a row of defineFlow's positional
- * form. Each call the reading could not follow to a body, which may build what was not seen, is listed once,
+ * after the diagram, `%% not read, drawn to <state>?: <state>.<variant> <row>`. Each call the reading could not follow
+ * to a body, which may build what was not seen, is listed once,
  * `%% not followed in <state>.<variant> <row>: <file>:<line> <callee>`, the file as the program names it.
  *
  * Limits: a role is read where a factory's call stands, so a factory built before and handed to StateResult later is
  * drawn as a move, and a transition whose temp is built so draws no end. A function's body is read once per row, at
  * the first call that reaches it, so a helper called in two roles in one row is drawn in the first. A function written
- * inside a row's code is read where it is written too, as checkOutcomes reads it, so a factory it builds is also drawn
- * by where the function is written. Props whose type is an intersection, `A & B`, are read as an instance. Names are
- * written into Mermaid's ids as they are: one with a hyphen, a space or a quote breaks the diagram.
+ * inside a row's code is read where it is written too, so a factory it builds is also drawn by where the function is
+ * written. Names are written into Mermaid's ids as they are: one with a hyphen, a space or a quote breaks the diagram.
  */
 export function drawStates(
   definitions: Parameters<typeof listStates>[0],
   options: { readonly tsconfig: string },
 ): string {
   const program = compile(options.tsconfig);
-  const { checker, sources } = program;
-  const flows = [...sources].flatMap((file) => flowsIn(file, checker));
+  const { checker } = program;
+  const flows = callsOf(program, definesFlow);
   const code = new Map<string, RowCode>();
   // The keys that a second defineFlow call gives: rows of another definition of the state's name, which may differ.
   const clashes = new Set<string>();
@@ -263,16 +280,19 @@ export function drawStates(
   ): { built: Built[]; passesInstance: boolean; unfollowed: ts.Node[] } | undefined {
     const built: Built[] = [];
     let passesInstance = false;
-    // A defineFlow call is a call of the engine's, which tells the walk the engine's source; every row comes from one.
-    const unfollowed = walkCalls(program, flows[0], start, (call, through) => {
+    // A defineFlow call is a call of the engine's; every row comes from one.
+    const unfollowed = walkCalls(program, engineFolderOf(program, flows[0]), start, (call, through) => {
       const method = resultMethodOf(call);
       passesInstance ||= method === "ok" || method === "transition";
-      const type = checker.getTypeAtLocation(call.expression);
-      const builds = variantOf(type) ?? (definitionOf(type) === state ? [state, variant] : undefined);
-      if (builds !== undefined) {
-        built.push({ state: builds[0], variant: builds[1], ...roleOf(call, through) });
-      }
-      return builds !== undefined;
+      const callees = calleesOf(call.expression);
+      const builds = callees.flatMap((callee) => {
+        const type = checker.getTypeAtLocation(callee);
+        const names = variantNamesOf(type) ?? (stateNameOfDefinition(type) === state ? [state, variant] : undefined);
+        return names === undefined ? [] : [{ state: names[0], variant: names[1], ...roleOf(call, through) }];
+      });
+      built.push(...builds);
+      // A choice between a factory and anything else is not stopped at, so the walk lists it as not followed.
+      return builds.length === callees.length;
     });
     return unfollowed.includes(start) ? undefined : { built, passesInstance, unfollowed };
   }
@@ -313,9 +333,7 @@ export function drawStates(
       own.add(`${variantId} --> ${variantId}: ${row}`);
     }
     for (const site of unfollowed) {
-      const file = site.getSourceFile();
-      const line = file.getLineAndCharacterOfPosition(site.getStart()).line + 1;
-      listed.add(`%% not followed in ${variantId} ${row}: ${file.fileName}:${line} ${site.getText()}`);
+      listed.add(`%% not followed in ${variantId} ${row}: ${placeOf(site)} ${site.getText()}`);
     }
   }
 

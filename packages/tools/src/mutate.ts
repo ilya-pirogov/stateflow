@@ -6,9 +6,9 @@
  * when the command exits with anything but 0, "survived" when it exits with 0: a survivor is a branch no test can
  * fail on. The exit code is 1 when a mutant survived, 0 otherwise.
  *
- * - Every branch of the file is changed, wherever it stands: a state file holds reducers and the functions they call,
+ * - Every branch of the file is changed, wherever it stands: a state file holds rows and the functions they call,
  *   in whatever form it gives them to defineFlow, and a branch of either that no test can fail on is the finding. In a
- *   file that also holds handlers or the world, their branches are changed too. Not read: another file a reducer
+ *   file that also holds handlers or the world, their branches are changed too. Not read: another file a row
  *   calls into.
  * - A branch is an if's or a ternary's condition, replaced by `true` and by `false`, or the left operand of `&&`, `||`
  *   or `??`, replaced by `true` and by `undefined`, which is falsy and nullish, so each operator takes its other

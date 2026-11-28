@@ -18,9 +18,11 @@ export type Factories = Readonly<Record<string, (data?: unknown) => unknown>>;
 /** A script as the dummies keep it, whatever the declaration it was typed by. */
 type Script = (args: object, answer: Factories) => unknown;
 
-/** One call of a transition or a background handler that has not been answered; `resolve` answers it now. */
+/** One call of a transition or a background handler that has not been answered. */
 interface OpenCall<R extends HandlerRef> {
   readonly args: ArgsOf<R>;
+  /** Answers the call now. A background handler's answer folds as a step of its own, after this returns: await
+   * `done()` of the send that started the work to see it. */
   resolve(pick: (answer: Answers<R>) => AnswerOf<R>): void;
 }
 
@@ -46,7 +48,8 @@ export interface Dummies extends Disposable {
 
 /**
  * Stands a dummy in for every handler the flow of `target` declares (see replaceHandlers) until the dummies are
- * disposed; then the target's next send checks again that every declared handler is set.
+ * disposed; then the target's next send checks again that every declared handler is set. A later `dummies()` or
+ * `replaceHandlers` on the target replaces these: their scripts and their dispose then do nothing.
  * @throws StateFlowError when `target` was never applied, or its flow was disposed
  */
 export function dummies(target: object): Dummies {
@@ -58,7 +61,7 @@ export function dummies(target: object): Dummies {
   const open = new Map<OpenCall<HandlerRef>, string>();
   const standIns = replaceHandlers(target, (handler, { on }) => (args, tools) => {
     const { answer } = tools as { readonly answer: Factories };
-    listOf(called, handler.id).push(args);
+    called.set(handler.id, [...(called.get(handler.id) ?? []), args]);
     const script = scripts.get(handler.id);
     if (!answersLater(on)) {
       return script === undefined ? noOutcome : script(args, answer);
@@ -83,16 +86,9 @@ export function dummies(target: object): Dummies {
     },
     pending: <R extends HandlerRef>(handler: R) =>
       [...open].filter(([, id]) => id === handler.id).map(([call]) => call) as unknown as OpenCall<R>[],
-    calls: <R extends HandlerRef>(handler: R) => [...listOf(called, handler.id)] as ArgsOf<R>[],
+    calls: <R extends HandlerRef>(handler: R) => (called.get(handler.id) ?? []) as ArgsOf<R>[],
     [Symbol.dispose]: () => standIns[Symbol.dispose](),
   };
-}
-
-/** The list under `key` in `lists`, made empty on first use. */
-function listOf<T>(lists: Map<string, T[]>, key: string): T[] {
-  const list = lists.get(key) ?? [];
-  lists.set(key, list);
-  return list;
 }
 
 /** Whether a handler declared at the moment `on` answers by a promise: a transition or a background handler. */
@@ -124,22 +120,72 @@ export function hasStandIn(target: object): boolean {
   return listHandlers(target).some((entry) => entry.set === "stand-in");
 }
 
+/** A stand-in that does nothing for a handler declared at the moment `on`: it answers noOutcome, by a promise at the
+ * moments that answer by one. */
+export function nothingFor(on: string): () => unknown {
+  return answersLater(on) ? async () => noOutcome : () => noOutcome;
+}
+
 /**
- * Stands in for every declared handler of `target` (see replaceHandlers) by one that does nothing: it answers
- * noOutcome, by a promise at the moments that answer by one. Returns what ends it; or undefined, changing nothing, when
- * a stand-in is already in force on `target` (see hasStandIn).
+ * Stands in for every declared handler of `target` (see replaceHandlers) by one that does nothing (see nothingFor).
+ * Returns what ends it; or undefined, changing nothing, when a stand-in is already in force on `target` (see
+ * hasStandIn).
  */
 export function doNothingOn(target: object): Disposable | undefined {
   if (hasStandIn(target)) {
     return undefined;
   }
-  return replaceHandlers(target, (_handler, { on }) => (answersLater(on) ? async () => noOutcome : () => noOutcome));
+  return replaceHandlers(target, (_handler, { on }) => nothingFor(on));
+}
+
+/**
+ * A background handler's call that the walk or replay holds open, to answer it from its own moves or record: its answer
+ * factories, its work's AbortSignal, which tells when the engine ended it, and `settle`, which answers it. An OpenCall
+ * is the dummies' view of a call for a test, which answers it through `resolve`.
+ */
+export interface HeldCall {
+  readonly answer: Factories;
+  readonly signal: AbortSignal;
+  readonly settle: (answered: unknown) => void;
+}
+
+// The handlersOff scopes that are open, and the stand-ins they set: every target sent to while one is open keeps its
+// stand-in until the last of them ends. A set, not a count, so that ending a scope twice takes nothing away from
+// another scope.
+const openScopes = new Set<Disposable>();
+let standIns: DisposableStack | undefined;
+
+/**
+ * Turns off the handlers. Until the scope ends, each target sent to stands in for every declared handler from its first
+ * send on (see replaceHandlers): each answers noOutcome, so no implementation runs and a handler needs none. A target
+ * that already has a stand-in, a test's dummies, keeps it; dummies made after a target's first send in the scope
+ * replace its stand-in, and leave none once disposed. While several scopes are open, the stand-ins stay until the last
+ * of them ends, in whatever order they end. Ending a scope twice changes nothing. Open it with `using`: a scope a
+ * failed test left open keeps the stand-ins for the tests after it. A declared transition ends a turn after its send,
+ * once its work's stand-in answered, not inside it.
+ */
+export function handlersOff(): Disposable {
+  const scope: Disposable = {
+    [Symbol.dispose]: () => {
+      openScopes.delete(scope);
+      if (openScopes.size === 0) {
+        standIns?.dispose();
+      }
+    },
+  };
+  if (openScopes.size === 0) {
+    const opened = new DisposableStack();
+    onFirstDispatch(opened, (target) => opened.use(doNothingOn(target)));
+    standIns = opened;
+  }
+  openScopes.add(scope);
+  return scope;
 }
 
 /**
  * A DisposableBox for where a state holds a world object that a test does not have: in an outcome's data, or in the
- * props of a `start` instance. It holds a stand-in named `name`, which has none of the members of `T` and counts how
- * often the engine disposed it, `box.deref().disposals`. It needs no target.
+ * props of a state a flow starts from (FlowConfig.start). It holds a stand-in named `name`, which has none of the
+ * members of `T` and counts how often the engine disposed it, `box.deref().disposals`. It needs no target.
  */
 export function standInBox<T>(name: string): DisposableBox<T & { readonly disposals: number }> {
   const standIn = {

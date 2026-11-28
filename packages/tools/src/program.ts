@@ -53,6 +53,12 @@ export function compile(tsconfig: string): Program {
   };
 }
 
+/** `<file>:<line>` of `node`, the file as the program names it and the line counted from 1. */
+export function placeOf(node: ts.Node): string {
+  const file = node.getSourceFile();
+  return `${file.fileName}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+}
+
 /** The folder of the file `node` is in, as the program names it: TypeScript writes every path with "/". */
 function folderOf(node: ts.Node): string {
   const file = node.getSourceFile().fileName;
@@ -60,25 +66,55 @@ function folderOf(node: ts.Node): string {
 }
 
 /**
+ * The calls in the program's own sources, in the order they are written, of a function or method whose declaration,
+ * as the checker resolves the call, `matches` accepts.
+ */
+export function callsOf({ checker, sources }: Program, matches: (declaration: ts.Declaration) => boolean) {
+  const calls: ts.CallExpression[] = [];
+  function visit(node: ts.Node): void {
+    const declaration = ts.isCallExpression(node) ? checker.getResolvedSignature(node)?.declaration : undefined;
+    if (declaration !== undefined && matches(declaration)) {
+      calls.push(node as ts.CallExpression);
+    }
+    node.forEachChild(visit);
+  }
+  for (const file of sources) {
+    visit(file);
+  }
+  return calls;
+}
+
+/** The engine's source folder: that of the file declaring the engine's function that `engineCall` calls. */
+export function engineFolderOf({ checker }: Program, engineCall: ts.CallExpression): string {
+  return folderOf(checker.getResolvedSignature(engineCall)?.declaration as ts.Node);
+}
+
+/**
  * Walks the function `start` is or names, and every function of the program's own sources that a walked body calls by
- * name, each body once, at the first call that reaches it. `stopAt` is told every call in the walked bodies, those in
- * functions written inside them included, whether or not such a function is ever called, with the calls that led to
- * the body it is in, outermost first (none in `start`'s own); it returns true for a call the walk stops at, the check's
- * own (an answer, a factory), which is not followed. A call of a library's function is not followed either, nor one of
- * the engine's: `engineCall` is any call of an engine function that the checker resolves, and the folder of the file
- * that declares that function is the engine's source. Returns what it could not follow to a body in the sources:
- * `start`, or a call's callee, that names a parameter, a field, a method of an interface, an overloaded function,
- * `make()()` or `fn.bind(this)`. What a walked body only hands on (`.then(finish)`) or constructs is not walked.
+ * name, each body once, at the first call that reaches it. `stopAt` is told every call in the walked bodies, with the
+ * calls that led to the body it is in, outermost first (none in `start`'s own); it returns true for a call the walk
+ * stops at, the check's own (an answer, a factory), which is not followed. Returns what it could not follow to a body
+ * in the sources: `start`, or a call's callee.
+ *
+ * This is how checkOutcomes and drawStates read code, and these are its limits:
+ * - A function written inside a walked body is walked where it is written, whether or not it is ever called.
+ * - A function of the sources that a walked body only hands on (`.then(finish)`) or constructs is not walked.
+ * - A call is not followed, and is returned, when its callee names a parameter, a field, a method of an interface, an
+ *   overloaded function, `make()()`, `fn.bind(this)`, or another function through an alias
+ *   (`const refuse = StateResult.rejected`).
+ * - A call of a library's function is not followed, nor one of the engine's, whose source is `engineFolder` (see
+ *   engineFolderOf): a program whose paths map the engine to its source holds the engine among
+ *   its sources, and the callbacks and parameters the engine's own bodies call would otherwise be returned by every
+ *   walk. In a program that holds two copies of the engine, only the copy of that folder is the engine's.
  */
 export function walkCalls(
   { checker, sources }: Program,
-  engineCall: ts.CallExpression,
+  engineFolder: string,
   start: ts.Node,
   stopAt: (call: ts.CallExpression, through: readonly ts.CallExpression[]) => boolean,
 ): ts.Node[] {
   const unfollowed: ts.Node[] = [];
   const walked = new Set<ts.Node>();
-  const engineFolder = folderOf(checker.getResolvedSignature(engineCall)?.declaration as ts.Node);
 
   /**
    * What `site` names: the declaration of its name, or the function a variable, property or parameter of that name is
@@ -103,8 +139,7 @@ export function walkCalls(
   /**
    * Visits the body of the function `site` names, reached through the calls `through`, or lists `site` when what it
    * names is in the sources and is no function with a body there. A library's function is skipped, and so is the
-   * engine's: a program whose paths map the engine to its source holds the engine among its sources, and the callbacks
-   * and parameters the engine's own bodies call would otherwise be listed as not followed in every walk.
+   * engine's.
    */
   function enter(site: ts.Node, through: readonly ts.CallExpression[]): void {
     const declaration = declarationOf(site);

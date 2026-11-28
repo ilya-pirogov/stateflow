@@ -10,7 +10,8 @@
  * call. The hatch shuts through a callback handed to a helper, which the program cannot follow, and opens by a row a
  * call returns. The lift goes up or down by one of two transitions, its up built by a helper; the valve keeps its own
  * instance, `valve(ctx)`. The lamp's rows answer an instance they are handed, bare or through `StateResult.ok`, and
- * one row's return type is any.
+ * one row's return type is any. The bell rings into a variant its row chooses at run time, hums by a choice of a
+ * factory and a helper, and its tune may return props typed as an intersection.
  */
 import {
   defineFact,
@@ -178,3 +179,28 @@ defineFlow(
   lamp.on,
   lampRows(() => lamp.on({ watts: 60 })),
 );
+
+const bellSignals = { ring: defineSignal("ring"), tune: defineSignal("tune"), hum: defineSignal("hum") };
+
+type Tone = { pitch: number };
+type Volume = { level: number };
+
+export const bell = defineState<Tone & Volume>()
+  .name("bell")
+  .signals(bellSignals)
+  .variant("quiet", { initial: true })
+  .variant("loud")
+  .variant("soft")
+  .build();
+
+defineFlow(bell.quiet, {
+  signals: {
+    ring: (b) => (b.level > 5 ? bell.loud : bell.soft)(b),
+    tune: (b): (Tone & Volume) | InstanceOf<typeof bell> => (b.pitch > 0 ? bell.loud(b) : { pitch: 1, level: b.level }),
+    hum: (b) => (b.level > 5 ? bell.loud : soften)(b),
+  },
+});
+
+function soften(b: Tone & Volume) {
+  return bell.soft(b);
+}

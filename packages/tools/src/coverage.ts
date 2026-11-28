@@ -48,9 +48,9 @@ function phaseOf(from: string, to: string): string {
  * page tells it. A nested definition no `.holds()` declares is measured only when named. Each item is a string that
  * says what a test must do to reach it:
  * - `variant <state>.<variant>`: a node is in it when a signal is dispatched to its target, or enters it in a commit;
- * - `signal <state>.<variant> <signal>`, each signal the variant has a reducer for: it is dispatched while a node of
+ * - `signal <state>.<variant> <signal>`, each signal the variant has a row for: it is dispatched while a node of
  *   its target is in the variant;
- * - `fact <state>.<variant> <fact>`, each fact the variant has a reducer for: likewise;
+ * - `fact <state>.<variant> <fact>`, each fact the variant has a row for: likewise;
  * - `end <state>.<variant> final|failed|timeout|abort`, each transitional variant: a node left it in the end of its
  *   transition at its next, at its failed end, at its failed end by the timeout, or in an accepted abort; a step
  *   with no transition mark is no end;
@@ -67,7 +67,7 @@ function phaseOf(from: string, to: string): string {
  * order the items came to exist (each variant, its signals and ends, in listStates' order; then the others as they
  * appear).
  *
- * Not seen: a reducer's branches; a dispatch refused before its reducers run; what a dispatch that throws did after the
+ * Not seen: a row's branches; a dispatch refused before its rows run; what a dispatch that throws did after the
  * last telling the tap got; commit and background handlers; the rows of outcomes, and which outcome a handler answered;
  * a handler registered after its target's last dispatch; a collection no item of which commits a change. Counted
  * wrongly: a state the target holds outside its flow counts; so does a definition not measured that shares a measured
@@ -100,7 +100,7 @@ export function startCoverage(states: Parameters<typeof listStates>[0]) {
   }
   const removeTap = addFlowTap({
     dispatched(target, signal) {
-      // Every node runs its reducer for the message when its variant has one; a pair with no reducer is no item.
+      // Every node runs its row for the message when its variant has one; a pair with no row is no item.
       const message = signal[Symbol.toStringTag];
       const group = factNames.has(message) ? "fact" : "signal";
       for (const variant of heldVariants(target)) {
@@ -122,12 +122,15 @@ export function startCoverage(states: Parameters<typeof listStates>[0]) {
       }
     },
     ended(target, step) {
-      // SF035 is the code of a timeout's Error. A temp step and a plain one name an end no item has.
+      // SF035 is the code of a timeout's Error.
       const end = step.abort ? "abort" : step.result.code === "SF035" ? "timeout" : step.transition;
       for (const { stateName, old, next } of step.changes) {
         const [from, to] = [variantOf(old), variantOf(next)];
         reached.add(`variant ${to}`);
-        reached.add(`end ${from} ${end}`);
+        // A temp step and a plain one are no transition's end.
+        if (end !== undefined && end !== "temp") {
+          reached.add(`end ${from} ${end}`);
+        }
         // A collection's item is named by its key in brackets (core src/tree.ts pathName); one side is always there.
         if (stateName.endsWith("]") && exists.has(`variant ${variantOf(next ?? old)}`)) {
           const collection = stateName.replaceAll(/\[[^\]]*\]/g, "[]");

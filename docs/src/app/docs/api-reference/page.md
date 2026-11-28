@@ -2088,7 +2088,7 @@ function dryRun(
   transition?: "temp";
   changes: Array<{ node: string; old: string; next: string }>;
   handlers: Array<{ variant: string; kind: string; name: string }>;
-  fired: Array<{ node: string; event: string }>;
+  events: Array<{ node: string; event: string }>;
 }>
 ```
 
@@ -2097,7 +2097,7 @@ The signal is sent to a second object that `build` returns from `target`'s commi
 holding a stand-in, on a `TestClock` that never moves. `result` is the step's kind, message and code; `transition` is
 `"temp"` when the step is a declared transition's first; `changes` are the nodes it would commit, each side in the
 canonical print; `handlers` are the declared handlers it would call, in the engine's order: its exit, update, enter and
-commit handlers, then the transition and background handlers it starts; `fired` are the declared events the step
+commit handlers, then the transition and background handlers it starts; `events` are the declared events the step
 decides, each by the path of its node and the event's id. Not in it: what a declared handler would answer, anything after the first step, and what the build sends. Every target the build sends to stands in for its
 declared handlers, answering `noOutcome`, unless it has a stand-in already. It throws while a transition is pending on
 `target`, and when a transition the build declared waits for something no stand-in answers.

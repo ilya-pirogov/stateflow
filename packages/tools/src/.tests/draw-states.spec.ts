@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { door, gate, hatch, lamp, lift, valve } from "./draw-states-door";
+import { bell, door, gate, hatch, lamp, lift, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -152,6 +152,26 @@ describe("drawStates", () => {
 %% not followed in lamp.on flick: ${file}:${flick} kept
 %% not followed in lamp.on dim: ${file}:${dim} kept
 %% not read, drawn to lamp?: lamp.on parse
+`);
+  });
+
+  it("draws both moves of a factory chosen at run time, lists a choice of a factory and a helper as not followed, and draws a stay for props typed as an intersection", () => {
+    const file = fileURLToPath(new URL("./draw-states-door.ts", import.meta.url));
+    const hum =
+      readFileSync(file, "utf8").split("\n").indexOf("    hum: (b) => (b.level > 5 ? bell.loud : soften)(b),") + 1;
+    expect(drawStates([bell], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state bell {
+    state "quiet" as bell.quiet
+    state "loud" as bell.loud
+    state "soft" as bell.soft
+    [*] --> bell.quiet
+    bell.quiet --> bell.loud: ring
+    bell.quiet --> bell.soft: ring
+    bell.quiet --> bell.loud: tune
+    bell.quiet --> bell.quiet: tune
+    bell.quiet --> bell.loud: hum
+  }
+%% not followed in bell.quiet hum: ${file}:${hum} (b.level > 5 ? bell.loud : soften)
 `);
   });
 

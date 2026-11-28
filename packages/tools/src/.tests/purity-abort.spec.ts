@@ -377,6 +377,32 @@ it("names a handler that goes on after its first or second wait; passes one that
   expect(await checkAbort(jobWorld, startJob(checking))).toBeNull();
   expect(await checkAbort(jobWorld, startJob(passing))).toBeNull();
 });
+// A reader whose background handler, load, loads in the background while the node stays reading.
+const readerSignals = { start: defineSignal("start") };
+const readers = defineState<{ text: string }>()
+  .name("reader")
+  .signals(readerSignals)
+  .variant("idle", { initial: true })
+  .variant("reading", {
+    handlers: { load: { on: "background", args: () => ({}), outcomes: { loaded: ok() } } },
+  })
+  .build();
+defineFlow(readers.idle, { signals: { start: (s) => readers.reading(s) } });
+defineFlow(readers.reading, { outcomes: { loaded: (s) => s } });
+it("names a background handler that goes on after its wait", async () => {
+  const failure = await checkAbort(jobWorld, async (world) => {
+    const target = { reader: { text: "" } };
+    applyFlow(target, [readers], (sm) =>
+      sm.addHandler(readers.reading.handlers.load, async (_args, { answer }) => {
+        world.use(await world.load("a"));
+        return answer.loaded();
+      }),
+    );
+    await using send = await lock(target);
+    await send(readerSignals.start()).done();
+  });
+  expect(failure).toEqual({ handler: "load", wait: 1, waitedOn: "load", used: "use" });
+});
 it("passes every transition handler of the examples: fetchManifest, connect and produce", async () => {
   // The counter has none; the player waits four times on fetchManifest, the session once on connect, three on produce.
   for (const run of scenarios) {
