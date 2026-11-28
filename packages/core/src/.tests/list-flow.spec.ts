@@ -229,7 +229,7 @@ describe("listStates and listHandlers", () => {
         .variant("open", {
           handlers: {
             greet: { on: "enter", args: (s) => ({ url: s.url }), outcomes: { greeted: ok(), refused: rejected() } },
-            watch: { on: "work", args: () => ({}), outcomes: { seen: ok<{ at: number }>(), late: timedOut(10) } },
+            watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ at: number }>(), late: timedOut(10) } },
             sendPing: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { pinged: ok() } },
           },
         })
@@ -284,7 +284,7 @@ describe("listStates and listHandlers", () => {
         {
           name: "watch",
           id: "socket.open.watch",
-          on: "work",
+          on: "background",
           outcomes: [
             { name: "seen", kind: "ok" },
             { name: "late", kind: "rejected" },
@@ -307,7 +307,7 @@ describe("listStates and listHandlers", () => {
       expect(listHandlers(target)).toStrictEqual([
         { variant: "link.up", kind: "commit", name: "announce", set: "added" },
         { variant: "socket.open", kind: "enter", name: "greet", set: "implementation" },
-        { variant: "socket.open", kind: "work", name: "watch", set: null },
+        { variant: "socket.open", kind: "background", name: "watch", set: null },
         { variant: "socket.open", kind: "call", name: "sendPing", set: null },
         { variant: "link.up", kind: "commit", name: "announceAdded" },
       ]);

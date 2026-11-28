@@ -131,10 +131,10 @@ export type CommitHandler<V> = (
  * The implementation of the declared handler `R` (see `handlers` in the options of a variant), typed from its
  * declaration: it gets the arguments the declaration's builder made, and in `tools` the factories of its outcomes (see
  * {@link ToolsOf}), and answers one outcome, or a promise of one. How the engine takes the answer is its moment's:
- * - a work's answer, given at once or by a promise, is a step of its own once it settles. The work's signal aborts
- *   when its answer will not be taken: a step left the variant at the node (a TransitionAborted of kind dropped), or
- *   disposeFlow ran (kind disposed). Its synchronous part, and the signal's abort listeners when a step leaves the
- *   variant, run inside that step. A throw, or a rejected promise, is recorded as the work's `error` and changes no
+ * - a background handler's answer, given at once or by a promise, is a step of its own once it settles. Its signal
+ *   aborts when its answer will not be taken: a step left the variant at the node (a TransitionAborted of kind
+ *   dropped), or disposeFlow ran (kind disposed). Its synchronous part, and the signal's abort listeners when a step
+ *   leaves the variant, run inside that step. A throw, or a rejected promise, is recorded as its `error` and changes no
  *   state.
  * - an enter, update, exit or call handler answers at once, inside its step, before the commit: a promise is an Error
  *   that refuses the step, as a throw is, and addHandler refuses one in its type (see {@link AnswerTiming}). The step's
@@ -357,7 +357,7 @@ const HANDLER_KINDS: readonly HandlerKind[] = ["transition", "exit", "update", "
 type Registered = { cb: (...args: any[]) => unknown; context: unknown; name: string };
 
 /** A target's handlers by variant object and kind, in registration order. Keyed by every moment, so a lookup for a
- * call or a work, which no adder registers, finds none. */
+ * call or a background handler, which no adder registers, finds none. */
 export type HandlerRegistry = Map<StateVariant, Partial<Record<HandlerSpec["on"], Registered[]>>>;
 
 /** See {@link setHandlersDisabled}. */

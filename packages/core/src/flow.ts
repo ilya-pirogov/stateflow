@@ -649,8 +649,8 @@ type DispatchRun = {
 };
 
 /**
- * A node work: a declared handler `on: "work"` running on a node (see `handlers` in the options of a variant), which,
- * unlike a transition's work, does not hold the lock. Kept from the commit of the step that started it until its
+ * A node work: a declared handler `on: "background"` running on a node (see `handlers` in the options of a variant),
+ * which, unlike a transition's work, does not hold the lock. Kept from the commit of the step that started it until its
  * answer's step takes it, it throws, or it ends unanswered.
  */
 type NodeWork = {
@@ -1364,7 +1364,7 @@ function takeAnswer(run: DispatchRun, committed: FlowSnapshot, work: NodeWork, o
   const { meta } = run;
   const key = nodeWorkKey(work.call, work.ref);
   if (meta.nodeWorks.get(key) !== work) {
-    const dropped = `${String(run.signal)} came after its work ended; the answer is dropped`;
+    const dropped = `${String(run.signal)} came after its background handler's run ended; the answer is dropped`;
     return finish(run, committed, Verdict.ignored("SF095", dropped));
   }
   // Its step takes the answer now, so the work is over: a step that leaves the variant has nothing to abort.
@@ -3147,7 +3147,7 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
     for (const ref of Object.values(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
       const work = meta.nodeWorks.get(nodeWorkKey(call, ref));
       if (work !== undefined) {
-        const reason = `${call.name} left ${String(variant)}; its work ${ref.id} is dropped`;
+        const reason = `${call.name} left ${String(variant)}; its background handler ${ref.id} is dropped`;
         endNodeWork(meta, work, new TransitionAborted("dropped", "SF096", reason));
       }
     }
@@ -3164,10 +3164,10 @@ function endLeftNodeWorks(meta: StateFlowMeta, done: Step): void {
 function restartChangedNodeWorks(run: DispatchRun, done: Step): void {
   const { meta } = run;
   for (const call of done.update) {
-    for (const declared of declaredFor(meta, call.instance[VARIANT], "work")) {
+    for (const declared of declaredFor(meta, call.instance[VARIANT], "background")) {
       const running = meta.nodeWorks.get(nodeWorkKey(call, declared.ref));
       if (running !== undefined && argsChanged(declared, call, done)) {
-        const reason = `the arguments of ${call.name}'s work ${declared.ref.id} changed; the work starts again`;
+        const reason = `the arguments of ${call.name}'s background handler ${declared.ref.id} changed; the handler starts again`;
         endNodeWork(meta, running, new TransitionAborted("dropped", "SF101", reason));
         startNodeWork(run, done.to, call, declared);
       }
@@ -3194,7 +3194,7 @@ function argsChanged(declared: Declared, call: HandlerCall, done: Step): boolean
  */
 function startEnteredNodeWorks(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
-    for (const declared of declaredFor(run.meta, call.instance[VARIANT], "work")) {
+    for (const declared of declaredFor(run.meta, call.instance[VARIANT], "background")) {
       startNodeWork(run, done.to, call, declared);
     }
   }
@@ -3270,7 +3270,7 @@ function onNodeWorkTimedOut(target: object, meta: StateFlowMeta, work: NodeWork,
     reason: undefined,
   });
   answerNodeWork(target, meta, work, outcome);
-  const reason = `${work.call.name}: its work ${work.ref.id} did not answer within ${ms} ms`;
+  const reason = `${work.call.name}: its background handler ${work.ref.id} did not answer within ${ms} ms`;
   work.controller.abort(new TransitionAborted("timeout", "SF100", reason));
 }
 

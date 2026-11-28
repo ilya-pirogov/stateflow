@@ -335,49 +335,6 @@ describe("declared synchronous handlers", () => {
     });
   });
 
-  describe("what an implementation may answer", () => {
-    /** A lamp whose off declares the exit handler release and on the enter handler light; switchOn moves it on and
-     * names broken its failed. */
-    function defineLitLamp() {
-      const lamp = defineState<LampProps>()
-        .name("lamp")
-        .signals({ switchOn })
-        .variant("off", {
-          initial: true,
-          handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok() } } },
-        })
-        .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
-        .variant("broken")
-        .build();
-      defineFlow(lamp.off, { switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) });
-      defineFlow(lamp.on, {});
-      defineFlow(lamp.broken, {});
-      return lamp;
-    }
-    type LitLamp = ReturnType<typeof defineLitLamp>;
-
-    function applyLamp(lamp: LitLamp, setup: (sm: StateManager) => void) {
-      const target = { lamp: { level: 0, label: "" } };
-      const entries = apply(target, [lamp], setup);
-      return { target, entries };
-    }
-
-    it("an exit implementation's ok outcome that carries data is an Error that refuses the step (SF051)", () => {
-      const lamp = defineLitLamp();
-      const { target } = applyLamp(lamp, (sm) => {
-        // released carries no data, so data breaks its factory's type, hence the cast.
-        sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.released({ level: 1 } as never));
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit());
-      });
-
-      const result = dispatch(target, switchOn());
-
-      expect(result.kind).toBe(ResultKind.Error);
-      expect(result.code).toBe("SF051");
-      expect(variantOf(target.lamp)).toBe("lamp.broken");
-    });
-  });
-
   describe("the handlers-off switch and mocks", () => {
     it("while the handlers-off switch is on, no declared handler runs", () => {
       const lamp = defineLamp();

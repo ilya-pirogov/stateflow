@@ -70,9 +70,9 @@ describe("declared transition handlers", () => {
             }),
             outcomes: {
               loaded: ok<{ size: number }>(),
-              cached: ok(),
-              skipped: ignored(),
-              refused: rejected<{ status: number }>(),
+              cached: ok("from the cache"),
+              skipped: ignored("nothing new"),
+              refused: rejected<{ status: number }>("busy"),
             },
           },
           probe: { on: "transition", args: () => ({}), outcomes: { probed: ok(), lost: rejected() } },
@@ -246,7 +246,7 @@ describe("declared transition handlers", () => {
           const flow = defineDesk([], taken);
           const { target, entries, variants, sizes } = applyDesk(flow, keys, (sm) => {
             sm.addHandler(flow.job.ready.handlers.load, async (_args, { answer }) =>
-              answered === "cached" ? answer.cached() : answer.skipped("nothing new"),
+              answered === "cached" ? answer.cached() : answer.skipped(),
             );
             sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
             sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
@@ -263,7 +263,7 @@ describe("declared transition handlers", () => {
             `${keys} ${answered}`,
           ).toEqual(
             keys.flatMap(() => [
-              answered === "cached" ? "OK(cached)" : "Ignored(skipped): nothing new",
+              answered === "cached" ? "OK(cached): from the cache" : "Ignored(skipped): nothing new",
               "OK(probed)",
               "OK(shown)",
             ]),
@@ -284,7 +284,7 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) => {
             signals[key] = signal;
             return key === "a"
-              ? answerAfter(5, signal, () => answer.refused({ status: 503 }, "busy"))
+              ? answerAfter(5, signal, () => answer.refused({ status: 503 }))
               : answerAfter(20, signal, () => answer.loaded({ size: 2 }));
           });
           sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
@@ -347,7 +347,7 @@ describe("declared transition handlers", () => {
           sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) =>
             key === "a"
               ? answerAfter(20, signal, () => answer.loaded({ size: 1 }))
-              : answerAfter(10, signal, () => answer.cached("fresh")),
+              : answerAfter(10, signal, () => answer.cached()),
           );
           sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
           sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
@@ -359,7 +359,7 @@ describe("declared transition handlers", () => {
 
         const loads = [
           { kind: "ok", name: "loaded", reason: undefined, data: { size: 1 } },
-          { kind: "ok", name: "cached", reason: "fresh", data: undefined },
+          { kind: "ok", name: "cached", reason: "from the cache", data: undefined },
         ];
         const records = keys.flatMap((key, i) => [
           { handler: "job.ready.load", path: `desk.jobs[${key}]`, ...loads[i] },

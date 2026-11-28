@@ -14,9 +14,12 @@
  *   .variant("live", {
  *     handlers: {
  *       openStream: {
- *         on: "work",
+ *         on: "background",
  *         args: (mic) => ({ constraints: mic.constraints }),
- *         outcomes: { gotStream: ok<{ stream: DisposableBox<Stream> }>(), refused: rejected<{ name: string }>() },
+ *         outcomes: {
+ *           gotStream: ok<{ stream: DisposableBox<Stream> }>("the browser opened the stream"),
+ *           refused: rejected<{ name: string }>("the browser refused"),
+ *         },
  *       },
  *     },
  *   })
@@ -40,58 +43,64 @@ declare const SPEC: unique symbol;
 // The key under which an outcome carries its commit delegates (see delegatesOf).
 const DELEGATES = Symbol("DELEGATES");
 
-/** One declared outcome: its kind, and in its type the data it carries, `undefined` for none. */
+/**
+ * One declared outcome: its kind, its reason, and in its type the data it carries, `undefined` for none. The reason is
+ * what the outcome means, written once in the declaration: every answer of the outcome carries it, as the message of
+ * the handler's result and the `reason` of its records; what varies from one answer to the next is its data.
+ */
 export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
   readonly kind: K;
+  readonly reason: string | undefined;
   readonly [DATA]?: D;
 }
 
 /**
- * An outcome of kind ok: the world now matches the state; `D`, an object, is what the state takes from it. Two
- * overloads, so `ok()` carries no data wherever it is written: a single generic signature would infer `D` from the
- * type the call is assigned to.
+ * An outcome of kind ok: the world now matches the state; `D`, an object, is what the state takes from it, and
+ * `reason` what the outcome means. Two overloads, so `ok()` carries no data wherever it is written: a single generic
+ * signature would infer `D` from the type the call is assigned to.
  */
-export function ok(): OutcomeSpec<"ok", undefined>;
-export function ok<D extends object>(): OutcomeSpec<"ok", D>;
-export function ok(): OutcomeSpec<"ok"> {
-  return Object.freeze({ kind: "ok" });
+export function ok(reason?: string): OutcomeSpec<"ok", undefined>;
+export function ok<D extends object>(reason?: string): OutcomeSpec<"ok", D>;
+export function ok(reason?: string): OutcomeSpec<"ok"> {
+  return Object.freeze({ kind: "ok", reason });
 }
 
-/** An outcome of kind ignored: the world matched the state already, so there was nothing to do. */
-export function ignored(): OutcomeSpec<"ignored", undefined> {
-  return Object.freeze({ kind: "ignored" });
+/** An outcome of kind ignored: the handler did nothing, and refuses nothing; `reason` says what the outcome means. */
+export function ignored(reason?: string): OutcomeSpec<"ignored", undefined> {
+  return Object.freeze({ kind: "ignored", reason });
 }
 
-/** An outcome of kind rejected: the world refused; `D`, an object, is what the state needs to know of the refusal (see
- * ok for the overloads). */
-export function rejected(): OutcomeSpec<"rejected", undefined>;
-export function rejected<D extends object>(): OutcomeSpec<"rejected", D>;
-export function rejected(): OutcomeSpec<"rejected"> {
-  return Object.freeze({ kind: "rejected" });
+/** An outcome of kind rejected: the world refused; `D`, an object, is what the state needs to know of the refusal, and
+ * `reason` what the outcome means (see ok for the overloads). */
+export function rejected(reason?: string): OutcomeSpec<"rejected", undefined>;
+export function rejected<D extends object>(reason?: string): OutcomeSpec<"rejected", D>;
+export function rejected(reason?: string): OutcomeSpec<"rejected"> {
+  return Object.freeze({ kind: "rejected", reason });
 }
 
-/** A work's refusal that the engine answers in the implementation's place (see {@link timedOut}). */
+/** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). */
 export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
   readonly timeoutMs: number;
 }
 
 /**
- * An outcome of kind rejected that the engine answers for a work that has not answered within `ms` of its start: the
- * outcome folds as an answer of the work would, and the work's signal aborts with a TransitionAborted of kind timeout.
- * Only a work's timedOut is ever answered, and of several only the first declared; no implementation has a factory for
- * one.
+ * An outcome of kind rejected that the engine answers for a background handler that has not answered within `ms` of its
+ * start: the outcome folds as the handler's answer would, and its signal aborts with a TransitionAborted of kind
+ * timeout. Only a background handler's timedOut is ever answered, and of several only the first declared; no
+ * implementation has a factory for one. It declares no reason: the TransitionAborted says what happened.
  */
 export function timedOut(ms: number): TimedOutSpec {
-  return Object.freeze({ kind: "rejected", timeoutMs: ms });
+  return Object.freeze({ kind: "rejected", reason: undefined, timeoutMs: ms });
 }
 
 /**
- * A work, a handler that does not hold the target's lock. `args` builds its arguments from the node's committed
- * instance and a reducer's ctx, in reducer scope, so it reads its instance and the snapshot and nothing else, as a
- * reducer does. `outcomes` are what its implementation may answer, by name, and a timedOut that the engine answers.
+ * A background handler, which runs while the target's lock is free, and whose answer comes later as a step of its own.
+ * `args` builds its arguments from the node's committed instance and a reducer's ctx, in reducer scope, so it reads its
+ * instance and the snapshot and nothing else, as a reducer does. `outcomes` are what its implementation may answer, by
+ * name, and a timedOut that the engine answers.
  */
-export interface WorkSpec<TProps = any, TDefs = any> {
-  readonly on: "work";
+export interface BackgroundSpec<TProps = any, TDefs = any> {
+  readonly on: "background";
   readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
@@ -126,10 +135,10 @@ export interface CallSpec {
 }
 
 /**
- * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a work; a call's
- * are passed by the row that asks for it), and what it may answer (`outcomes`). The synchronous moments run inside a
- * step, enter, update, exit and commit where a handler of that kind an adder registered runs (see EnterHandler,
- * StateHandler, CommitHandler), a call after the step's enter handlers:
+ * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`, as for a background
+ * handler; a call's are passed by the row that asks for it), and what it may answer (`outcomes`). The synchronous
+ * moments run inside a step, enter, update, exit and commit where a handler of that kind an adder registered runs (see
+ * EnterHandler, StateHandler, CommitHandler), a call after the step's enter handlers:
  * - `enter` and `update`, before the commit of a step that enters the variant at a node, or gives the node another
  *   instance of it: an ok outcome with data folds into the node through the variant's row of its name, and a rejected
  *   one refuses the step. An update handler runs only when its arguments changed: when what its builder makes from the
@@ -149,10 +158,11 @@ export interface CallSpec {
  * through the variant's row of its name, and every other state with a row of that name takes it in the end step; a
  * rejected outcome ends the transition in its failed, whose FAILURE gets its name and its data.
  *
- * `call` declares a handler a row runs by answering `StateResult.call`; see {@link CallSpec}.
+ * `background` declares a handler that runs while the lock is free; see {@link BackgroundSpec}. `call` declares a handler a
+ * row runs by answering `StateResult.call`; see {@link CallSpec}.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
-  | WorkSpec<TProps, TDefs>
+  | BackgroundSpec<TProps, TDefs>
   | CallSpec
   | {
       readonly on: "enter" | "update" | "transition";
@@ -224,18 +234,18 @@ export type AnswerOf<R> = Outcome<IdOf<R>, AnsweredNames<OutcomesOf<R>>>;
 
 /**
  * The factories by which an implementation of `R` answers, one per declared outcome but a timedOut:
- * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. `reason` is free text the
- * outcome's record carries.
+ * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. The answer carries the
+ * reason its outcome declares.
  */
 export type Answers<R extends HandlerRef> = {
   readonly [N in AnsweredNames<OutcomesOf<R>>]: [DataOf<OutcomesOf<R>[N]>] extends [undefined]
-    ? (reason?: string) => AnswerMade<R, N>
-    : (data: DataOf<OutcomesOf<R>[N]>, reason?: string) => AnswerMade<R, N>;
+    ? () => AnswerMade<R, N>
+    : (data: DataOf<OutcomesOf<R>[N]>) => AnswerMade<R, N>;
 };
 
 /** The outcome `N` of `R` as its factory makes it: with commit delegates for a handler that runs before the commit of
- * the step that takes its outcome, plain for a commit handler, whose step has committed, and a work, whose answer is a
- * step of its own. */
+ * the step that takes its outcome, plain for a commit handler, whose step has committed, and a background handler,
+ * whose answer is a step of its own. */
 type AnswerMade<R, N extends string> =
   SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "transition" }
     ? DelegatingOutcome<IdOf<R>, N>
@@ -245,15 +255,14 @@ type AnswerMade<R, N extends string> =
 export function answersOf(
   id: string,
   outcomes: HandlerSpec["outcomes"],
-): Readonly<Record<string, (first?: unknown, second?: unknown) => Outcome>> {
-  const answer = (name: string, kind: OutcomeKind) => (first?: unknown, second?: unknown) => {
-    // The data of an outcome is an object (ok and rejected type it so), so a string or no first argument is the
-    // reason of an outcome that carries no data.
-    const [data, reason] = first === undefined || typeof first === "string" ? [undefined, first] : [first, second];
-    return outcome({ handler: id, name, kind, data, reason: reason as string | undefined }, []);
-  };
+): Readonly<Record<string, (data?: unknown) => Outcome>> {
   return Object.freeze(
-    Object.fromEntries(Object.entries(outcomes).map(([name, { kind }]) => [name, answer(name, kind)])),
+    Object.fromEntries(
+      Object.entries(outcomes).map(([name, { kind, reason }]) => [
+        name,
+        (data?: unknown) => outcome({ handler: id, name, kind, data, reason }, []),
+      ]),
+    ),
   );
 }
 
@@ -277,8 +286,9 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
  * named by its kind, so the name alone tells every record apart: `error`, the implementation or its arguments' builder
  * threw or its promise rejected (`data` is what was thrown), or the engine ended a transition handler's transition
  * without its outcome: a timeout or an abort, whatever it answered, or another handler's refusal before it answered
- * (`data` is the TransitionAborted its signal aborts with); and `dropped`, a node work ended unanswered, as its node
- * left the variant, its arguments changed or the flow was disposed (`reason` says which).
+ * (`data` is the TransitionAborted its signal aborts with); and `dropped`, a background handler ended unanswered, as
+ * its node left the variant, its arguments changed or the flow was disposed (`reason` says which). A record of a
+ * declared outcome carries the reason its declaration gives.
  */
 export interface OutcomeRecord<Name extends string = string, Data = unknown> {
   readonly handler: string;

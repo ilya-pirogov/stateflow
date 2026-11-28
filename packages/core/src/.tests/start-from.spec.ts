@@ -162,7 +162,7 @@ describe("a flow that starts from a given state", () => {
       .signals(signals)
       .variant("idle", { initial: true })
       .variant("running", {
-        handlers: { prime: { on: "work", args: (p) => ({ rate: p.rate }), outcomes: { primed: ok() } } },
+        handlers: { prime: { on: "background", args: (p) => ({ rate: p.rate }), outcomes: { primed: ok() } } },
       })
       .build();
     defineFlow(pump.idle, { light: (p) => pump.running(p) });

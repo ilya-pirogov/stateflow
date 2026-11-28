@@ -34,11 +34,11 @@ import {
 import errorCodes from "../error-codes.json";
 
 /**
- * Work that does not hold the lock: a variant declares a handler `on: "work"`, which starts once a step that enters the
- * variant at a node has committed. The node stays in the variant and takes signals while the work runs; leaving the
- * variant aborts it, and a late answer is dropped. The answer comes back as a step of its own, which the variant's row
- * of the outcome's name decides, and the done() of the send that started the work waits for it. Definitions are made
- * inside each test, because defineFlow binds once per variant.
+ * Work that does not hold the lock: a variant declares a handler `on: "background"`, which starts once a step that
+ * enters the variant at a node has committed. The node stays in the variant and takes signals while the work runs;
+ * leaving the variant aborts it, and a late answer is dropped. The answer comes back as a step of its own, which the
+ * variant's row of the outcome's name decides, and the done() of the send that started the work waits for it.
+ * Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("work that does not hold the lock", () => {
   const open = defineSignal("open");
@@ -71,11 +71,11 @@ describe("work that does not hold the lock", () => {
       .variant("live", {
         handlers: {
           openTrack: {
-            on: "work",
+            on: "background",
             args: (m) => ({ constraints: m.constraints }),
             outcomes: {
               gotTrack: ok<{ track: DisposableBox<Track> }>(),
-              nothingAsked: ignored(),
+              nothingAsked: ignored("no audio"),
               alreadyOpen: ignored(),
               refused: rejected<{ name: string }>(),
             },
@@ -227,7 +227,11 @@ describe("work that does not hold the lock", () => {
         .variant("live", {
           initial: true,
           handlers: {
-            openTrack: { on: "work", args: (m) => ({ constraints: m.constraints }), outcomes: { gotTrack: ok() } },
+            openTrack: {
+              on: "background",
+              args: (m) => ({ constraints: m.constraints }),
+              outcomes: { gotTrack: ok() },
+            },
           },
         })
         .build();
@@ -278,7 +282,7 @@ describe("work that does not hold the lock", () => {
 
     it("done()'s kind merges the kind of the answer's step: a row that refuses makes it Rejected, with the outcome's reason in its record", async () => {
       const mic = defineMic();
-      const { target } = applyMic(mic, async (_args, { answer }) => answer.nothingAsked("no audio"));
+      const { target } = applyMic(mic, async (_args, { answer }) => answer.nothingAsked());
       await using send = await lock(target);
 
       const done = await send(open()).done();
@@ -319,7 +323,7 @@ describe("work that does not hold the lock", () => {
           .variant("live", {
             handlers: {
               openTrack: {
-                on: "work",
+                on: "background",
                 args: () => ({}),
                 outcomes: { gotTrack: ok<{ track: DisposableBox<Track> }>() },
               },
@@ -588,7 +592,7 @@ describe("work that does not hold the lock", () => {
       expect(reason).toMatchObject({
         kind: "dropped",
         code: "SF096",
-        message: `mic left mic.live; its work mic.live.openTrack is dropped${suffix("SF096")}`,
+        message: `mic left mic.live; its background handler mic.live.openTrack is dropped${suffix("SF096")}`,
       });
       expect(done.outcomesOf(mic.live.handlers.openTrack)).toEqual([
         {
@@ -628,7 +632,7 @@ describe("work that does not hold the lock", () => {
 
       expect(calls[0].tools.signal.reason).toMatchObject({
         kind: "dropped",
-        message: `room.mics[a] left mic.live; its work mic.live.openTrack is dropped${suffix("SF096")}`,
+        message: `room.mics[a] left mic.live; its background handler mic.live.openTrack is dropped${suffix("SF096")}`,
       });
       expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ path: "room.mics[a]", kind: "dropped" }]);
     });
@@ -654,7 +658,8 @@ describe("work that does not hold the lock", () => {
       expect(track.disposed).toBe(1);
       expect(entries.at(-1)).toMatchObject({
         signal: "mic.live.openTrack:gotTrack",
-        finalResult: "Ignored: mic.live.openTrack:gotTrack came after its work ended; the answer is dropped",
+        finalResult:
+          "Ignored: mic.live.openTrack:gotTrack came after its background handler's run ended; the answer is dropped",
         finalResultData: { kind: "Ignored", code: "SF095" },
       });
     });
@@ -742,7 +747,7 @@ describe("work that does not hold the lock", () => {
       expect(reason).toMatchObject({
         kind: "dropped",
         code: "SF101",
-        message: `the arguments of mic's work mic.live.openTrack changed; the work starts again${suffix("SF101")}`,
+        message: `the arguments of mic's background handler mic.live.openTrack changed; the handler starts again${suffix("SF101")}`,
       });
       expect(calls[1].tools.signal.aborted).toBe(false);
       expect(early.disposed).toBe(1);
@@ -791,7 +796,7 @@ describe("work that does not hold the lock", () => {
         .variant("busy", {
           handlers: {
             run: {
-              on: "work",
+              on: "background",
               args: ({ v }) => {
                 if (v < 0) {
                   throw new Error("negative");
@@ -898,7 +903,7 @@ describe("work that does not hold the lock", () => {
         .variant("idle", { initial: true })
         .variant("busy", {
           handlers: {
-            run: { on: "work", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored() } },
+            run: { on: "background", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored() } },
           },
         })
         .build();
@@ -930,7 +935,7 @@ describe("work that does not hold the lock", () => {
         .variant("opening", {
           handlers: {
             swing: {
-              on: "work",
+              on: "background",
               args: () => ({}),
               outcomes: { swung: ok<{ track: DisposableBox<Track> }>(), tooSlow: timedOut(50) },
             },
@@ -986,7 +991,7 @@ describe("work that does not hold the lock", () => {
         expect(calls[0].tools.signal.reason).toMatchObject({
           kind: "timeout",
           code: "SF100",
-          message: `door: its work door.opening.swing did not answer within 50 ms${suffix("SF100")}`,
+          message: `door: its background handler door.opening.swing did not answer within 50 ms${suffix("SF100")}`,
         });
         expect(track.disposed).toBe(1);
       } finally {
@@ -1236,7 +1241,7 @@ describe("work that does not hold the lock", () => {
           .variant("playing", {
             handlers: {
               cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
-              spin: { on: "work", args: () => ({}), outcomes: { spun: ok() } },
+              spin: { on: "background", args: () => ({}), outcomes: { spun: ok() } },
             },
           })
           .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
@@ -1305,7 +1310,7 @@ describe("work that does not hold the lock", () => {
         .variant("playing", {
           handlers: {
             cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
-            spin: { on: "work", args: ({ n }) => ({ n }), outcomes: { spun: ok() } },
+            spin: { on: "background", args: ({ n }) => ({ n }), outcomes: { spun: ok() } },
           },
         })
         .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
@@ -1358,7 +1363,7 @@ describe("work that does not hold the lock", () => {
         .variant("off", { initial: true })
         .variant("warming", { transitional: true })
         .variant("on", { async: true })
-        .variant("cooling", { handlers: { vent: { on: "work", args: () => ({}), outcomes: { vented: ok() } } } })
+        .variant("cooling", { handlers: { vent: { on: "background", args: () => ({}), outcomes: { vented: ok() } } } })
         .variant("cold")
         .build();
       defineFlow(kiln.off, {
@@ -1479,8 +1484,8 @@ describe("work that does not hold the lock", () => {
           .name("mic")
           .variant("live", {
             handlers: {
-              first: { on: "work", args: () => ({}), outcomes: { done: ok() } },
-              second: { on: "work", args: () => ({}), outcomes: { done: rejected() } },
+              first: { on: "background", args: () => ({}), outcomes: { done: ok() } },
+              second: { on: "background", args: () => ({}), outcomes: { done: rejected() } },
             },
           });
       const resultAndWork = () =>
@@ -1488,7 +1493,7 @@ describe("work that does not hold the lock", () => {
           .name("mic")
           .variant("live", {
             results: { done: () => ({}) },
-            handlers: { first: { on: "work", args: () => ({}), outcomes: { done: ok() } } },
+            handlers: { first: { on: "background", args: () => ({}), outcomes: { done: ok() } } },
           });
       const message = `live: done is declared twice among its named results and its handlers' outcomes${suffix("SF097")}`;
 
@@ -1504,10 +1509,8 @@ describe("work that does not hold the lock", () => {
 
       expectTypeOf(mic.live.handlers.openTrack.id).toEqualTypeOf<"mic.live.openTrack">();
       expectTypeOf<Parameters<Implementation<OpenTrack>>[0]>().toEqualTypeOf<{ constraints: string }>();
-      expectTypeOf<Parameters<Tools["answer"]["gotTrack"]>>().toEqualTypeOf<
-        [data: { track: DisposableBox<Track> }, reason?: string]
-      >();
-      expectTypeOf<Parameters<Tools["answer"]["nothingAsked"]>>().toEqualTypeOf<[reason?: string]>();
+      expectTypeOf<Parameters<Tools["answer"]["gotTrack"]>>().toEqualTypeOf<[data: { track: DisposableBox<Track> }]>();
+      expectTypeOf<Parameters<Tools["answer"]["nothingAsked"]>>().toEqualTypeOf<[]>();
       expectTypeOf<Extract<OpenTrackRecord, { name: "gotTrack" }>["data"]>().toEqualTypeOf<{
         track: DisposableBox<Track>;
       }>();

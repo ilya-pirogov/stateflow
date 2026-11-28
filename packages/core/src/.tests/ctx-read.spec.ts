@@ -49,6 +49,15 @@ describe("ctx.read and isIn", () => {
     expect(gun.trigger.shots).toBe(1);
   });
 
+  it("isIn answers false for undefined, as a node that holds no instance is in no variant, and where it answers true the instance is defined, also inside another isIn", () => {
+    const instances = [safety.off({ armedBy: "arm" }), undefined];
+    expect(instances.map((instance) => (isIn(instance, "off") ? instance.armedBy : null))).toEqual(["arm", null]);
+    const nested = instances.map((instance) =>
+      isIn(instance, "on", "off") ? (isIn(instance, "on") ? "on" : instance.armedBy) : null,
+    );
+    expect(nested).toEqual(["arm", null]);
+  });
+
   it("a name the flow has no state of is the reducer's Error", () => {
     const bump = defineSignal("bump");
     const lone = defineState<{ n: number }>().name("lone").signals({ bump }).variant("only", { initial: true }).build();

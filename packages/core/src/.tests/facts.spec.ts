@@ -38,7 +38,7 @@ describe("facts", () => {
       .variant("off", { initial: true })
       .variant("live", {
         handlers: {
-          openTrack: { on: "work", args: () => ({}), outcomes: { gotTrack: ok<{ label: string }>() } },
+          openTrack: { on: "background", args: () => ({}), outcomes: { gotTrack: ok<{ label: string }>() } },
         },
       })
       .variant("streaming")

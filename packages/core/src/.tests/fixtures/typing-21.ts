@@ -52,10 +52,8 @@ declare const dark: ReturnType<Answers<typeof lamp.on.handlers.light>["dark"]>;
 sm.addHandler(lamp.on.handlers.light, ({ level }, { answer, signal }) =>
   signal.aborted ? answer.dark() : answer.lit({ watts: level }),
 );
-// An outcome without data takes a reason, a string.
-sm.addHandler(lamp.on.handlers.follow, ({ label }, { answer }) => answer.followed(`following ${label}`));
 // The builder makes no such argument.
-sm.addHandler(lamp.on.handlers.follow, ({ level }, { answer }) => answer.followed(String(level))); // EXPECT ERROR
+sm.addHandler(lamp.on.handlers.follow, ({ level }, { answer }) => answer.followed()); // EXPECT ERROR
 // An enter, update or exit handler answers at once: a promise does not compile.
 sm.addHandler(lamp.on.handlers.light, async (_args, { answer }) => answer.dark()); // EXPECT ERROR
 // A commit handler may return a promise, which the engine does not await.

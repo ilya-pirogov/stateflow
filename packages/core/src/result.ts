@@ -205,13 +205,14 @@ export abstract class Result {
    * own result once it is reduced, or the Error of disposeFlow when it ended the transition first); resolves to the
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
    *
-   * When the send's step started node works (see `handlers` in the options of a variant), it resolves once each has
-   * folded or ended, to the merge (see merge) of the outcome above with the result of each work's fold. Its `outcomes`
-   * hold the records of the send's step (a transition's temp step), of each end, and then, per work in the order the
-   * works started, the work's own record and those of its fold's step. Works that a fold, or a transition's end, started are not waited for. A
-   * work's answer folds under the lock whose send started it while that lock is held, so done() awaited inside that
-   * lock resolves; awaited under a later lock of the same target, it waits for that lock's release and never resolves,
-   * as settled() does under one's own lock.
+   * When the send's step started background handlers (see `handlers` in the options of a variant), it resolves once
+   * each answer has folded or the handler ended, to the merge (see merge) of the outcome above with the result of each
+   * answer's fold. Its `outcomes` hold the records of the send's step (a transition's temp step), of each end, and
+   * then, per background handler in the order they started, the handler's own record and those of its fold's step.
+   * Background handlers that a fold, or a transition's end, started are not waited for. An answer folds under the lock
+   * whose send started its handler while that lock is held, so done() awaited inside that lock resolves; awaited under
+   * a later lock of the same target, it waits for that lock's release and never resolves, as settled() does under one's
+   * own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
@@ -252,11 +253,11 @@ export abstract class Result {
    * The records of the outcomes of the declared handlers a send ran, one per handler and node: on the send's own
    * result, those of the exit, update, enter and call handlers of the steps it ran before it returned, in the order of
    * the calls. On the result its done() resolves to they come in one order whatever the timing: those of the send's
-   * own result; then each transition's end's, in the order of the transitions' nodes; then, per work in the order the
-   * works started, the work's own record and those of its fold's step (see done). A commit handler's outcome is only
-   * logged. An outcome gives its kind, name, reason and data; a handler that threw,
-   * or whose answer its step refused, gives one of kind `error`, and a work that ended unanswered one of kind
-   * `dropped` (see OutcomeRecord).
+   * own result; then each transition's end's, in the order of the transitions' nodes; then, per background handler in
+   * the order they started, the handler's own record and those of its fold's step (see done). A commit handler's
+   * outcome is only logged. An outcome gives its kind, name, the reason its declaration gives, and data; a handler that
+   * threw, or whose answer its step refused, gives one of kind `error`, and a background handler that ended unanswered
+   * one of kind `dropped` (see OutcomeRecord).
    */
   get outcomes(): readonly OutcomeRecord[] {
     return this.#outcomes;
@@ -613,12 +614,12 @@ export class StateResult<TCallId extends string = never> extends Result {
   }
 
   /**
-   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}) runs in
-   * the step with `args`: after the step's enter handlers, with the step's AbortSignal, in the order the rows answered.
-   * Its outcome is recorded and logged and folds nowhere, since a call's outcomes carry no data; a rejected one refuses
-   * the step, as an enter handler's does. The other nodes the signal reaches answer as they would, and a dispatch whose
-   * answers are calls only is OK. Returned by the row of a signal, a fact or a work's outcome; a row of another state's
-   * result that returns it is an Error.
+   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}) runs in the
+   * step with `args`: after the step's enter handlers, with the step's AbortSignal, in the order the rows answered. Its
+   * outcome is recorded and logged and folds nowhere, since a call's outcomes carry no data; a rejected one refuses the
+   * step, as an enter handler's does. The other nodes the signal reaches answer as they would, and a dispatch whose
+   * answers are calls only is OK. Returned by the row of a signal, a fact or a background handler's outcome; a row of
+   * another state's result that returns it is an Error.
    *
    * @example
    * ```ts

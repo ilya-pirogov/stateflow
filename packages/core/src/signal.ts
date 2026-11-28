@@ -23,8 +23,8 @@ import { type Infer, serializeDebug } from "./utils";
 
 /**
  * What sent a message: `signal`, the application asking for something (defineSignal); `fact`, the world reporting
- * what happened (defineFact); `outcome`, a node work answering, which only the engine sends, so no Message has it;
- * `release`, a lock's release, whose log entry records the declared events it decided, and which no one sends.
+ * what happened (defineFact); `outcome`, a background handler answering, which only the engine sends, so no Message
+ * has it; `release`, a lock's release, whose log entry records the declared events it decided, and which no one sends.
  * The log entry of the message's step names it (see StateFlowLogEntry).
  */
 export type MessageKind = "signal" | "fact" | "outcome" | "release";
@@ -35,18 +35,19 @@ export interface StateSignal {
   [Symbol.toStringTag]: string;
 }
 
-/** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact, never a work's outcome. */
+/** A message defineSignal or defineFact makes, one a caller sends: a signal or a fact, never a background handler's
+ * outcome. */
 export interface Message extends StateSignal {
   readonly [MESSAGE_KIND]: "signal" | "fact";
 }
 
 /**
- * A node work's answer as the engine sends it, through its queues, its taps and its log: a message of kind outcome,
- * named `<handler id>:<outcome>` (see `handlers` in the options of a variant).
+ * A background handler's answer as the engine sends it, through its queues, its taps and its log: a message of kind
+ * outcome, named `<handler id>:<outcome>` (see `handlers` in the options of a variant).
  */
 export interface OutcomeMessage extends StateSignal {
   readonly [MESSAGE_KIND]: "outcome";
-  /** The id of the work that answered, `<state>.<variant>.<name>`. */
+  /** The id of the background handler that answered, `<state>.<variant>.<name>`. */
   readonly handler: string;
   /** The path of the node it ran on, as the log names it. */
   readonly path: string;

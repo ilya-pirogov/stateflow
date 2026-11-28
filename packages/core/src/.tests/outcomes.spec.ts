@@ -61,14 +61,18 @@ describe("outcomes of declared synchronous handlers", () => {
               opened: ok<{ track: string }>(),
               none: ignored(),
               plain: ok(),
-              refused: rejected<{ code: number }>(),
+              refused: rejected<{ code: number }>("the browser refused"),
             },
           },
           check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected() } },
           apply: {
             on: "update",
             args: (s) => ({ volume: s.volume }),
-            outcomes: { applied: ok<{ volume: number }>(), skipped: ignored(), ended: rejected() },
+            outcomes: {
+              applied: ok<{ volume: number }>(),
+              skipped: ignored("same volume"),
+              ended: rejected("the track ended"),
+            },
           },
           close: {
             on: "exit",
@@ -78,9 +82,9 @@ describe("outcomes of declared synchronous handlers", () => {
           announce: {
             on: "commit",
             args: (s) => ({ track: s.track }),
-            outcomes: { announced: ok(), quiet: ignored() },
+            outcomes: { announced: ok(), quiet: ignored("nobody listens") },
           },
-          watch: { on: "work", args: () => ({}), outcomes: { watched: ok() } },
+          watch: { on: "background", args: () => ({}), outcomes: { watched: ok() } },
         },
       })
       .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
@@ -189,7 +193,7 @@ describe("outcomes of declared synchronous handlers", () => {
       const { target, entries } = applyStream(stream, (sm) => {
         sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.plain());
         sm.addHandler(stream.live.handlers.check, (_args, { answer }) => answer.fine());
-        sm.addHandler(stream.live.handlers.apply, (_args, { answer }) => answer.skipped("same volume"));
+        sm.addHandler(stream.live.handlers.apply, (_args, { answer }) => answer.skipped());
         sm.addHandler(stream.live.handlers.close, (_args, { answer }) => answer.left());
       });
 
@@ -245,10 +249,10 @@ describe("outcomes of declared synchronous handlers", () => {
       const refusing = (refuse: "open" | "apply" | "close") =>
         applyStream(stream, (sm) => {
           sm.addHandler(stream.live.handlers.open, (_args, { answer }) =>
-            refuse === "open" ? answer.refused(refusal, "the browser refused") : answer.plain(),
+            refuse === "open" ? answer.refused(refusal) : answer.plain(),
           );
           sm.addHandler(stream.live.handlers.apply, (_args, { answer }) =>
-            refuse === "apply" ? answer.ended("the track ended") : answer.skipped(),
+            refuse === "apply" ? answer.ended() : answer.skipped(),
           );
           sm.addHandler(stream.live.handlers.close, (_args, { answer }) =>
             refuse === "close" ? answer.stuck({ why: "busy" }) : answer.closed(),
@@ -315,7 +319,7 @@ describe("outcomes of declared synchronous handlers", () => {
     it("is logged by name and refuses nothing", async () => {
       const stream = defineStream();
       const { target, entries } = applyStream(stream, (sm) => {
-        sm.addHandler(stream.live.handlers.announce, (_args, { answer }) => answer.quiet("nobody listens"));
+        sm.addHandler(stream.live.handlers.announce, (_args, { answer }) => answer.quiet());
       });
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
@@ -443,7 +447,7 @@ describe("outcomes of declared synchronous handlers", () => {
             if (answer === "throw") {
               throw thrown;
             }
-            return tools.answer.refused({ code: 2 }, "busy");
+            return tools.answer.refused({ code: 2 });
           });
           sm.addHandler(stream.live.handlers.check, (_args, tools) => tools.answer.fine());
           sm.addHandler(stream.failed.handlers.note, (_args, tools) => tools.answer.noted());
@@ -458,7 +462,7 @@ describe("outcomes of declared synchronous handlers", () => {
           path: "stream",
           kind: "rejected",
           name: "refused",
-          reason: "busy",
+          reason: "the browser refused",
           data: { code: 2 },
         },
         { handler: "stream.live.check", path: "stream", kind: "ok", name: "fine", reason: undefined, data: undefined },

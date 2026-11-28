@@ -25,9 +25,13 @@ export const mic = defineState<{ constraints: string; track: DisposableBox<Track
   .variant("live", {
     handlers: {
       openTrack: {
-        on: "work",
+        on: "background",
         args: (m) => ({ constraints: m.constraints }),
-        outcomes: { gotTrack: ok<{ track: DisposableBox<Track> }>(), nothingAsked: ignored(), refused: rejected() },
+        outcomes: {
+          gotTrack: ok<{ track: DisposableBox<Track> }>(),
+          nothingAsked: ignored("no audio"),
+          refused: rejected(),
+        },
       },
     },
   })
@@ -36,14 +40,14 @@ export const mic = defineState<{ constraints: string; track: DisposableBox<Track
 
 // The arguments and the outcomes are the declaration's.
 sm.addHandler(mic.live.handlers.openTrack, async ({ constraints }, { answer }) =>
-  constraints === "" ? answer.nothingAsked("no audio") : answer.gotTrack({ track }),
+  constraints === "" ? answer.nothingAsked() : answer.gotTrack({ track }),
 );
 // A misspelled handler is no ref.
 sm.addHandler(mic.live.handlers.openTrak, async () => ({}) as never); // EXPECT ERROR
 // A ref written by hand is no ref: only a variant's handlers give one.
 sm.addHandler({ id: "mic.live.openTrack" }, async () => ({}) as never); // EXPECT ERROR
 // The builder makes no such argument.
-sm.addHandler(mic.live.handlers.openTrack, async ({ constrains }, { answer }) => answer.nothingAsked(constrains)); // EXPECT ERROR
+sm.addHandler(mic.live.handlers.openTrack, async ({ constrains }, { answer }) => answer.gotTrack(constrains)); // EXPECT ERROR
 // The declaration names no such outcome.
 sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => answer.gotStream({ track })); // EXPECT ERROR
 // An outcome's data is of the declared type.
@@ -68,7 +72,7 @@ export const door = defineState<{ n: number }>()
   .name("door")
   .variant("shut", { initial: true })
   .variant("opening", {
-    handlers: { swing: { on: "work", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } },
+    handlers: { swing: { on: "background", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } },
   })
   .build();
 

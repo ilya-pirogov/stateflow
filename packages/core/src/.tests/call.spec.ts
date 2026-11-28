@@ -54,7 +54,7 @@ describe("the call", () => {
           beep: {
             on: "call",
             args: passedByCaller<{ id: string }>(),
-            outcomes: { beeped: ok(), quiet: ignored(), refused: rejected() },
+            outcomes: { beeped: ok(), quiet: ignored("nothing to send"), refused: rejected("no route") },
           },
         },
       })
@@ -155,7 +155,7 @@ describe("the call", () => {
     const socket = defineCaller("socket");
     const target = { socket: { id: "s1" } };
     const entries = apply(target, [socket], (sm) => {
-      sm.addHandler(socket.live.handlers.beep, (_args, { answer }) => answer.quiet("nothing to send"));
+      sm.addHandler(socket.live.handlers.beep, (_args, { answer }) => answer.quiet());
     });
     const told: Array<[string, string, string]> = [];
     const removeTap = addFlowTap({
@@ -195,7 +195,7 @@ describe("the call", () => {
       sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit({ level: 1 }));
       sm.addHandler(socket.live.handlers.beep, (_args, { answer, signal }) => {
         signals.push(signal);
-        return answer.refused("no route");
+        return answer.refused();
       });
     });
     const socketBefore = target.socket;
@@ -250,7 +250,7 @@ describe("the call", () => {
       .variant("idle", { initial: true })
       .variant("live", {
         handlers: {
-          listen: { on: "work", args: () => ({}), outcomes: { heard: ok() } },
+          listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } },
           beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok() } },
         },
       })

@@ -102,7 +102,7 @@ describe("declared events", () => {
     .name("mic")
     .signals({ open })
     .variant("off", { initial: true })
-    .variant("live", { handlers: { openTrack: { on: "work", args: () => ({}), outcomes: { opened: ok() } } } })
+    .variant("live", { handlers: { openTrack: { on: "background", args: () => ({}), outcomes: { opened: ok() } } } })
     .variant("streaming")
     .events({ variant: entered })
     .build();

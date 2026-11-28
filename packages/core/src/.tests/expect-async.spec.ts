@@ -133,7 +133,7 @@ describe("expect() on async dispatch transitions", () => {
       .signals({ go })
       .variant("idle", { initial: true })
       .variant("busy", {
-        handlers: { run: { on: "work", args: () => ({}), outcomes: { finished: ok(), refused: rejected() } } },
+        handlers: { run: { on: "background", args: () => ({}), outcomes: { finished: ok(), refused: rejected() } } },
       })
       .variant("done")
       .build();

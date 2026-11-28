@@ -82,7 +82,7 @@ describe("every declared handler is set", () => {
       .signals({ start, bump })
       .variant("off", { initial: true })
       .variant("on", {
-        handlers: { watch: { on: "work", args: () => ({}), outcomes: { seen: ok<{ m: number }>() } } },
+        handlers: { watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ m: number }>() } } },
       })
       .build();
     defineFlow(ticker.off, { start: (t) => ticker.on(t) });

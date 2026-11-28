@@ -25,7 +25,7 @@ describe("tools on a flow that declares its handlers", () => {
     .variant("on", {
       handlers: {
         show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
-        watch: { on: "work", args: () => ({}), outcomes: { seen: ok() } },
+        watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } },
       },
     })
     .build();

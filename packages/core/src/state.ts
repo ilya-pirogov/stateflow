@@ -585,22 +585,23 @@ interface VariantOptions<TResults extends ResultTypes, TAsync extends boolean, T
    *
    * `on: "transition"`, only on an asynchronous variant, is part of a declared transition's work (see HandlerSpec).
    *
-   * `{ on: "work", args, outcomes }` declares a node work, which does not hold the target's lock. It starts once a
-   * step that enters the variant at a node has committed, still inside that step, so its synchronous part may not
-   * dispatch to or dispose the target: `args(instance, ctx)` builds its arguments from the committed instance, in
-   * reducer scope, and the implementation registered for it (see StateManager.addHandler) gets them with the work's
-   * AbortSignal. A work with no implementation does not start, and nothing starts for an initial or a start instance,
-   * which no step entered. The node stays in the variant and takes signals meanwhile. A step that gives the node
-   * another instance of the variant keeps the work running while the builder makes the same arguments from the
-   * instance before, on the snapshot the step started from, and from the new one, on what it committed (compared as an
-   * update handler's are); when they differ, the work is aborted and starts again with the new arguments, and when
-   * the builder throws, it is aborted and the new start records the throw. A work runs once per entry: once it answered or threw, another instance of the variant does not start
-   * it again. A step that leaves the variant at the node aborts the work, and so does disposeFlow; an answer after
-   * an abort is dropped. A `timedOut(ms)` among the outcomes is answered by the engine when the work has not answered
-   * within `ms`, and the work's signal then aborts; the implementation's answer after that is dropped. Otherwise the
-   * answer is a step of its own, decided by the variant's row of the outcome's name and by other states' rows of that
-   * name (see defineFlow), and the `done()` of the send whose step started the work waits for it. The DisposableBoxes
-   * of an answer's data that no committed state holds afterwards are disposed.
+   * `{ on: "background", args, outcomes }` declares a background handler, which runs while the target's lock is free.
+   * It starts once a step that enters the variant at a node has committed, still inside that step, so its synchronous
+   * part may not dispatch to or dispose the target: `args(instance, ctx)` builds its arguments from the committed
+   * instance, in reducer scope, and the implementation registered for it (see StateManager.addHandler) gets them with
+   * its AbortSignal. A background handler with no implementation does not start, and nothing starts for an initial or
+   * a start instance, which no step entered. The node stays in the variant and takes signals meanwhile. A step that
+   * gives the node another instance of the variant keeps the handler running while the builder makes the same
+   * arguments from the instance before, on the snapshot the step started from, and from the new one, on what it
+   * committed (compared as an update handler's are); when they differ, the run is aborted and the handler starts again
+   * with the new arguments, and when the builder throws, the run is aborted and the new start records the throw. It
+   * runs once per entry: once it answered or threw, another instance of the variant does not start it again. A step
+   * that leaves the variant at the node aborts the run, and so does disposeFlow; an answer after an abort is dropped.
+   * A `timedOut(ms)` among the outcomes is answered by the engine when the handler has not answered within `ms`, and
+   * its signal then aborts; the implementation's answer after that is dropped. Otherwise the answer is a step of its
+   * own, decided by the variant's row of the outcome's name and by other states' rows of that name (see defineFlow),
+   * and the `done()` of the send whose step started the handler waits for it. The DisposableBoxes of an answer's data
+   * that no committed state holds afterwards are disposed.
    *
    * `{ on: "call", args: passedByCaller<A>(), outcomes }` declares a call, which runs only when a row of the variant
    * answers `StateResult.call(ref, args)` with arguments of type `A` (see StateResult.call).
@@ -1108,16 +1109,23 @@ export function listStates(states: readonly AnyDefinition[]) {
 /** The names of an instance's variants, from its definition's type. */
 type VariantNamesOf<I> = I extends StateInstance<any, infer V, any, any> ? Exclude<V & string, ""> : never;
 
+// Type-only key: no object holds it at run time. It carries the names isIn checked, so that isIn's predicate is never
+// the type the instance has already, which would narrow the false branch to what is left: `if (!isIn(before, "failed"))`
+// would leave `before` undefined there, and `isIn(x, "a")` inside `isIn(x, "a", "b")` would leave `x` never.
+declare const CHECKED_BY_IS_IN: unique symbol;
+
 /**
- * Whether `instance` is in one of the named variants: `isIn(ctx.read("driver"), "registering")`. The names are typed
- * by the instance's definition, so a reducer that read a sibling by name checks its variant with no definition import.
+ * Whether `instance` is in one of the named variants: `isIn(ctx.read("driver"), "registering")`; false for undefined,
+ * so an event's builder reads `isIn(after, "failed") ? after.error : null` of a node that may hold no instance. The
+ * names are typed by the instance's definition, so a reducer that read a sibling by name checks its variant with no
+ * definition import. Where it answers true, the instance's type is narrowed to a defined one; elsewhere it stays as it
+ * was (see CHECKED_BY_IS_IN).
  */
-export function isIn<I extends StateInstance<any, any, any, any>>(
-  instance: I,
-  ...names: Array<VariantNamesOf<I>>
-): boolean {
-  const variant = stateVar(instance)[Symbol.toStringTag];
-  return (names as string[]).includes(variant);
+export function isIn<I extends StateInstance<any, any, any, any>, N extends VariantNamesOf<I>>(
+  instance: I | undefined,
+  ...names: N[]
+): instance is I & { readonly [CHECKED_BY_IS_IN]: N } {
+  return instance !== undefined && (names as string[]).includes(stateVar(instance)[Symbol.toStringTag]);
 }
 
 /** The factories of a variant's named results, by result name. */
@@ -1150,7 +1158,7 @@ type OutcomesOn<V, M> = Intersection<
 >;
 
 /** The outcomes the works of the variant `V` declare, by outcome name, of all its works together. */
-type WorkOutcomesOf<V> = OutcomesOn<V, "work">;
+type WorkOutcomesOf<V> = OutcomesOn<V, "background">;
 
 /** The outcomes the enter, update and transition handlers of the variant `V` declare, by outcome name. */
 type StepOutcomesOf<V> = OutcomesOn<V, "enter" | "update" | "transition">;
@@ -1263,8 +1271,9 @@ type Rows<V> = [
  * and a transition or a failed is an Error. applyFlow throws when two definitions it sees declare results of one name.
  *
  * The row of an outcome with data of an enter, update or transition handler (see `handlers` in the options of a
- * variant) is the result reducer of a named result of that name, and folds as one does. The row of a work's outcome
- * decides the outcome's step at the node whose work answered, as a signal's reducer decides, so it may move the node.
+ * variant) is the result reducer of a named result of that name, and folds as one does. The row of a background
+ * handler's outcome decides the outcome's step at the node whose handler answered, as a signal's reducer decides, so it
+ * may move the node.
  * Other states take the outcome, whatever its kind, by their result reducers of its name, in the same step, as they
  * take a named result: next only, a transition, a failed or a call being an Error; the other nodes of the answering
  * node's state do not. With no row taking it, that step is Ignored.
