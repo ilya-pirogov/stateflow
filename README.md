@@ -19,7 +19,8 @@ dummies, before any real handler exists; the real handlers come last, on that fr
   outcome that a row takes.
 - **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation.
   An implementation is registered by the handler's name and typed from its declaration: its arguments, and one answer
-  factory per outcome. `checkOutcomes` of the tools reports a declared outcome that no implementation answers.
+  factory per outcome. `checkOutcomes` of the tools reads each implementation an `addHandler` call of the program
+  registers, and reports each outcome its handler declares that the implementation does not answer.
 - **Logic first, on dummies.** `dummies(target)` of the tools stands in for every declared handler of a target, with a
   spy and the declared outcomes to answer; a test scripts only the answers it is about.
 - **Waiting for the world is declared.** A transition (`StateResult.transition(next, temp, failed)`) holds the lock
@@ -458,14 +459,14 @@ browser, does. `drawStates` of the tools draws the microphone's diagram from the
 
 | Concept | What it is |
 | --- | --- |
-| **Signal and fact** | A typed message: a signal is what the application asks for (`defineSignal`), a fact what the world reports (`defineFact`). The engine reduces both alike. |
+| **Signal and fact** | A typed message: a signal is what the application asks for (`defineSignal`), a fact what the world reports (`defineFact`). The engine reduces both alike; `.signals()` takes only signals and `.facts()` only facts. |
 | **State** | An immutable definition with named variants, made with `defineState`: `.variant(name, { initial, transitional, async, handlers })` (a `transitional` variant is held only while a transition runs; an `async` one is entered only as a transition's next), `.holds()` for the props that hold nested states, `.events()`. |
 | **Row** | What a variant does with one signal, fact or outcome: a pure function from the instance to props (the variant stays), an instance of its state, or a `StateResult`. `defineFlow(variant, { signals, facts, outcomes })`. |
 | **Step** | One message taken by a target: the rows decide, the handlers inside the step run, and the instances commit. A refused step commits nothing, or the failed its row named. |
-| **Declared handler** | `{ on, args, outcomes }` on a variant. `on` is `enter`, `update`, `exit`, `commit`, `transition`, `background` or `call`; `args` builds what it gets from the instance; `outcomes` are what it may answer: `ok`, `ignored`, `rejected`, each with a reason and the type of its data, and `timedOut(ms)` for a background handler. |
+| **Declared handler** | `{ on, args, outcomes }` on a variant. `on` is `enter`, `update`, `exit`, `commit`, `transition`, `background` or `call`; `args` builds what it gets from the instance; `outcomes` are what it may answer: `ok`, `ignored`, `rejected`, each with a reason and the type of its data, and `timedOut(ms)`, which only a background handler declares. |
 | **`addHandler`** | Registers the implementation of a declared handler by its ref, `state.variant.handlers.<name>`, in `applyFlow`'s setup. The first send throws while one is missing (SF103). |
 | **Declared transition** | `StateResult.transition(next, temp, failed, options?)`: temp commits at once, the transition handlers of the asynchronous variant next enters do the work under the lock, then next or failed commits. |
-| **Background handler** | Work that does not hold the lock: started once its variant is entered, aborted when the node leaves it; its outcome is a step of its own, and `done()` of the send that started it waits for that step. |
+| **Background handler** | Work that does not hold the lock: started once its variant is entered, aborted when the node leaves it; its outcome is a step of its own, and `done()` of the send whose step, or whose transition's end, started it waits for that step. |
 | **Call** | `StateResult.call(ref, args)`: the node stays as it is, and the call handler runs in the step. |
 | **`failed` and `FAILURE`** | Where a node goes when a handler refuses its step or a transition's work fails, and the result that carries the failure's `{ kind, reason, error, outcome, data }` into it. |
 | **Nested states and `Items`** | A prop declared by `.holds()` that holds another state's instance, or an immutable map or keyed set of them (`def.items()`). |

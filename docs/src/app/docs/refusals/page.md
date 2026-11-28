@@ -15,7 +15,8 @@ rows' decision, never the handler's. {% .lead %}
 | a `background` handler | a step of its own, which its row decides | nothing folds and the node stays; the record is `error` |
 | a `commit` handler | cannot declare one | logged; the step stands |
 
-An answer that no answer factory made counts as a throw, at every moment.
+An answer that no answer factory of the handler made, another handler's outcome included, counts as a throw at every
+moment (SF053), whether an implementation or a stand-in gave it.
 
 ## A Row Refuses
 
@@ -312,9 +313,10 @@ String(stateVar(dropping.link)); // "link.closed"
 
 - **A transition** ends at its failed when its work outlasts `timeoutMs`: the result is an Error whose error is a
   `TransitionAborted` of kind `timeout`, the failed's `FAILURE` is of kind `timeout`, and the work's signal aborts.
-- **A background handler** declares `timedOut(ms)` among its outcomes. When it has not answered within `ms` of its
-  start, the engine answers that outcome for it, of kind rejected with no data, and its row decides as for any
-  outcome; the handler's signal aborts with kind `timeout`, and what it answers later is dropped.
+- **A background handler** declares `timedOut(ms)` among its outcomes; no other handler can, and `ms` takes what a
+  transition's `timeoutMs` takes (SF076). When it has not answered within `ms` of its start, the engine answers that
+  outcome for it, of kind rejected with no data, and its row decides as for any outcome; the handler's signal aborts
+  with kind `timeout`, and what it answers later is dropped.
 
 ```typescript
 const silent = newLink(clock);

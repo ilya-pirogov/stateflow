@@ -45,8 +45,14 @@ reports and the nested states a state may hold are declared in the state file to
 ### Changed (breaking)
 
 - A declared update handler runs only when its arguments changed: when what its builder makes from the new instance
-  differs from what it makes from the instance before, in a key or a key's value by `Object.is`. A change only in what
-  the builder reads through `ctx` runs nothing.
+  differs from what it makes from the instance before, in a key or a key's value by `Object.is`, or the builder throws
+  on the instance before, which cannot show the two are the same. What the builder reads through `ctx` or from a
+  nested state of the node is not watched: a change there alone runs no update handler and restarts no background
+  handler, and when the parent changes in one step and the node updates in a later one, the builder sees the parent's
+  new value on both sides. A handler that must follow such a change gets a signal to its node from the code that made
+  it, under the same lock.
+- A variant may not be named `name`, `length`, `caller` or `arguments`, members the definition, a function, has
+  already, as it may not be named `items` (SF091).
 - A nested state sits only in a prop that `.holds({ <prop>: state })` declares, as an instance of that state, null or
   its `Items`. `applyFlow` reads every definition those declarations name, at any depth, and throws when two of them
   declare one outcome name (SF014), whether or not a node holds them yet.
@@ -70,10 +76,11 @@ reports and the nested states a state may hold are declared in the state file to
 - Reworded messages: SF001 names a listener of an event where it named an observer, SF014 and SF062 name an outcome
   and its row, SF050 names a call handler too, SF053 reads "did not answer with one of its outcomes", SF056 names a
   call among what a row of another state's outcome may not answer, SF065 says a handler answers an outcome, and SF092
-  names the kind of the message, since it is raised for `.facts()` too.
+  names the kind of the message, since it is raised for `.facts()` too. SF076 names the call that took the timeout,
+  `StateResult.transition` or `timedOut`, and SF091 the variant's name.
 - Tools: `handlersOff()` no longer turns a switch: until its scope ends, every target sent to stands in for its
   declared handlers, each answering `noOutcome`, and a target with dummies keeps them. `dryRun(target, signal, build)`
-  takes no definitions, lists the declared handlers its step would call, and lists under `fired` the declared events
+  takes no definitions, lists the declared handlers its step would call, and lists under `events` the declared events
   the step would decide. `checkPurity` runs on the same stand-ins; `walk` too, but it holds a background handler's call
   open for its answer moves (see below).
 - Tools: `recordEvents(target, ...events)` takes declared events (`state.events.<name>`) and records each payload the
@@ -109,21 +116,25 @@ reports and the nested states a state may hold are declared in the state file to
   that has none (SF103).
 - Outcomes: `ok`, `ignored` and `rejected`, each with the reason it means and the type of its data
   (`rejected<{ name: string }>("the browser refused")`), and `timedOut(ms)`, which the engine answers for a background
-  handler that has not answered in time (SF100). An ok outcome with data folds into its node by the variant's row of
-  its name, under `outcomes`; other states take an outcome by a row of its name. A rejected outcome of an exit,
-  update, enter or call handler refuses its step, a transition handler's ends the transition in its failed, and the
-  failed step's `FAILURE` gets its name as `outcome` and its data; a background handler's is decided by its row. A value no answer factory made is an Error at
-  every moment (SF053). Two handlers of one variant may not declare one outcome name (SF097). `Answers` types the
-  factories.
+  handler that has not answered in time (SF100); it compiles only among a background handler's outcomes, and its
+  `ms` takes what a transition's `timeoutMs` takes (SF076). An ok outcome with data folds into its node by the
+  variant's row of its name, under `outcomes`; other states take an outcome by a row of its name. A rejected outcome
+  of an exit, update, enter or call handler refuses its step, a transition handler's ends the transition in its
+  failed, and the failed step's `FAILURE` gets its name as `outcome` and its data; a background handler's is decided
+  by its row. A value no answer factory of the handler made, another handler's outcome included, is an Error at every
+  moment (SF053), whether an implementation or a stand-in answered it. Two handlers of one variant may not declare one
+  outcome name (SF097). `Answers` types the factories.
 - Background handlers (`on: "background"`): work that does not hold the lock. It starts once the step that entered its
   variant committed; its answer is a step of its own, which the variant's row of the outcome decides and which may move
   the node. Leaving the variant aborts it (`TransitionAborted` of kind `dropped`, SF096), a step that changes its
   arguments while it runs starts it again (SF101), and an answer that comes after its run ended is dropped with its
-  boxes (SF095). `done()` of the send that started it resolves once its answer folded.
+  boxes (SF095). `done()` of the send whose step, or whose transition's end, started it resolves once its answer
+  folded.
 - Calls: a row answers `StateResult.call(state.variant.handlers.<name>, args)` for a handler declared
   `{ on: "call", args: passedByCaller<Args>(), outcomes }` on its own variant; the node stays as it is and the call runs
   in the step after the enter handlers. Its outcomes carry no data; a rejected one refuses the step.
 - Facts: `defineFact` beside `defineSignal`, `.facts()` beside `.signals()`, and a variant's fact rows under `facts`.
+  The kind is in the type: `.signals()` takes only what `defineSignal` makes, `.facts()` only what `defineFact` makes.
   The engine reduces a fact as a signal; a log entry's `messageKind` says which it took (`signal`, `fact`, `outcome`
   for a background handler's answer, or `release`). `Message` and `MessageKind` are exported.
 - `.holds({ <prop>: state })` declares the props that hold nested states; a state that holds itself names it by a
@@ -138,14 +149,18 @@ reports and the nested states a state may hold are declared in the state file to
   `noOutcome` is what a stand-in answers to let a handler do nothing.
 - Tools: `dummies(target)` stands in for every declared handler of a target with a dummy that records its calls
   (`calls`) and answers what a test scripts (`answer`); unscripted, a handler inside its step does nothing and a
-  transition or background handler leaves its call open (`pending`). `standInBox(name)` is a `DisposableBox` that
-  counts its disposals. The type `Dummies` is exported.
-- Tools: `checkOutcomes({ tsconfig })` lists every declared outcome that no implementation answers, a `timedOut` aside,
-  with the calls its walk of the code could not follow.
+  transition or background handler leaves its call open (`pending`), and a background handler's answer that
+  `resolve` gives folds after it returns. A later `dummies()` or `replaceHandlers` on the target replaces them, and
+  dummies made after a target's first send inside `handlersOff()` replace its stand-in. `standInBox(name)` is a
+  `DisposableBox` that counts its disposals. The type `Dummies` is exported.
+- Tools: `checkOutcomes({ tsconfig })` reads each implementation an `addHandler` call of the program registers and
+  lists each outcome its handler declares, a `timedOut` aside, that the implementation does not answer, with the calls
+  its walk of the code could not follow. An `addHandler` call inside a generic helper is listed with only `registered`
+  and `unfollowed`.
 - Tools: `drawStates(definitions, { tsconfig })` draws a Mermaid state diagram from the source: each definition's
   variants, an arrow per move a row's code makes, transitions through their temporary variants, and notes with the
   declared handlers, outcomes, events and nested states.
-- Tools: the type `WalkSamples`.
+- Tools: the types `WalkSamples` and `Build`, the function walk, replay and dryRun take to build an object of their own.
 
 ## [2.0.2] - 2026-11-19
 

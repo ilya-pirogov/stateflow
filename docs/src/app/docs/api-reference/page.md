@@ -65,8 +65,9 @@ String(query({ text: "cats", filters: ["new"] })); // "query{cats +1}"
 ```
 
 A state lists the signals it takes with `.signals({ ... })` and the facts with `.facts({ ... })`, each under its own
-name; no name may be both. A row runs for the message whose name is its key: two definitions with one name are one
-message to the rows.
+name; no name may be both. The kind is in the type: `.signals()` compiles only with what `defineSignal` makes, and
+`.facts()` only with what `defineFact` makes. A row runs for the message whose name is its key: two definitions with
+one name are one message to the rows.
 
 ### defineState
 
@@ -112,7 +113,8 @@ interface VariantOptions {
 `variant()` throws for a second initial variant, for `initial` with `transitional` or `async`, for `transitional`
 with `async`, and for one name declared twice among its handlers' outcomes (SF097): the variant has one row per name.
 A variant may not be named `events`, which the definition's events take. `build()` throws when the state has no name
-or no variant, a variant is named `items`, or a key of `.signals()` or `.facts()` is not the name of the message under
+or no variant, a variant takes the name of a member the definition, a function, already has (`items`, `name`,
+`length`, `caller` or `arguments`; SF091), or a key of `.signals()` or `.facts()` is not the name of the message under
 it.
 
 The definition holds a factory per variant: `taskState.draft(props)` builds a deep-frozen instance. A top-level
@@ -224,9 +226,15 @@ that throws is the handler's Error. A call's arguments are not built: the row th
 | `background` | once a step that entered the variant committed, with the lock free; the node keeps taking messages | its row decides, in a step of its own | its row takes it, in a step of its own |
 
 - An **update** handler runs only when its arguments changed: what its builder makes from the new instance, on the
-  step's target, and from the instance before, on the snapshot the step started from, differ in a key one of them
-  lacks or in a key's value by `Object.is`. A value the builder reads through `ctx` is compared too, but a change
-  there alone gives the node no new instance, so it runs no update handler.
+  step's target, and from the instance before, on the snapshot the step started from, differ. A builder that throws
+  on the instance before cannot show the two are the same, so that counts as a change. Arguments are compared key by
+  key: they differ in a key one of them lacks or in a key's value by `Object.is`, so a builder returns flat values,
+  since a fresh object or array under a key is a change every time.
+- What a builder reads through `ctx` (the parent, another state) or from a nested state of the node is not watched:
+  a change there alone is no update of the node, so it runs no update handler and restarts no background handler.
+  Nor is it counted later: when the parent changes in one step and the node updates in a later one, the builder sees
+  the parent's new value on both sides. When a handler must follow such a change, the code that made it sends this
+  node a signal under the same lock, and the node's row puts what changed into its props.
 - An ok outcome with data of an **enter**, **update** or **transition** handler folds through the variant's row of
   its name (see [Outcome rows](#outcome-rows)), and every other state with a row of that name takes it in the same
   step. A rejected one refuses the step: the failed step's `FAILURE` gets its name and its data (see [Failed](#failed)).
@@ -234,8 +242,9 @@ that throws is the handler's Error. A call's arguments are not built: the row th
 - A **commit** handler cannot refuse its step: its outcome is logged, a throw is logged as its Error, and a promise
   it returns is not awaited.
 - A **background** handler runs once per entry. A step that gives its node another instance of the variant keeps it
-  running while its builder makes the same arguments; when they differ, the run is aborted, its late answer dropped,
-  and it starts again with the new ones. Once it answered or threw, it does not start again until the node leaves
+  running while its builder makes the same arguments, compared as an update handler's are; when they differ, or the
+  builder throws, the run is aborted, its late answer dropped, and it starts again with the new ones if the handler
+  still has an implementation or a stand-in. Once it answered or threw, it does not start again until the node leaves
   the variant and enters it again. A step that leaves the variant aborts it for good, and so does `disposeFlow`. An
   answer is a message of kind `outcome`, `<handler id>:<outcome>`: a step of its own, decided by the variant's row of
   its name and by other states' rows of that name (see [Outcome rows](#outcome-rows)). Nothing starts for an initial
@@ -243,7 +252,9 @@ that throws is the handler's Error. A call's arguments are not built: the row th
 - `timedOut(ms)`, among a background handler's outcomes, is answered by the engine when the handler has not answered
   within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal aborts with a
   `TransitionAborted` of kind `timeout`. It is of kind rejected, carries no data and declares no reason. Only the first
-  timedOut of a handler is answered; the implementation has no factory for it.
+  timedOut of a handler is answered; the implementation has no factory for it. `ms` takes what a transition's
+  `timeoutMs` takes, above 0 and at most 2147483647, or `timedOut` throws (SF076); among the outcomes of a handler
+  that is not a background one, it does not compile.
 
 Each handler of a variant runs for every node of the target's tree in that variant, in the order the variant
 declares them. A name declared on two variants is two handlers; a move between those variants is an exit and an
@@ -652,9 +663,9 @@ type Implementation<R extends HandlerRef> = (
   compile, and one that reaches the engine is an Error that refuses the step (SF050). A **transition** handler answers
   by a promise; anything else is an Error that ends the transition in its failed (SF052). A **background** or
   **commit** handler answers either way.
-- At every moment, an answer that no answer factory made is an Error (SF053), and counts as a throw of that moment: the
-  step is refused, the transition ends in its failed, a background handler's record is `error`, a commit handler's is
-  logged.
+- At every moment, an answer that no answer factory of the handler made, another handler's outcome included, is an
+  Error (SF053) and counts as a throw of that moment: the step is refused, the transition ends in its failed, a
+  background handler's record is `error`, a commit handler's is logged.
 - `signal` is the AbortSignal of the handler's moment. An enter, update or call handler gets the step's, which aborts
   when the step does not commit, whatever kept it from committing; nothing undoes what the handler did, so on the abort
   it releases what it made in that call. Once the step commits the signal never aborts, also in a step into failed. A
@@ -1197,10 +1208,10 @@ abstract class Result {
 | `Error` | As Rejected, for a throw or an error: a row, a handler, a fold, or a rule of the dispatch, the plan's checks included; also when a failed state's own handler or row failed, when the work outlasted its timeout (the error is a `TransitionAborted` of kind `timeout`), and when the flow was disposed during the transition. |
 
 `done()` resolves a pending result: the end a declared transition reached, a queued send's own result once it is
-reduced, or the Error of `disposeFlow` when it ended the transition first. When the send's step started background
-handlers, it resolves once each one's answer has folded or the handler ended, to the merge of that outcome with each
-fold's result. Background handlers that a fold, or a transition's end, started are not waited for. `done()` does not
-wait for events.
+reduced, or the Error of `disposeFlow` when it ended the transition first. When the send's own step, or the end of a
+transition it declared, started background handlers, it resolves once each one's answer has folded or the handler
+ended, to the merge of that outcome with each fold's result. Background handlers that a fold started are not waited
+for. `done()` does not wait for events.
 
 `outcomes` are the records of the declared handlers a send ran, one per handler and node. On the send's own result,
 those of the exit, update, enter and call handlers of the steps it ran before it returned, in the order of the calls;
@@ -1761,7 +1772,7 @@ throw or a rejection goes to `console.error`. It disposes boxes also while a sta
 Until the process makes its first `DisposableBox`, the engine skips these checks and scans. From then on, each
 dispatch reads the props of every node of each set of states it may commit, of the states a fold of outcomes leaves,
 and of the states its steps change: on Node 24, a bare dispatch of a six-prop state with a nested state and a box
-takes 18.9 µs, against 17.3 µs with no box made, about 9% more.
+takes 10.6 µs, against 9.9 µs with no box made, about 7% more.
 
 ### isBox
 
@@ -1932,13 +1943,14 @@ a plain `Error` (`a thrown value with no string form`, the value its `cause`), n
 It is thrown, or carried by an Error result, for:
 - a second `defineFlow` on one variant;
 - an invalid definition: no name or variant, two initial variants, an initial transitional or asynchronous
-  variant, a transitional asynchronous variant, a variant named `items`, a key of `.signals()` or `.facts()` that is
-  not its message's name, one outcome name declared twice on a variant (SF097);
+  variant, a transitional asynchronous variant, a variant named `items`, `name`, `length`, `caller` or `arguments`
+  (SF091), a key of `.signals()` or `.facts()` that is not its message's name, one outcome name declared twice on a
+  variant (SF097);
 - an instance whose props hold a nested state where `.holds()` does not declare it (SF102);
 - a second `addHandler` of one handler on one target (SF094), and a target's first send while a declared handler
   has no implementation (SF103);
-- an implementation's answer that no answer factory made (SF053), a promise from an enter, update, exit or call
-  handler (SF050), and a transition handler's return that is no promise (SF052);
+- an implementation's or a stand-in's answer that no answer factory of its handler made (SF053), a promise from an
+  enter, update, exit or call handler (SF050), and a transition handler's return that is no promise (SF052);
 - a bare `dispatch()` while a lock is held or a transition is pending;
 - a dispatch or `disposeFlow` inside the target's own step (a handler, a commit delegate, a listener of a step's
   signal);
@@ -1977,16 +1989,18 @@ function standInBox<T>(name: string): DisposableBox<T & { readonly disposals: nu
 
 `dummies(target)` stands a dummy in for every handler the flow of `target` declares, registered or not (see
 [replaceHandlers](#replace-handlers)), until it is disposed; then the target's next send checks again that every
-declared handler is set. So a product with no real handler yet runs on them, and a product with real handlers runs
-none of them. Make them after the product is built and before its first send. Each dummy records each call and
-answers as the test scripts it:
+declared handler is set. So a product with no real handler yet runs on them, and a product with real handlers runs none
+of them. Make them after the product is built and before its first send. A later `dummies()` or `replaceHandlers` on the
+target replaces them: their scripts and their dispose then do nothing. Each dummy records each call and answers as the
+test scripts it:
 - `answer(handler, script)`: from now on `handler` answers what `script` picks with its outcome factories; a
   transition or a background handler answers it without waiting for the test.
 - Unscripted, a handler that runs inside its step answers `noOutcome`: the step goes on, and the result records no
   outcome of it. A transition or a background handler leaves its call open until the test resolves it.
 - `pending(handler)`: the open calls of `handler`, oldest first, each with its arguments and `resolve`, which
-  answers it now. A call stays listed after its transition ended without it (a timeout, an abort); resolving it then
-  changes nothing, since the engine drops a late answer.
+  answers it now. A background handler's answer folds as a step of its own after `resolve` returns: await `done()`
+  of the send that started the handler to see it. A call stays listed after its transition ended without it (a
+  timeout, an abort); resolving it then changes nothing, since the engine drops a late answer.
 - `calls(handler)`: the arguments of every call of `handler`, oldest first.
 - A script that throws is a handler that threw, and the engine checks an answer as it checks an implementation's.
 
@@ -2071,10 +2085,12 @@ function handlersOff(): Disposable
 ```
 
 Until the scope ends, each target sent to stands in for every declared handler from its first send on, each answering
-`noOutcome`, so no implementation runs and a declared handler needs none. A target that already has a stand-in, a
-test's dummies, keeps it. While several scopes are open, the stand-ins stay until the last of them ends; ending a
-scope twice changes nothing. Open it with `using`: a scope a failed test left open keeps the stand-ins for the tests
-after it. A declared transition ends a turn after its send, once its work's stand-in answered.
+`noOutcome`, so no implementation runs and a declared handler needs none. A target that already has a stand-in, a test's
+dummies, keeps it; dummies made after a target's first send in the scope replace its stand-in, and once they are
+disposed the target has none, so its next send checks again that every declared handler is set. While several scopes are
+open, the stand-ins stay until the last of them ends; ending a scope twice changes nothing. Open it with `using`: a
+scope a failed test left open keeps the stand-ins for the tests after it. A declared transition ends a turn after its
+send, once its work's stand-in answered.
 
 ### dryRun
 
@@ -2174,23 +2190,28 @@ method waited on and the first method called after the abort; or null once a run
 ### checkOutcomes
 
 ```typescript {% shorthand=true %}
-function checkOutcomes(options: { readonly tsconfig: string }): Array<{
-  handler: string;    // "<state>.<variant>.<name>"
-  outcome: string;
-  registered: string; // the addHandler call, "<file>:<line>"
-  unfollowed: string[];
-}>
+function checkOutcomes(options: { readonly tsconfig: string }): Array<
+  | {
+      handler: string;    // "<state>.<variant>.<name>"
+      outcome: string;
+      registered: string; // the addHandler call, "<file>:<line>"
+      unfollowed: string[];
+    }
+  | { registered: string; unfollowed: string[] }
+>
 ```
 
-Lists every declared outcome, but a `timedOut`, that no implementation answers. It builds the TypeScript program of
-the files `tsconfig` names, test files left out, takes each implementation given as the second argument of an
+Lists, for each implementation an `addHandler` call registers, every outcome its handler declares, but a `timedOut`,
+that the implementation does not answer; two implementations of one handler are each reported. It builds the TypeScript
+program of the files `tsconfig` names, test files left out, takes each implementation given as the second argument of an
 `addHandler` call, reads the handler from the type of the first, and walks the implementation's body and the body of
 every function a walked body calls that is declared in the program's own sources, the engine's excepted. An outcome
-counts as answered when a walked body calls one of the handler's answer factories, `answer.gotStream(...)`, or hands
-the factory to a helper. Each registration is checked on its own. `unfollowed` lists the calls in the walked bodies
-that reach no function body in the sources, which may answer what was not seen. Its limits: a function written
-inside a walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by
-name; it throws while the program does not compile.
+counts as answered when a walked body calls one of the handler's answer factories, `answer.gotStream(...)`, or hands the
+factory to a helper. An `addHandler` call inside a generic helper, whose ref a type parameter types, names no one
+handler: it is listed with only `registered` and `unfollowed`. `unfollowed` lists the calls in the walked bodies that
+reach no function body in the sources, which may answer what was not seen. Its limits: a function written inside a
+walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it
+throws while the program does not compile.
 
 ### drawStates
 
@@ -2273,7 +2294,9 @@ function parsePrint(print: string, definitions: readonly object[]): any
 `recordSessions()` records the session of every flow of the page from the engine's tap until its scope ends;
 `record(target)` gives one target's session as text. `replay` runs a record again on the object `build` returns,
 answering each declared handler from the record, a background handler's call by its node and a timedOut by moving the
-clock, and lists every difference from the recorded session; an empty list means none. A background handler started
-by a send made inside `build` is not answered from the record. `printStates(target)` and `printValue(value)` write the canonical print of a
-target's states or of a value, in which states the engine holds equal print alike; `parsePrint` reads one back as a
-flow takes it, each boxed value a new stand-in.
+clock, and lists every difference from the recorded session; an empty list means none. `definitions` are every
+definition the flow holds, nested ones too: the record names each variant and each Items' definition, and replay looks
+them up there. A background handler started by a send made inside `build` is not answered from the record.
+`printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
+states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed value a new
+stand-in.

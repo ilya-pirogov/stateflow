@@ -55,7 +55,8 @@ insert({ kind: "image", url: "https://example.com/cat.png" });
 ```
 
 A state lists the signals and the facts it takes, each under its name, and a row runs for the message whose name is
-its key.
+its key. `.signals()` takes only what `defineSignal` makes and `.facts()` only what `defineFact` makes: the other kind
+does not compile.
 
 ## States
 
@@ -232,7 +233,13 @@ handler has no implementation, naming each one missing.
 
 - **Entering a variant is no update.** A step that enters a variant runs its enter handlers, not its update ones. An
   update handler runs when a step gives a node in the variant another instance of it and the arguments its builder
-  makes differ from those of the instance before.
+  makes differ from those of the instance before, key by key: a key one side lacks, or a key's value by `Object.is`.
+  So a builder returns flat values; a fresh object or array under a key differs every time.
+- **What `ctx` or a nested state carries is not watched.** What a builder reads through `ctx` (the parent, another
+  state) or from a nested state of the node runs no update handler and restarts no background handler when it alone
+  changes. Nor is it counted later: when the parent changes in one step and the node updates in a later one, the
+  builder sees the parent's new value on both sides. When a handler must follow such a change, the code that made it
+  sends this node a signal under the same lock, and the node's row puts what changed into its props.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
   node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its variant's row of its name decides, as a signal's row does.
@@ -302,9 +309,11 @@ A handler never chooses the next state: it answers an outcome, and the rows deci
   for the signal, which are its abort rows, such as `saving`'s `cancel` above.
 - **A background handler** waits with the lock free. It starts once a step that entered its variant committed, and the
   node keeps taking messages; leaving the variant aborts it, and a late answer is dropped. Its answer is a step of its
-  own, decided by its variant's row of the outcome's name, and the `done()` of the send that started it waits for that
-  step. A step that changes its arguments before it answered aborts it and starts it again; once it answered, it runs
-  again only when its node enters the variant again. A `timedOut(ms)` among its outcomes is answered by the engine when it has not answered in time.
+  own, decided by its variant's row of the outcome's name, and the `done()` of the send whose step, or whose
+  transition's end, started it waits for that step. A step that changes its arguments before it answered aborts it
+  and starts it again; once it answered, it runs again only when its node enters the variant again. A `timedOut(ms)`
+  among its outcomes, which only a background handler declares, is answered by the engine when it has not answered in
+  time.
 - **A call** waits for nothing: a row answers `StateResult.call(ref, args)`, the node stays as it is, and the call
   handler runs in the step with the arguments the row passed. Its outcomes carry no data and fold nowhere; a rejected
   one refuses the step.

@@ -147,9 +147,10 @@ A send that declares no transition and starts no background handler returns its 
 The logic is written and tested first, before any real handler exists: the product is built as production builds it, with no handler registered, and `dummies(target)` stands in for every handler its flow declares. Each dummy records its calls and answers what the test scripts:
 
 - `answer(handler, script)`: from now on the handler answers what `script` picks with its outcome factories; a transition or a background handler answers without waiting for the test.
-- Unscripted, a handler that runs inside its step answers `noOutcome`: the step goes on and nothing folds. A transition or a background handler leaves its call open until the test resolves it from `pending(handler)`.
+- Unscripted, a handler that runs inside its step answers `noOutcome`: the step goes on and nothing folds. A transition or a background handler leaves its call open until the test resolves it from `pending(handler)`; a background handler's answer folds as a step of its own after `resolve` returns, so the test awaits `done()` of the send that started the handler to see it.
 - `calls(handler)`: the arguments of every call, oldest first.
-- A script that throws is a handler that threw.
+- A script that throws is a handler that threw. The engine checks a script's answer as it checks an implementation's: an outcome of another handler's factory is an Error (SF053).
+- A later `dummies(target)` or `replaceHandlers` on the target replaces these dummies: their scripts and their dispose then do nothing.
 
 `standInBox(name)` stands in for a world object a state holds: a `DisposableBox` the engine can dispose, which counts its disposals. `recordEvents(target, ...events)` records each payload the target delivers for the declared events, in the order delivered.
 
@@ -694,8 +695,8 @@ The start writes no log entry, and events compare the first delivery point with 
 
 `@state-flow/tools` reads and runs a product without its real handlers. See [Tools](/docs/api-reference#tools) for each signature.
 
-- **`handlersOff()`**: until the scope ends, every target sent to stands in for its declared handlers, each answering `noOutcome`, so a whole run touches no world. A target that has dummies keeps them.
-- **`dryRun(target, signal, build)`**: what a message would do to a target now, without touching it, on a copy `build` makes from the config it is given: the first step's result, whether that step is a declared transition's temp step, the nodes it would commit and the declared handlers it would call, each with its moment as `kind`.
+- **`handlersOff()`**: until the scope ends, every target sent to stands in for its declared handlers, each answering `noOutcome`, so a whole run touches no world. A target that has dummies keeps them, and dummies made after a target's first send in the scope replace its stand-in.
+- **`dryRun(target, signal, build)`**: what a message would do to a target now, without touching it, on a copy `build` makes from the config it is given: the first step's result, whether that step is a declared transition's temp step, the nodes it would commit, the declared handlers it would call, each with its moment as `kind`, and under `events` the declared events it would decide.
 - **`walk(subject, options)`**: drives a product through every action, every fact a current variant has a row for, and every outcome of an open background call, breadth first and then at random, checking after each step that it settles, that only refusals are thrown, that no engine Error occurs, that a repeated or stale fact changes nothing and that the subject's invariants hold; it names the shortest path to a failure. Each fact and background outcome it moves by needs a sample in the subject.
 - **`checkPurity(run)`**: runs a scenario twice and names the first step whose rows answered differently.
 - **`checkAbort(world, run)`**: checks that the transition handlers a scenario reaches stop using the world once their signal aborts.
@@ -714,7 +715,7 @@ String(stateVar(idlePlayer.driver)); // "driver.idle"
 
 Two tools read the source, through the TypeScript program a `tsconfig` names:
 
-- **`checkOutcomes({ tsconfig })`** lists every declared outcome, but a `timedOut`, that no implementation answers: it walks each `addHandler` implementation and every function of the program's own sources it calls, and lists beside a missing outcome the calls it could not follow. Its limits: a function written inside a walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it throws while the program does not compile.
+- **`checkOutcomes({ tsconfig })`** lists, for each implementation an `addHandler` call registers, every outcome its handler declares, but a `timedOut`, that the implementation does not answer: it walks each such implementation and every function of the program's own sources it calls, and lists beside a missing outcome the calls it could not follow. Its limits: a function written inside a walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it throws while the program does not compile.
 - **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; a row that can only ignore or refuse draws no arrow. A row it cannot read is listed after the diagram. Its limits: a helper called in two roles in one row is drawn in its first; a function written inside a row's code and called by name inside a transition's argument is drawn twice; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
 
 ```typescript

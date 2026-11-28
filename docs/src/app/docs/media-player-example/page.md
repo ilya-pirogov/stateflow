@@ -44,6 +44,10 @@ const mediaFacts = {
 Playback runs from loading to the end. Two variants are transitional: `loading` and `starting` hold the player only while a declared transition's work runs. Two are asynchronous: `ready` and `playing` are entered only at the end of a declared transition, once the element did its work. Each variant declares the handlers that touch the element: `ready`'s `loadMedia` answers the duration the element reports, and its `startTicker` the ticker that reports progress while media is attached, in a `DisposableBox` that the engine disposes once a committed step drops it.
 
 ```typescript
+// The variants in which the player has media. starting is one: a play sent under the load's lock commits starting at
+// its temp step, the first delivery point after the load, so ready is never seen there.
+const withMedia = ["ready", "starting", "playing", "paused"] as const;
+
 const playbackState = defineState<{
   position: number; // seconds
   duration: number; // seconds
@@ -112,13 +116,16 @@ const playbackState = defineState<{
     }
     return s.playbackRate === 1 ? base : `${base} @${s.playbackRate}x`;
   })
+  // An event is decided at each delivery point (a lock's release, a commit made with no lock held, a transition's temp
+  // step) from the states before and after it, so each is written on what holds at a point, never on a variant entered
+  // and left between two of them.
   .events({
-    /** The media is ready to play; `duration` is in seconds. */
+    /** The player has media where it had none; `duration` is in seconds. */
     loaded: (before, after) =>
-      isIn(after, "ready") && !isIn(before, "ready") ? { duration: after.duration } : undefined,
+      isIn(after, ...withMedia) && !isIn(before, ...withMedia) ? { duration: after.duration } : undefined,
     /** The playback reached the end. */
     ended: (before, after) => (isIn(after, "ended") && !isIn(before, "ended") ? {} : undefined),
-    /** The load, the play or the playback failed; `reason` says why. */
+    /** The load or the playback failed; `reason` says why. A refused play is no failure: it pauses, `lastError` set. */
     failed: (before, after) =>
       isIn(after, "error") && !isIn(before, "error") ? { reason: after.lastError } : undefined,
   })
@@ -520,9 +527,7 @@ const player = new MediaPlayer(elementHandlers(video));
 using onLoaded = listen(player, playbackState.events.loaded, ({ duration }) => console.log(`loaded, ${duration}s`));
 using onFailed = listen(player, playbackState.events.failed, ({ reason }) => console.error("playback failed:", reason));
 
-// Load, then play, under one lock: the second send queues behind the first one's transition. onLoaded hears nothing
-// of these two sends: an event is decided from the states before and after, at the lock's release and at a transition's temp step,
-// and ready is entered and left between two of those. To hear loaded, send load under a lock of its own.
+// Load, then play, under one lock: the second send queues behind the first one's transition.
 async function loadAndPlay(url: string): Promise<void> {
   await using send = await lock(player);
   await send(mediaSignals.load({ url })).expect(ResultKind.OK).done();
@@ -640,6 +645,33 @@ describe("media player, on its dummies", () => {
 
     expect(isIn(player.playback, "ended")).toBe(true);
     expect(heard).toEqual([["playback.ended", {}]]);
+  });
+
+  it("tells the application once per load that the media loaded, whether play is sent under the load's lock or its own", async () => {
+    const player = new MediaPlayer(() => {});
+    using world = dummies(player);
+    world.answer(loadMedia, (_args, answer) => answer.metadata({ duration: 120 }));
+    world.answer(startPlayback, (_args, answer) => answer.started());
+    const heard = recordEvents(player, playbackState.events.loaded);
+
+    {
+      await using send = await lock(player);
+      await send(mediaSignals.load({ url: "a.mp4" })).done();
+      await send(mediaSignals.play()).done();
+    }
+    await settled(player);
+    expect(heard).toEqual([["playback.loaded", { duration: 120 }]]);
+
+    // Stop, which leaves the media, then load and play, each under a lock of its own, released at the end of its turn.
+    for (const signal of [mediaSignals.stop(), mediaSignals.load({ url: "b.mp4" }), mediaSignals.play()]) {
+      await using send = await lock(player);
+      await send(signal).done();
+    }
+    await settled(player);
+    expect(heard).toEqual([
+      ["playback.loaded", { duration: 120 }],
+      ["playback.loaded", { duration: 120 }],
+    ]);
   });
 
   it("refuses a volume out of range, and changes nothing", async () => {

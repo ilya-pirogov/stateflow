@@ -42,7 +42,8 @@ A signal is a request, not a mutation: the rows of the variants the target is in
 learns the decision from the result. A fact is the world's report of something that happened: a track ended, a
 socket dropped. Whoever hears it sends it through the target's lock, as a signal is sent. The engine takes both
 alike; the state lists them apart, `.signals()` and `.facts()`, its rows group them apart, and the log and the tools
-name the kind.
+name the kind. The kind is in the factory's type, so a fact listed in `.signals()`, or a signal in `.facts()`, does not
+compile.
 
 ```typescript
 async function setVolume(level: number) {
