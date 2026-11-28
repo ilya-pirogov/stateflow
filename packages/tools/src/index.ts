@@ -3,6 +3,7 @@ import { DisposableBox, lock, type Result, type Signal, setHandlersDisabled } fr
 export { checkAbort } from "./abort";
 export { coverageGate, startCoverage } from "./coverage";
 export { dryRun } from "./dry-run";
+export { dummies, standInBox } from "./dummies";
 export { printStates, printValue } from "./print";
 export { checkPurity } from "./purity";
 export { recordSessions } from "./recorder";

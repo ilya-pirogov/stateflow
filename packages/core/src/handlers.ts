@@ -4,6 +4,7 @@
  * keyed by the variant object, so a variant of a nested state is registered like a top-level one, and two
  * definitions that share a name never share handlers.
  */
+import type { FlowConfig } from "./flow";
 import type { AnswerOf, Answers, ArgsOf, HandlerRef, HandlerSpec, HandlerSpecs, SpecOf } from "./outcomes";
 import { HandlerResult, type Result, Verdict } from "./result";
 import type { AnyVariant, AsyncVariant, FlowSnapshot, InstanceOfVariant, StateVariant, VariantId } from "./state";
@@ -188,8 +189,13 @@ type Untyped = (args: object, tools: object) => unknown;
 export type Implementations = Map<HandlerRef, Untyped>;
 
 /** What stands in for every declared handler of a target while replaceHandlers is in force: the function the engine
- * calls in place of the handler `handler`, as it would call an implementation. */
-export type StandIn = (handler: HandlerRef) => Untyped;
+ * calls in place of the handler `handler`, declared at the moment `on`, as it would call an implementation. `timers`
+ * are the flow's (see FlowConfig.timers), on which a stand-in that answers later keeps the flow's time. */
+export type StandIn = (
+  handler: HandlerRef,
+  on: HandlerSpec["on"],
+  timers: NonNullable<FlowConfig["timers"]>,
+) => Untyped;
 
 /** A declared handler of a variant that runs on a target: its ref, its declaration, and what runs for it, the
  * target's stand-in or its implementation. */
@@ -203,7 +209,11 @@ export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Unt
  * setHandlersDisabled) or a mock replaces the handlers of its moment on `variant` (see mockHandlers).
  */
 export function declaredFor(
-  sources: { readonly implementations: Implementations; readonly standIn: StandIn | null },
+  sources: {
+    readonly implementations: Implementations;
+    readonly standIn: StandIn | null;
+    readonly timers: NonNullable<FlowConfig["timers"]>;
+  },
   variant: StateVariant,
   on: HandlerSpec["on"],
 ): Declared[] {
@@ -216,7 +226,9 @@ export function declaredFor(
     .flatMap(([name, spec]) => {
       const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
       const implementation: Untyped | undefined =
-        standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref)(args, tools);
+        standIn === null
+          ? sources.implementations.get(ref)
+          : (args, tools) => standIn(ref, on, sources.timers)(args, tools);
       return implementation === undefined ? [] : [{ ref, spec, implementation }];
     });
 }

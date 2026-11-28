@@ -174,9 +174,9 @@ const disposedValues = new WeakSet<object>();
  * final or failed, with no `dispatched`. A tool pairs them by the signal's identity, as it pairs a late answer with
  * the call an `ended` listed as unsettled. An accepted abort drops the ends of the transitions it aborts, and the
  * abort's own `ended` lists the works it dropped unsettled. A transition pending when its flow is disposed gets no
- * end. A dispatch that throws is outside this: once it was told `dispatched`, only a string form, an Error's getter
- * or a flow timer that throws makes it throw, and it is then told its `ended`, with the Error, only when the throw
- * came from its step. A tap added or removed between a step's `dispatched` and its `ended` gets only the one told
+ * end. A dispatch that throws is outside this: once it was told `dispatched`, only a declared handler with nothing set
+ * (SF103), a string form, an Error's getter or a flow timer that throws makes it throw, and it is then told its
+ * `ended`, with the Error, only when the throw came from its step. A tap added or removed between a step's `dispatched` and its `ended` gets only the one told
  * while it was there.
  * The order of the tellings, for one target:
  * - a plain step, one its reducers refuse or ignore, and one a handler refuses whose failed step commits:
@@ -361,7 +361,8 @@ function checkHandlersSet(target: object, meta: StateFlowMeta): void {
 /**
  * Replaces every declared handler of `target`'s flow, registered or not, with what `standIn` gives for it, until the
  * returned Disposable is disposed: each time the engine would call a handler's implementation, it calls
- * `standIn(handler)` and calls the function that returns as it would call the implementation. It is how a test tool
+ * `standIn(handler, on, timers)`, with the moment the handler is declared at and the flow's timers, and calls the
+ * function that returns as it would call the implementation. It is how a test tool
  * runs a product's logic with no real handler, or with every real one replaced, on one target: other targets keep
  * theirs. Handlers an adder registered keep running, and the handlers-off switch and a mock in force still stop
  * declared handlers (see setHandlersDisabled and mockHandlers).
@@ -1341,10 +1342,12 @@ function dispatchNow(
   lockId: symbol | null,
 ): Result {
   const answer = (signal as Partial<AnswerMessage>)[ANSWER];
+  // The taps are told the dispatch first, so a tool that stands in for the handlers of each target it is told of
+  // does so before the check.
+  const run = newRun(target, meta, signal, options, null, lockId);
   if (answer === undefined && !meta.checked) {
     checkHandlersSet(target, meta);
   }
-  const run = newRun(target, meta, signal, options, null, lockId);
   const committed = prepareSnapshot(target, meta);
   if (answer !== undefined) {
     return takeAnswer(run, committed, answer.work, answer.outcome);

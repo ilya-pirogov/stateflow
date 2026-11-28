@@ -9,9 +9,11 @@ import {
   FAILURE,
   FrozenSet,
   HandlerResult,
+  type Implementation,
   type Items,
   lock,
   mockHandlers,
+  ok,
   ResultKind,
   StateResult,
   type TransitionHandler,
@@ -28,8 +30,8 @@ type NoteProps = { text: string; extra: unknown };
 function defineNote(write: (s: NoteProps, payload: { text: string; at: number }) => NoteProps) {
   const note = defineState<NoteProps>().name("note").signals(noteSignals).variant("closed", { initial: true });
   const built = note.variant("open").build();
-  defineFlow(built.closed, { open: (s) => built.open(s) });
-  defineFlow(built.open, { write });
+  defineFlow(built.closed, { signals: { open: (s) => built.open(s) } });
+  defineFlow(built.open, { signals: { write } });
   return built;
 }
 const now = () => Date.now();
@@ -144,7 +146,9 @@ it("passes a pure reducer whose caller reads the clock between two dispatches of
 // Every item takes tick; only item b's reducer reads the clock, and the holder has no reducer for it.
 const itemSignals = { tick: defineSignal("tick") };
 const item = defineState<{ n: number }>().name("item").signals(itemSignals).variant("on").build();
-defineFlow(item.on, { tick: (p, _payload, context) => item.on({ n: context.key === "b" ? now() : p.n + 1 }) });
+defineFlow(item.on, {
+  signals: { tick: (p, _payload, context) => item.on({ n: context.key === "b" ? now() : p.n + 1 }) },
+});
 const holder = defineState<{ items: Items<typeof item> }>()
   .name("holder")
   .signals(itemSignals)
@@ -194,7 +198,7 @@ it("passes every reducer the examples' scenarios reach, with handlers off and wi
     expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
   }
 });
-// A job's transition handler loads from a world that answers on a timer and rejects once its signal aborts, as fetch.
+// A job's transition handler, load, loads from a world that answers on a timer and rejects once its signal aborts, as fetch.
 type JobWorld = {
   load(name: string, init?: { signal: AbortSignal }): Promise<string>;
   use(value: string): void;
@@ -217,60 +221,117 @@ const job = defineState<{ conn: DisposableBox<Disposable> }>()
   .name("job")
   .signals(jobSignals)
   .variant("idle", { initial: true });
-const jobs = job.variant("starting", { transitional: true }).variant("done", { async: true }).variant("failed").build();
-defineFlow(jobs.idle, { start: (s) => StateResult.transition(jobs.done(s), jobs.starting(s), jobs.failed(s)) });
-type JobHandler = TransitionHandler<typeof jobs.done>;
+const jobs = job
+  .variant("starting", { transitional: true })
+  .variant("done", {
+    async: true,
+    handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
+  })
+  .variant("failed")
+  .build();
+defineFlow(jobs.idle, {
+  signals: { start: (s) => StateResult.transition(jobs.done(s), jobs.starting(s), jobs.failed(s)) },
+});
+/** An implementation of the job's load, which, as a transition handler, answers by a promise. */
+type JobHandler = (
+  args: object,
+  tools: Parameters<Implementation<typeof jobs.done.handlers.load>>[1],
+) => Promise<Awaited<ReturnType<Implementation<typeof jobs.done.handlers.load>>>>;
 /** A run that starts a job whose transition handler is the one `handler` makes for the run's world. The job holds a
  * box whose dispose releases through the world, as a socket's close does. */
 const startJob = (handler: (world: JobWorld) => JobHandler) => async (world: JobWorld) => {
   const target = { job: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
-  applyFlow(target, [jobs], (sm) => sm.addTransitionHandler(jobs.done, handler(world)));
+  applyFlow(target, [jobs], (sm) => sm.addHandler(jobs.done.handlers.load, handler(world)));
   await using send = await lock(target);
   await send(jobSignals.start()).done();
 };
-// Each factory's const has another name than its handler: a bundler renames a function that shadows its const.
-const onAfterFirst = (world: JobWorld): JobHandler =>
-  async function goesOnAfterFirst() {
+const onAfterFirst =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer }) => {
     world.use(await world.load("a"));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const onAfterSecond = (world: JobWorld): JobHandler =>
-  async function goesOnAfterSecond(_n, _s, _p, _k, signal) {
+const onAfterSecond =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     world.use("start"); // no wait: it returns no Promise
     await world.load("a");
     signal.throwIfAborted();
     world.use(await world.load("b"));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const checking = (world: JobWorld): JobHandler =>
-  async function checksAfterEachWait(_n, _s, _p, _k, signal) {
+const checking =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     const a = await world.load("a");
     signal.throwIfAborted();
     const b = await world.load("b");
     signal.throwIfAborted();
     world.use(a + b);
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const passing = (world: JobWorld): JobHandler =>
-  async function passesTheSignal(_n, _s, _p, _k, signal) {
+const passing =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     world.use((await world.load("a", { signal })) + (await world.load("b", { signal })));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const releasing = (world: JobWorld): JobHandler =>
-  async function releasesOnAbort(_n, _s, _p, _k, signal) {
+const releasing =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     signal.addEventListener("abort", () => world.release());
     await world.load("a", { signal });
-    return HandlerResult.ok();
+    return answer.loaded();
   };
 it("does not count a release in the signal's abort listener or in the dispose of a box the flow holds", async () => {
   expect(await checkAbort(jobWorld, startJob(releasing))).toBeNull();
 });
 it("names a handler that goes on after its first or second wait; passes one that checks or passes its signal", async () => {
   const failure = (handler: string, wait: number) => ({ handler, wait, waitedOn: "load", used: "use" });
-  expect(await checkAbort(jobWorld, startJob(onAfterFirst))).toEqual(failure("goesOnAfterFirst", 1));
-  expect(await checkAbort(jobWorld, startJob(onAfterSecond))).toEqual(failure("goesOnAfterSecond", 2));
+  // A declared handler is named by its declared name.
+  expect(await checkAbort(jobWorld, startJob(onAfterFirst))).toEqual(failure("load", 1));
+  expect(await checkAbort(jobWorld, startJob(onAfterSecond))).toEqual(failure("load", 2));
   expect(await checkAbort(jobWorld, startJob(checking))).toBeNull();
   expect(await checkAbort(jobWorld, startJob(passing))).toBeNull();
+});
+// The job with its transition handler registered by an adder, which the log names by its function's name.
+const addedJobs = defineState<{ conn: DisposableBox<Disposable> }>()
+  .name("addedJob")
+  .signals(jobSignals)
+  .variant("idle", { initial: true })
+  .variant("starting", { transitional: true })
+  .variant("done", { async: true })
+  .variant("failed")
+  .build();
+defineFlow(addedJobs.idle, {
+  start: (s) => StateResult.transition(addedJobs.done(s), addedJobs.starting(s), addedJobs.failed(s)),
+});
+type AddedJobHandler = TransitionHandler<typeof addedJobs.done>;
+/** startJob's run, with the handler `handler` makes registered by an adder. */
+const startAddedJob = (handler: (world: JobWorld) => AddedJobHandler) => async (world: JobWorld) => {
+  const target = { addedJob: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
+  applyFlow(target, [addedJobs], (sm) => sm.addTransitionHandler(addedJobs.done, handler(world)));
+  await using send = await lock(target);
+  await send(jobSignals.start()).done();
+};
+it("names a handler an adder registered by its function's name", async () => {
+  // Each factory's const has another name than its handler: a bundler renames a function that shadows its const.
+  const onAfterFirstAdded = (world: JobWorld): AddedJobHandler =>
+    async function goesOnAfterFirst() {
+      world.use(await world.load("a"));
+      return HandlerResult.ok();
+    };
+  const onAfterSecondAdded = (world: JobWorld): AddedJobHandler =>
+    async function goesOnAfterSecond(_n, _s, _p, _k, signal) {
+      world.use("start"); // no wait: it returns no Promise
+      await world.load("a");
+      signal.throwIfAborted();
+      world.use(await world.load("b"));
+      return HandlerResult.ok();
+    };
+  const failure = (handler: string, wait: number) => ({ handler, wait, waitedOn: "load", used: "use" });
+  expect(await checkAbort(jobWorld, startAddedJob(onAfterFirstAdded))).toEqual(failure("goesOnAfterFirst", 1));
+  expect(await checkAbort(jobWorld, startAddedJob(onAfterSecondAdded))).toEqual(failure("goesOnAfterSecond", 2));
 });
 it("passes every transition handler of the examples: fetchManifest, connect and produce", async () => {
   // The counter has none; the player waits four times on fetchManifest, the session once on connect, three on produce.

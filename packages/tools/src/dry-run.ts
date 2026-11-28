@@ -6,10 +6,12 @@ import {
   listHandlers,
   mockHandlers,
   ResultKind,
+  replaceHandlers,
   type Signal,
   sync,
 } from "@state-flow/core";
 // index.ts re-exports this module; the cycle is safe, as this module uses what it imports only inside its functions.
+import { onFirstDispatch } from "./dummies";
 import { handlersOff, TestClock } from "./index";
 import { printValue, statesOf } from "./print";
 import { namesOf } from "./replay";
@@ -35,7 +37,8 @@ import { inertStates, type WalkSubject } from "./walk";
  * after the first step (a transition's end, a queued send, what an observer's callback would send), and what the build
  * sends: the build runs with every handler off and no mock, so its sends call nothing and a transition it declares
  * ends inside its send.
- * How: while the build and the dispatch run, synchronously, every handler is off (handlersOff); after the build, each
+ * How: while the build and the dispatch run, synchronously, every handler is off (handlersOff), and a declared one
+ * counts as set though it has no implementation (replaceHandlers); after the build, each
  * variant and kind registered on `target` is mocked (mockHandlers) by one that records its call. Both switches act on
  * the whole page, so they are on only while nothing else can run. A transition's mock gives a promise that never
  * settles, so its
@@ -99,6 +102,9 @@ export async function dryRun(
   {
     using scope = new DisposableStack();
     scope.use(handlersOff());
+    // The switch keeps every declared handler from running; a stand-in, which so never runs either, counts each as set
+    // for the check of a target's first send, so a product with no implementation yet is asked too.
+    onFirstDispatch(scope, (dispatchedTo) => replaceHandlers(dispatchedTo, () => () => undefined));
     // Built before the mocks are in force, so what the build sends runs with no handler, records no call, and leaves
     // no transition pending: with handlers off a declared transition has no work and ends inside its send.
     const second = build({ start, timers: new TestClock() });

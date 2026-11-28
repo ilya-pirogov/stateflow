@@ -13,14 +13,16 @@ import { printValue, statesOf } from "./print";
 // keys in ascending order, the order docs/session-record.md gives.
 
 /**
- * One call of a step on one node. Its outcome is null for OK and Ignored, which change nothing, and `unsettled` for a
- * transition's work that had not settled when its transition ended or was dropped.
+ * One call of a step on one node. Its outcome is the name and data of the outcome a declared handler answered; null
+ * for OK and Ignored of a handler an adder registered, which change nothing; and `unsettled` for a transition's work
+ * that had not settled when its transition ended or was dropped.
  */
 export type Call = {
   kind: string;
   node: string;
   variant: string;
   outcome:
+    | { outcome: string; data: unknown }
     | { named: string; data: unknown }
     | { rejected: string; data: unknown }
     | { error: { name: string; message: string } }
@@ -45,7 +47,7 @@ export type Recorded = { cannotReplay: string | null; start: object; steps: Step
 /**
  * Starts recording the session of every flow of the page, from the engine's tap, until the returned scope ends
  * (`using recording = recordSessions()`). `record(target)` gives one target's session as the text of
- * docs/session-record.md, which `replay` runs again with every handler off; the tap is told inside each step, so a
+ * docs/session-record.md, which `replay` runs again; the tap is told inside each step, so a
  * record holds every step that ended before the call. Values are kept as they are and written at the call, so a
  * payload or a result's data changed after its dispatch is written as changed. It holds every recorded value alive
  * until the scope ends. A record of a target told no step is never marked unreplayable, though it was written while a
@@ -133,6 +135,11 @@ export function recordSessions(): Disposable & { record(target: object): string 
 /** What `result` gives the flow, as a record keeps it. */
 function outcomeOf(result: Result): Call["outcome"] {
   const named = result instanceof HandlerResult ? result.named : null;
+  // A declared handler's outcome, by its name, which a replay answers again. An ok outcome with data comes as a named
+  // result, a rejected one with its data as the result's.
+  if (result.outcomeName !== undefined) {
+    return { data: named?.data ?? result.data, outcome: result.outcomeName };
+  }
   if (named !== null) {
     return { data: named.data, named: named.name };
   }
