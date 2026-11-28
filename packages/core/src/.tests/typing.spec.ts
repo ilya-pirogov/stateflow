@@ -55,26 +55,44 @@ describe("typing", () => {
     expect(marked.length).toBeGreaterThan(0);
   }, 60_000); // A program over the package's sources takes the compiler a few seconds.
 
-  it("the fixture of declared exit, update, enter and commit handlers fails to compile exactly on its marked lines", () => {
-    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures/typing-21.ts"));
-
-    const unexpected = [...diagnosed].filter(([line]) => !marked.includes(line));
-    expect(unexpected).toEqual([]);
-    expect([...diagnosed.keys()].sort((a, b) => a - b)).toEqual(marked);
-    expect(marked.length).toBeGreaterThan(0);
-  }, 60_000);
-
   describe("relations that hold", () => {
     const driver = defineState<{ url: string; manifest: string | null }>()
       .name("driver")
       .variant("idle", { initial: true })
-      .variant("active", { async: true, results: { loaded: (data) => data as { manifest: string } } })
+      .variant("active", { async: true })
       .build();
 
     it("a variant declared with { async: true } carries true as its mark in its type, every other variant false", () => {
       expectTypeOf(driver.active[IS_ASYNC]).toEqualTypeOf<true>();
       expectTypeOf(driver.idle[IS_ASYNC]).toEqualTypeOf<false>();
     });
+
+    it("ok takes an instance and a failed instance of the same type", () => {
+      type Driver = ReturnType<typeof driver.idle>;
+      type Failed = Parameters<typeof StateResult.ok<Driver>>[1];
+      expectTypeOf<Driver>().toMatchTypeOf<Failed>();
+      expectTypeOf(StateResult.ok<Driver>).returns.toEqualTypeOf<StateResult>();
+    });
+
+    it("a definition's call and its variants' calls return one instance type", () => {
+      expectTypeOf<ReturnType<typeof driver>>().toEqualTypeOf<ReturnType<typeof driver.idle>>();
+      expectTypeOf<InstanceOf<typeof driver>>().toEqualTypeOf<ReturnType<typeof driver.active>>();
+    });
+
+    it("an instance's type carries its state's name, through its variant", () => {
+      expectTypeOf<
+        InstanceOf<typeof driver>[typeof VARIANT][typeof DEF][typeof Symbol.toStringTag]
+      >().toEqualTypeOf<"driver">();
+    });
+  });
+
+  /** What only the adders, named results and mocks type: the handlers each adder takes, by their variant. */
+  describe("relations that hold for the adders and named results", () => {
+    const driver = defineState<{ url: string; manifest: string | null }>()
+      .name("driver")
+      .variant("idle", { initial: true })
+      .variant("active", { async: true, results: { loaded: (data) => data as { manifest: string } } })
+      .build();
 
     it("a variant's result factory takes the parser's return type and returns a HandlerResult of that variant", () => {
       expectTypeOf(driver.active.results.loaded).parameter(0).toEqualTypeOf<{ manifest: string }>();
@@ -100,29 +118,11 @@ describe("typing", () => {
       expectTypeOf<HandlerResult>().not.toMatchTypeOf<StateResult>();
     });
 
-    it("ok takes an instance and a failed instance of the same type", () => {
-      type Driver = ReturnType<typeof driver.idle>;
-      type Failed = Parameters<typeof StateResult.ok<Driver>>[1];
-      expectTypeOf<Driver>().toMatchTypeOf<Failed>();
-      expectTypeOf(StateResult.ok<Driver>).returns.toEqualTypeOf<StateResult>();
-    });
-
     it("handlers get the instance type of their variant", () => {
       expectTypeOf<Parameters<EnterHandler<typeof driver.active>>[0]>().toEqualTypeOf<
         ReturnType<typeof driver.active>
       >();
       expectTypeOf<ReturnType<typeof driver.active>>().toMatchTypeOf<InstanceOf<typeof driver>>();
-    });
-
-    it("a definition's call and its variants' calls return one instance type", () => {
-      expectTypeOf<ReturnType<typeof driver>>().toEqualTypeOf<ReturnType<typeof driver.idle>>();
-      expectTypeOf<InstanceOf<typeof driver>>().toEqualTypeOf<ReturnType<typeof driver.active>>();
-    });
-
-    it("an instance's type carries its state's name, through its variant", () => {
-      expectTypeOf<
-        InstanceOf<typeof driver>[typeof VARIANT][typeof DEF][typeof Symbol.toStringTag]
-      >().toEqualTypeOf<"driver">();
     });
 
     it("an enter, update or transition handler takes five arguments, the last an AbortSignal, an exit handler four; a transition handler returns a promise of its variant's results", () => {

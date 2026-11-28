@@ -42,7 +42,10 @@ const job = defineState<JobProps>()
       work: {
         on: "transition",
         args: () => ({}),
-        outcomes: { refused: rejected("refused"), refusedForGood: rejected<{ final: boolean }>("refused") },
+        outcomes: {
+          refused: rejected("the work turned the job down"),
+          refusedForGood: rejected<{ final: boolean }>("the work turned the job down for good"),
+        },
       },
     },
   })
