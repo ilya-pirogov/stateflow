@@ -7,18 +7,22 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
+  type HandlerRef,
   type InstanceOf,
+  ok,
   ResultKind,
+  rejected,
   type StateManager,
   StateResult,
 } from "..";
 
 /**
- * The step's AbortSignal, the fifth argument of every enter and update handler. It aborts when the step that ran the
- * handler does not commit, whatever kept it from committing, so the handler releases what it made in that call, such
- * as a handle it returned in a named result that never landed; once the step committed, it never aborts. Definitions
- * are made inside each test, because defineFlow binds once per variant.
+ * The step's AbortSignal, which every declared enter and update handler gets in its tools. It aborts when the step
+ * that ran the handler does not commit, whatever kept it from committing, so the handler releases what it made in that
+ * call, such as a handle it answered in an outcome that never landed; once the step committed, it never aborts. A step
+ * runs its handlers in rounds: the first for the changes its reducers made, and a further round for the nodes that
+ * another state's row for a handler's outcome changes; the rounds commit together or not at all. Definitions are made
+ * inside each test, because defineFlow binds once per variant.
  */
 describe("the step's AbortSignal", () => {
   const start = defineSignal("start");
@@ -30,30 +34,48 @@ describe("the step's AbortSignal", () => {
   type PollerProps = { n: number; poll: Box<Poll> | null };
 
   /**
-   * A poller: idle -> polling on start, a new polling instance on bump, idle on stop. `started` is polling's reducer of
-   * its named result started, which by default puts the poll a handler started in props.
+   * A poller: idle -> polling on start, a new polling instance on bump, idle on stop. Polling declares the enter
+   * handlers begin, which may answer the poll it started, and check, which may refuse; the update handlers adjust,
+   * which may answer a poll it started again or refuse, and recheck, which may refuse; and the exit handler release,
+   * which may refuse. `started` is polling's row of begin's started and adjust's restarted, which by default puts the
+   * poll in props.
    */
   function definePoller(started = (s: PollerProps, { poll }: { poll: Box<Poll> }): PollerProps => ({ ...s, poll })) {
     const poller = defineState<PollerProps>()
       .name("poller")
       .signals({ start, bump, stop })
       .variant("idle", { initial: true })
-      .variant("polling", { results: { started: (data) => data as { poll: Box<Poll> } } })
+      .variant("polling", {
+        handlers: {
+          begin: { on: "enter", args: () => ({}), outcomes: { started: ok<{ poll: Box<Poll> }>(), begun: ok() } },
+          check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), noElement: rejected("no element") } },
+          adjust: {
+            on: "update",
+            args: (s) => ({ n: s.n }),
+            outcomes: { restarted: ok<{ poll: Box<Poll> }>(), adjusted: ok(), refused: rejected("refused") },
+          },
+          recheck: {
+            on: "update",
+            args: (s) => ({ n: s.n }),
+            outcomes: { stillFine: ok(), stillNoElement: rejected("no element") },
+          },
+          release: { on: "exit", args: () => ({}), outcomes: { released: ok(), stuck: rejected("refused") } },
+        },
+      })
       .build();
 
-    defineFlow(poller.idle, { start: (s) => poller.polling(s) });
-    defineFlow(
-      poller.polling,
-      { bump: (s) => ({ ...s, n: s.n + 1 }), stop: (s) => poller.idle({ ...s, poll: null }) },
-      { started },
-    );
+    defineFlow(poller.idle, { signals: { start: (s) => poller.polling(s) } });
+    defineFlow(poller.polling, {
+      signals: { bump: (s) => ({ ...s, n: s.n + 1 }), stop: (s) => poller.idle({ ...s, poll: null }) },
+      outcomes: { started, restarted: started },
+    });
 
     return poller;
   }
   type Poller = ReturnType<typeof definePoller>;
 
-  /** A handler of polling: starts a poll, stopped when `signal` aborts, and returns it as the named result started. */
-  function startPoll(poller: Poller, polls: Poll[], signal: AbortSignal) {
+  /** Starts a poll, stopped when `signal` aborts, and returns it boxed, as a handler answers it. */
+  function startPoll(polls: Poll[], signal: AbortSignal): Box<Poll> {
     const poll: Poll = { running: true };
     polls.push(poll);
 
@@ -65,24 +87,62 @@ describe("the step's AbortSignal", () => {
       { once: true },
     );
 
-    return poller.polling.results.started({ poll: Box.of(poll) });
+    return Box.of(poll);
   }
 
-  /** A target of the poller's flow, with the handlers `init` registers. */
-  function makePoller(poller: Poller, init: (sm: StateManager) => void): { poller: InstanceOf<Poller> } {
+  /**
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose addHandler
+   * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
+   * unregistered. The target's first send needs every declared handler, and a second addHandler of one handler throws.
+   */
+  function withDefaults(
+    setup: (sm: StateManager) => void,
+    defaults: (sm: StateManager) => void,
+  ): (sm: StateManager) => void {
+    return (sm) => {
+      const registered = new Set<HandlerRef>();
+      const once = {
+        ...sm,
+        addHandler: (handler: HandlerRef, implementation: never) => {
+          if (!registered.has(handler)) {
+            registered.add(handler);
+            sm.addHandler(handler, implementation);
+          }
+        },
+      } as StateManager;
+      setup(once);
+      defaults(once);
+    };
+  }
+
+  /** Every handler of `poller` answering an outcome that changes nothing. */
+  function pollerDefaults(poller: Poller) {
+    return (sm: StateManager): void => {
+      sm.addHandler(poller.polling.handlers.begin, (_args, { answer }) => answer.begun());
+      sm.addHandler(poller.polling.handlers.check, (_args, { answer }) => answer.fine());
+      sm.addHandler(poller.polling.handlers.adjust, (_args, { answer }) => answer.adjusted());
+      sm.addHandler(poller.polling.handlers.recheck, (_args, { answer }) => answer.stillFine());
+      sm.addHandler(poller.polling.handlers.release, (_args, { answer }) => answer.released());
+    };
+  }
+
+  /** A target of the poller's flow, with the handlers `setup` registers and the others' defaults. */
+  function makePoller(poller: Poller, setup: (sm: StateManager) => void): { poller: InstanceOf<Poller> } {
     const target = { poller: { n: 0, poll: null } };
-    applyFlow(target, [poller], init);
+    applyFlow(target, [poller], withDefaults(setup, pollerDefaults(poller)));
 
     return target as unknown as { poller: InstanceOf<Poller> };
   }
 
-  it("an enter handler's poll, returned in a named result, stops when a later handler of the same round refuses: the listener runs, and nothing commits", () => {
+  it("an enter handler's poll, answered in an outcome with data, stops when a later handler of the same round refuses: the listener runs, and nothing commits", () => {
     const poller = definePoller();
 
     const polls: Poll[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => startPoll(poller, polls, signal));
-      sm.addEnterHandler(poller.polling, () => HandlerResult.rejected("no element"));
+      sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) =>
+        answer.started({ poll: startPoll(polls, signal) }),
+      );
+      sm.addHandler(poller.polling.handlers.check, (_args, { answer }) => answer.noElement());
     });
     const before = target.poller;
 
@@ -99,8 +159,10 @@ describe("the step's AbortSignal", () => {
 
     const polls: Poll[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addUpdateHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => startPoll(poller, polls, signal));
-      sm.addUpdateHandler(poller.polling, () => HandlerResult.rejected("no element"));
+      sm.addHandler(poller.polling.handlers.adjust, (_args, { answer, signal }) =>
+        answer.restarted({ poll: startPoll(polls, signal) }),
+      );
+      sm.addHandler(poller.polling.handlers.recheck, (_args, { answer }) => answer.stillNoElement());
     });
 
     // start enters polling; the update handlers run only on bump.
@@ -122,8 +184,10 @@ describe("the step's AbortSignal", () => {
         const poller = definePoller();
 
         return makePoller(poller, (sm) => {
-          sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => startPoll(poller, polls, signal));
-          sm.addEnterHandler(poller.polling, () => {
+          sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) =>
+            answer.started({ poll: startPoll(polls, signal) }),
+          );
+          sm.addHandler(poller.polling.handlers.check, () => {
             throw new Error("no element");
           });
         });
@@ -131,14 +195,16 @@ describe("the step's AbortSignal", () => {
       "no element",
     ],
     [
-      "the named result does not fold: its result reducer throws",
+      "the outcome does not fold: its row throws",
       (polls) => {
         const poller = definePoller(() => {
           throw new Error("the reducer broke");
         });
 
         return makePoller(poller, (sm) => {
-          sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => startPoll(poller, polls, signal));
+          sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) =>
+            answer.started({ poll: startPoll(polls, signal) }),
+          );
         });
       },
       "the reducer broke",
@@ -157,20 +223,23 @@ describe("the step's AbortSignal", () => {
     expect(polls).toEqual([{ running: false }]);
   });
 
-  /** A lamp, a state of the poller's flow that takes start too, so its result reducers come second. */
+  /** A lamp, a state of the poller's flow that takes start too, so its rows come second; on's enter handler light may
+   * refuse. */
   function defineLamp() {
     return defineState<{ on: boolean }>()
       .name("lamp")
       .signals({ start })
       .variant("off", { initial: true })
-      .variant("on")
+      .variant("on", {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noBulb: rejected("no bulb") } } },
+      })
       .build();
   }
   type Lamp = ReturnType<typeof defineLamp>;
 
   it.each<[string, (lamp: Lamp) => StateResult | InstanceOf<Lamp>, string]>([
     [
-      "another state's answer to the named result refuses",
+      "another state's answer to the outcome refuses",
       () => StateResult.rejected("the lamp is busy"),
       "the lamp is busy",
     ],
@@ -179,17 +248,23 @@ describe("the step's AbortSignal", () => {
       (lamp) => lamp.on({ on: true }),
       "no bulb",
     ],
-  ])("the poll stops when %s, and nothing commits", (_what, answer, refusal) => {
+  ])("the poll stops when %s, and nothing commits", (_what, lampAnswer, refusal) => {
     const poller = definePoller();
     const lamp = defineLamp();
-    defineFlow(lamp.off, {}, { started: () => answer(lamp) });
+    defineFlow(lamp.off, { outcomes: { started: () => lampAnswer(lamp) } });
 
     const polls: Poll[] = [];
     const target = { poller: { n: 0, poll: null }, lamp: { on: false } };
-    applyFlow(target, [poller, lamp], (sm) => {
-      sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => startPoll(poller, polls, signal));
-      sm.addEnterHandler(lamp.on, () => HandlerResult.rejected("no bulb"));
-    });
+    applyFlow(
+      target,
+      [poller, lamp],
+      withDefaults((sm) => {
+        sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) =>
+          answer.started({ poll: startPoll(polls, signal) }),
+        );
+        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.noBulb());
+      }, pollerDefaults(poller)),
+    );
     const before = { ...target };
 
     const result = dispatch(target, start());
@@ -206,7 +281,9 @@ describe("the step's AbortSignal", () => {
       .name("poller")
       .signals({ start })
       .variant("idle", { initial: true })
-      .variant("polling", { results: { started: (data) => data as { poll: Box<Poll> } } })
+      .variant("polling", {
+        handlers: { begin: { on: "enter", args: () => ({}), outcomes: { started: ok<{ poll: Box<Poll> }>() } } },
+      })
       .stringRepr((s) => {
         if (s.poll !== null) {
           throw new Error("no string form with a poll");
@@ -216,13 +293,13 @@ describe("the step's AbortSignal", () => {
       })
       .build();
 
-    defineFlow(poller.idle, { start: (s) => poller.polling(s) });
-    defineFlow(poller.polling, {}, { started: (s, { poll }) => ({ ...s, poll }) });
+    defineFlow(poller.idle, { signals: { start: (s) => poller.polling(s) } });
+    defineFlow(poller.polling, { outcomes: { started: (s, { poll }) => ({ ...s, poll }) } });
 
     const polls: Poll[] = [];
     const target = { poller: { n: 0, poll: null } };
     applyFlow(target, [poller], (sm) => {
-      sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) => {
         const poll: Poll = { running: true };
         polls.push(poll);
 
@@ -230,7 +307,7 @@ describe("the step's AbortSignal", () => {
           poll.running = false;
         });
 
-        return poller.polling.results.started({ poll: Box.of(poll) });
+        return answer.started({ poll: Box.of(poll) });
       });
     });
     const before = target.poller;
@@ -249,15 +326,17 @@ describe("the step's AbortSignal", () => {
     const signals: AbortSignal[] = [];
     let refuse = false;
     const target = makePoller(poller, (sm) => {
-      sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) => {
         signals.push(signal);
-        return startPoll(poller, polls, signal);
+        return answer.started({ poll: startPoll(polls, signal) });
       });
-      sm.addUpdateHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(poller.polling.handlers.adjust, (_args, { answer, signal }) => {
         signals.push(signal);
-        return refuse ? HandlerResult.rejected("refused") : HandlerResult.ok();
+        return refuse ? answer.refused() : answer.adjusted();
       });
-      sm.addExitHandler(poller.polling, () => (refuse ? HandlerResult.rejected("refused") : HandlerResult.ok()));
+      sm.addHandler(poller.polling.handlers.release, (_args, { answer }) =>
+        refuse ? answer.stuck() : answer.released(),
+      );
     });
 
     dispatch(target, start());
@@ -276,34 +355,40 @@ describe("the step's AbortSignal", () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([false, false, true]);
   });
 
-  it("a step into failed commits whatever its handlers return, so its signal never aborts, while the refused step's has", () => {
+  it("a step into failed commits whatever its handlers answer, so its signal never aborts, while the refused step's has", () => {
+    const begin = {
+      on: "enter",
+      args: (s: PollerProps) => ({ variant: String(s) }),
+      outcomes: { started: ok<{ poll: Box<Poll> }>() },
+    } as const;
+    const check = { on: "enter", args: () => ({}), outcomes: { noElement: rejected("no element") } } as const;
     const poller = defineState<PollerProps>()
       .name("poller")
       .signals({ start })
       .variant("idle", { initial: true })
-      .variant("polling", { results: { started: (data) => data as { poll: Box<Poll> } } })
-      .variant("stalled", { results: { started: (data) => data as { poll: Box<Poll> } } })
+      .variant("polling", { handlers: { begin, check } })
+      .variant("stalled", { handlers: { begin, check } })
       .build();
 
-    defineFlow(poller.idle, { start: (s) => StateResult.ok(poller.polling(s), poller.stalled(s)) });
-    defineFlow(poller.polling, {}, { started: (s, { poll }) => ({ ...s, poll }) });
-    defineFlow(poller.stalled, {}, { started: (s, { poll }) => ({ ...s, poll }) });
+    defineFlow(poller.idle, { signals: { start: (s) => StateResult.ok(poller.polling(s), poller.stalled(s)) } });
+    defineFlow(poller.polling, { outcomes: { started: (s, { poll }) => ({ ...s, poll }) } });
+    defineFlow(poller.stalled, { outcomes: { started: (s, { poll }) => ({ ...s, poll }) } });
 
     const polls: Array<{ variant: string; running: boolean }> = [];
     const target = { poller: { n: 0, poll: null } };
     applyFlow(target, [poller], (sm) => {
       for (const variant of [poller.polling, poller.stalled]) {
-        sm.addEnterHandler(variant, (s, _snapshot, _prev, _key, signal) => {
-          const poll = { variant: String(s), running: true };
+        sm.addHandler(variant.handlers.begin, ({ variant: name }, { answer, signal }) => {
+          const poll = { variant: name, running: true };
           polls.push(poll);
 
           signal.addEventListener("abort", () => {
             poll.running = false;
           });
 
-          return variant.results.started({ poll: Box.of(poll) });
+          return answer.started({ poll: Box.of(poll) });
         });
-        sm.addEnterHandler(variant, () => HandlerResult.rejected("no element"));
+        sm.addHandler(variant.handlers.check, (_args, { answer }) => answer.noElement());
       }
     });
     const typed = target as unknown as { poller: InstanceOf<typeof poller> };
@@ -327,32 +412,41 @@ describe("the step's AbortSignal", () => {
       .signals({ start })
       .variant("idle", { initial: true })
       .variant("starting", { transitional: true })
-      .variant("running", { async: true, results: { started: (data) => data as { poll: Box<Poll> } } })
+      .variant("running", {
+        async: true,
+        handlers: {
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
+          begin: { on: "enter", args: () => ({}), outcomes: { started: ok<{ poll: Box<Poll> }>() } },
+          check: { on: "enter", args: () => ({}), outcomes: { noWorker: rejected("no worker") } },
+        },
+      })
       .variant("failed")
       .build();
 
-    defineFlow(job.idle, { start: (s) => StateResult.transition(job.running(s), job.starting(s), job.failed(s)) });
-    defineFlow(job.running, {}, { started: (s, { poll }) => ({ ...s, poll }) });
+    defineFlow(job.idle, {
+      signals: { start: (s) => StateResult.transition(job.running(s), job.starting(s), job.failed(s)) },
+    });
+    defineFlow(job.running, { outcomes: { started: (s, { poll }) => ({ ...s, poll }) } });
 
     let work: AbortSignal | undefined;
     let end: AbortSignal | undefined;
     const poll: Poll = { running: true };
     const target = { job: { poll: null } };
     applyFlow(target, [job], (sm) => {
-      sm.addTransitionHandler(job.running, async (_next, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(job.running.handlers.work, async (_args, { answer, signal }) => {
         work = signal;
-        return HandlerResult.ok();
+        return answer.worked();
       });
-      sm.addEnterHandler(job.running, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(job.running.handlers.begin, (_args, { answer, signal }) => {
         end = signal;
 
         signal.addEventListener("abort", () => {
           poll.running = false;
         });
 
-        return job.running.results.started({ poll: Box.of(poll) });
+        return answer.started({ poll: Box.of(poll) });
       });
-      sm.addEnterHandler(job.running, () => HandlerResult.rejected("no worker"));
+      sm.addHandler(job.running.handlers.check, (_args, { answer }) => answer.noWorker());
     });
 
     const result = await dispatch(target, start()).done();
@@ -371,7 +465,7 @@ describe("the step's AbortSignal", () => {
 
     const thrown: unknown[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addEnterHandler(poller.polling, (_s, _snapshot, _prev, _key, signal) => {
+      sm.addHandler(poller.polling.handlers.begin, (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => {
           try {
             dispatch(target, stop());
@@ -380,9 +474,9 @@ describe("the step's AbortSignal", () => {
           }
         });
 
-        return HandlerResult.ok();
+        return answer.begun();
       });
-      sm.addEnterHandler(poller.polling, () => HandlerResult.rejected("no element"));
+      sm.addHandler(poller.polling.handlers.check, (_args, { answer }) => answer.noElement());
     });
 
     dispatch(target, start());

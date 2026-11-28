@@ -91,7 +91,7 @@ const audio = defineState<{ volume: number }>()
   .signals({ setVol })
   .variant("playing", { initial: true })
   .build();
-defineFlow(audio.playing, { setVol: (_s, a) => audio.playing({ volume: a.v }) });
+defineFlow(audio.playing, { signals: { setVol: (_s, a) => audio.playing({ volume: a.v }) } });
 const player = { audio: audio.playing({ volume: 0 }) };
 applyFlow(player, [audio], () => {});
 

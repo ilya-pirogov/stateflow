@@ -10,7 +10,8 @@ import {
   defineState,
   dispatch,
   FAILURE,
-  HandlerResult,
+  rejected,
+  type StateManager,
   StateResult,
   setConsoleLogSilenced,
 } from "..";
@@ -23,7 +24,7 @@ const counter = defineState<{ n: number }>()
   .signals({ inc })
   .variant("idle", { initial: true })
   .build();
-defineFlow(counter.idle, { inc: (s) => ({ n: s.n + 1 }) });
+defineFlow(counter.idle, { signals: { inc: (s) => ({ n: s.n + 1 }) } });
 const sync = { counter: { n: 0 } };
 applyFlow(sync, [counter], () => {});
 
@@ -35,27 +36,39 @@ const job = defineState<JobProps>()
   .signals({ start, back })
   .variant("idle", { initial: true })
   .variant("running", { transitional: true })
-  .variant("done", { async: true })
+  .variant("done", {
+    async: true,
+    handlers: {
+      work: {
+        on: "transition",
+        args: () => ({}),
+        outcomes: { refused: rejected("refused"), refusedForGood: rejected<{ final: boolean }>("refused") },
+      },
+    },
+  })
   .variant("failed")
   .build();
 defineFlow(job.idle, {
-  start: (s) =>
-    StateResult.transition(job.done({ ...s, n: s.n + 1 }), job.running(s), job.failed(s), { timeoutMs: 1000 }),
+  signals: {
+    start: (s) =>
+      StateResult.transition(job.done({ ...s, n: s.n + 1 }), job.running(s), job.failed(s), { timeoutMs: 1000 }),
+  },
 });
-defineFlow(job.done, { back: (s) => job.idle(s) });
-defineFlow(
-  job.failed,
-  { back: (s) => job.idle(s) },
-  { [FAILURE]: (s, { data }) => ({ ...s, retry: data?.final !== true }) },
-);
+defineFlow(job.done, { signals: { back: (s) => job.idle(s) } });
+defineFlow(job.failed, {
+  signals: { back: (s) => job.idle(s) },
+  outcomes: { [FAILURE]: (s, { data }) => ({ ...s, retry: data?.final !== true }) },
+});
 
-function makeJob(answer: () => Promise<HandlerResult>) {
+function makeJob(setup: (sm: StateManager) => void) {
   const target = { job: { n: 0, retry: true } };
-  applyFlow(target, [job], (sm) => sm.addTransitionHandler(job.done, answer));
+  applyFlow(target, [job], setup);
   return target;
 }
-const plain = makeJob(async () => HandlerResult.rejected("refused"));
-const withData = makeJob(async () => HandlerResult.rejected("refused", { final: true }));
+const plain = makeJob((sm) => sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.refused()));
+const withData = makeJob((sm) =>
+  sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.refusedForGood({ final: true })),
+);
 
 async function refuse(target: typeof plain) {
   await dispatch(target, start()).done();

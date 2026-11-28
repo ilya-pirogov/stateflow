@@ -12,12 +12,13 @@ import {
   type FlowConfig,
   FrozenMap,
   FrozenSet,
-  HandlerResult,
   type InstanceOf,
   type Items,
   observe,
+  ok,
   type ReducerReturn,
   ResultKind,
+  rejected,
   type StateFlowLogEntry,
   StateResult,
   subscribeFlow,
@@ -30,9 +31,31 @@ describe("FlowConfig.equalAnswers", () => {
   // Props of any shape: each case gives its own.
   type Props = Record<string, unknown>;
 
-  /** A state s with variants x (initial) and y. defineFlow binds once per variant, so each run makes its own. */
+  /**
+   * An update handler whose builder passes the node's instance itself, so it runs whenever a step gives the node
+   * another instance of its variant, whatever its props. Each caller declares its outcomes: two states of one flow may
+   * not declare one outcome name (SF014).
+   */
+  const onEveryInstance = <O extends object>(outcomes: O) =>
+    ({ on: "update", args: (instance: object) => ({ instance }), outcomes }) as const;
+
+  /**
+   * A state s with variants x (initial), whose exit handler is leave and whose update handler change runs on every new
+   * instance, and y, whose enter handler is arrive. defineFlow binds once per variant, so each run makes its own.
+   */
   const makeState = () =>
-    defineState<Props>().name("s").signals({ go }).variant("x", { initial: true }).variant("y").build();
+    defineState<Props>()
+      .name("s")
+      .signals({ go })
+      .variant("x", {
+        initial: true,
+        handlers: {
+          leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } },
+          change: onEveryInstance({ noted: ok() }),
+        },
+      })
+      .variant("y", { handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { arrived: ok() } } } })
+      .build();
   type S = ReturnType<typeof makeState>;
 
   /** What one dispatch of go did (see {@link goOnce}). */
@@ -62,28 +85,33 @@ describe("FlowConfig.equalAnswers", () => {
   // Log entries are delivered after the dispatch returns; observers and subscribers on a 0 ms timer.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-  /** Applies a flow of s from `initial` under `config`, whose x answers go with `answer`, and dispatches go once. */
+  /** Applies a flow of s from `initial` under `config`, whose x answers go with `row`, and dispatches go once. */
   async function goOnce(
     initial: Props,
-    answer: (st: Props, s: S) => ReducerReturn<Props>,
+    row: (st: Props, s: S) => ReducerReturn<Props>,
     config: FlowConfig = {},
   ): Promise<Outcome> {
     const s = makeState();
-    defineFlow(s.x, { go: (st) => answer(st, s) });
+    defineFlow(s.x, { signals: { go: (st) => row(st, s) } });
     const calls: string[] = [];
-    const record = (call: string) => () => {
-      calls.push(call);
-      return HandlerResult.ok();
-    };
     const entries: StateFlowLogEntry[] = [];
     const target = { s: initial };
     applyFlow(
       target,
       [s],
       (sm) => {
-        sm.addExitHandler(s.x, record("exit x"));
-        sm.addUpdateHandler(s.x, record("update x"));
-        sm.addEnterHandler(s.y, record("enter y"));
+        sm.addHandler(s.x.handlers.leave, (_args, { answer }) => {
+          calls.push("exit x");
+          return answer.left();
+        });
+        sm.addHandler(s.x.handlers.change, (_args, { answer }) => {
+          calls.push("update x");
+          return answer.noted();
+        });
+        sm.addHandler(s.y.handlers.arrive, (_args, { answer }) => {
+          calls.push("enter y");
+          return answer.arrived();
+        });
       },
       { ...config, logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -368,29 +396,29 @@ describe("FlowConfig.equalAnswers", () => {
     const cell = defineState<{ n: number }>()
       .name("cell")
       .signals({ go, tock })
-      .variant("x", { initial: true })
+      .variant("x", { initial: true, handlers: { change: onEveryInstance({ cellNoted: ok() }) } })
       .build();
     const grid = defineState<{ n: number; cell: InstanceOf<typeof cell> }>()
       .name("grid")
       .signals({ go, tock })
-      .variant("x", { initial: true })
+      .variant("x", { initial: true, handlers: { change: onEveryInstance({ gridNoted: ok() }) } })
       .build();
     // go: the grid answers equal props and the cell a change; tock: the cell answers equal props.
-    defineFlow(grid.x, { go: (g) => ({ ...g }), tock: () => StateResult.ignored() });
-    defineFlow(cell.x, { go: (c) => ({ n: c.n + 1 }), tock: (c) => ({ ...c }) });
+    defineFlow(grid.x, { signals: { go: (g) => ({ ...g }), tock: () => StateResult.ignored() } });
+    defineFlow(cell.x, { signals: { go: (c) => ({ n: c.n + 1 }), tock: (c) => ({ ...c }) } });
     const calls: string[] = [];
     const t = { grid: { n: 0, cell: cell.x({ n: 0 }) } };
     applyFlow(
       t,
       [grid],
       (sm) => {
-        sm.addUpdateHandler(grid.x, () => {
+        sm.addHandler(grid.x.handlers.change, (_args, { answer }) => {
           calls.push("grid update");
-          return HandlerResult.ok();
+          return answer.gridNoted();
         });
-        sm.addUpdateHandler(cell.x, () => {
+        sm.addHandler(cell.x.handlers.change, (_args, { answer }) => {
           calls.push("cell update");
-          return HandlerResult.ok();
+          return answer.cellNoted();
         });
       },
       { equalAnswers: "value" },
@@ -413,13 +441,16 @@ describe("FlowConfig.equalAnswers", () => {
     const lamp = defineState<{ reason: string | null }>()
       .name("lamp")
       .signals({ go })
-      .variant("off", { initial: true })
-      .variant("on")
+      .variant("off", { initial: true, handlers: { change: onEveryInstance({ noted: ok() }) } })
+      .variant("on", {
+        handlers: {
+          light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("unpowered") } },
+        },
+      })
       .build();
     let refuse = true;
-    defineFlow(
-      lamp.off,
-      {
+    defineFlow(lamp.off, {
+      signals: {
         // The first go refuses on's entry and fails to off with equal props; the second passes through a temp of
         // off with equal props.
         go: (s) =>
@@ -427,21 +458,21 @@ describe("FlowConfig.equalAnswers", () => {
             ? StateResult.ok(lamp.on(s), lamp.off({ ...s }))
             : StateResult.transition(lamp.on(s), lamp.off({ ...s }), lamp.off(s)),
       },
-      { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) },
-    );
+      outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) },
+    });
     const calls: string[] = [];
     const t = { lamp: { reason: null } };
     applyFlow(
       t,
       [lamp],
       (sm) => {
-        sm.addUpdateHandler(lamp.off, () => {
+        sm.addHandler(lamp.off.handlers.change, (_args, { answer }) => {
           calls.push("update off");
-          return HandlerResult.ok();
+          return answer.noted();
         });
-        sm.addEnterHandler(lamp.on, () => {
+        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
           calls.push("enter on");
-          return refuse ? HandlerResult.rejected("unpowered") : HandlerResult.ok();
+          return refuse ? answer.unpowered() : answer.lit();
         });
       },
       { equalAnswers: "value" },

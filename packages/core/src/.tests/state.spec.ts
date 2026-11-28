@@ -10,6 +10,7 @@ import {
   FAILURE,
   isState,
   isVariant,
+  ok,
   ResultKind,
   StateResult,
   stateVar,
@@ -64,7 +65,7 @@ describe("State Management Module", () => {
         .variant("up", { initial: true })
         .variant("down")
         .build();
-      defineFlow(button.up, { toggle: (s) => button.down(s) });
+      defineFlow(button.up, { signals: { toggle: (s) => button.down(s) } });
 
       expect(Object.keys(lamp[SIGNALS] as object)).toEqual([]);
       expect(Object.isFrozen(lamp[SIGNALS])).toBe(true);
@@ -109,16 +110,22 @@ describe("State Management Module", () => {
       expect(stateVar(target.s)).toBe(s.b);
     });
 
-    it("variant(name, { results }) declares the named results of that variant only: build() puts a factory per result on its results", () => {
+    it("variant(name, { handlers }) declares the handlers of that variant only: build() puts a ref per handler on its handlers", () => {
       const s = defineState<{ n: number }>()
         .name("s")
-        .variant("a", { initial: true, results: { done: (data) => Number(data), noted: (data) => String(data) } })
+        .variant("a", {
+          initial: true,
+          handlers: {
+            done: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
+            noted: { on: "update", args: (x) => ({ n: x.n }), outcomes: { written: ok() } },
+          },
+        })
         .variant("b")
         .build();
 
-      expect(Object.keys(s.a.results)).toEqual(["done", "noted"]);
-      expect(Object.keys(s.b.results)).toEqual([]);
-      expect(String(s.a.results.done(1))).toBe("OK(done)");
+      expect(Object.keys(s.a.handlers)).toEqual(["done", "noted"]);
+      expect(Object.keys(s.b.handlers)).toEqual([]);
+      expect(s.a.handlers.done.id).toBe("s.a.done");
     });
 
     it("build() refuses a variant named items, which is the definition's items() method", () => {
@@ -245,7 +252,7 @@ describe("State Management Module", () => {
     });
 
     it("defineFlow puts the reducers on the variant, keyed by their signal's name", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       const state = counterState.initial({ count: 0 });
       const signal = signals.increment();
@@ -286,7 +293,7 @@ describe("State Management Module", () => {
     });
 
     it("should freeze reducers after definition", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       expect(() => {
         counterState.initial[SIGNAL_REDUCERS].newReducer = () => {};
@@ -294,10 +301,10 @@ describe("State Management Module", () => {
     });
 
     it("should throw error when redefining flow", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       expect(() => {
-        defineFlow(counterState.initial, initialReducers);
+        defineFlow(counterState.initial, { signals: initialReducers });
       }).toThrow("Flow is already defined");
     });
   });

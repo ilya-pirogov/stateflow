@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { applyFlow, defineFlow, defineSignal, defineState, dispatch, type StateFlowLogEntry } from "..";
+import {
+  applyFlow,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  ignored,
+  ok,
+  rejected,
+  type StateFlowLogEntry,
+  type StateManager,
+} from "..";
 import { createMockLogger } from "../logger-mock";
-import { HandlerResult, ResultKind } from "../result";
+import { ResultKind } from "../result";
 
 describe("MockStateFlowLogger", () => {
   const signals = {
@@ -14,18 +25,43 @@ describe("MockStateFlowLogger", () => {
     .name("test")
     .signals(signals)
     .variant("initial", { initial: true })
-    .variant("active")
+    .variant("active", {
+      handlers: {
+        checkCount: {
+          on: "enter",
+          args: (state) => ({ count: state.count }),
+          outcomes: { fine: ok(), tooHigh: rejected("count too high") },
+        },
+        noteUpdate: {
+          on: "update",
+          args: (state) => ({ count: state.count }),
+          outcomes: { nothing: ignored("noting to do") },
+        },
+      },
+    })
     .build();
 
   defineFlow(testState.initial, {
-    next: (state, signal) => testState.active({ count: signal.value }),
-    reset: () => ({ count: 0 }),
+    signals: {
+      next: (state, signal) => testState.active({ count: signal.value }),
+      reset: () => ({ count: 0 }),
+    },
   });
 
   defineFlow(testState.active, {
-    next: (state, signal) => ({ count: state.count + signal.value }),
-    reset: () => testState.initial({ count: 0 }),
+    signals: {
+      next: (state, signal) => ({ count: state.count + signal.value }),
+      reset: () => testState.initial({ count: 0 }),
+    },
   });
+
+  /** Registers active's handlers: checkCount refuses a count above 10, noteUpdate has nothing to do. */
+  function register(sm: StateManager): void {
+    sm.addHandler(testState.active.handlers.checkCount, ({ count }, { answer }) =>
+      count > 10 ? answer.tooHigh() : answer.fine(),
+    );
+    sm.addHandler(testState.active.handlers.noteUpdate, (_args, { answer }) => answer.nothing());
+  }
 
   let context: { test: { count: number } };
   let logger: ReturnType<typeof createMockLogger>;
@@ -34,40 +70,21 @@ describe("MockStateFlowLogger", () => {
     context = { test: { count: 0 } };
     logger = createMockLogger();
 
-    function enderActiveHandler(state: { count: number }): HandlerResult {
-      if (state.count > 10) {
-        return HandlerResult.rejected("count too high");
-      }
-      return HandlerResult.ok();
-    }
-
-    function updateActiveHandler(state: { count: number }): HandlerResult {
-      return HandlerResult.ignored("noting to do");
-    }
-
-    applyFlow(
-      context,
-      [testState],
-      (sm) => {
-        sm.addEnterHandler(testState.active, enderActiveHandler);
-        sm.addUpdateHandler(testState.active, updateActiveHandler);
-      },
-      { logHandlers: [logger.createHandler()] },
-    );
+    applyFlow(context, [testState], register, { logHandlers: [logger.createHandler()] });
   });
 
   afterEach(() => {
     logger.clear();
   });
 
-  it("a committed dispatch logs OK, its signal, the change of variant and the enter handler's result", async () => {
+  it("a committed dispatch logs OK, its signal, the change of variant and the enter handler's outcome", async () => {
     await dispatch(context, signals.next({ value: 5 })).done();
 
     logger.should
       .haveResult(ResultKind.OK)
       .haveSignal(signals.next)
       .haveStateChange(testState.initial, testState.active)
-      .haveHandler(testState, "enter", "enderActiveHandler", "OK");
+      .haveHandler(testState, "enter", "test.active.checkCount", "OK(fine)");
   });
 
   it("a dispatch a reducer rejects logs its Rejected result and the reducer's message", async () => {
@@ -85,7 +102,7 @@ describe("MockStateFlowLogger", () => {
 
     logger.should
       .haveStateChange(testState.initial, testState.active)
-      .haveHandler(testState, "update", "updateActiveHandler");
+      .haveHandler(testState, "update", "test.active.noteUpdate");
   });
 
   it("should clear history between tests", async () => {
@@ -97,8 +114,8 @@ describe("MockStateFlowLogger", () => {
   });
 
   it("haveHandler on an empty log fails with its own message", () => {
-    expect(() => logger.should.haveHandler(testState, "enter", "enderActiveHandler")).toThrow(
-      'Expected to find enter handler "enderActiveHandler" for "test"',
+    expect(() => logger.should.haveHandler(testState, "enter", "test.active.checkCount")).toThrow(
+      'Expected to find enter handler "test.active.checkCount" for "test"',
     );
   });
 
@@ -106,7 +123,7 @@ describe("MockStateFlowLogger", () => {
     it("an entry names the kind of its message: a signal's step logs signal", async () => {
       const entries: StateFlowLogEntry[] = [];
       const target = { test: { count: 0 } };
-      applyFlow(target, [testState], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      applyFlow(target, [testState], register, { logHandlers: [(entry) => entries.push(entry)] });
 
       await dispatch(target, signals.next({ value: 1 })).done();
       await new Promise((resolve) => setTimeout(resolve, 0));
