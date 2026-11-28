@@ -246,7 +246,7 @@ describe("listStates and listHandlers", () => {
         .build();
     }
 
-    it("listStates lists the states its definitions declare they hold, what each holds, its facts and events, each variant's rows by group, and its declared handlers with their ids, moments and outcomes", () => {
+    it("listStates lists the states its definitions declare they hold, what each holds, its facts and events, each variant's rows by group, and its declared handlers with their ids, moments and outcomes, a timedOut with its deadline", () => {
       const socket = defineSocket();
       const link = defineLink(socket);
 
@@ -277,7 +277,7 @@ describe("listStates and listHandlers", () => {
           on: "background",
           outcomes: [
             { name: "seen", kind: "ok" },
-            { name: "late", kind: "rejected" },
+            { name: "late", kind: "rejected", timeoutMs: 10 },
           ],
         },
         { name: "sendPing", id: "socket.open.sendPing", on: "call", outcomes: [{ name: "pinged", kind: "ok" }] },

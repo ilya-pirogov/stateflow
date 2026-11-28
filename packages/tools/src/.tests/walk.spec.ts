@@ -2,6 +2,7 @@ import {
   applyFlow,
   Box,
   DisposableBox,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
@@ -14,13 +15,25 @@ import {
   mockHandlers,
   ok,
   ResultKind,
+  rejected,
   SIGNALS,
   StateResult,
   stateVar,
+  timedOut,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import { media, producer, transport } from "../../../core/examples/examples";
-import { dummies, neverAnswers, standIn, type TestClock, type WalkSubject, walk, walkPath } from "..";
+import {
+  dummies,
+  neverAnswers,
+  standIn,
+  standInBox,
+  type TestClock,
+  type WalkSamples,
+  type WalkSubject,
+  walk,
+  walkPath,
+} from "..";
 
 // A feed loads a url, takes the world's parts for it, and holds the world's connection in a DisposableBox. A mistake is
 // planted in a feed of its own, as a variant takes one flow: "merge" adds parts where it should replace them, "stale"
@@ -108,6 +121,7 @@ function feedSubject(mistake: Mistake): WalkSubject<Feed> {
       applyFlow(feed, [feeds[mistake]], () => {}, { ...flow, equalAnswers: "value" });
       return feed;
     },
+    definitions: [feeds[mistake]],
     actions: {
       "load a": { call: (f) => f.load("a") },
       "load b": { call: (f) => f.load("b") },
@@ -237,6 +251,7 @@ it("walks the examples' session, whose producers are an Items of nested states, 
       applyFlow(session, [media], () => {}, flow);
       return session;
     },
+    definitions: [media],
     actions: {
       open: { fact: () => open() },
       "add cam": { fact: () => addProducer({ key: "cam", track: Box.of({ id: "cam" }) }) },
@@ -292,6 +307,7 @@ it("walks a keyed set of nested states that hold DisposableBoxes", async () => {
       applyFlow(target, [list], () => {}, flow);
       return target;
     },
+    definitions: [list, track],
     actions: {
       "add a": { fact: () => listSignals.add({ id: "a", source: standIn({}) }) },
       "add b": { fact: () => listSignals.add({ id: "b", source: standIn({}) }) },
@@ -408,6 +424,7 @@ it("stands in for every declared handler of the objects it builds: no implementa
       );
       return target;
     },
+    definitions: [job],
     actions: {
       go: {
         call: async (t) => {
@@ -448,6 +465,7 @@ it("answers the handlers its subject scripts through dummies: a scripted answer 
       }
       return target;
     },
+    definitions: [job],
     actions: {
       go: {
         call: async (t) => {
@@ -493,6 +511,7 @@ it("sees a reducer that throws on a mock's refusal, and a muted dispatch whose r
       applyFlow(target, [task], () => {}, flow);
       return target;
     },
+    definitions: [task],
     actions: {
       run: {
         call: async (t) => {
@@ -509,4 +528,172 @@ it("sees a reducer that throws on a mock's refusal, and a muted dispatch whose r
   // A muted dispatch writes no log entry; its step's end is told all the same.
   subject.actions = { poke: { call: (t) => dispatch(t, taskSignals.poke(), { mute: true }) } };
   expect((await walk(subject, bfs(1))).failure).toEqual({ check: "no engine Error", path: ["poke"] });
+});
+
+// A lamp that, plugged in, warms in the background until it lights, burns out, or goes cold after a second; meanwhile
+// a bulb may be fitted. The mains and the fitting are facts the world reports; the fitting carries the bulb in plain
+// data. `flicker` has no row, so it changes nothing.
+const plug = defineSignal("plug");
+const lampFacts = {
+  mains: defineFact<{ volts: number }>("mains"),
+  fitted: defineFact<{ fit: { bulb: DisposableBox<object> } }>("fitted"),
+};
+const lamp = defineState<{ volts: number; lumens: number; bulb: DisposableBox<object> | null }>()
+  .name("lamp")
+  .signals({ plug })
+  .facts(lampFacts)
+  .variant("off", { initial: true })
+  .variant("warming", {
+    handlers: {
+      warm: {
+        on: "background",
+        args: () => ({}),
+        outcomes: { lit: ok<{ lumens: number }>(), burnt: rejected(), cold: timedOut(1000), flicker: ok() },
+      },
+    },
+  })
+  .variant("on")
+  .variant("broken")
+  .build();
+defineFlow(lamp.off, {
+  signals: { plug: (s) => lamp.warming(s) },
+  facts: { mains: (s, { volts }) => ({ ...s, volts }) },
+});
+defineFlow(lamp.warming, {
+  facts: { fitted: (s, { fit }) => ({ ...s, bulb: fit.bulb }) },
+  outcomes: {
+    lit: (s, { lumens }) => lamp.on({ ...s, lumens }),
+    // The bulb is dropped, and the engine disposes what a state drops.
+    burnt: (s) => lamp.broken({ ...s, bulb: null }),
+    cold: (s) => lamp.off(s),
+  },
+});
+const lampSamples = {
+  facts: { mains: { volts: 230 }, fitted: { fit: { bulb: standInBox<object>("bulb") } } },
+  outcomes: { lit: { lumens: 800 }, burnt: undefined },
+};
+function lampSubject(samples: WalkSamples | undefined): WalkSubject<{ lamp: Infer<typeof lamp> }> {
+  return {
+    build(flow) {
+      const target = { lamp: { volts: 0, lumens: 0, bulb: null } };
+      applyFlow(target, [lamp], () => {}, { ...flow, equalAnswers: "value" });
+      return target;
+    },
+    definitions: [lamp],
+    actions: {
+      plug: {
+        // done() waits for the fold of the work its send started: awaited with the lock released, so the lamp takes
+        // facts while it warms.
+        call: async (t) => {
+          const send = await lock(t);
+          const done = send(plug()).done();
+          await send[Symbol.asyncDispose]();
+          await done;
+        },
+      },
+    },
+    samples,
+    invariants: {
+      "a lit lamp gives the lumens lit gave": (t) => String(stateVar(t.lamp)) !== "lamp.on" || t.lamp.lumens === 800,
+    },
+    stepTime: 0,
+  };
+}
+
+it("refuses to start while a fact or a background outcome it moves by has no sample, naming each, a timedOut and an outcome with no row needing none", async () => {
+  let builds = 0;
+  const subject = lampSubject({ facts: { mains: { volts: 230 } }, outcomes: { burnt: undefined } });
+  const build = subject.build;
+  subject.build = (flow) => {
+    builds += 1;
+    return build(flow);
+  };
+  const refusal = "walk: the subject gives no sample for the fact fitted, the outcome lit";
+  await expect(walk(subject, bfs(2))).rejects.toThrow(refusal);
+  await expect(walkPath(subject, [])).rejects.toThrow(refusal);
+  expect(builds).toBe(0);
+});
+
+it("moves by each fact a current variant has a row for, and by each outcome of an open background call that has a row, a timedOut by the clock", async () => {
+  // From off: plug, and mains (fitted has no row there). From warming, with the call open: plug, fitted, and the
+  // answers lit, burnt and cold (flicker has no row, and mains none in warming). Then plug and mains from off at 230.
+  expect(await walk(lampSubject(lampSamples), bfs(1))).toMatchObject({ failure: null, steps: 3 });
+  const report = await walk(lampSubject(lampSamples), bfs(2));
+  expect(report).toMatchObject({ failure: null, steps: 10 });
+  expect(report.moves).toEqual([
+    { state: "lamp", from: "off", message: "plug", to: "warming" },
+    { state: "lamp", from: "off", message: "mains", to: "off" },
+    { state: "lamp", from: "warming", message: "fitted", to: "warming" },
+    { state: "lamp", from: "warming", message: "lamp.warming.warm:lit", to: "on" },
+    { state: "lamp", from: "warming", message: "lamp.warming.warm:burnt", to: "broken" },
+    // The engine answers a timedOut alone, so the walk moved the clock a second.
+    { state: "lamp", from: "warming", message: "lamp.warming.warm:cold", to: "off" },
+  ]);
+});
+
+it("names an answer by its handler, outcome and node, and replays a path through it alone", async () => {
+  const subject = lampSubject(lampSamples);
+  subject.invariants = { "never broken": (t) => String(stateVar(t.lamp)) !== "lamp.broken" };
+  const { failure } = await walk(subject, bfs(3));
+  expect(failure).toEqual({ check: "never broken", path: ["plug", "lamp.warming.warm:burnt at lamp"] });
+  expect(await walkPath(subject, failure?.path ?? [])).toEqual(failure);
+});
+
+it("tells each DisposableBox of a sample, at any depth of its plain data, in a box of its own each time, so a state that drops it disposes nothing of the sample", async () => {
+  // plug, fitted, burnt drops the bulb; a later step takes plug and fitted again and lights the lamp with the bulb.
+  expect(await walk(lampSubject(lampSamples), bfs(3))).toMatchObject({ failure: null });
+  expect(lampSamples.facts.fitted.fit.bulb.deref().disposals).toBe(0);
+});
+
+it("tells apart a state where a call is open by its print, its open calls and its running actions, so it reaches a fixed point", async () => {
+  // plug from warming changes nothing while the first plug still waits for the fold, and reaches the same state.
+  expect(await walk(lampSubject(lampSamples), bfs(12))).toMatchObject({ failure: null, fixedPoint: true });
+});
+
+it("reports the moves of the object's own nodes, a transition's end under its dispatch's message, and none of another target its build sends to", async () => {
+  const go = defineSignal("go");
+  const poke = defineSignal("poke");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go, poke })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", {
+      async: true,
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+    })
+    .build();
+  defineFlow(job.idle, {
+    signals: {
+      go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)),
+      poke: (s) => ({ ...s, n: s.n + 1 }),
+    },
+  });
+  const subject: WalkSubject<{ job: Infer<typeof job> }> = {
+    build(flow) {
+      const other = { job: { n: 0 } };
+      applyFlow(other, [job], () => {}, flow);
+      dispatch(other, poke());
+      const target = { job: { n: 0 } };
+      applyFlow(target, [job], () => {}, flow);
+      return target;
+    },
+    definitions: [job],
+    actions: {
+      go: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(go()).done();
+        },
+      },
+    },
+    invariants: {},
+    stepTime: 0,
+  };
+  const report = await walk(subject, bfs(2));
+  expect(report.failure).toBeNull();
+  expect(report.moves).toEqual([
+    { state: "job", from: "idle", message: "go", to: "waiting" },
+    { state: "job", from: "waiting", message: "go", to: "done" },
+  ]);
 });

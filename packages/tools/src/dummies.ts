@@ -117,13 +117,20 @@ export function onFirstDispatch(scope: DisposableStack, onFirst: (target: object
 }
 
 /**
+ * Whether a stand-in is in force on `target` (see replaceHandlers), a test's dummies for example: the engine keeps one
+ * stand-in per target, and a second would replace the first.
+ */
+export function hasStandIn(target: object): boolean {
+  return listHandlers(target).some((entry) => "set" in entry && entry.set === "stand-in");
+}
+
+/**
  * Stands in for every declared handler of `target` (see replaceHandlers) by one that does nothing: it answers
  * noOutcome, by a promise at the moments that answer by one. Returns what ends it; or undefined, changing nothing, when
- * a stand-in is already in force on `target`, a test's dummies for example: the engine keeps one stand-in per target,
- * and a second would replace the first.
+ * a stand-in is already in force on `target` (see hasStandIn).
  */
 export function doNothingOn(target: object): Disposable | undefined {
-  if (listHandlers(target).some((entry) => "set" in entry && entry.set === "stand-in")) {
+  if (hasStandIn(target)) {
     return undefined;
   }
   return replaceHandlers(target, (_handler, { on }) => (answersLater(on) ? async () => noOutcome : () => noOutcome));

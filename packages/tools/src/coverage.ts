@@ -19,7 +19,7 @@ function variantOf(x: StateInstance | undefined): string {
  * The variants of every node `holder` (a target or an instance) holds at any depth, where core src/tree.ts
  * childPositions finds nodes.
  */
-function heldVariants(holder: object): string[] {
+export function heldVariants(holder: object): string[] {
   return Object.values(Object.getOwnPropertyDescriptors(holder)).flatMap(({ value }) => variantsIn(value));
 }
 

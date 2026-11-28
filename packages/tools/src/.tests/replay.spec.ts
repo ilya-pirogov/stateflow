@@ -797,6 +797,36 @@ describe("recordSessions and replay", () => {
     expect(differences).toEqual([]);
     expect(replayClock?.now).toBe(minute);
   });
+  it("refuses, before anything runs, a record that names an outcome its handler does not declare", async () => {
+    const clock = new TestClock();
+    const recording = recordSessions();
+    const kilnTarget = kilnOf({ timers: clock });
+    dispatch(kilnTarget, light());
+    await clock.advance(minute);
+    const loadTarget = loadOf({});
+    await sendAll(loadTarget, start());
+    // A background handler's answer, named by its step, and a transition handler's refusal, named by its call.
+    const kilnRecord = recording
+      .record(kilnTarget)
+      .replace('"signal":"kiln.lit.read:late"', '"signal":"kiln.lit.read:boiled"')
+      .replace('"outcome":"late"', '"outcome":"boiled"');
+    const loadRecord = recording.record(loadTarget).replace('"outcome":"gone"', '"outcome":"lost"');
+    recording[Symbol.dispose]();
+    let builds = 0;
+    const counted =
+      <T>(build: (flow: FlowConfig) => T) =>
+      (flow: FlowConfig) => {
+        builds += 1;
+        return build(flow);
+      };
+    await expect(replay(kilnRecord, [kiln], counted(kilnOf))).rejects.toThrow(
+      "replay: cannot replay this record: the definitions given declare no outcome kiln.lit.read:boiled",
+    );
+    await expect(replay(loadRecord, [load], counted(loadOf))).rejects.toThrow(
+      "replay: cannot replay this record: the definitions given declare no outcome transition load.on:lost",
+    );
+    expect(builds).toBe(0);
+  });
   it("leaves a background handler's answer that no open call on its node takes to the differences, with its clock still", async () => {
     // The record starts with the kiln lit, so the replay starts it lit, and no work runs for a start.
     let answerReading: (() => void) | undefined;

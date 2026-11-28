@@ -56,8 +56,9 @@ class StandIn {
  * it set to run later runs after.
  *
  * @throws Error before anything runs, naming the reason: the record's `cannotReplay` is set; a handler an adder
- *   registered answered in it while `definitions` declare handlers, since neither way stops both kinds; or the record
- *   names a variant or a definition that `definitions` does not hold (one renamed since the recording). Rejects with what a
+ *   registered answered in it while `definitions` declare handlers, since neither way stops both kinds; the record
+ *   names an outcome that its handler, as `definitions` declare it, does not declare; or the record names a variant or
+ *   a definition that `definitions` does not hold (one renamed since the recording). Rejects with what a
  *   step's dispatch throws on replay, as a dispatch that threw in the session (a string form that throws) does again.
  */
 export async function replay(
@@ -74,6 +75,13 @@ export async function replay(
   if (declared && answeredByAdded(recorded, moments)) {
     throw new Error(
       "replay: cannot replay this record: a handler an adder registered answered in it, beside declared ones",
+    );
+  }
+  const outcomes = declaredOutcomes(definitions);
+  const undeclared = [...new Set(undeclaredIn(recorded, outcomes))];
+  if (undeclared.length > 0) {
+    throw new Error(
+      `replay: cannot replay this record: the definitions given declare no outcome ${undeclared.join(", ")}`,
     );
   }
   const named = namesOf(definitions);
@@ -159,12 +167,13 @@ export async function replay(
         // With no call open there, the replay went another way, and the step is left to the differences.
         const call = backgroundCalls.get(`${handler} at ${path}`);
         backgroundCalls.delete(`${handler} at ${path}`);
-        const factory = call?.answer[outcome as string];
-        if (factory !== undefined) {
-          call?.settle(factory(data));
+        // The outcome is declared: a record that names one its handler does not declare was refused before the build.
+        const deadline = outcomes.get(step.signal);
+        if (call !== undefined && deadline === undefined) {
+          call.settle(call.answer[outcome as string](data));
         } else if (call !== undefined) {
-          // A timedOut, the one outcome with no factory (see the engine's Answers): the engine answers it on the work's
-          // own timer and aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
+          // A timedOut, which its declaration tells by its deadline: the engine answers it on the work's own timer and
+          // aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
           for (let due = clock.nextDue; !call.signal.aborted && due !== undefined; due = clock.nextDue) {
             await clock.advance(due - clock.now);
           }
@@ -296,6 +305,38 @@ function declaredMoments(definitions: readonly object[]): Set<string> {
       ),
     ),
   );
+}
+/**
+ * Each outcome that a definition of `definitions`, or one their `.holds()` name, declares (see listStates), as a
+ * record names it: a background handler's answer by its step's signal, "<handler id>:<outcome>", and an answer inside
+ * a step by its call, "<moment> <state>.<variant>:<outcome>"; with a timedOut's deadline, undefined for any other.
+ */
+function declaredOutcomes(definitions: readonly object[]): Map<string, number | undefined> {
+  const handlers = listStates(definitions as Parameters<typeof listStates>[0]).flatMap((definition) =>
+    definition.variants.flatMap((variant) =>
+      variant.handlers.map((handler) => ({ ...handler, variant: `${definition.name}.${variant.name}` })),
+    ),
+  );
+  return new Map(
+    handlers.flatMap(({ id, on, variant, outcomes }) =>
+      outcomes.flatMap(({ name, timeoutMs }) => [
+        [`${id}:${name}`, timeoutMs] as const,
+        [`${on} ${variant}:${name}`, timeoutMs] as const,
+      ]),
+    ),
+  );
+}
+/** The outcomes `recorded` names, as declaredOutcomes names them, that `declared` does not hold: a background
+ * handler's answers and the outcomes declared handlers answered inside a step. */
+function undeclaredIn(recorded: Recorded, declared: Map<string, number | undefined>): string[] {
+  return recorded.steps.flatMap((step) => {
+    const { handler, outcome } = step.payload as { handler?: string; outcome?: string };
+    const answers = step.signal === `${handler}:${outcome}` ? [step.signal] : [];
+    const calls = step.calls.flatMap(({ kind, variant, outcome: given }) =>
+      given !== null && "outcome" in given ? [`${kind} ${variant}:${given.outcome}`] : [],
+    );
+    return [...answers, ...calls].filter((name) => !declared.has(name));
+  });
 }
 /** Whether a call of `recorded` has an outcome that only a handler an adder registered gives: a named result, a
  * refusal with a message, or OK or Ignored (null) at a variant and moment where `moments` lists no declared handler,

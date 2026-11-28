@@ -16,6 +16,7 @@ export const subject = {
     applyFlow(target, [media], () => {}, flow);
     return target;
   },
+  definitions,
   actions: {
     open: { fact: () => defineSignal("open")() },
     "add cam": {

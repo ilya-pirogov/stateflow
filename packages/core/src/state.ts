@@ -31,7 +31,7 @@
  */
 
 import { definitionOf, emptyItems, type Items, isItems } from "./collections";
-import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs } from "./outcomes";
+import type { DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import { type HandlerResult, namedResult, type StateResult } from "./result";
 import { sealProps } from "./seal-props";
 import type { ReducerContext, SignalReducers } from "./signal";
@@ -1066,8 +1066,9 @@ export function defineState<TProps, TDefs = any>(): StateBuilder<TProps, "", unk
  * `outcomeRows`, the names of the results and outcomes it has a row for, its own and other states' (FAILURE, a
  * symbol, is not listed); `results`, the named results it declares, in the order of their object; and `handlers`, its
  * declared handlers, in the order of their object, each with its id (`<state>.<variant>.<name>`), its moment and its
- * outcomes' names and kinds. The definition's keys are its variants as the engine itself walks them: in the order of
- * the variant() calls, except that names that are integers come first, as JavaScript orders an object's keys.
+ * outcomes' names and kinds, a timedOut's with its deadline as `timeoutMs`. The definition's keys are its variants as
+ * the engine itself walks them: in the order of the variant() calls, except that names that are integers come first,
+ * as JavaScript orders an object's keys.
  *
  * A nested definition that no `.holds()` declares is listed only when the caller names it too. It does not list
  * transitions, which exist only as what a reducer returns.
@@ -1098,7 +1099,13 @@ export function listStates(states: readonly AnyDefinition[]) {
             name: handler,
             id: refs[handler].id,
             on,
-            outcomes: Object.entries(outcomes).map(([outcome, { kind }]) => ({ name: outcome, kind })),
+            outcomes: Object.entries(outcomes).map(([outcome, spec]) => ({
+              name: outcome,
+              kind: spec.kind,
+              // Only a timedOut's spec has the key, which its type here does not say, hence the cast; an entry of
+              // another outcome has no key, rather than one set to undefined.
+              ...("timeoutMs" in spec && { timeoutMs: (spec as TimedOutSpec).timeoutMs }),
+            })),
           })),
         };
       }),
