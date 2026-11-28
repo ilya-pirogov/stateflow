@@ -13,7 +13,7 @@ export { recordSessions } from "./recorder";
 export { parsePrint, replay } from "./replay";
 export { flowReport, reportChanges } from "./report";
 export { signalTable, signalTableMarkdown } from "./signal-table";
-export { type WalkMove, type WalkSamples, type WalkSubject, walk, walkPath } from "./walk";
+export { type WalkSamples, type WalkSubject, walk, walkPath } from "./walk";
 
 /**
  * Waits one macrotask, which runs only after the microtask queue is empty, so every promise reaction queued so far,

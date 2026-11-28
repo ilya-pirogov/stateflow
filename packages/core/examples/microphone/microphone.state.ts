@@ -21,7 +21,8 @@
  * live without a stream until the app closes it, and `dropped` when the microphone left live before the browser
  * answered.
  *
- * microphone.mmd beside this file is its diagram, which drawStates of @state-flow/tools draws from it and a walk of it.
+ * microphone.mmd beside this file is its diagram, which drawStates of @state-flow/tools draws from this file's code,
+ * with no walk.
  */
 import {
   type DisposableBox,

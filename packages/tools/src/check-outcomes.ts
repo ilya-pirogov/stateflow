@@ -9,7 +9,7 @@
  * a method of an interface, an overloaded function, `make()()`, `fn.bind(this)`) is listed as not followed.
  */
 import ts from "typescript";
-import { compile } from "./program";
+import { compile, walkCalls } from "./program";
 
 /** A declared outcome that no walked body answers. */
 interface OutcomeFinding {
@@ -38,7 +38,8 @@ interface OutcomeFinding {
  * checked on its own, so two implementations of one handler are each reported.
  */
 export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFinding[] {
-  const { checker, sources } = compile(options.tsconfig);
+  const program = compile(options.tsconfig);
+  const { checker, sources } = program;
 
   function at(node: ts.Node): string {
     const file = node.getSourceFile();
@@ -61,23 +62,6 @@ export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFi
     return factory ? checker.getTypeAtLocation(call) : undefined;
   }
 
-  /**
-   * What `expression` names: the declaration of its name, or the function a variable, property or parameter of that
-   * name is initialized with (`const finish: Implementation<R> = () => ...`), which its annotation hides from its type;
-   * `expression` itself when it names nothing, as a function written in place.
-   */
-  function declarationOf(expression: ts.Expression): ts.Node | undefined {
-    const symbol = checker.getSymbolAtLocation(expression);
-    if (symbol === undefined) {
-      return expression;
-    }
-    // An imported name is an alias of the one its module declares.
-    const declared = (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol).valueDeclaration;
-    return declared !== undefined && ts.hasOnlyExpressionInitializer(declared) && declared.initializer !== undefined
-      ? declared.initializer
-      : declared;
-  }
-
   /** The findings of `call`, `addHandler(<ref>, <implementation>)`, for the handler whose ref has the type `ref`. */
   function check(call: ts.CallExpression, ref: ts.Type): OutcomeFinding[] {
     // A declared handler's ref is a HandlerRef<id, declaration>; the declaration sits under a key only the engine
@@ -85,45 +69,14 @@ export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFi
     const [id, declaration] = checker.getTypeArguments(ref as ts.TypeReference);
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
-    const unfollowed = new Set<string>();
-    const walked = new Set<ts.Node>();
-
-    /**
-     * Walks the body of the function `site` names, or lists `site` when what it names is in the sources and is no
-     * function with a body there. A library's function is skipped.
-     */
-    function walk(site: ts.Expression): void {
-      const declaration = declarationOf(site);
-      if (declaration !== undefined && !sources.has(declaration.getSourceFile())) {
-        return;
+    const sites = walkCalls(program, call.arguments[1], (node) => {
+      const outcome = made(node);
+      if (outcome !== undefined && checker.isTypeAssignableTo(id, propertyType(outcome, "handler"))) {
+        found.add((propertyType(outcome, "name") as ts.StringLiteralType).value);
       }
-      const body =
-        declaration !== undefined && ts.isFunctionLike(declaration) && "body" in declaration
-          ? declaration.body
-          : undefined;
-      if (body === undefined) {
-        unfollowed.add(`${at(site)} ${site.getText()}`);
-      } else if (!walked.has(body)) {
-        // A recursive function is walked once.
-        walked.add(body);
-        visit(body);
-      }
-    }
-
-    /** Takes every call under `node`, its nested functions included: an answer, or a function to walk. */
-    function visit(node: ts.Node): void {
-      if (ts.isCallExpression(node)) {
-        const outcome = made(node);
-        if (outcome === undefined) {
-          walk(node.expression);
-        } else if (checker.isTypeAssignableTo(id, propertyType(outcome, "handler"))) {
-          found.add((propertyType(outcome, "name") as ts.StringLiteralType).value);
-        }
-      }
-      node.forEachChild(visit);
-    }
-
-    walk(call.arguments[1]);
+      return outcome !== undefined;
+    });
+    const unfollowed = [...new Set(sites.map((site) => `${at(site)} ${site.getText()}`))];
     return checker
       .getPropertiesOfType(outcomes)
       .filter((outcome) => checker.getPropertyOfType(checker.getTypeOfSymbol(outcome), "timeoutMs") === undefined)
@@ -132,7 +85,7 @@ export function checkOutcomes(options: { readonly tsconfig: string }): OutcomeFi
         handler: (id as ts.StringLiteralType).value,
         outcome: outcome.name,
         registered: at(call),
-        unfollowed: [...unfollowed],
+        unfollowed,
       }));
   }
 

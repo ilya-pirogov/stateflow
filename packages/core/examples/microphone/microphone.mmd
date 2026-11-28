@@ -8,7 +8,7 @@ stateDiagram-v2
     microphone.off --> microphone.off: setEnabled
     microphone.live --> microphone.off: close
     microphone.live --> microphone.live: setEnabled
-    microphone.live --> microphone?: resetEcho
+    microphone.live --> microphone.live: resetEcho
     microphone.live --> microphone.failed: streamEnded
     microphone.live --> microphone.live: gotStream
     microphone.live --> microphone.live: gotFallbackStream
@@ -25,10 +25,3 @@ stateDiagram-v2
   note right of microphone
     events: opened, failed
   end note
-%% only the moves a walk took: microphone.off open
-%% only the moves a walk took: microphone.live close
-%% not read, drawn to microphone?: microphone.live resetEcho
-%% only the moves a walk took: microphone.live streamEnded
-%% only the moves a walk took: microphone.live nothingAsked
-%% only the moves a walk took: microphone.live refused
-%% only the moves a walk took: microphone.failed open

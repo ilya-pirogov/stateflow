@@ -1,17 +1,12 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyFlow, type FlowConfig, type InstanceOf, lock, type Signal } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
-import {
-  microphoneFacts,
-  microphoneSignals,
-  microphoneState,
-  type OpenStream,
-} from "../../../core/examples/microphone/microphone.state";
-import { drawStates, standInBox, walk } from "..";
-import { door } from "./draw-states-door";
+import { driverState, media, producer, transport } from "../../../core/examples/examples";
+import { microphoneState } from "../../../core/examples/microphone/microphone.state";
+import { drawStates } from "..";
+import { door, gate, hatch, lift, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -33,7 +28,11 @@ writeFileSync(
 const core = fileURLToPath(new URL("../../../core/tsconfig.json", import.meta.url));
 
 describe("drawStates", () => {
-  it("draws what listStates lists, and a row that returns props as staying, read by the checker", () => {
+  // The door shows each rule once: shut's open is a transition, the row's move to temp, then from temp its end and
+  // its failed end; open's close is StateResult.ok with a failed end; shut's kick only refuses and stays, jammed's kick
+  // may return props and so stays beside its move; open's kick is also a row of shopDoor, another definition of the
+  // name, so it is not read.
+  it("draws what listStates lists, and each row by the factories of its state's variants that its code calls, labelled with the row", () => {
     expect(drawStates([door], { tsconfig: tools })).toBe(`stateDiagram-v2
   state door {
     state "shut" as door.shut
@@ -41,11 +40,17 @@ describe("drawStates", () => {
     state "open" as door.open
     state "jammed" as door.jammed
     [*] --> door.shut
-    door.shut --> door?: open
+    door.opening --> door.open: open
+    door.shut --> door.opening: open
+    door.opening --> door.jammed: open (failed end)
+    door.shut --> door.shut: kick
     door.shut --> door.shut: knocked
-    door.open --> door?: close
-    door.jammed --> door?: kick
-    door.jammed --> door?: heard
+    door.open --> door.shut: close
+    door.open --> door.jammed: close (failed end)
+    door.open --> door?: kick
+    door.jammed --> door.shut: kick
+    door.jammed --> door.jammed: kick
+    door.jammed --> door.shut: heard
     door.jammed --> door.jammed: late
     note right of door.open
       swing on transition: swung ok, stuck rejected
@@ -62,115 +67,157 @@ describe("drawStates", () => {
     state "free" as latch.free
     [*] --> latch.free
   }
-%% not read, drawn to door?: door.shut open
-%% not read, drawn to door?: door.open close
-%% not read, drawn to door?: door.jammed kick
-%% not read, drawn to door?: door.jammed heard
+%% not read, drawn to door?: door.open kick
 `);
   });
 
-  it("reads no row that another definition of the same name in the program also has", () => {
-    // The program's other door takes open by staying; this door's open is a transition.
-    expect(drawStates([door], { tsconfig: tools })).toContain("    door.shut --> door?: open\n");
+  it("draws a factory reached through a helper the row calls, and a row whose rows object is written outside defineFlow's call", () => {
+    expect(drawStates([gate], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state gate {
+    state "up" as gate.up
+    state "down" as gate.down
+    [*] --> gate.up
+    gate.up --> gate.down: lower
+    gate.down --> gate.up: raise
+  }
+`);
   });
 
-  it("draws a transition's targets from a walk's moves, and its end from the temporary variant", () => {
-    const diagram = drawStates([door], {
-      tsconfig: tools,
-      moves: [
-        { state: "door", from: "shut", message: "open", to: "opening" },
-        { state: "door", from: "opening", message: "open", to: "open" },
-      ],
-    });
-    expect(diagram).toContain("    door.shut --> door.opening: open\n    door.shut --> door.shut: knocked\n");
-    expect(diagram).toContain("    door.opening --> door.open: open\n");
-    expect(diagram).not.toContain("door?: door.shut open");
+  it("lists after the diagram a call it could not follow and draws what it did read, and draws to <state>? a row whose function it cannot follow", () => {
+    // The hatch's helper calls the callback it is given, a parameter; the callback, written in the row, is read.
+    // Shut's open is the function a call returns.
+    const file = fileURLToPath(new URL("./draw-states-door.ts", import.meta.url));
+    const line = readFileSync(file, "utf8").split("\n").indexOf("  return then(true);") + 1;
+    expect(drawStates([hatch], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state hatch {
+    state "open" as hatch.open
+    state "shut" as hatch.shut
+    [*] --> hatch.open
+    hatch.open --> hatch.shut: shut
+    hatch.shut --> hatch?: open
+  }
+%% not followed in hatch.open shut: ${file}:${line} then
+%% not read, drawn to hatch?: hatch.shut open
+`);
   });
 
-  it("draws a row the checker cannot read from a walk's moves, an outcome's under the outcome's name", () => {
-    const diagram = drawStates([door], {
-      tsconfig: tools,
-      moves: [
-        { state: "door", from: "open", message: "close", to: "shut" },
-        { state: "door", from: "jammed", message: "door.jammed.listen:heard", to: "shut" },
-      ],
-    });
-    expect(diagram).toContain("    door.open --> door.shut: close\n");
-    expect(diagram).toContain("    door.jammed --> door.shut: heard\n");
-    expect(diagram).not.toContain("door?: door.open close");
-    expect(diagram).not.toContain("door?: door.jammed heard");
+  it("draws each transition of a row from its own temp, a factory a helper builds in an argument taking that argument's role", () => {
+    expect(drawStates([lift], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state lift {
+    state "idle" as lift.idle
+    state "rising" as lift.rising
+    state "falling" as lift.falling
+    state "up" as lift.up
+    state "down" as lift.down
+    state "stuck" as lift.stuck
+    [*] --> lift.idle
+    lift.rising --> lift.up: call
+    lift.idle --> lift.rising: call
+    lift.rising --> lift.stuck: call (failed end)
+    lift.falling --> lift.down: call
+    lift.idle --> lift.falling: call
+    lift.falling --> lift.stuck: call (failed end)
+  }
+`);
   });
 
-  it("lists a row drawn from a walk's moves alone, as the walk may not have taken all of its moves", () => {
-    // kick stays until the third kick, then goes to shut; this walk saw only the stay.
-    const diagram = drawStates([door], {
-      tsconfig: tools,
-      moves: [{ state: "door", from: "jammed", message: "kick", to: "jammed" }],
-    });
-    expect(diagram).toContain("    door.jammed --> door.jammed: kick\n");
-    expect(diagram).toContain("\n%% only the moves a walk took: door.jammed kick\n");
+  it("draws the node's own instance, def(ctx), in the row's variant: a temp that keeps it, and ok's next that stays", () => {
+    expect(drawStates([valve], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state valve {
+    state "shut" as valve.shut
+    state "open" as valve.open
+    state "stuck" as valve.stuck
+    [*] --> valve.shut
+    valve.shut --> valve.open: turn
+    valve.shut --> valve.shut: turn
+    valve.shut --> valve.stuck: turn (failed end)
+    valve.shut --> valve.shut: hold
+    valve.shut --> valve.stuck: hold (failed end)
+  }
+`);
   });
 
-  it("draws the microphone example from a walk of it, as the file beside the example shows it", async () => {
-    const stream = standInBox<OpenStream>("stream");
-    const send = (signal: Signal) => async (target: object) => {
-      await using sending = await lock(target);
-      await sending(signal).done();
-    };
-    const { fixedPoint, moves } = await walk(
-      {
-        build(flow: FlowConfig) {
-          const target = {
-            microphone: microphoneState.off({
-              constraints: false,
-              stream: null,
-              fallback: false,
-              enabled: true,
-              error: null,
-            }),
-          };
-          applyFlow(target, [microphoneState], () => {}, flow);
-          return target;
-        },
-        definitions: [microphoneState],
-        actions: {
-          // done() waits for openStream's fold: awaited with the lock released, so the microphone takes signals meanwhile.
-          open: {
-            call: async (target) => {
-              const sending = await lock(target);
-              const done = sending(microphoneSignals.open({ constraints: true })).done();
-              await sending[Symbol.asyncDispose]();
-              await done;
-            },
-          },
-          close: { call: send(microphoneSignals.close()) },
-          mute: { call: send(microphoneSignals.setEnabled({ enabled: false })) },
-          resetEcho: { call: send(microphoneSignals.resetEcho()) },
-          // The browser ends the track of the stream the microphone holds. The sample below never is that stream: each
-          // step gets a new box of it.
-          trackEnded: {
-            fact: (target: { microphone: InstanceOf<typeof microphoneState> }) =>
-              target.microphone.stream === null
-                ? null
-                : microphoneFacts.streamEnded({ stream: target.microphone.stream }),
-          },
-        },
-        samples: {
-          facts: { streamEnded: { stream } },
-          outcomes: {
-            gotStream: { stream },
-            gotFallbackStream: { stream },
-            nothingAsked: undefined,
-            refused: { name: "x" },
-          },
-        },
-        invariants: {},
-        stepTime: 0,
-      },
-      { depth: 6, runs: 0, runLength: 0, seed: 1 },
-    );
-    expect(fixedPoint).toBe(true);
-    await expect(drawStates([microphoneState], { tsconfig: core, moves })).toMatchFileSnapshot(
+  it("draws the player: play, one named function of two rows, declares a transition, drawn once per arrow", () => {
+    expect(drawStates([driverState], { tsconfig: core })).toBe(`stateDiagram-v2
+  state driver {
+    state "idle" as driver.idle
+    state "activating" as driver.activating
+    state "active" as driver.active
+    state "failed" as driver.failed
+    [*] --> driver.idle
+    driver.activating --> driver.active: play
+    driver.idle --> driver.activating: play
+    driver.activating --> driver.failed: play (failed end)
+    driver.activating --> driver.idle: stop
+    driver.active --> driver.idle: stop
+    driver.active --> driver.active: loaded
+    driver.failed --> driver.activating: play
+    driver.failed --> driver.idle: stop
+    note right of driver.active
+      fetchManifest on transition: loaded ok, noManifest rejected
+      attach on enter: attached ok
+      detach on exit: detached ok
+    end note
+  }
+  note right of driver
+    events: playing, failed
+  end note
+`);
+  });
+
+  it("draws the session: media's rows enter the transport's and the producers' variants they build, labelled with the row", () => {
+    expect(drawStates([media, transport, producer], { tsconfig: core })).toBe(`stateDiagram-v2
+  state media {
+    state "idle" as media.idle
+    state "opening" as media.opening
+    state "active" as media.active
+    [*] --> media.idle
+    media.opening --> media.active: open
+    media.idle --> media.opening: open
+    media.opening --> media.idle: open (failed end)
+    media.opening --> media.idle: close
+    media.active --> media.active: addProducer
+    media.active --> media.active: addProducer (failed end)
+    media.active --> media.active: removeProducer
+    media.active --> media.idle: close
+  }
+  state transport {
+    state "closed" as transport.closed
+    state "open" as transport.open
+    [*] --> transport.closed
+    [*] --> transport.open: media.idle open
+    [*] --> transport.closed: media.opening close
+    [*] --> transport.closed: media.active close
+    transport.open --> transport.open: opened
+    note right of transport.open
+      connect on transition: opened ok
+      closeSocket on exit: disconnected ok
+    end note
+  }
+  state producer {
+    state "creating" as producer.creating
+    state "active" as producer.active
+    state "failed" as producer.failed
+    [*] --> producer.active: media.active addProducer
+    [*] --> producer.creating: media.active addProducer
+    [*] --> producer.failed: media.active addProducer (failed end)
+    producer.active --> producer.active: pause
+    producer.active --> producer.active: resume
+    producer.active --> producer.active: created
+    note right of producer.active
+      produce on transition: created ok
+      pauseOrResume on update: applied ok
+      closeProducer on exit: closed ok
+    end note
+  }
+  note right of producer
+    events: sending
+  end note
+`);
+  });
+
+  it("draws the microphone example from its source alone, as the file beside the example shows it", async () => {
+    await expect(drawStates([microphoneState], { tsconfig: core })).toMatchFileSnapshot(
       "../../../core/examples/microphone/microphone.mmd",
     );
   });

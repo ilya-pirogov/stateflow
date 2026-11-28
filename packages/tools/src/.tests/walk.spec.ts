@@ -615,20 +615,11 @@ it("refuses to start while a fact or a background outcome it moves by has no sam
 });
 
 it("moves by each fact a current variant has a row for, and by each outcome of an open background call that has a row, a timedOut by the clock", async () => {
-  // From off: plug, and mains (fitted has no row there). From warming, with the call open: plug, fitted, and the
-  // answers lit, burnt and cold (flicker has no row, and mains none in warming). Then plug and mains from off at 230.
+  // The steps counted: the first state, then from off plug and mains (fitted has no row there); at depth 2, from
+  // warming with the call open, plug, fitted and the answers lit, burnt and cold (flicker has no row, and mains none in
+  // warming), then plug and mains from off at 230.
   expect(await walk(lampSubject(lampSamples), bfs(1))).toMatchObject({ failure: null, steps: 3 });
-  const report = await walk(lampSubject(lampSamples), bfs(2));
-  expect(report).toMatchObject({ failure: null, steps: 10 });
-  expect(report.moves).toEqual([
-    { state: "lamp", from: "off", message: "plug", to: "warming" },
-    { state: "lamp", from: "off", message: "mains", to: "off" },
-    { state: "lamp", from: "warming", message: "fitted", to: "warming" },
-    { state: "lamp", from: "warming", message: "lamp.warming.warm:lit", to: "on" },
-    { state: "lamp", from: "warming", message: "lamp.warming.warm:burnt", to: "broken" },
-    // The engine answers a timedOut alone, so the walk moved the clock a second.
-    { state: "lamp", from: "warming", message: "lamp.warming.warm:cold", to: "off" },
-  ]);
+  expect(await walk(lampSubject(lampSamples), bfs(2))).toMatchObject({ failure: null, steps: 10 });
 });
 
 it("names an answer by its handler, outcome and node, and replays a path through it alone", async () => {
@@ -648,52 +639,4 @@ it("tells each DisposableBox of a sample, at any depth of its plain data, in a b
 it("tells apart a state where a call is open by its print, its open calls and its running actions, so it reaches a fixed point", async () => {
   // plug from warming changes nothing while the first plug still waits for the fold, and reaches the same state.
   expect(await walk(lampSubject(lampSamples), bfs(12))).toMatchObject({ failure: null, fixedPoint: true });
-});
-
-it("reports the moves of the object's own nodes, a transition's end under its dispatch's message, and none of another target its build sends to", async () => {
-  const go = defineSignal("go");
-  const poke = defineSignal("poke");
-  const job = defineState<{ n: number }>()
-    .name("job")
-    .signals({ go, poke })
-    .variant("idle", { initial: true })
-    .variant("waiting", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
-    })
-    .build();
-  defineFlow(job.idle, {
-    signals: {
-      go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)),
-      poke: (s) => ({ ...s, n: s.n + 1 }),
-    },
-  });
-  const subject: WalkSubject<{ job: Infer<typeof job> }> = {
-    build(flow) {
-      const other = { job: { n: 0 } };
-      applyFlow(other, [job], () => {}, flow);
-      dispatch(other, poke());
-      const target = { job: { n: 0 } };
-      applyFlow(target, [job], () => {}, flow);
-      return target;
-    },
-    definitions: [job],
-    actions: {
-      go: {
-        call: async (t) => {
-          await using send = await lock(t);
-          await send(go()).done();
-        },
-      },
-    },
-    invariants: {},
-    stepTime: 0,
-  };
-  const report = await walk(subject, bfs(2));
-  expect(report.failure).toBeNull();
-  expect(report.moves).toEqual([
-    { state: "job", from: "idle", message: "go", to: "waiting" },
-    { state: "job", from: "waiting", message: "go", to: "done" },
-  ]);
 });

@@ -1,11 +1,15 @@
 /**
- * The door draw-states.spec.ts draws. Its rows live outside the spec because drawStates' checker reads them from a
- * program, which leaves spec files out.
+ * The door draw-states.spec.ts draws. Its rows live outside the spec because drawStates reads them from a program,
+ * which leaves spec files out.
  *
  * Opening is a declared transition: shut takes open to the temporary opening, and the swing ends it in open, or in
  * jammed when it fails. Jammed listens in the background until it hears the door give, or gives up after 500 ms.
  *
- * `shopDoor` is another product's state of the same name, in the same program: its shut takes open by staying.
+ * `shopDoor` is another product's state of the same name, in the same program: its open takes kick by staying, as
+ * this door's open does. The gate is lowered through a helper, and its down's rows are written outside defineFlow's
+ * call. The hatch shuts through a callback handed to a helper, which the program cannot follow, and opens by a row a
+ * call returns. The lift goes up or down by one of two transitions, its up built by a helper; the valve keeps its own
+ * instance, `valve(ctx)`.
  */
 import {
   defineFact,
@@ -42,21 +46,110 @@ export const door = defineState<{ bolt: InstanceOf<typeof latch>; kicks: number 
   .build();
 
 defineFlow(door.shut, {
-  signals: { open: (d) => StateResult.transition(door.open(d), door.opening(d), door.jammed(d)) },
+  signals: {
+    open: (d) => StateResult.transition(door.open(d), door.opening(d), door.jammed(d)),
+    kick: () => StateResult.rejected("a shut door takes no kick"),
+  },
   facts: { knocked: (d) => ({ ...d }) },
 });
 
-defineFlow(door.open, { signals: { close: (d) => door.shut(d) } });
+defineFlow(door.open, {
+  // When the step into shut is refused, the door jams.
+  signals: { close: (d) => StateResult.ok(door.shut(d), door.jammed(d)), kick: (d) => ({ ...d, kicks: d.kicks + 1 }) },
+});
 
 defineFlow(door.jammed, {
   signals: { kick: (d) => (d.kicks > 2 ? door.shut(d) : { ...d, kicks: d.kicks + 1 }) },
   outcomes: { heard: (d) => door.shut(d), late: (d) => ({ ...d }) },
 });
 
-const shopDoor = defineState<{ opened: number }>()
+const shopDoor = defineState<{ kicks: number }>()
   .name("door")
-  .signals({ open: doorSignals.open })
-  .variant("shut", { initial: true })
+  .signals({ kick: doorSignals.kick })
+  .variant("open", { initial: true })
   .build();
 
-defineFlow(shopDoor.shut, { signals: { open: (d) => ({ ...d, opened: d.opened + 1 }) } });
+defineFlow(shopDoor.open, { signals: { kick: (d) => ({ ...d, kicks: d.kicks + 1 }) } });
+
+const gateSignals = { lower: defineSignal("lower"), raise: defineSignal("raise") };
+
+export const gate = defineState<{ height: number }>()
+  .name("gate")
+  .signals(gateSignals)
+  .variant("up", { initial: true })
+  .variant("down")
+  .build();
+
+function lowered(height: number) {
+  return gate.down({ height });
+}
+
+defineFlow(gate.up, { signals: { lower: () => lowered(0) } });
+
+const downRows = { signals: { raise: () => gate.up({ height: 1 }) } };
+
+defineFlow(gate.down, downRows);
+
+const hatchSignals = { shut: defineSignal("shut"), open: defineSignal("open") };
+
+export const hatch = defineState<{ latched: boolean }>()
+  .name("hatch")
+  .signals(hatchSignals)
+  .variant("open", { initial: true })
+  .variant("shut")
+  .build();
+
+function latched<T>(then: (latched: boolean) => T): T {
+  return then(true);
+}
+
+defineFlow(hatch.open, { signals: { shut: () => latched((latched) => hatch.shut({ latched })) } });
+
+function opening() {
+  return () => hatch.open({ latched: false });
+}
+
+defineFlow(hatch.shut, { signals: { open: opening() } });
+
+const liftSignals = { call: defineSignal<{ up: boolean }>("call") };
+
+export const lift = defineState<{ floor: number }>()
+  .name("lift")
+  .signals(liftSignals)
+  .variant("idle", { initial: true })
+  .variant("rising")
+  .variant("falling")
+  .variant("up")
+  .variant("down")
+  .variant("stuck")
+  .build();
+
+function raised(floor: number) {
+  return lift.up({ floor });
+}
+
+defineFlow(lift.idle, {
+  signals: {
+    call: (l, { up }) =>
+      up
+        ? StateResult.transition(raised(l.floor + 1), lift.rising(l), lift.stuck(l))
+        : StateResult.transition(lift.down(l), lift.falling(l), lift.stuck(l)),
+  },
+});
+
+const valveSignals = { turn: defineSignal("turn"), hold: defineSignal("hold") };
+
+export const valve = defineState<{ turns: number }>()
+  .name("valve")
+  .signals(valveSignals)
+  .variant("shut", { initial: true })
+  .variant("open")
+  .variant("stuck")
+  .build();
+
+defineFlow(valve.shut, {
+  signals: {
+    turn: (v, _signal, ctx) => StateResult.transition(valve.open(v), valve(ctx), valve.stuck(v)),
+    hold: (v, _signal, ctx) => StateResult.ok(valve(ctx), valve.stuck(v)),
+  },
+});

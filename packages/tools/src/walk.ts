@@ -52,17 +52,6 @@ export interface WalkSamples {
   readonly outcomes: Readonly<Record<string, object | undefined>>;
 }
 
-/**
- * A change of one node that a walk saw committed: a node of `state` went from variant `from` to variant `to` on the
- * message `message`. Not one of the moves a path names, which are what a step takes.
- */
-export interface WalkMove {
-  readonly state: string;
-  readonly from: string;
-  readonly message: string;
-  readonly to: string;
-}
-
 /** What the walk drives. */
 export interface WalkSubject<T extends object> {
   /**
@@ -366,16 +355,9 @@ function begin<T extends object>(
   return begun;
 }
 
-/** The state and the variant of `instance`, by name: its variant's id is "<state>.<variant>". */
-function stateAndVariantOf(instance: StateInstance): [state: string, variant: string] {
-  const variant = stateVar(instance)[Symbol.toStringTag];
-  return [String(stateVar(instance)).slice(0, -variant.length - 1), variant];
-}
-
 /**
  * One step: a new object started from `start`, the moves `since` taken on it in order, the clock advanced after each,
- * and the checks walk's doc names. Returns the state reached or the failure. `saw` is told each change of a node that a
- * step of the object committed.
+ * and the checks walk's doc names. Returns the state reached or the failure.
  */
 async function step<T extends object>(
   subject: WalkSubject<T>,
@@ -383,12 +365,7 @@ async function step<T extends object>(
   start: WalkStart,
   since: Array<[string, Move<T>]>,
   path: string[],
-  saw: (change: WalkMove) => void,
 ): Promise<Reached<T> | WalkFailure> {
-  // The moves of nodes the tap was told, with their targets: the tap hears every flow of the page, and the object is
-  // known only once its build returned.
-  const committed: Array<[object, WalkMove]> = [];
-  let object: T | undefined;
   try {
     const clock = new TestClock();
     // The errors handlers gave, the world's answers: a mock's, a dummy's or an added handler's; a declared handler
@@ -410,24 +387,17 @@ async function step<T extends object>(
             worlds.add(error);
           }
         },
-        ended(target, { result: { error }, changes, signal }) {
+        ended(target, { result: { error }, changes }) {
           commits.set(target, (commits.get(target) ?? 0) + changes.length);
           if (error !== null && !(error instanceof TransitionAborted) && !worlds.has(error)) {
             failed.add(target);
-          }
-          for (const { old, next } of changes) {
-            // A node that was or becomes empty, or whose position held another state, made no move of one state.
-            if (old !== undefined && next !== undefined && stateAndVariantOf(old)[0] === stateAndVariantOf(next)[0]) {
-              const [state, from] = stateAndVariantOf(old);
-              const to = stateAndVariantOf(next)[1];
-              committed.push([target, { state, from, message: signal[Symbol.toStringTag], to }]);
-            }
           }
         },
       }),
     );
     // The walk stands in on the object and on each target its build sends to. It does not stand in page-wide: another
     // walk may run meanwhile, and its objects keep their own stand-ins.
+    let object: T;
     {
       using building = new DisposableStack();
       onFirstDispatch(building, (target) => scope.use(holdOn(target, listed, held)));
@@ -482,12 +452,6 @@ async function step<T extends object>(
     };
   } catch {
     return { check: "nothing throws outside the action", path };
-  } finally {
-    for (const [target, move] of committed) {
-      if (target === object) {
-        saw(move);
-      }
-    }
   }
 }
 
@@ -497,9 +461,8 @@ function stepFrom<T extends object>(
   listed: Listed,
   from: Reached<T>,
   move: [string, Move<T>],
-  saw: (change: WalkMove) => void,
 ): Promise<Reached<T> | WalkFailure> {
-  return step(subject, listed, from.start, [...from.since, move], [...from.path, move[0]], saw);
+  return step(subject, listed, from.start, [...from.since, move], [...from.path, move[0]]);
 }
 
 /** The generator mulberry32: each call returns the next draw, an unsigned 32-bit integer. */
@@ -564,11 +527,7 @@ function mulberry32(seed: number): () => number {
  * `steps` the steps taken (the first state's, those of facts that did not apply, and one that failed, included);
  * `depth` the longest path of a step; `fixedPoint` whether breadth first reached every state there is before its
  * bound; `failure` the first failure, null when none: breadth first, its path is a shortest one; in a random run, the
- * path the run took; `moves` each change of a node that a step of an object committed, not of another target the
- * object sends to, once, in the order first seen: the node's state, its variant before and
- * after (the same when it stayed), and the name of the message (FlowTapStep.signal), a transition's end's being its
- * dispatch's. A node that was or becomes empty makes none. `walkPath(subject, failure.path)` runs that path alone and
- * fails alike.
+ * path the run took. `walkPath(subject, failure.path)` runs that path alone and fails alike.
  *
  * Limits. Time and timers do not carry from a step to the next: a timer still pending when a step ends is gone. The
  * walk forks states, not the world: a boxed value is one value for every object started from a state that holds it,
@@ -607,17 +566,8 @@ export async function walk<T extends object>(
     depth: 0,
     fixedPoint: false,
     failure: null as WalkFailure | null,
-    moves: [] as WalkMove[],
   };
   const seen = new Set<string>();
-  const movesSeen = new Set<string>();
-  const saw = (change: WalkMove) => {
-    const key = JSON.stringify(change);
-    if (!movesSeen.has(key)) {
-      movesSeen.add(key);
-      report.moves.push(change);
-    }
-  };
   // One step's result, counted; returns the state reached and whether it is new, or null on a failure.
   const count = (result: Reached<T> | WalkFailure) => {
     report.steps += 1;
@@ -631,7 +581,7 @@ export async function walk<T extends object>(
     report.states = seen.size;
     return { reached: result, isNew };
   };
-  const first = count(await step(subject, listed, {}, [nothing], [], saw));
+  const first = count(await step(subject, listed, {}, [nothing], []));
   if (first === null) {
     return report;
   }
@@ -639,7 +589,7 @@ export async function walk<T extends object>(
   // A for-of over an array also visits the elements pushed while it runs: the queue grows as it is expanded.
   for (const from of queue) {
     for (const move of from.path.length < options.depth ? from.moves : []) {
-      const taken = count(await stepFrom(subject, listed, from, move, saw));
+      const taken = count(await stepFrom(subject, listed, from, move));
       if (taken === null) {
         return report;
       }
@@ -657,7 +607,7 @@ export async function walk<T extends object>(
     for (let turn = 0; turn < options.runLength && at.moves.length > 0; turn++) {
       // The index is below the length.
       const move = at.moves[draw() % at.moves.length] as [string, Move<T>];
-      const taken = count(await stepFrom(subject, listed, at, move, saw));
+      const taken = count(await stepFrom(subject, listed, at, move));
       if (taken === null) {
         return report;
       }
@@ -678,15 +628,14 @@ export async function walkPath<T extends object>(
 ): Promise<WalkFailure | null> {
   const listed = listedOf(subject.definitions);
   checkSamples(listed, subject.samples);
-  const ignore = () => {};
-  let result = await step(subject, listed, {}, [nothing], [], ignore);
+  let result = await step(subject, listed, {}, [nothing], []);
   for (const name of path) {
     if ("check" in result) {
       return result;
     }
     // A path names a move from each state it passes.
     const move = result.moves.find(([named]) => named === name) as [string, Move<T>];
-    result = await stepFrom(subject, listed, result, move, ignore);
+    result = await stepFrom(subject, listed, result, move);
   }
   return "check" in result ? result : null;
 }
