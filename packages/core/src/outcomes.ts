@@ -6,6 +6,18 @@
  * StateManager.addHandler), and the implementation answers through one factory per declared outcome (see
  * {@link Answers}).
  *
+ * The words the comments here build on:
+ * - target: the object applyFlow set a flow up on, whose props hold the flow's top-level states (flow.ts).
+ * - snapshot: a target's top-level instances by state name, frozen (FlowSnapshot in state.ts).
+ * - node: one place in the tree of a target's states, a top-level state or a nested state its props hold (tree.ts).
+ * - step: one change of a target's states from one snapshot to the next, whose handlers run before it commits; it
+ *   commits whole or not at all (runStep in flow.ts).
+ * - row: what defineFlow gives a variant for one signal, fact or outcome, a function that decides what the node
+ *   becomes; a signal's row is also called its reducer (defineFlow in state.ts, the rows' types in rows.ts).
+ * - fold: an outcome taken into the state by a row: inside the step that called its handler (fold in reducers.ts), or,
+ *   for a background handler's answer, as a step of its own (background.ts).
+ * - moment: when a declared handler runs, its `on` (see {@link Moment}).
+ *
  * @example ```ts
  * const microphone = defineState<{ constraints: Constraints; stream: DisposableBox<Stream> | null }>()
  *   .name("microphone")
@@ -97,10 +109,94 @@ export function timedOut(ms: number): TimedOutSpec {
 }
 
 /**
- * A background handler (see HandlerSpec). `args` builds its arguments from the node's committed instance; `outcomes`
- * are what its implementation may answer, by name, and a timedOut that the engine answers.
+ * An enter handler. It runs before the commit of a step that enters the variant at a node, on the instance entered and
+ * the snapshot the step prepared. An ok outcome with data folds into the node through the variant's row of its name
+ * (see defineFlow), and every other state with a row of that name takes it; a rejected outcome refuses the step, and
+ * the failed step's FAILURE gets its name and its data (see FailureData); an ignored outcome, or an ok one without
+ * data, changes nothing.
  */
-export interface BackgroundSpec<TProps = any, TDefs = any> {
+interface EnterSpec<TProps = any, TDefs = any> {
+  readonly on: "enter";
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+}
+
+/**
+ * An update handler. It runs before the commit of a step that gives a node another instance of the variant, on the new
+ * instance and the snapshot the step prepared, and only when its arguments changed: when what its builder makes from
+ * the new instance, on the snapshot the step prepared, and from the instance before, on the snapshot the step started
+ * from, differ (see HandlerSpec), or the builder throws on the instance before; a throw on the new instance is the
+ * handler's Error. Its outcomes do what an enter handler's do (see {@link EnterSpec}).
+ */
+interface UpdateSpec<TProps = any, TDefs = any> {
+  readonly on: "update";
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+}
+
+/**
+ * An exit handler. It runs before the commit of a step that leaves the variant at a node, on the instance left: a
+ * rejected outcome refuses the step, and the failed step's FAILURE gets its name and its data; an ok one carries no
+ * data, since the node keeps no instance of the variant to fold it into. It gets no signal: it releases, and makes
+ * nothing to release when its step does not commit.
+ */
+interface ExitSpec<TProps = any, TDefs = any> {
+  readonly on: "exit";
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<Plain | OutcomeSpec<"rejected">>>>;
+}
+
+/**
+ * A commit handler. It runs right after the commit of a step that entered the variant, with the committed instance and
+ * snapshot. It cannot refuse, so it answers ok or ignored, without data, and its outcome is only logged: a throw is
+ * logged as its Error, and a promise it returns is not awaited, its rejection reported with console.error.
+ */
+interface CommitSpec<TProps = any, TDefs = any> {
+  readonly on: "commit";
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly outcomes: Readonly<Record<string, Plain>>;
+}
+
+/**
+ * A transition handler, only on a variant declared `{ async: true }`. It is part of the work of a declared transition
+ * whose end enters the variant (see StateResult.transition), with arguments built on the snapshot the end prepared, and
+ * the transition's AbortSignal. An ok outcome with data folds into the node at the transition's end through the
+ * variant's row of its name, and every other state with a row of that name takes it in the end step; a rejected
+ * outcome, a throw or a rejection ends the transition in its failed, whose FAILURE gets the outcome's name and its
+ * data. Its signal aborts when the work's outcome will not commit, with a TransitionAborted whose kind says why. Once
+ * it has aborted, the engine drops whatever the handler answers or throws; a DisposableBox its outcome carries the
+ * engine disposes.
+ */
+interface TransitionSpec<TProps = any, TDefs = any> {
+  readonly on: "transition";
+  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+}
+
+/**
+ * A background handler, which runs while the target's lock is free. It starts once a step that enters the variant at a
+ * node has committed, still inside that step, with the arguments its builder makes from the committed instance and an
+ * AbortSignal of its own. One with no implementation does not start, and nothing starts for an initial or a start
+ * instance, which no step entered. The node stays in the variant and takes signals meanwhile.
+ *
+ * A step that gives the node another instance of the variant keeps the handler running while the builder makes the
+ * same arguments from the instance before, on the snapshot the step started from, and from the new one, on what it
+ * committed (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the run is
+ * aborted, and the handler starts again with the new arguments when an implementation or a stand-in (see
+ * replaceHandlers) is set for it; a new start records a throw on the new instance. It runs once per entry: once it
+ * answered or threw, another instance of the variant does not start it again. A step that leaves the variant at the
+ * node aborts the run, and so does disposeFlow: its signal aborts with a TransitionAborted of kind dropped or disposed,
+ * and an answer after that is dropped.
+ *
+ * `outcomes` are what its implementation may answer, by name, and a `timedOut(ms)` that the engine answers when the
+ * handler has not answered within `ms`; its signal then aborts, and the implementation's answer after that is dropped.
+ * Otherwise its answer, at once or by a promise, is a step of its own once it settles, decided by the variant's row of
+ * the outcome's name and by other states' rows of that name (see defineFlow), and the `done()` of the send whose step,
+ * or whose transition's end, started the handler waits for it. A throw, or a rejected promise, is recorded as its
+ * `error` and changes no state. The DisposableBoxes of an answer's data that no committed state holds afterwards are
+ * disposed.
+ */
+interface BackgroundSpec<TProps = any, TDefs = any> {
   readonly on: "background";
   readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
@@ -109,7 +205,7 @@ export interface BackgroundSpec<TProps = any, TDefs = any> {
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
 
-/** The outcome `O`, but not a timedOut, which the engine answers for a background handler only. */
+/** The outcome `O`, except a timedOut, which the engine answers for a background handler only. */
 type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
 
 // Type-only key: no object holds it at run time.
@@ -129,8 +225,9 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 }
 
 /**
- * A call, a handler that a row asks for instead of a change, by answering `StateResult.call(ref, args)` (see there for
- * when it runs). Its outcomes carry no data, so it folds nothing into the state and leaves nothing to release.
+ * A call, a handler that a row asks for instead of a change, by answering `StateResult.call(ref, args)`: it runs in
+ * that row's step, after the step's enter handlers, and only then (see StateResult.call). Its outcomes carry no data,
+ * so it folds nothing into the state and leaves nothing to release.
  */
 export interface CallSpec {
   readonly on: "call";
@@ -139,63 +236,23 @@ export interface CallSpec {
 }
 
 /**
- * A handler declared on a variant: when it runs (`on`), how its arguments are built (`args`), and what it may answer
- * (`outcomes`). This is where what each moment does is stated; the options of a variant, StateManager, Implementation
- * and defineFlow each add only their own part.
+ * A handler declared on a variant: when it runs (`on`, its {@link Moment}), how its arguments are built (`args`), and
+ * what it may answer (`outcomes`). Each moment's contract is stated at its own type: {@link EnterSpec},
+ * {@link UpdateSpec}, {@link ExitSpec}, {@link CallSpec}, {@link CommitSpec}, {@link TransitionSpec} and
+ * {@link BackgroundSpec}; the options of a variant, StateManager, Implementation and defineFlow each add only their own
+ * part. EnterSpec, UpdateSpec and TransitionSpec have one shape and differ only in when they run.
  *
  * `args` builds the arguments from the node's instance and a reducer's ctx, in reducer scope, so a builder reads the
  * instance and the snapshot and nothing else, as a reducer does, and a Box.deref there throws; a call's arguments are
  * passed by the row that asks for it instead (see {@link CallSpec}).
  *
- * - `enter` and `update` run before the commit of a step that enters the variant at a node, or gives the node another
- *   instance of it, on the instance entered or updated and the snapshot the step prepared. An update handler runs only
- *   when its arguments changed: when what its builder makes from the new instance, on the step's target, and from the
- *   instance before, on the snapshot the step started from, differ (see below), or the builder throws on the instance
- *   before; a throw on the new instance is the handler's Error. An ok outcome with data folds into the node through the
- *   variant's row of its name (see defineFlow), and every other state with a row of that name takes it; a rejected
- *   outcome refuses the step, and the failed step's FAILURE gets its name and its data (see FailureData); an ignored
- *   outcome, or an ok one without data, changes nothing.
- * - `exit` runs before the commit of a step that leaves the variant at a node, on the instance left: a rejected outcome
- *   refuses the step, and the failed step's FAILURE gets its name and its data; an ok one carries no data, since the
- *   node keeps no instance of the variant to fold it into.
- * - `call` runs in its step after the step's enter handlers, only when a row of the variant answers
- *   `StateResult.call(ref, args)` (see {@link CallSpec}).
- * - `commit` runs right after the commit of a step that entered the variant, with the committed instance and snapshot.
- *   It cannot refuse, so it answers ok or ignored, without data, and its outcome is only logged: a throw is logged as
- *   its Error, and a promise it returns is not awaited, its rejection reported with console.error.
- * - `transition`, only on a variant declared `{ async: true }`, is part of the work of a declared transition whose end
- *   enters the variant (see StateResult.transition), with arguments built on the end's target, and the transition's
- *   AbortSignal. An ok outcome with data folds into the node at the transition's end through the variant's row of its
- *   name, and every other state with a row of that name takes it in the end step; a rejected outcome, a throw or a
- *   rejection ends the transition in its failed, whose FAILURE gets the outcome's name and its data. Its signal aborts
- *   when the work's outcome will not commit, with a TransitionAborted whose kind says why. Once it has aborted, the
- *   engine drops whatever the handler answers or throws; a DisposableBox its outcome carries the engine disposes.
- * - `background` runs while the target's lock is free. It starts once a step that enters the variant at a node has
- *   committed, still inside that step, with the arguments its builder makes from the committed instance and an
- *   AbortSignal of its own. One with no implementation does not start, and nothing starts for an initial or a start
- *   instance, which no step entered. The node stays in the variant and takes signals meanwhile. A step that gives the
- *   node another instance of the variant keeps the handler running while the builder makes the same arguments from the
- *   instance before, on the snapshot the step started from, and from the new one, on what it committed (compared as an
- *   update handler's are); when they differ, or the builder throws, the run is aborted, and the handler starts again
- *   with the new arguments when an implementation or a stand-in (see replaceHandlers) is set for it; a new start
- *   records a throw on the new instance. It runs once per entry: once it answered or threw, another instance of the
- *   variant does not start it again. A step that leaves the variant at the node aborts the run, and so does
- *   disposeFlow: its signal aborts with a TransitionAborted of kind dropped or disposed, and an answer after that is
- *   dropped. A `timedOut(ms)` among the outcomes is answered by the engine when the handler has not answered within
- *   `ms`, and its signal then aborts; the implementation's answer after that is dropped. Otherwise its answer, at once
- *   or by a promise, is a step of its own once it settles, decided by the variant's row of the outcome's name and by
- *   other states' rows of that name (see defineFlow), and the `done()` of the send whose step, or whose transition's
- *   end, started the handler waits for it. A throw, or a rejected promise, is recorded as its `error` and changes no
- *   state. The DisposableBoxes of an answer's data that no committed state holds afterwards are disposed.
- *
  * An enter, update, exit or call handler runs inside its step (see StateManager for the order). The step's AbortSignal,
- * which all of them but an exit handler get, aborts when the step does not commit, whatever kept it from committing: a
- * handler refused or threw, an outcome did not fold, another state's answer to it failed, the outcomes broke a
+ * which an enter, update or call handler gets, aborts when the step does not commit, whatever kept it from committing:
+ * a handler refused or threw, an outcome did not fold, another state's answer to it failed, the outcomes broke a
  * DisposableBox rule, or a throw stopped the step before its commit. Nothing undoes what the handler did, so on the
  * abort it releases what it made in that call; a DisposableBox its outcome carries the engine disposes instead, unless
- * the states committed after hold it (see DisposableBox). Once the step commits, the signal never aborts. An exit
- * handler gets no signal: it releases, and makes nothing to release when its step does not commit. A handler runs in
- * every step that enters, updates or leaves its variant at its node, so one dispatch may call it twice for one
+ * the states committed after hold it (see DisposableBox). Once the step commits, the signal never aborts. A handler
+ * runs in every step that enters, updates or leaves its variant at its node, so one dispatch may call it twice for one
  * instance: in a refused step and again in the failed step after it, when that step enters, updates or leaves the same
  * instance at that node (see StateResult.ok), or in a declared transition's refused end and again in its failed end.
  * What it does at once must bear a second call; a release that must happen once waits for the commit in a commit
@@ -213,23 +270,17 @@ export interface CallSpec {
  * on a snapshot that holds it already.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
-  | BackgroundSpec<TProps, TDefs>
+  | EnterSpec<TProps, TDefs>
+  | UpdateSpec<TProps, TDefs>
+  | ExitSpec<TProps, TDefs>
   | CallSpec
-  | {
-      readonly on: "enter" | "update" | "transition";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
-    }
-  | {
-      readonly on: "exit";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, NotTimedOut<Plain | OutcomeSpec<"rejected">>>>;
-    }
-  | {
-      readonly on: "commit";
-      readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
-      readonly outcomes: Readonly<Record<string, Plain>>;
-    };
+  | CommitSpec<TProps, TDefs>
+  | TransitionSpec<TProps, TDefs>
+  | BackgroundSpec<TProps, TDefs>;
+
+/** The moments a declared handler runs at, its `on`: enter, update, exit, call, commit, transition and background
+ * (see each at its member of {@link HandlerSpec}). */
+export type Moment = HandlerSpec["on"];
 
 /** A variant's declared handlers, by name. */
 export type HandlerSpecs = Readonly<Record<string, HandlerSpec>>;
@@ -280,14 +331,14 @@ export interface DelegatingOutcome<Id extends string = string, Name extends stri
   onCommit(...delegates: Array<() => void>): DelegatingOutcome<Id, Name>;
 }
 
-/** The names of the outcomes `O` that an implementation answers: all but a timedOut, which the engine answers. */
+/** The names of the outcomes `O` that an implementation answers: all except a timedOut, which the engine answers. */
 type AnsweredNames<O> = { [N in keyof O]: O[N] extends TimedOutSpec ? never : N }[keyof O] & string;
 
 /** Any outcome an implementation of the declared handler `R` may answer. */
 export type AnswerOf<R> = Outcome<IdOf<R>, AnsweredNames<OutcomesOf<R>>>;
 
 /**
- * The factories by which an implementation of `R` answers, one per declared outcome but a timedOut:
+ * The factories by which an implementation of `R` answers, one per declared outcome except a timedOut:
  * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. The answer carries the
  * reason its outcome declares.
  */
@@ -305,8 +356,8 @@ type AnswerMade<R, N extends string> =
     ? DelegatingOutcome<IdOf<R>, N>
     : Outcome<IdOf<R>, N>;
 
-/** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes`: one per outcome but a
- * timedOut, which the engine answers (see {@link Answers}). */
+/** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes`: one per outcome except
+ * a timedOut, which the engine answers (see {@link Answers}). */
 export function answersOf(
   id: string,
   outcomes: HandlerSpec["outcomes"],
@@ -354,14 +405,18 @@ export function checkedOutcome(returned: unknown, id: string): Outcome {
 // Type-only key: no object holds it at run time.
 declare const NO_OUTCOME: unique symbol;
 
-// noOutcome is built as a factory's outcome is, with no delegates, so checkedOutcome takes it; with no name and no
-// data, HandlerResult.of makes it a plain OK, so a step that takes it needs no case of its own.
 /**
  * What a stand-in set through replaceHandlers answers to let its handler do nothing: an ok that names no outcome, so
  * the step goes on, nothing folds and no result records it. Its type is no handler's outcome, so no implementation
  * that addHandler takes can return it.
  */
-export const noOutcome = Object.freeze({ kind: "ok", [DELEGATES]: [] }) as unknown as { readonly [NO_OUTCOME]: true };
+export const noOutcome = Object.freeze({
+  kind: "ok",
+  // No name and no data, so HandlerResult.of makes a plain OK of it, and a step that takes it needs no case of its own.
+  // HandlerResult.of also reads every outcome's commit delegates (see delegatesOf), so it carries an empty list, as a
+  // factory's outcome with none does. checkedOutcome takes noOutcome by identity.
+  [DELEGATES]: [],
+}) as unknown as { readonly [NO_OUTCOME]: true };
 
 /** @internal The commit delegates `answered`, an outcome an answer factory made, carries, in the order they run. */
 export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {

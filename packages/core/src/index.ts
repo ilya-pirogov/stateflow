@@ -36,6 +36,7 @@ export {
   Answers,
   HandlerRef,
   ignored,
+  Moment,
   noOutcome,
   OutcomeRecord,
   ok,

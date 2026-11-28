@@ -136,6 +136,13 @@ describe("State Management Module", () => {
       }
     });
 
+    it("build() refuses a variant named events through a string, which the declared events would take the place of (SF091)", () => {
+      const fromConfig: string = "events";
+      expect(() =>
+        defineState<{ n: number }>().name("bag").variant("idle", { initial: true }).variant(fromConfig).build(),
+      ).toThrow("bag: a variant cannot be named events: the definition has a member of that name");
+    });
+
     it("should throw error when building without variants", () => {
       expect(() => {
         defineState<{ count: number }>().name("counter").signals(signals).build();

@@ -1,8 +1,8 @@
 /**
  * The background handlers (`on: "background"`), which run without the lock: their runs, the timeout of an outcome with
- * timeoutMs, and an answer's step. flow.ts calls the three *BackgroundRuns from runStep, takeAnswer from dispatchNow,
- * awaitBackgroundRuns and endBackgroundRun; an answer comes back through its lock, dispatchNow, queueBehindTransition,
- * prepareDispatch, runPlan and finish, a run through the handler helpers the steps share. None runs while modules load.
+ * timeoutMs, and an answer's step. flow.ts calls the three *BackgroundRuns from afterCommit, awaitBackgroundRuns and
+ * endBackgroundRun; an answer comes back through lock, newRun, queueBehindTransition, prepareDispatch, runPlan and
+ * finish, a run through the handler helpers the steps share. None runs while modules load.
  */
 import {
   argsChanged,
@@ -10,11 +10,11 @@ import {
   callDeclared,
   type DispatchRun,
   deferred,
-  dispatchNow,
   disposeCarried,
   errorRecord,
   finish,
   lock,
+  newRun,
   prepareDispatch,
   prepareSnapshot,
   queueBehindTransition,
@@ -67,10 +67,10 @@ export type BackgroundRun = {
 type Folded = { records: OutcomeRecord[]; result: Result | null };
 
 /** The key under which a background run's answer travels in its message (see answerMessage). */
-export const ANSWER = Symbol("ANSWER");
+const ANSWER = Symbol("ANSWER");
 
 /** A background run's answer as the engine dispatches it (see OutcomeMessage), carrying the run and the outcome. */
-export type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { backgroundRun: BackgroundRun; outcome: Outcome } };
+type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { backgroundRun: BackgroundRun; outcome: Outcome } };
 
 /**
  * Ends the background run of each node that `done`, a committed step, left in the variant that declares the handler
@@ -253,14 +253,16 @@ function answerBackgroundRun(
 }
 
 /**
- * Dispatches `message`, the answer of `backgroundRun`, and resolves to the result of its step, or to
- * the end of the transition that step declared:
- * - while the lock whose send started the run is held, as a send of that lock, and while no lock is held, as a bare
- *   dispatch: at once, or behind a pending transition as such a send waits, so it commits before that lock's release.
- *   A release hands the lock straight to the next waiter (see lock), so while no lock is held none is waited for;
- * - while another lock is held, as the send of a lock of its own, taken behind the holder and the callers queued
- *   before it.
- * Being async, it rejects with what the dispatch throws.
+ * Dispatches `message`, the answer of `backgroundRun`, and resolves to the result of its step, or to the end of the
+ * transition that step declared. The lock held when the answer comes decides how:
+ * - no lock: as a bare dispatch, since no caller waits for the lock (a release hands it straight to the next waiter,
+ *   see lock);
+ * - the lock whose send started the run: as a send of that lock, so it commits before that lock's release;
+ * - another lock: as the first send of a lock of its own, taken behind the holder and the callers queued before it. A
+ *   holder that awaits the done() of the send that started the run deadlocks: the fold waits for that holder's
+ *   release.
+ * In the first two cases it runs at once, or behind a pending transition as a send waits. Being async, it rejects with
+ * what the dispatch throws.
  */
 async function foldAnswer(
   target: object,
@@ -272,32 +274,36 @@ async function foldAnswer(
   if (holder === null || holder === backgroundRun.lockId) {
     const result =
       meta.pending.length === 0
-        ? dispatchNow(target, meta, message, {}, holder)
-        : queueBehindTransition(meta, message, {}, holder);
+        ? dispatchAnswer(target, meta, message, holder)
+        : queueBehindTransition(meta, message, () => dispatchAnswer(target, meta, message, holder));
     return result.done();
   }
   const send = await lock(target);
   try {
-    return await send(message).done();
+    // lock() made this lock the holder and waited for the pending transitions (see sync), so meta.lockHolder is its id
+    // and nothing queues the answer. On a disposed flow lock() resolves at once, and the answer gets what every send
+    // there gets: Rejected, with no step and no entry (see lock).
+    const result = meta.disposed ? send(message) : dispatchAnswer(target, meta, message, meta.lockHolder);
+    return await result.done();
   } finally {
     await send[Symbol.asyncDispose]();
   }
 }
 
 /**
- * Runs the step of `outcome`, the answer of `backgroundRun`, on the committed snapshot: the row of the
- * run's variant decides it at the run's node, and other states' rows of its name take it (see {@link reduceOutcome}).
- * The background runs that step starts join no done(): only the runs a send's steps start do. An answer whose run ended
- * while it waited for its turn, so that it is no longer its node's run, is Ignored: unlike one that arrives after its
- * run ended (see onBackgroundRunAnswered), it was sent already, so its turn has an entry, as every queued send's has.
+ * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch: the
+ * taps are told it (see newRun), and its step runs on the committed snapshot: the row of the run's variant decides it
+ * at the run's node, and other states' rows of its name take it (see {@link reduceOutcome}). Unlike a signal, it is
+ * not refused when a declared handler has nothing set (see checkHandlersSet in flow.ts), since it only finishes what a
+ * send started. The background runs that step starts join no done(): only the runs a send's steps start do. An answer
+ * whose run ended while it waited for its turn, so that it is no longer its node's run, is Ignored: unlike one that
+ * arrives after its run ended (see onBackgroundRunAnswered), it was sent already, so its turn has an entry, as every
+ * queued send's has.
  */
-export function takeAnswer(
-  run: DispatchRun,
-  committed: FlowSnapshot,
-  backgroundRun: BackgroundRun,
-  outcome: Outcome,
-): Result {
-  const { meta } = run;
+function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMessage, lockId: symbol | null): Result {
+  const { backgroundRun, outcome } = message[ANSWER];
+  const run = newRun(target, meta, message, {}, null, lockId);
+  const committed = prepareSnapshot(target, meta);
   const key = backgroundRunKey(backgroundRun.call, backgroundRun.ref);
   if (meta.backgroundRuns.get(key) !== backgroundRun) {
     const dropped = `${String(run.signal)} came after its background handler's run ended; the answer is dropped`;

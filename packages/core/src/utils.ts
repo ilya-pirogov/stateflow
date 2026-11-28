@@ -46,7 +46,7 @@ export class StateFlowError extends Error {
 
 /**
  * Why a transition's AbortSignal aborted: the reason of every abort of the signal its transition handlers get, and of
- * a background handler's signal (see HandlerSpec). On every kind the result of the work or
+ * a background handler's signal (see BackgroundSpec). On every kind the result of the work or
  * of the background handler will not commit, so a handler releases what it acquired:
  * - `aborted`: an abort of the transition (`send(signal, { abort: true })`) was accepted: "aborted by <signal>".
  * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a background handler did not answer

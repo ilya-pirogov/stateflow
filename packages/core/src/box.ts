@@ -99,7 +99,7 @@ export class Box<T> {
   /**
    * True when `other` is a Box wrapping the same value (reference identity). Safe in ANY scope; never reads contents.
    *
-   * @param other - The value to compare against; anything but a Box gives false.
+   * @param other - The value to compare against; anything except a Box gives false.
    */
   equals(other: unknown): boolean {
     return other instanceof Box && this.#value === other.#value;

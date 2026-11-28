@@ -143,7 +143,7 @@ export function reduce(
  * the flow's order, every one on `snapshot`, with the outcome's data for the signal, its answer read as a signal
  * reducer's (see {@link normalize}), and their verdicts merged in that order.
  *
- * The nodes of the answering node's state do not take the outcome, but for the answering node itself when `outcome`,
+ * The nodes of the answering node's state do not take the outcome, except the answering node itself when `outcome`,
  * the background handler's outcome as its message names it, is given: that node takes it by its variant's row, as a
  * signal's row, so it may move the node or declare a transition. An outcome answered inside a step folds into its node
  * instead (see {@link fold}). Every other node answers with a next only: a transition, a failed or a call is an Error,
@@ -509,9 +509,9 @@ export type OutcomeToFold = { call: HandlerCall; name: string | typeof FAILURE; 
 export type OutcomeWithData = OutcomeToFold & { name: string };
 
 /**
- * Folds `outcomes` into `snapshot`, the step's target, in their order: each one's row gets the node as folded so far,
- * and what it returns takes the node's place. A failure is the step's failure (see {@link foldOne}): it stops the fold,
- * or in a floor step, which commits whatever happens, skips that outcome and is kept.
+ * Folds `outcomes` into `snapshot`, the snapshot the step prepared, in their order: each one's row gets the node as
+ * folded so far, and what it returns takes the node's place. A failure is the step's failure (see {@link foldOne}): it
+ * stops the fold, or in a floor step, which commits whatever happens, skips that outcome and is kept.
  *
  * @returns The snapshot as folded, frozen; the failure, or in a floor step the merge of every failure, null when none
  *   failed; and `taken`, the outcomes that folded, in their order.
@@ -541,11 +541,11 @@ export function fold(
 
 /**
  * The node at `call.path` in `snapshot` with the outcome folded in by its variant's row `name`, which runs in reducer
- * scope with the node, the data and a ctx that reads `snapshot` (the step's target as folded so far) and carries the
- * node's key as ctx.key. An Error, the step's failure, when the variant has no reducer of that name, the reducer throws
- * (a parser's throw on its props included) or returns neither props nor an instance of the node's variant, or its
- * return changes a nested state (those change only through steps, whose handlers run) or, in a keyed set, the element's
- * key.
+ * scope with the node, the data and a ctx that reads `snapshot` (the snapshot the step prepared, as folded so far)
+ * and carries the node's key as ctx.key. An Error, the step's failure, when the variant has no reducer of that name,
+ * the reducer throws (a parser's throw on its props included) or returns neither props nor an instance of the node's
+ * variant, or its return changes a nested state (those change only through steps, whose handlers run) or, in a keyed
+ * set, the element's key.
  */
 function foldOne(snapshot: FlowSnapshot, { call, name, data }: OutcomeToFold): StateInstance | Result {
   const cur = instanceAt(snapshot, call.path) as StateInstance;

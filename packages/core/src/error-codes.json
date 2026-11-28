@@ -411,7 +411,7 @@
   },
   "SF091": {
     "message": "<name>: a variant cannot be named <variant>: the definition has a member of that name",
-    "cause": "A variant was named after a member the definition, a function, has already: its items() method, the name and length every function has, or caller and arguments, which a function inherits and which throw when set.",
+    "cause": "A variant was named after a member the definition, a function, has already: its items() method, its declared events, the name and length every function has, or caller and arguments, which a function inherits and which throw when set.",
     "fix": "Name the variant otherwise."
   },
   "SF092": {

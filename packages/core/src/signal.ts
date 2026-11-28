@@ -153,9 +153,9 @@ function defineMessage<TArgs extends Record<string, unknown> | void, K extends "
 /**
  * A reducer's third argument. A top-level state's definition called on it reads that state in the snapshot the reducer
  * runs on: `power(ctx).on`. A signal reducer runs on the snapshot from before the signal; a row that folds its own
- * node's outcome on the step's target as folded so far, and one that takes another state's outcome on the snapshot the
- * step started from. A nested state reads its parent through `parent`. It is frozen, so a write to it fails: in
- * strict-mode code, which modules and classes are, it throws, and the throw is the reducer's Error.
+ * node's outcome on the snapshot the step prepared, as folded so far, and one that takes another state's outcome on
+ * the snapshot the step started from. A nested state reads its parent through `parent`. It is frozen, so a write to it
+ * fails: in strict-mode code, which modules and classes are, it throws, and the throw is the reducer's Error.
  */
 export interface ReducerContext<TDefs = any> {
   /** The parent's instance in the reducer's snapshot; undefined at the top level, and for an exit handler's builder

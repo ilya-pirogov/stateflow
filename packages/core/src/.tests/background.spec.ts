@@ -4,6 +4,7 @@ import ts from "typescript";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import {
+  addFlowTap,
   applyFlow,
   DisposableBox,
   defineFlow,
@@ -1657,6 +1658,32 @@ describe("a background handler, which does not hold the lock", () => {
       };
       expect(await behind(anotherHolder)).toBe(1);
       expect(await behind(pendingTransition)).toBe(1);
+    });
+
+    it("an answer that waits behind another holder runs no step once the flow is disposed: no entry, no tap told", async () => {
+      const mic = defineMic();
+      const { calls, implementation } = controlled<OpenTrack>();
+      const { target, entries } = applyMic(mic, implementation);
+      const told: string[] = [];
+      const removeTap = addFlowTap({
+        dispatched(_target, signal) {
+          told.push(String(signal));
+        },
+        handled() {},
+        ended() {},
+      });
+      dispatch(target, open());
+      await lock(target);
+      calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
+      await tick();
+      const [entriesBefore, toldBefore] = [entries.length, told.length];
+
+      disposeFlow(target);
+      await tick();
+      removeTap();
+
+      expect(entries.slice(entriesBefore)).toEqual([]);
+      expect(told.slice(toldBefore)).toEqual([]);
     });
   });
 

@@ -194,13 +194,13 @@ export abstract class Result {
    * result itself for every other result. Applies a deferred `expect()` to that outcome.
    *
    * When the send's steps, its own and the ends of the transitions it declared, started background handlers (see
-   * HandlerSpec), it resolves once each answer has folded or the handler ended, to the merge (see merge) of the outcome
-   * above with the result of each answer's fold. Its `outcomes` hold the records of the send's step (a transition's
-   * temp step), of each end, and then, per background handler in the order they started, the handler's own record and
-   * those of its fold's step. Background handlers that a fold started are not waited for. An answer folds under the
-   * lock whose send started its handler while that lock is held, so done() awaited inside that lock resolves; awaited
-   * under a later lock of the same target, it waits for that lock's release and never resolves, as settled() does under
-   * one's own lock.
+   * BackgroundSpec), it resolves once each answer has folded or the handler ended, to the merge (see merge) of the
+   * outcome above with the result of each answer's fold. Its `outcomes` hold the records of the send's step (a
+   * transition's temp step), of each end, and then, per background handler in the order they started, the handler's own
+   * record and those of its fold's step. Background handlers that a fold started are not waited for. An answer folds
+   * under the lock whose send started its handler while that lock is held, so done() awaited inside that lock resolves;
+   * awaited under a later lock of the same target, it waits for that lock's release and never resolves, as settled()
+   * does under one's own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;

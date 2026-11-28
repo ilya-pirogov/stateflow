@@ -12,6 +12,7 @@ import {
   type HandlerRef,
   type HandlerSpec,
   type HandlerSpecs,
+  type Moment,
   type SpecOf,
 } from "./outcomes";
 import { HandlerResult, type Result, Verdict } from "./result";
@@ -45,8 +46,8 @@ export type Implementation<R extends HandlerRef> =
 
 /**
  * What an implementation of `R` gets besides its arguments: `answer`, the factories of its outcomes, and the
- * AbortSignal of its moment, `signal`, but for an exit and a commit handler, which release and make nothing to release
- * when the step does not commit.
+ * AbortSignal of its moment, `signal`, except for an exit and a commit handler, which release and make nothing to
+ * release when the step does not commit.
  */
 type ToolsOf<R extends HandlerRef> =
   SpecOf<R> extends { readonly on: "exit" | "commit" }
@@ -62,7 +63,7 @@ export type Implementations = Map<HandlerRef, Untyped>;
 /** What stands in for every declared handler of a target while replaceHandlers is in force: the function the engine
  * calls in place of the handler `handler` in one call of it, as it would call an implementation. `at` says the moment
  * the handler is declared at and the path of the node it runs on, as the log and the outcome records name it. */
-export type StandIn = (handler: HandlerRef, at: { readonly on: HandlerSpec["on"]; readonly path: string }) => Untyped;
+export type StandIn = (handler: HandlerRef, at: { readonly on: Moment; readonly path: string }) => Untyped;
 
 /** A declared handler of a variant that runs on a target: its ref, its declaration, and what runs for it, the
  * target's stand-in or its implementation. */
@@ -72,14 +73,12 @@ export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Unt
  * The declared handlers of `variant` at the moment `on` that run on a target's node at `path` (the path as the log
  * names it, a HandlerCall's `name`), in the order the variant declares them, each with what runs for it: while the
  * target's stand-in is in force, a call of what the stand-in gives for it at that moment on that node; otherwise the
- * implementation its setup registered. One with neither does not run: a stand-in disposed while a transition's end or a
- * background handler's answer was still to come leaves a handler with nothing set, which only the next send refuses
- * (see dispatch).
+ * implementation its setup registered. One with neither does not run.
  */
 export function declaredFor(
   sources: { readonly implementations: Implementations; readonly standIn: StandIn | null },
   variant: StateVariant,
-  on: HandlerSpec["on"],
+  on: Moment,
   path: string,
 ): Declared[] {
   const { standIn } = sources;
@@ -89,6 +88,8 @@ export function declaredFor(
       const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
       const implementation: Untyped | undefined =
         standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref, { on, path })(args, tools);
+      // Nothing is set only when a stand-in was disposed while a transition's end or a background handler's answer was
+      // still to come: the target's next send refuses the handler (see checkHandlersSet in flow.ts).
       return implementation === undefined ? [] : [{ ref, spec, implementation }];
     });
 }

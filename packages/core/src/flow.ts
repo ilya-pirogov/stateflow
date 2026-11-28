@@ -1,7 +1,22 @@
 /**
  * Applies flows to targets and dispatches signals to them: applyFlow, lock and its send, the abort of a pending
  * transition, subscribers and disposeFlow. The background handlers' runs are in background.ts, the declared events and
- * their listeners in events.ts.
+ * their listeners in events.ts. Target, snapshot, node, step, row and fold are defined in outcomes.ts.
+ *
+ * The words the comments here build on:
+ * - next: the instance a reducer's answer gives its node, which its step commits, or a declared transition's end once
+ *   its work succeeded (StateResult in result.ts).
+ * - temp: the instance a declared transition keeps its node in while its work runs; the dispatch's first step, the
+ *   temp step, commits it.
+ * - failed: the instance a reducer names for its node in case its step is refused, or its declared transition fails;
+ *   the failed step after the refusal, or the transition's failed end, commits it.
+ * - declaring node: the node whose reducer answered with a declared transition (DeclaredAnswer in reducers.ts).
+ * - face: the snapshot that commits when every reducer's answer takes its next (or every one its temp, or its failed)
+ *   (tree.ts).
+ * - adopt: to rebuild an instance a reducer built from another one onto that other one as a step committed it, so the
+ *   children the reducer kept come as they stand committed (tree.ts).
+ * - floor: a failed step, which commits whatever its handlers answer; their refusals become Errors of its result.
+ * - delivery point: where the declared events of what committed since the last one are decided (events.ts).
  *
  * @example ```ts
  * const audio = defineState<{ volume: number }>()
@@ -37,18 +52,15 @@
  * ```
  */
 import {
-  ANSWER,
-  type AnswerMessage,
   awaitBackgroundRuns,
   type BackgroundRun,
   endBackgroundRun,
   endLeftBackgroundRuns,
   restartChangedBackgroundRuns,
   startEnteredBackgroundRuns,
-  takeAnswer,
 } from "./background";
 import { DisposableBox, madeDisposableBoxes } from "./box";
-import { type Listener, tellEvents, tellRelease } from "./events";
+import { type Listener, tellCommit, tellRelease } from "./events";
 import {
   type Declared,
   declaredFor,
@@ -175,8 +187,8 @@ const disposedValues = new WeakSet<object>();
  * - a send queued behind a transition: its `dispatched` and the rest at its turn, after that transition's `ended`;
  * - a muted dispatch: as any other, though it writes no entry;
  * - a dispatch a handler makes to another target: that target's tellings inside the handler's call, so before the
- *   handler's own `handled`, but for the end of a transition it declares with work, which comes as its work settles;
- * - disposeFlow with a transition pending: nothing more of it but the late answers.
+ *   handler's own `handled`, except for the end of a transition it declares with work, which comes as its work settles;
+ * - disposeFlow with a transition pending: nothing more of it except the late answers.
  */
 export type FlowTap = {
   /** `signal` is dispatched to `target`, before its reducers run: a send, a bare dispatch, a queued send at its turn,
@@ -201,9 +213,9 @@ export type FlowTap = {
   ): void;
   /**
    * One step of `target` ended: told once for every log entry its dispatch writes, or would write when it is muted;
-   * after the step committed, or was refused, and its commit handlers ran: inside the dispatch, but for a transition's
-   * end and an accepted abort's step, told when the work settles or the wait ends. `step` tells the step only; it gives
-   * no way into the engine, and every tap gets the same object, which the engine does not freeze.
+   * after the step committed, or was refused, and its commit handlers ran: inside the dispatch, except for a
+   * transition's end and an accepted abort's step, told when the work settles or the wait ends. `step` tells the step
+   * only; it gives no way into the engine, and every tap gets the same object, which the engine does not freeze.
    */
   ended(target: object, step: FlowTapStep): void;
 };
@@ -255,9 +267,9 @@ export function addFlowTap(tap: FlowTap): () => void {
 
 /**
  * The handlers `target`'s flow declares, as plain data JSON.stringify writes as it is: each with its variant as
- * "<state>.<variant>", its kind (the moment it runs at: enter, exit, update, transition, commit, background or call),
- * its declared name, and `set`, what runs for it: "stand-in" while replaceHandlers is in force, else "implementation"
- * when addHandler registered one; null when none is, which a send refuses (see dispatch).
+ * "<state>.<variant>", its kind (the moment it runs at, a Moment), its declared name, and `set`, what runs for it:
+ * "stand-in" while replaceHandlers is in force, else "implementation" when addHandler registered one; null when none
+ * is, which a send refuses (see dispatch).
  *
  * They are the handlers of the definitions of the target's states and of those their `.holds()` declare, at any depth,
  * in pre-order, each definition's variants in its keys' order and each variant's handlers in their declaration's order.
@@ -386,8 +398,12 @@ export type StateFlowMeta = {
    * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still needs
    * the handlers the other removes. */
   inStep: boolean;
-  /** The lock holder's sends made while a transition is pending; reduced in order once the last one ended. */
+  /** The sends made while a transition is pending (see QueuedSend); run in order once the last pending transition
+   * ended. */
   queue: QueuedSend[];
+  /** The id of the lock that holds the target or is being taken: lock() sets it before it waits for the pending
+   * transitions (see sync), and a release hands it straight to the next waiter. Null only while no lock is held or
+   * being taken. */
   lockHolder: symbol | null;
   /** FIFO waiters. Each carries its OWN lock id so dispose() can hand ownership
    * over directly (set lockHolder = next.id) with no null-gap window. disposeFlow resolves every waiter and hands
@@ -589,7 +605,7 @@ export type DispatchRun = {
 
 /**
  * A transition handler as its transition's work calls it, on the node of `call`: its ref, whose id names it in the log,
- * and `invoke`, which calls it on the end's target as planned, with the transition's signal.
+ * and `invoke`, which calls it on the snapshot planned for the end, with the transition's signal.
  */
 type PlannedWork = {
   call: HandlerCall;
@@ -635,12 +651,11 @@ type Transition = {
   resolve: (outcome: Result) => void;
 };
 
-/** A send the lock holder made while a transition was pending, the id of the lock it was made under, and the settle of
- * its pending result. */
+/** A send made while a transition was pending, by a lock holder or as a background handler's answer: its signal, the
+ * dispatch that runs it at its turn, and the settle of its pending result. */
 type QueuedSend = {
   signal: Signal;
-  options: DispatchOptions;
-  lockId: symbol | null;
+  dispatch: () => Result;
   settle: (outcome: Result | Promise<Result>) => void;
 };
 
@@ -1013,7 +1028,7 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
       if (meta.pending.length > 0) {
         return options.abort
           ? abortTransition(target, meta, signal, options, id)
-          : queueBehindTransition(meta, signal, options, id);
+          : queueBehindTransition(meta, signal, () => dispatchNow(target, meta, signal, options, id));
       }
 
       return dispatchNow(target, meta, signal, options, id);
@@ -1069,7 +1084,7 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
 
 /** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry; `aborted` is set on an
  * abort's. */
-function newRun(
+export function newRun(
   target: object,
   meta: StateFlowMeta,
   signal: Signal,
@@ -1120,26 +1135,21 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
 
 /**
  * Reduces `signal` from the committed snapshot and runs what its reducers decided, as a send of the lock `lockId`, null
- * for a bare dispatch; a background run's answer goes to {@link takeAnswer} instead. Does not check the lock, a pending
- * transition or re-entry: its callers do. A signal, unlike an answer, which only finishes what a send started, runs
- * only once every declared handler is set (see checkHandlersSet). When the steps started background runs, the result's
- * done() waits for them too (see {@link awaitBackgroundRuns}).
+ * for a bare dispatch. Does not check the lock, a pending transition or re-entry: its callers do. Throws SF103 unless
+ * every declared handler is set (see checkHandlersSet). When the steps started background runs, the result's done()
+ * waits for them too (see {@link awaitBackgroundRuns}).
  */
-export function dispatchNow(
+function dispatchNow(
   target: object,
   meta: StateFlowMeta,
   signal: Signal,
   options: DispatchOptions,
   lockId: symbol | null,
 ): Result {
-  const answer = (signal as Partial<AnswerMessage>)[ANSWER];
   // The taps are told the dispatch first, so a tool that stands in for the handlers of each target it is told of
   // does so before the check.
   const run = newRun(target, meta, signal, options, null, lockId);
   const committed = prepareSnapshot(target, meta);
-  if (answer !== undefined) {
-    return takeAnswer(run, committed, answer.backgroundRun, answer.outcome);
-  }
   if (!meta.checked) {
     checkHandlersSet(target, meta);
   }
@@ -1275,7 +1285,7 @@ function findConflict(reduction: Reduction): Result | null {
  * The plan's step checks: an Error when a step of the plan enters an asynchronous variant, or a face it may commit
  * breaks one of the DisposableBox rules (see {@link findBoxError}); null when none does.
  *
- * No step may make a node enter an asynchronous variant but the end of a declared transition into it, whose work is
+ * No step may make a node enter an asynchronous variant except the end of a declared transition into it, whose work is
  * that variant's transition handlers. The variant's mark decides, whatever handlers are set. Every other step is
  * synchronous, so none of these may enter one:
  * - `first`: to next, or to the temp face (which is next without a transition);
@@ -1601,10 +1611,8 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
 /**
  * Runs a prepared step: its exit, update and enter handlers and the calls its reducers asked for (see
  * StateResult.call), the fold of the outcomes with data the update and enter handlers answered into the nodes whose
- * handlers answered them, the answers of the other states that take those outcomes (see {@link answerOutcomes}), the
- * commit of what that gives, then the commit delegates: `delegates` first, then those the handlers' outcomes carry, of
- * every round, in the order of their calls (see DelegatingOutcome.onCommit), then the commit handlers, then the
- * disposal of the DisposableBoxes the step carried that the committed states do not hold (see {@link disposeCarried}).
+ * handlers answered them, the answers of the other states that take those outcomes (see {@link answerOutcomes}), and
+ * the commit of what that gives; then what follows a commit (see {@link afterCommit}).
  *
  * The handlers of the moments see the instances as the reducers declared them; the commit, the delegates, the commit
  * handlers, the subscribers and the entry's changes see them folded.
@@ -1613,7 +1621,8 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
  * its own: at a declared transition's end (see {@link reachNext}), its work's outcomes with data and the end's face
  * before they folded in; in a failed step, what the refused step before it carried (see {@link runFailedStep}). At the
  * end, `delegates` are those its work's results carry, which the end step runs before its own handlers' and drops with
- * them when it does not commit.
+ * them when it does not commit. In a temp step, `starting` are the transitions its dispatch declared (see
+ * {@link afterCommit}).
  *
  * When other states took a result, a further round runs the handlers of the nodes their answers change, on the target
  * with the results folded in, and folds the outcomes with data those handlers answer, which other states may take in
@@ -1626,9 +1635,6 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
  * transition) is a floor, which commits whatever its handlers return instead: every moment runs, every outcome that
  * folds folds, the commit and the commit handlers run, and the refusals come back with what it committed. Its first
  * fold starts with FAILURE (see {@link failureOutcomes}).
- *
- * In a temp step (`starting`, the transitions its dispatch declared), they are pending from the commit on, so a commit
- * handler that calls sync() or lock() waits for their ends.
  *
  * The update, enter and call handlers of every round get the step's AbortSignal, which aborts when the step does not
  * commit, whatever stopped it, and never once it committed (see Implementation). A throw that stops the step before its
@@ -1657,12 +1663,13 @@ function runStep(
   const floor = failure !== null;
   const controller = new AbortController();
 
-  // The given ones, then those the rounds add; a step that does not commit drops them all unrun.
+  // The given ones, then those the outcomes of every round carry, in the order of their calls (see
+  // DelegatingOutcome.onCommit); a step that does not commit drops them all unrun.
   const delegates: DelegateCall[] = [...givenDelegates];
 
   // What the step carries, whose DisposableBoxes are disposed when the committed states after it do not hold them: the
-  // outcomes with data, those given, then those of every round; and the snapshots, those given, the step's target, then
-  // that of every further round, which holds what the round before folded and answered.
+  // outcomes with data, those given, then those of every round; and the snapshots, those given, the one the step
+  // prepared, then that of every further round, which holds what the round before folded and answered.
   const outcomesWithData: OutcomeWithData[] = [...givenOutcomesWithData];
   const planned: FlowSnapshot[] = [...givenPlanned, step.to];
 
@@ -1708,40 +1715,7 @@ function runStep(
     logChanges(collector, done.changes);
     applyState(target, meta, done.changes, collector);
     run.committed = done.changes;
-    meta.pending.push(...starting);
-    // A delivery point of declared events: a commit made while no lock is held or being taken, and a temp step, whose
-    // transitions a lock's release waits for, so the application sees the temp while their work runs. lock() sets
-    // lockHolder before it waits for the pending transitions, so a commit made during that wait, while the lock is
-    // being taken, is told at that lock's release.
-    if (meta.lockHolder === null) {
-      // With no lock held or being taken, every commit before this one was told at once or at its lock's release, so
-      // the states last told are those this step started from, its own diff is what changed since, and `to` is what
-      // applyState just committed.
-      collector.logEvents(tellEvents(meta, to, done.changes));
-    } else if (starting.length > 0) {
-      // The commits this lock made before this step are not told yet: the diff starts at the states last told.
-      collector.logEvents(tellEvents(meta, to, prepareStep(meta, meta.toldStates, to).changes));
-    }
-
-    // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.
-    for (const { call, name, delegate } of delegates) {
-      try {
-        delegate();
-      } catch (err) {
-        collector.logHandler(call.name, "commit", name, Verdict.error(err));
-      }
-    }
-
-    runCommitHandlers(meta, done.enter, to, collector);
-
-    // The states before the step did not stay either.
-    disposeCarried(meta, [step.from, ...planned], outcomesWithData, to);
-
-    // After the commit, still inside the step guard: a background run's synchronous part, and its signal's abort
-    // listeners, can no more dispatch to or dispose the target than a handler can.
-    endLeftBackgroundRuns(meta, done);
-    restartChangedBackgroundRuns(run, done);
-    startEnteredBackgroundRuns(run, done);
+    afterCommit(run, done, starting, delegates, planned, outcomesWithData);
     return { committed: to, refusal };
   } catch (err) {
     controller.abort();
@@ -1750,6 +1724,45 @@ function runStep(
   } finally {
     meta.inStep = false;
   }
+}
+
+/**
+ * What a step does once it committed `done`; `delegates`, `planned` and `outcomesWithData` are what runStep collected
+ * for it. `starting`, the transitions a temp step's dispatch declared, are pending first, so a commit handler that calls
+ * sync() or lock() waits for their ends.
+ */
+function afterCommit(
+  run: DispatchRun,
+  done: Step,
+  starting: readonly Transition[],
+  delegates: readonly DelegateCall[],
+  planned: readonly FlowSnapshot[],
+  outcomesWithData: readonly OutcomeWithData[],
+): void {
+  const { meta, collector } = run;
+  const { from, to } = done;
+  meta.pending.push(...starting);
+  collector.logEvents(tellCommit(meta, to, done.changes, starting.length > 0));
+
+  // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.
+  for (const { call, name, delegate } of delegates) {
+    try {
+      delegate();
+    } catch (err) {
+      collector.logHandler(call.name, "commit", name, Verdict.error(err));
+    }
+  }
+
+  runCommitHandlers(meta, done.enter, to, collector);
+
+  // The states before the step did not stay either.
+  disposeCarried(meta, [from, ...planned], outcomesWithData, to);
+
+  // After the commit, still inside the step guard: a background run's synchronous part, and its signal's abort
+  // listeners, can no more dispatch to or dispose the target than a handler can.
+  endLeftBackgroundRuns(meta, done);
+  restartChangedBackgroundRuns(run, done);
+  startEnteredBackgroundRuns(run, done);
 }
 
 /**
@@ -1860,8 +1873,8 @@ function runRound(
 }
 
 /**
- * Takes each outcome with data among `folded.taken`, the outcomes a fold into a step's target folded, as a fact of
- * the flow: the other states' answers to it compose into `folded.snapshot` (see {@link answerOutcome}), on top of the
+ * Takes each outcome with data among `folded.taken`, the outcomes folded into the snapshot a step prepared, as a fact
+ * of the flow: the other states' answers to it compose into `folded.snapshot` (see {@link answerOutcome}), on top of the
  * answers to the outcomes before it. An outcome whose fold failed, which a floor step skipped at its node, reaches no
  * other state, and FAILURE is no outcome: only the failed step's own nodes take it. `from` is the snapshot the step
  * started from, where those reducers run, and `declared` the transitions whose temps the step commits, none in any
@@ -1899,7 +1912,7 @@ function answerOutcomes(
   }
 
   // Not checked where an answer failed, which stops the step anyway, nor where nothing folded: the snapshot is then
-  // the step's target, which the plan checked, or at a transition's end reachNext checks.
+  // the one the step prepared, which the plan checked, or at a transition's end reachNext checks.
   const boxed =
     floor || failures.length > 0 || folded.taken.length === 0 || madeDisposableBoxes === 0
       ? null
@@ -2032,7 +2045,7 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  *   its reducer asked for, with the arguments it passed, if it has an implementation.
  * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, in its tools; an exit
  *   handler gets none.
- * - Which run: all of them, but an update handler only when its arguments changed: when what its builder makes from the
+ * - Which run: all of them; an update handler only when its arguments changed: when what its builder makes from the
  *   new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from, differ
  *   (see {@link argsChanged}). Otherwise it is not called, logged or recorded. In a later round too the instance
  *   before is the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold
@@ -2231,7 +2244,7 @@ function runCommitHandlers(
  * first step is one, which commits the temp face: temp at each declaring node and every other answer's next (see
  * {@link runTempStep}). Then, in pre-order, each transition without work ends at once, inside this call; and then each
  * other one's work starts (see {@link startWork}), on its end as planned from what committed last (see
- * {@link plannedEnd}), so a work's target holds the ends that ran inside this call.
+ * {@link plannedEnd}), so the snapshot a work runs on holds the ends that ran inside this call.
  *
  * @returns A pending result whose done() resolves, once every transition ended, to the merge of their ends' outcomes;
  *   that merge itself when none has work, as every end then runs inside this call; or the failed path's result when a
@@ -2321,7 +2334,7 @@ function newTransition(run: DispatchRun, declared: DeclaredAnswer): Transition {
 /**
  * Runs the temp step of the dispatch of `transitions`, a full step with the dispatch's other answers, written to the
  * dispatch's entry, marked temp; one that changes nothing makes no call and commits nothing new, as any step. The
- * transitions are pending from the commit on (see {@link runStep}). The entry is finished before the work is planned,
+ * transitions are pending from the commit on (see {@link afterCommit}). The entry is finished before the work is planned,
  * so it records the pending result, `ends`, even when a transition turns out to have no work and its end, in an entry
  * of its own, runs inside the send. A refused temp step follows ok's rules: the failed path runs (see
  * {@link failPath}) and no transition starts, so no next commits: the failed step takes over each next's face as
@@ -2374,8 +2387,8 @@ function endFace(from: FlowSnapshot, declared: DeclaredAnswer, x: StateInstance)
 }
 
 /**
- * Starts the work of `t`: each planned transition handler, called on `endTo`, the end's target as planned when the work
- * starts (see {@link plannedEnd}), before any fold, with the arguments its builder makes there (see argsOf) and the
+ * Starts the work of `t`: each planned transition handler, called on `endTo`, the snapshot planned for the end when the
+ * work starts (see {@link plannedEnd}), before any fold, with the arguments its builder makes there (see argsOf) and the
  * transition's signal, all at once. Their synchronous parts run inside the step guard, so none dispatches to or
  * disposes its own target. Each work's result goes to {@link onWorkSettled} as it settles, unless the timer ends the
  * transition first (see {@link onTimeout}). The signal aborts at every end that commits none of the work's results, and
@@ -2459,14 +2472,14 @@ function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
     const failure = result.copy().withHandlerName(work.ref.id).withStateUpdating(`transition ${work.call.name}`);
     const reason = transitionFailed(failure);
     endTransition(t, failure, reason);
-    drainQueue(target, meta);
+    drainQueue(meta);
     t.controller.abort(reason);
     return;
   }
   if (t.works.every((other) => other.result !== null)) {
     meta.timers.clearTimeout(t.timer);
     const { refused } = endTransition(t, null);
-    drainQueue(target, meta);
+    drainQueue(meta);
     if (refused !== null) {
       t.controller.abort(transitionFailed(refused.refusal));
     }
@@ -2497,7 +2510,7 @@ function onTimeout(t: Transition): void {
     `${pathName(declared.node.path)} did not reach ${String(declared.next[VARIANT])} within ${declared.transition.timeoutMs} ms`,
   );
   endTransition(t, Verdict.error(reason), reason);
-  drainQueue(t.run.target, t.run.meta);
+  drainQueue(t.run.meta);
   t.controller.abort(reason);
 }
 
@@ -2525,13 +2538,14 @@ function endTransition(
   reason: TransitionAborted | null = null,
 ): { outcome: Result; refused: Refused | null } {
   const cause = reason?.kind === "timeout" ? "timeout" : null;
-  const run = {
-    // Keeps the send's backgroundRuns: the runs this end starts join the send's done() (see awaitBackgroundRuns).
+  const run: DispatchRun = {
     ...t.run,
     collector: new ResultCollector(t.run.meta.name, t.run.signal),
     works: t.works,
     committed: undefined,
     outcomes: workRecords(t.works, reason),
+    // The send's own list, shared: the runs this end starts join the send's done() (see awaitBackgroundRuns).
+    backgroundRuns: t.run.backgroundRuns,
   };
   const { target, meta } = run;
   meta.pending.splice(meta.pending.indexOf(t), 1);
@@ -2573,7 +2587,7 @@ function endTransition(
  * {@link answerOutcomes}), and the end step commits what that gives, so its handlers see the fold and the answers. The
  * commit delegates the work's results carry run first when it commits, in the order of the works. Returns null when
  * next committed; otherwise what kept it from committing: the fold's or an answer's failure, a DisposableBox rule the
- * end's target breaks, the end step's refusal, or a throw from the end step as an Error. Only the refused end step
+ * snapshot the end prepared breaks, the end step's refusal, or a throw from the end step as an Error. Only the refused end step
  * hands over what it carried, the work's results and next's face as planned among it, to the failed end (see
  * {@link runFailedStep}): after a failed fold or answer, or a broken box rule, those are disposed as the work's signal
  * aborts (see {@link startWork}), and an end step that threw disposed what it carried already.
@@ -2842,7 +2856,7 @@ function completeAbort(
   }
   // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending; the last
   // end drains.
-  drainQueue(target, meta);
+  drainQueue(meta);
   return outcome;
 }
 
@@ -2887,24 +2901,20 @@ function adoptReduction(reduction: Reduction, C: FlowSnapshot): Reduction {
 
 //#endregion
 
-/** Queues a send of the lock `lockId` behind the pending transitions; it is reduced after the last end, in order. */
-export function queueBehindTransition(
-  meta: StateFlowMeta,
-  signal: Signal,
-  options: DispatchOptions,
-  lockId: symbol | null,
-): Result {
+/** Queues `signal` behind the pending transitions: `dispatch` runs it after the last end, in order (see drainQueue);
+ * `signal` names the pending result and the Error a throw of `dispatch` settles it with. */
+export function queueBehindTransition(meta: StateFlowMeta, signal: Signal, dispatch: () => Result): Result {
   const { promise, resolve } = deferred<Result>();
-  meta.queue.push({ signal, options, lockId, settle: resolve });
+  meta.queue.push({ signal, dispatch, settle: resolve });
   return Verdict.pending(promise).withSignal(signal);
 }
 
 /**
- * Reduces the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
+ * Runs the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
  * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch
  * throws settles with the Error and the loop goes on.
  */
-function drainQueue(target: object, meta: StateFlowMeta): void {
+function drainQueue(meta: StateFlowMeta): void {
   while (meta.pending.length === 0) {
     const queued = meta.queue.shift();
     if (queued == null) {
@@ -2913,7 +2923,7 @@ function drainQueue(target: object, meta: StateFlowMeta): void {
     try {
       // done() is the result itself, or the end of a transition the send declared, and the folds of the background runs
       // its steps started.
-      queued.settle(dispatchNow(target, meta, queued.signal, queued.options, queued.lockId).done());
+      queued.settle(queued.dispatch().done());
     } catch (err) {
       queued.settle(Verdict.error(err).withSignal(queued.signal));
     }

@@ -1,8 +1,8 @@
 /**
  * The declared events (see `.events()` of the state builder), decided at a delivery point (a lock's release, a commit
  * made while no lock is held or being taken, a temp step), the release's log entry, listeners and listen. flow.ts calls
- * tellEvents from runStep and tellRelease from lock; tellRelease calls back prepareSnapshot, prepareStep (for its node
- * diff) and finishEntry; listen calls back stateMeta. None runs while modules load.
+ * tellCommit from afterCommit and tellRelease from lock; both call back prepareStep (for a node diff), tellRelease also
+ * prepareSnapshot and finishEntry; listen calls back stateMeta. None runs while modules load.
  */
 import { finishEntry, prepareSnapshot, prepareStep, type StateFlowMeta, stateMeta } from "./flow";
 import type { StateFlowLogEntry } from "./logger";
@@ -41,7 +41,7 @@ const RELEASE: Signal = Object.freeze({
  * top-level state that did not change, its own events on its instance; nothing when nothing changed. `after` then
  * becomes `meta.toldStates`. Returns what it decided, for the delivery point's log entry.
  */
-export function tellEvents(
+function tellEvents(
   meta: StateFlowMeta,
   after: FlowSnapshot,
   changes: readonly StateChange[],
@@ -121,6 +121,30 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
       }
     }, 0);
   }
+}
+
+/**
+ * Tells the declared events of a step's commit when the commit is a delivery point (see tellEvents), and returns them
+ * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff, and `tempStep` says
+ * it is a temp step, one whose dispatch declared transitions:
+ * - with no lock held or being taken (see StateFlowMeta.lockHolder), every commit before this one was told at once or
+ *   at its lock's release, so the states last told are those the step started from, and its own diff is what changed
+ *   since;
+ * - under a lock, a temp step is a delivery point too, since the lock's release waits for its transitions and the
+ *   application must see the temp while their work runs; the commits the lock made before it are not told yet, so its
+ *   diff starts at the states last told;
+ * - any other commit under a lock is told at that lock's release (see tellRelease).
+ */
+export function tellCommit(
+  meta: StateFlowMeta,
+  committed: FlowSnapshot,
+  changes: readonly StateChange[],
+  tempStep: boolean,
+): StateFlowLogEntry["events"] {
+  if (meta.lockHolder === null) {
+    return tellEvents(meta, committed, changes);
+  }
+  return tempStep ? tellEvents(meta, committed, prepareStep(meta, meta.toldStates, committed).changes) : [];
 }
 
 /** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,

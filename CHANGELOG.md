@@ -51,8 +51,8 @@ reports and the nested states a state may hold are declared in the state file to
   handler, and when the parent changes in one step and the node updates in a later one, the builder sees the parent's
   new value on both sides. A handler that must follow such a change gets a signal to its node from the code that made
   it, under the same lock.
-- A variant may not be named `name`, `length`, `caller` or `arguments`, members the definition, a function, has
-  already, as it may not be named `items` (SF091).
+- A variant may not be named `events`, `name`, `length`, `caller` or `arguments`, members the definition has already,
+  as it may not be named `items` (SF091); a name written literally does not compile.
 - A nested state sits only in a prop that `.holds({ <prop>: state })` declares, as an instance of that state, null or
   its `Items`. `applyFlow` reads every definition those declarations name, at any depth, and throws when two of them
   declare one outcome name (SF014), whether or not a node holds them yet.
@@ -111,11 +111,11 @@ reports and the nested states a state may hold are declared in the state file to
 
 - Declared handlers: `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `on` is the moment: `enter`,
   `update`, `exit` and `call` run inside the step before its commit, `commit` right after it, `transition` (only on an
-  `{ async: true }` variant) as the work of a declared transition, and `background` with the lock free. `args` builds
-  the handler's arguments from the node's instance and a reducer's `ctx`, under a row's rules. `state.variant.handlers.<name>` is the handler's
-  ref (`HandlerRef`), its id `<state>.<variant>.<name>`. `sm.addHandler(ref, implementation)` registers it once per
-  target (SF094), typed by `Implementation<typeof ref>`; the target's first send throws naming each declared handler
-  that has none (SF103).
+  `{ async: true }` variant) as the work of a declared transition, and `background` with the lock free; the exported
+  type `Moment` is their union. `args` builds the handler's arguments from the node's instance and a reducer's `ctx`,
+  under a row's rules. `state.variant.handlers.<name>` is the handler's ref (`HandlerRef`), its id
+  `<state>.<variant>.<name>`. `sm.addHandler(ref, implementation)` registers it once per target (SF094), typed by
+  `Implementation<typeof ref>`; the target's first send throws naming each declared handler that has none (SF103).
 - Outcomes: `ok`, `ignored` and `rejected`, each with the reason it means and the type of its data
   (`rejected<{ name: string }>("the browser refused")`), and `timedOut(ms)`, which the engine answers for a background
   handler that has not answered in time (SF100); it compiles only among a background handler's outcomes, and its

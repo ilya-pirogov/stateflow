@@ -112,10 +112,9 @@ interface VariantOptions {
 
 `variant()` throws for a second initial variant, for `initial` with `transitional` or `async`, for `transitional`
 with `async`, and for one name declared twice among its handlers' outcomes (SF097): the variant has one row per name.
-A variant may not be named `events`, which the definition's events take. `build()` throws when the state has no name
-or no variant, a variant takes the name of a member the definition, a function, already has (`items`, `name`,
-`length`, `caller` or `arguments`; SF091), or a key of `.signals()` or `.facts()` is not the name of the message under
-it.
+`build()` throws when the state has no name or no variant, a variant takes the name of a member the definition, a
+function, already has (`items`, `events`, `name`, `length`, `caller` or `arguments`; SF091; written literally, such a
+name does not compile), or a key of `.signals()` or `.facts()` is not the name of the message under it.
 
 The definition holds a factory per variant: `taskState.draft(props)` builds a deep-frozen instance. A top-level
 state's definition, called, reads its instance in a snapshot (`taskState(snapshot)`) or in the snapshot a row runs on
@@ -214,7 +213,7 @@ that throws is the handler's Error. A call's arguments are not built: the row th
 `args: passedByCaller<A>()`; a call that takes nothing declares `passedByCaller<Record<string, never>>()` (see
 [StateResult.call](#state-result-call)).
 
-**Moments.**
+**Moments.** The exported type `Moment` is the union of the seven values of `on`.
 
 | `on` | When it runs | What a rejected outcome does | Its data |
 |---|---|---|---|
@@ -1900,7 +1899,7 @@ String(stateVar(taskState.assigned({ title: "Write", assignee: "u1", priority: "
 
 For annotations: `StateDefinition`, `StateVariant`, `StateInstance`, `InstanceOf`, `Infer`, `Signal`, `Message`,
 `MessageKind`, `ReducerContext`, `ReducerReturn` (what a row may return), `FailureData`, `FlowSnapshot`,
-`StateManager`, `Implementation`, `HandlerRef`, `Answers`, `OutcomeRecord`, `EventRef`, `DispatchFn`,
+`StateManager`, `Implementation`, `HandlerRef`, `Answers`, `Moment`, `OutcomeRecord`, `EventRef`, `DispatchFn`,
 `DispatchOptions`, `TransitionOptions`, `FlowConfig`, `FlowChange`, `FlowSubscriber`, `FlowTap`, `FlowTapStep`,
 `BoxOptions`, `StateFlowLogEntry` and `StateFlowLogHandler`. The symbols: `FAILURE`, the key of a failure's row, and
 `PARSER`, `SIGNALS`, `STRING_REPR` and `VARIANT`, the keys of a definition's and an instance's own members.
@@ -1975,9 +1974,9 @@ a plain `Error` (`a thrown value with no string form`, the value its `cause`), n
 It is thrown, or carried by an Error result, for:
 - a second `defineFlow` on one variant;
 - an invalid definition: no name or variant, two initial variants, an initial transitional or asynchronous
-  variant, a transitional asynchronous variant, a variant named `items`, `name`, `length`, `caller` or `arguments`
-  (SF091), a key of `.signals()` or `.facts()` that is not its message's name, one outcome name declared twice on a
-  variant (SF097);
+  variant, a transitional asynchronous variant, a variant named `items`, `events`, `name`, `length`, `caller` or
+  `arguments` (SF091), a key of `.signals()` or `.facts()` that is not its message's name, one outcome name declared
+  twice on a variant (SF097);
 - an instance whose props hold a nested state where `.holds()` does not declare it (SF102);
 - a second `addHandler` of one handler on one target (SF094), and a target's first send while a declared handler
   has no implementation (SF103);
