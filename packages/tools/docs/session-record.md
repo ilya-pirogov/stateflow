@@ -19,7 +19,7 @@
   - An Error comes back with its name and message, not its class.
   - A record names a definition by its name alone, so two definitions of one name, given or held, cannot be told apart: a replay and `parsePrint` read one of them for both.
   - An abort of a transition the build itself started, sent while it was pending, is not replayed as sent: the replay holds no lock until that transition ends, so the transition ends first, at its timeout, and the replay lists what differs.
-  - A keyed set comes back as a map, so a reducer that adds to it with `with(item)` gives an Error on replay.
+  - A record holds no key function, so a replay rebuilds a keyed set as a map: once a reducer adds to it with `with(item)`, which a map refuses (SF002), the replay reports differences the session never had. A flow whose sessions are replayed holds a map there.
   - A hole (`{"$hole":true}`) is not turned back, so it replays as a difference.
   - A stand-in the build gave no members throws where the object's own code reads a member of a member of it, or calls one: in an event's listener the engine sends the throw to console.error, and in a promise of the object's own it is an unhandled rejection. A stand-in that a step's payload brings first, under a number the start states do not hold, is out of the build's reach.
   - A record written before data kept its key order holds its data's keys sorted and names both kinds of box `$box`; nothing in a record says which it is, and a replay reads it as it stands.

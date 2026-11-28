@@ -324,6 +324,61 @@ work to settle (no longer than what is left of its timeout), drops its outcome, 
 `done()` resolves to Rejected `aborted by cancel`. An abort whose rows change nothing is Rejected, and the transition
 continues. See [StateResult.transition](/docs/api-reference#state-result-transition) for every end.
 
+Unlike the abort above, a transition with work of its own that must end where the node started, such as a discard
+that tells a server, needs a variant of its own for that end. The work of a transition is every transition handler of
+every asynchronous variant its end enters, nested states' included; an end that enters none, or none that declares a
+transition handler, has no work and commits inside the send. The initial variant cannot be asynchronous (SF087), so
+the end is an asynchronous variant of its own, which has the rows the initial one has. The work's arguments are built
+from `next`, so `next` keeps what the work needs:
+
+```typescript
+const uploadSignals = { pick: defineSignal<{ file: string }>("pick"), discard: defineSignal("discard") };
+
+const upload = defineState<{ file: string }>()
+  .name("upload")
+  .signals(uploadSignals)
+  .variant("empty", { initial: true })
+  .variant("picked")
+  .variant("discarding", { transitional: true })
+  // Where a discard ends once the server dropped the file: it takes what empty takes.
+  .variant("discarded", {
+    async: true,
+    handlers: {
+      tellServer: {
+        on: "transition",
+        args: (u) => ({ file: u.file }),
+        outcomes: { forgotten: ok("the server dropped the file") },
+      },
+    },
+  })
+  .build();
+
+const pick = (u: { file: string }, { file }: { file: string }) => upload.picked({ ...u, file });
+defineFlow(upload.empty, { signals: { pick } });
+defineFlow(upload.picked, {
+  signals: {
+    discard: (u) => StateResult.transition(upload.discarded(u), upload.discarding(u), upload.picked(u)),
+  },
+});
+defineFlow(upload.discarded, { signals: { pick } });
+
+const desk = { upload: { file: "" } };
+const told: string[] = []; // stands in for the server
+applyFlow(desk, [upload], (sm) => {
+  sm.addHandler(upload.discarded.handlers.tellServer, async ({ file }, { answer }) => {
+    told.push(file);
+    return answer.forgotten();
+  });
+});
+{
+  await using send = await lock(desk);
+  send(uploadSignals.pick({ file: "cat.png" }));
+  await send(uploadSignals.discard()).done();
+}
+String(stateVar(desk.upload)); // "upload.discarded"
+told; // ["cat.png"]
+```
+
 A wait that must not hold the lock, such as a subscription or a request the user may overtake, is a background
 handler instead: it starts once its variant is entered, the node keeps taking messages, and its answer is a step of
 its own (see [Core Concepts](/docs/core-concepts#waiting-for-the-world)).

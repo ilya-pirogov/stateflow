@@ -6,6 +6,172 @@ This file ships inside `@state-flow/core` and describes the version it ships wit
 
 A state file says what a thing is, what it can be and what happens to it. Its rows decide, purely and synchronously, what an instance becomes for a signal the application sends, a fact the world reports or an outcome a handler answers. Its variants declare their handlers by name, each with the moment it runs at, the arguments it gets and the outcomes it may answer; a handler applies the decision to the world and answers one of those outcomes, and data from the world reaches props only as an outcome a row takes. So the whole logic of a product runs, and is tested, on dummies of its handlers before any real handler exists; the real handlers come last. Write a product in that order: the state file, its logic test on the tools' dummies, the class that sends to it, the real handlers and their test on a fake world.
 
+## A complete example
+
+A small microphone of its own, smaller than the README's and built to show what the rules below name: open asks the user under the lock (a declared transition), then opens the stream in the background, which may time out; mute, which only a live microphone takes, is applied by an update handler; the browser ending the track is a fact. The state file:
+
+```typescript
+// mic.state.ts
+import { type DisposableBox, defineFact, defineFlow, defineSignal, defineState, FAILURE } from "@state-flow/core";
+import { isIn, ok, rejected, StateResult, timedOut } from "@state-flow/core";
+
+/** The browser's stream: disposing it stops the track. */
+export type Stream = Disposable & { setMuted(muted: boolean): void };
+
+type MicProps = { deviceId: string; stream: DisposableBox<Stream> | null; muted: boolean; error: string | null };
+
+export const micSignals = {
+  open: defineSignal<{ deviceId: string }>("open"),
+  mute: defineSignal<{ muted: boolean }>("mute"),
+  close: defineSignal("close"),
+};
+/** The browser ended the track; the code that holds the track sends it through the lock. */
+export const micFacts = { streamEnded: defineFact("streamEnded") };
+
+export const mic = defineState<MicProps>()
+  .name("mic")
+  .signals(micSignals)
+  .facts(micFacts)
+  .variant("off", { initial: true })
+  .variant("asking", { transitional: true }) // the temp while the user is asked
+  .variant("opening", {
+    async: true, // entered only as the next of a transition, whose work is `ask`
+    handlers: {
+      ask: {
+        on: "transition",
+        args: (m) => ({ deviceId: m.deviceId }),
+        outcomes: { allowed: ok("the user allowed it"), denied: rejected("the user denied the microphone") },
+      },
+      openStream: {
+        on: "background",
+        args: (m) => ({ deviceId: m.deviceId }),
+        outcomes: { gotStream: ok<{ stream: DisposableBox<Stream> }>("the browser opened it"), slow: timedOut(5000) },
+      },
+    },
+  })
+  .variant("live", {
+    handlers: {
+      // Props are one type for every variant; live always holds the stream gotStream put in, hence the cast.
+      applyMute: {
+        on: "update",
+        args: (m) => ({ stream: m.stream as DisposableBox<Stream>, muted: m.muted }),
+        outcomes: { applied: ok("the track is muted as asked") },
+      },
+    },
+  })
+  .variant("failed")
+  .events({
+    failed: (before, after) => (isIn(after, "failed") && !isIn(before, "failed") ? { error: after.error } : undefined),
+  })
+  .build();
+
+const off = (m: MicProps) => mic.off({ ...m, stream: null });
+// A new stream opens unmuted.
+const open = (m: MicProps, { deviceId }: { deviceId: string }) =>
+  StateResult.transition(mic.opening({ ...m, deviceId, muted: false, error: null }), mic.asking(m), mic.failed(m), {
+    timeoutMs: 30_000,
+  });
+
+defineFlow(mic.off, { signals: { open } });
+defineFlow(mic.asking, { signals: { close: off } }); // the abort row
+defineFlow(mic.opening, {
+  signals: { close: off },
+  outcomes: {
+    gotStream: (m, { stream }) => mic.live({ ...m, stream }),
+    slow: (m) => mic.failed({ ...m, error: "the browser did not open the stream in time" }),
+  },
+});
+defineFlow(mic.live, {
+  signals: { close: off, mute: (m, { muted }) => ({ ...m, muted }) },
+  facts: { streamEnded: (m) => mic.failed({ ...m, stream: null, error: "the track ended" }) },
+});
+defineFlow(mic.failed, {
+  signals: { open },
+  outcomes: { [FAILURE]: (m, { reason }) => ({ ...m, error: reason ?? null }) },
+});
+```
+
+The class. Its constructor takes the registration of the handlers, none in a logic test, and the flow's config, which a test and the tools pass, and gives both to `applyFlow`:
+
+```typescript
+// mic.ts
+import { applyFlow, dispatch, type FlowConfig, type InstanceOf, lock, type Result } from "@state-flow/core";
+import type { Signal, StateManager } from "@state-flow/core";
+import { mic, micSignals } from "./mic.state";
+
+export class Microphone {
+  /** applyFlow finds the field by the state's name and puts each new instance here. */
+  mic: InstanceOf<typeof mic> = mic.off({ deviceId: "", stream: null, muted: false, error: null });
+
+  constructor(handlers: (sm: StateManager) => void, config?: FlowConfig) {
+    applyFlow(this, [mic], handlers, config);
+  }
+
+  /** Resolves once the microphone is live or failed, or the open was aborted. */
+  async open(deviceId: string): Promise<Result> {
+    return (await this.#send(micSignals.open({ deviceId }))).done();
+  }
+
+  async mute(muted: boolean): Promise<Result> {
+    return this.#send(micSignals.mute({ muted }));
+  }
+
+  /** Closes from outside the lock, so it aborts an open whose user is still being asked. */
+  close(): Promise<Result> {
+    return dispatch(this, micSignals.close(), { abort: true }).done();
+  }
+
+  /** Sends under the lock. The lock's release waits for the transition the send started, so the lock is held while
+   * the user is asked (close() aborts from outside it) and free while the stream opens. */
+  async #send(signal: Signal): Promise<Result> {
+    await using send = await lock(this);
+    return send(signal);
+  }
+}
+```
+
+Its logic test, on dummies, with no handler written:
+
+```typescript
+// mic.test.ts
+import { isIn, ResultKind } from "@state-flow/core";
+import { dummies, standInBox, TestClock } from "@state-flow/tools";
+import { expect, it } from "vitest";
+import { Microphone } from "./mic";
+import { mic, type Stream } from "./mic.state";
+
+const { ask, openStream } = mic.opening.handlers;
+
+it("open asks, then opens the stream in the background; mute reaches the track", async () => {
+  const m = new Microphone(() => {}, { timers: new TestClock() });
+  using world = dummies(m);
+  const stream = standInBox<Stream>("stream");
+  world.answer(ask, (_args, answer) => answer.allowed());
+  world.answer(openStream, (_args, answer) => answer.gotStream({ stream }));
+
+  expect((await m.mute(true)).kind).toBe(ResultKind.Ignored); // only a live microphone takes mute
+  await m.open("usb");
+  await m.mute(true);
+  expect(isIn(m.mic, "live")).toBe(true);
+  expect(world.calls(mic.live.handlers.applyMute)).toEqual([{ stream, muted: true }]);
+});
+
+it("close while the user is asked aborts the open", async () => {
+  const clock = new TestClock();
+  const m = new Microphone(() => {}, { timers: clock });
+  using world = dummies(m); // ask's call stays open
+  const opening = m.open("usb");
+  await clock.idle();
+
+  const closing = m.close();
+  const [call] = world.pending(ask);
+  call.resolve((answer) => answer.allowed()); // ends the abort's wait; the answer is dropped
+  expect((await closing).kind).toBe(ResultKind.OK);
+  expect((await opening).message).toBe("aborted by close");
+  expect(isIn(m.mic, "off")).toBe(true);
+});
+```
+
 ## The state file
 
 - `defineState<Props>().name(...).signals({...}).facts({...}).holds({...}).variant(...).events({...}).build()`, then `defineFlow(state.variant, { signals, facts, outcomes })` once per variant (SF093): one object holds every row of a variant, so a reader finds what the variant does in one place. `outcomes` holds the rows of outcomes, and `[FAILURE]: (s, failure) => ...` for the failed step (`FAILURE` is exported).
@@ -15,14 +181,14 @@ A state file says what a thing is, what it can be and what happens to it. Its ro
 - Never read the clock, randomness or anything outside the arguments, never `deref()` a `Box` (SF001), never send (SF015): the same input must give the same answer, which is what lets a test run the logic alone.
 - Name no variant `events`, which the definition's events take, nor `items`, `name`, `length`, `caller` or `arguments`, which the definition, a function, has already (SF091).
 - Put a live resource into props only in a `Box`, or in a `DisposableBox`, which the engine disposes once no committed state holds it; props are deep-frozen (SF078).
-- Declare the props that hold nested states, `.holds({ <prop>: state })`: each is a prop typed as an instance of that state, null or its `Items` (or `.holds()` does not compile), and an instance or `Items` in any other prop throws when the instance is built (SF102), also in a state with no `.holds()`. So a tool lists a flow's whole tree from the definitions. A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () => folder })`, and has its type written out.
-- A move that must wait for the world under the lock is a declared transition, `StateResult.transition(next, temp, failed, options?)`: `temp` commits at once, the transition handlers of the `{ async: true }` variant that `next` enters do the work, then `next` or `failed` commits. Work that must not hold the lock is a background handler. Several rows of one message, a parent's and its child's included, may each declare a transition: each ends at its own end.
+- Declare the props that hold nested states, `.holds({ <prop>: state })`: each is a prop typed as an instance of that state, null or its `Items` (or `.holds()` does not compile), and an instance or `Items` in any other prop throws when the instance is built (SF102), also in a state with no `.holds()`. So a tool lists a flow's whole tree from the definitions. `state.items()` makes an empty map, whose `with(key, item)` puts an item under a key; `state.items({ key: (item) => item.id })` an empty keyed set, whose `with(item)` files the item under its key. A map's `with(item)` throws (SF002), and so does a keyed set's `with(key, item)` (SF003). A key already taken keeps its place, a new one goes last, and `without(key)` removes one; an `Items` is immutable and reads as a `ReadonlyMap` (`get`, `has`, `size`, iteration) in insertion order. A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () => folder })`, and has its type written out.
+- A move that must wait for the world under the lock is a declared transition, `StateResult.transition(next, temp, failed, options?)`: `temp` commits at once, the transition handlers of the `{ async: true }` variant that `next` enters do the work, then `next` or `failed` commits. `timeoutMs` defaults to 500 ms; past it the transition ends at its failed. Work that must not hold the lock is a background handler. Several rows of one message, a parent's and its child's included, may each declare a transition: each ends at its own end.
 - An outcome's name belongs to one state of a flow (SF014) and to one handler of a variant (SF097): every state whose variant has a row of that name takes it.
-- Tell the application what happened through events declared on the state, `.events({ <name>: (before, after, ctx) => payload | undefined })`. The engine decides them at a commit made while no lock is held or being taken, at a declared transition's temp step, and at a lock's release, comparing the states of the last such point with the committed ones: a node changed twice under one lock tells once, and a variant entered and left between two points tells nothing. A nested state's events run once per node that changed.
+- Tell the application what happened through events declared on the state, `.events({ <name>: (before, after, ctx) => payload | undefined })`. The engine decides them at a commit made while no lock is held or being taken, at a declared transition's temp step, and at a lock's release, comparing the states of the last such point with the committed ones: a node changed twice under one lock tells once, and a variant entered and left between two points tells nothing. A nested state's events run once per node that changed. `before` is undefined for a nested node that did not exist at the last point and `after` for one that was removed; a top-level state's are always instances, and `isIn(undefined, ...)` is false.
 
 ## Declared handlers
 
-- A variant declares its handlers, `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `args` builds the arguments from the node's instance and a reducer's ctx, under a row's rules (nothing outside its arguments, no `deref()`, no send), so a handler gets only what it needs. `outcomes` lists what it may answer: `ok`, `ignored` or `rejected`, each with what it means and the type of its data, `rejected<{ name: string }>("the browser refused")`, and for a background handler `timedOut(ms)`, which the engine answers; it compiles on no other handler, and its `ms` takes what a transition's `timeoutMs` takes (SF076). The reason is written once, in the declaration; what varies from one answer to the next is the data.
+- A variant declares its handlers, `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `args` builds the arguments from the node's instance and a reducer's ctx, under a row's rules (nothing outside its arguments, no `deref()`, no send), so a handler gets only what it needs. Props are one type for every variant, so a builder that reads a prop only its variant sets, such as a stream an outcome put in, narrows it with a cast and a comment that says why it holds there where a row guarantees the value, as the example's `applyMute` does (only `gotStream` enters `live`); where the handler can meet the value missing, it takes the nullable value and declares an outcome for that. `outcomes` lists what it may answer: `ok`, `ignored` or `rejected`, each with what it means and the type of its data, `rejected<{ name: string }>("the browser refused")`, and for a background handler `timedOut(ms)`, which the engine answers; it compiles on no other handler, and its `ms` takes what a transition's `timeoutMs` takes (SF076). The reason is written once, in the declaration; what varies from one answer to the next is the data.
 - The moment, `on`, says when it runs and what a refusal does there:
   - `exit`, `update`, `enter`, then `call`, in that order, inside a step and before its commit, with the lock held: they answer at once, and a promise is an Error (SF050). A rejected outcome or a throw refuses the step: nothing commits, or the failed its row named.
   - `update` runs only when the node gets a new instance of its variant and the arguments built from it differ from those built from the instance before, or the builder throws on the instance before, which cannot show the two are the same; entering a variant is no update. Arguments are compared key by key, in a key or a key's value by `Object.is`, so a builder returns flat values: a fresh object or array under a key is a change every time.
@@ -48,17 +214,25 @@ A state file says what a thing is, what it can be and what happens to it. Its ro
 - A tool that stands in itself uses the engine's `replaceHandlers(target, (handler, { on, path }) => implementation)`, per target. A stand-in may answer `noOutcome` to do nothing: an OK that names no outcome and folds nothing, at every moment (a transition's work counts as OK, a background handler ends with no step); no typed implementation can return it. The engine checks a stand-in's answer as it checks an implementation's: another handler's outcome is an Error (SF053). The tools' `handlersOff()` stands in this way, answering `noOutcome`, on every target sent to until its scope ends, but a target with dummies keeps them, and dummies made after a target's first send in the scope replace its stand-in.
 - Start a test in the middle of a session with `applyFlow(target, states, setup, { start: { <state>: instance } })` instead of sending the messages that lead there: nothing runs for a start, no handler, no background handler and no log entry.
 - Control time through the flow's `timers` option, a `TestClock` of the tools (`advance(ms)`, `idle()`, `send(target, signal)`), never the wall clock: a transition's timeout, a background handler's `timedOut` and every delivery of events and subscribers go through it. Wait for them with `idle()`, not `settled()`.
+- An accepted abort waits for the aborted work, no longer than what is left of its transition's timeout. On dummies that work is an open call: resolve it (`world.pending(handler)`), which ends the wait while the engine drops the answer, or move the clock to the timeout. The example's second case resolves it.
 - Assert the result's kind, its outcome records (`result.outcomesOf(ref)`) and the state that committed, refusals included.
 - A logic test cannot notice a real handler that answers otherwise than its script. Test the real handlers on a fake world, one case per outcome each declares, and run the tools' `checkOutcomes({ tsconfig })`, which lists, for each implementation an `addHandler` call registers, each outcome its handler declares that the implementation does not answer.
+- These tools check a whole product. `checkOutcomes({ tsconfig })` is above; `drawStates(definitions, { tsconfig })` draws a Mermaid diagram of the states from the rows' code. `walk({ build, definitions, actions, samples, invariants, stepTime }, { depth, runs, runLength, seed })` drives new objects through every move, the declared handlers standing in, and checks each invariant; `using sessions = recordSessions()` records every session until its scope ends, `sessions.record(target)` gives one as text, and `replay(record, definitions, build)` runs it again on a new object and lists every difference. `walk` and `replay` build their objects through the tools' `Build`, `(flow: FlowConfig & { timers: TestClock }) => target`, which gives the flow a start state and a clock: that is why the class takes the flow's config and passes it to `applyFlow`, as the example's does.
+- A record holds no key function, so a replay rebuilds a keyed set as a map: once a row adds to it with `with(item)`, which a map refuses (SF002), the replay reports differences the session never had. A flow whose sessions are replayed holds a map there.
 
 ## Sending and reading a result
 
 - Send through the lock: `await using send = await lock(target)`, then `send(signal)`. Locks are served in the order asked for, the holder's sends queue behind a pending transition, and the release waits until none is pending. Take the lock outside any `try` that has a `catch`: `lock()` rejects only for a target that is no flow (SF007), a bug a catch meant for a refused send would hide. `dispatch(target, signal)` sends without a lock and throws under a held lock or a pending transition (SF018, SF019): it serves a synchronous teardown, a send before any lock, and `{ abort: true }` on a transition whose lock another caller holds.
+- An abort from outside the lock, `dispatch(target, signal, { abort: true })`, ends a transition while its lock is held. The aborted send's `done()` resolves at the abort's step, to Rejected `aborted by <signal>`, but its caller returns only at its lock's release, which waits until no transition is pending on the target: after the abort's step and any transition that step declared.
+  - The abort runs the signal's rows on the committed snapshot, where each pending node holds its temp, so the temp's rows are the abort rows. It ends the transition of each pending node at or above a node its rows answer, and of each pending node they replace or remove.
+  - It is refused, and every transition continues, when its rows refuse, fail or change nothing, when they answer for no pending transition, or while another abort runs (SF036 to SF039, SF098).
+  - Accepted, it waits for the aborted work, no longer than what is left of its timeout, then commits its own step; its own `done()` resolves to that step's result, or to the end of a transition its row declared.
+  - With nothing pending it is a plain dispatch, or Rejected (SF017) while another caller holds the lock.
 - Every send returns a `Result`. `kind` is `OK`, `Ignored`, `InTransition`, `Rejected` or `Error`; `ResultKind[result.kind]` is its name. A send that declares a transition with work returns `InTransition` at once; with no work its next commits inside the send. `await result.done()` resolves to the end, or the merge of the ends of several transitions, after the folds of the background handlers that its step or its transitions' ends started, so `await send(signal).done()` fits every send.
 - `result.outcomes`, and `outcomesOf(ref)` for one handler, are the records of the outcomes the send's handlers answered: on the send's result those of its step, on `done()`'s also each end's and each background answer's. The engine writes two kinds of record itself: `error` (the handler threw or gave no outcome the engine could take, or its transition ended without its answer) and `dropped` (a background handler that ended unanswered): tell them by `kind`, since a declaration may name an outcome `error`.
 - `done()` awaited inside the lock that started a background handler resolves: the answer folds under that lock. Awaited under a later lock of the same target it never resolves, nor does `settled(target)` under the caller's own lock: release the lock first.
 - Ignored is not silent success: no row took the message. A caller for whom anything but OK is an error says so with `.expect(ResultKind.OK)`, which throws for another kind; on a result that still waits it is checked at `done()`, so write `await send(signal).expect(ResultKind.OK).done()`.
-- `result.message` is an Ignored or Rejected result's text, `result.error` an Error result's error, `result.code` the code below when the engine wrote the text, and `result.outcomeName` the declared outcome it reports. The reason a handler inside a step answered is its result's message; a background handler's stays on its record, `outcomesOf(ref)[i].reason`, and the log names its answer `<handler id>:<outcome>`. A log entry carries the result as data in `finalResultData` (`kind`, `message`, `errors`, `code`): read that, never parse `finalResult`.
+- `result.message` is an Ignored or Rejected result's text, `result.error` an Error result's error (its `message` is then null, so a caller that reports why a send failed reads both), `result.code` the code below when the engine wrote the text, and `result.outcomeName` the declared outcome it reports. The reason a handler inside a step answered is its result's message; a background handler's stays on its record, `outcomesOf(ref)[i].reason`, and the log names its answer `<handler id>:<outcome>`. A log entry carries the result as data in `finalResultData` (`kind`, `message`, `errors`, `code`): read that, never parse `finalResult`.
 - Hear a declared event with `listen(target, state.events.<name>, (payload, { path, key }) => ...)`. `subscribeFlow` serves a UI binding that must see every commit.
 
 ## Error codes

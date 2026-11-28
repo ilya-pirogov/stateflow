@@ -211,7 +211,8 @@ records; what varies from one answer to the next is its data. One kind may have 
 **Arguments.** `args(instance, ctx)` builds what the implementation gets from the node's instance and a row's `ctx`
 (see [Rows](#rows)), in row scope: it reads its instance and the snapshot, and `Box.deref()` throws there. A builder
 that throws is the handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
-`args: passedByCaller<A>()`.
+`args: passedByCaller<A>()`; a call that takes nothing declares `passedByCaller<Record<string, never>>()` (see
+[StateResult.call](#state-result-call)).
 
 **Moments.**
 
@@ -695,7 +696,12 @@ A step runs in this order:
 An exit, update, enter or call handler's rejected outcome, or its throw, refuses the step. The other handlers of its
 moment still run, their refusals merge in the order they were called, and nothing after that moment runs: the step's
 commit delegates are dropped. Without a failed declared, nothing commits and the result is the merged refusal; with
-one, the node goes to its failed (see [Failed](#failed)). An ignored outcome refuses nothing.
+one, the node goes to its failed (see [Failed](#failed)). An ignored outcome refuses nothing: only an ok outcome with
+data folds, so no row takes it, and the step commits as it would with ok; a transition handler's lets its transition
+end at next. Where
+"nothing to do" must keep the node where it is, the row decides it before the variant is entered, or the handler
+declares that outcome rejected. A background handler's ignored outcome is a step of its own, which its row decides,
+as any of its outcomes is (see [Outcome rows](#outcome-rows)).
 
 The player whose `driverState` is defined above:
 
@@ -1435,7 +1441,9 @@ the merge of their ends' results, and the lock's release waits for it.
 
 Entry is a change of variant: `StateResult.transition(active(b), active(a), failed(a))` from `active` enters
 nothing, so it has no work. An asynchronous change of props goes through a temp of another variant
-(`active -> switching -> active`).
+(`active -> switching -> active`). The initial variant cannot be asynchronous (SF087), so a cancel or a close whose
+work must end where the node started ends in an asynchronous variant of its own, with the rows of the initial one (see
+[Signal System](/docs/signal-system#asynchronous-handling)).
 
 A transition handler never chooses a state: it answers an outcome. `send()` returns a pending `InTransition` result
 while the work runs; its `done()` resolves to:
@@ -1538,6 +1546,22 @@ on the send's result and logged, and folds nowhere, since a call's outcomes carr
 step, as an enter handler's does. The other nodes the message reaches answer as they would, and a step whose answers
 are calls only is OK. A row of a signal, a fact or a background outcome may return it; a row of another state's
 outcome that returns it is an Error (SF056). The link's `ping` row above asks for one.
+
+A call that takes nothing declares `args: passedByCaller<Record<string, never>>()`, which refuses any argument, and is
+asked for with `StateResult.call(ref, {})`:
+
+```typescript
+const beacon = defineState<{ lit: boolean }>()
+  .name("beacon")
+  .signals({ blink: defineSignal("blink") })
+  .variant("on", {
+    initial: true,
+    handlers: { flash: { on: "call", args: passedByCaller<Record<string, never>>(), outcomes: { flashed: ok() } } },
+  })
+  .build();
+
+defineFlow(beacon.on, { signals: { blink: () => StateResult.call(beacon.on.handlers.flash, {}) } });
+```
 
 ### Aborting a transition
 
@@ -2007,8 +2031,10 @@ test scripts it:
   outcome of it. A transition or a background handler leaves its call open until the test resolves it.
 - `pending(handler)`: the open calls of `handler`, oldest first, each with its arguments and `resolve`, which
   answers it now. A background handler's answer folds as a step of its own after `resolve` returns: await `done()`
-  of the send that started the handler to see it. A call stays listed after its transition ended without it (a
-  timeout, an abort); resolving it then changes nothing, since the engine drops a late answer.
+  of the send that started the handler to see it. A call stays listed until the test resolves it, also after its
+  transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes nothing,
+  since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is left of its timeout: resolving the
+  work's open call ends that wait, and the engine drops the answer.
 - `calls(handler)`: the arguments of every call of `handler`, oldest first.
 - A script that throws is a handler that threw, and the engine checks an answer as it checks an implementation's.
 
@@ -2306,7 +2332,9 @@ clock, and lists every difference from the recorded session; an empty list means
 definitions the flow is applied with: the record names each variant and each Items' definition, and replay looks them
 up there and in the definitions their `.holds()` declare (see
 [declaredTree](#list-states-list-handlers-and-declared-tree)). `parsePrint` reads its `definitions` the same way. A
-background handler started by a send made inside `build` is not answered from the record.
+background handler started by a send made inside `build` is not answered from the record. A record holds no key
+function, so a replay rebuilds a keyed set as a map: once a row adds to it with `with(item)`, which a map refuses
+(SF002), the replay reports differences the session never had. A flow whose sessions are replayed holds a map there.
 `printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
 states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed value a new
 stand-in.

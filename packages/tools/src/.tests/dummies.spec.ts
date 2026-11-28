@@ -13,7 +13,7 @@ import {
   StateResult,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
-import { dummies, standInBox } from "..";
+import { dummies, standInBox, TestClock } from "..";
 
 /**
  * The dummies of a target: one for every handler its flow declares, so a product written before its handlers runs on
@@ -21,7 +21,7 @@ import { dummies, standInBox } from "..";
  */
 describe("dummies", () => {
   type Lid = { close(): void };
-  const signals = { boil: defineSignal("boil"), dropLid: defineSignal("dropLid") };
+  const signals = { boil: defineSignal("boil"), dropLid: defineSignal("dropLid"), unplug: defineSignal("unplug") };
   const kettle = defineState<{ temp: number; lid: DisposableBox<Lid> | null }>()
     .name("kettle")
     .signals(signals)
@@ -49,6 +49,8 @@ describe("dummies", () => {
       dropLid: (k) => ({ ...k, lid: null }),
     },
   });
+  // heating's row for unplug is an abort row: unplugging stops a boil
+  defineFlow(kettle.heating, { signals: { unplug: (k) => kettle.cold(k) } });
   defineFlow(kettle.hot, {
     outcomes: { boiled: (k, { temp }) => ({ ...k, temp }), cooled: (k, { temp }) => kettle.cold({ ...k, temp }) },
   });
@@ -130,6 +132,25 @@ describe("dummies", () => {
     answered?.resolve((answer) => answer.dry());
 
     expect(world.pending(boil)).toHaveLength(1);
+  });
+
+  it("an accepted abort waits for the aborted work: resolving its open call runs the abort's step with no move of the clock, and the answer folds nowhere", async () => {
+    // kettleOn's kettle on a TestClock, which shows that no time passes before the abort's step
+    const clock = new TestClock();
+    const k = { kettle: kettle.cold({ temp: 20, lid: null }) };
+    applyFlow(k, [kettle], () => {}, { logHandlers: [() => {}], timers: clock });
+    using world = dummies(k);
+
+    const boiling = dispatch(k, signals.boil());
+    const unplugging = dispatch(k, signals.unplug(), { abort: true });
+    await clock.idle();
+    expect(isIn(k.kettle, "heating")).toBe(true);
+
+    world.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 100 }));
+    expect((await unplugging.done()).kind).toBe(ResultKind.OK);
+    expect((await boiling.done()).message).toBe("aborted by unplug");
+    expect([isIn(k.kettle, "cold"), clock.now]).toEqual([true, 0]);
+    expect(k.kettle.temp).toBe(20); // the dropped boiled answer folded nowhere
   });
 
   it("a script that throws is a handler that threw: the transition ends in its failed", async () => {

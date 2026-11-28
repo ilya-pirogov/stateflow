@@ -221,15 +221,15 @@ handler has no implementation, naming each one missing.
 
 ### Moments
 
-| `on` | When it runs | The lock meanwhile | A rejected outcome, or a throw |
-|---|---|---|---|
-| `enter` | inside a step that enters the variant at a node, before the commit | inside the step: no other step runs | refuses the step |
-| `update` | inside a step that gives the node another instance of the variant, when its arguments changed | inside the step | refuses the step |
-| `exit` | inside a step that leaves the variant, before the commit, with the instance it leaves | inside the step | refuses the step |
-| `call` | inside the step of a row that answered `StateResult.call` | inside the step | refuses the step |
-| `commit` | right after a step that entered the variant committed | inside the step, after its commit | cannot refuse: only `ok` or `ignored`; a throw is logged |
-| `transition` | as the work of a declared transition into the variant (`async: true`), after its temp committed | held until the transition ends: the holder's sends queue | ends the transition at its failed |
-| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw folds nothing |
+| `on` | When it runs | The lock meanwhile | A rejected outcome, or a throw | An ignored outcome |
+|---|---|---|---|---|
+| `enter` | inside a step that enters the variant at a node, before the commit | inside the step: no other step runs | refuses the step | the step commits, as with ok; no row takes it |
+| `update` | inside a step that gives the node another instance of the variant, when its arguments changed | inside the step | refuses the step | the step commits, as with ok; no row takes it |
+| `exit` | inside a step that leaves the variant, before the commit, with the instance it leaves | inside the step | refuses the step | the step commits, as with ok; no row takes it |
+| `call` | inside the step of a row that answered `StateResult.call` | inside the step | refuses the step | the step commits, as with ok; no row takes it |
+| `commit` | right after a step that entered the variant committed | inside the step, after its commit | cannot refuse: only `ok` or `ignored`; a throw is logged | logged |
+| `transition` | as the work of a declared transition into the variant (`async: true`), after its temp committed | held until the transition ends: the holder's sends queue | ends the transition at its failed | the transition ends at its next, as with ok; no row takes it |
+| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw folds nothing | a step of its own, which its row decides; with no row it changes nothing |
 
 - **Entering a variant is no update.** A step that enters a variant runs its enter handlers, not its update ones. An
   update handler runs when a step gives a node in the variant another instance of it and the arguments its builder
@@ -243,6 +243,10 @@ handler has no implementation, naming each one missing.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
   node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its variant's row of its name decides, as a signal's row does.
+- **An ignored outcome refuses nothing.** Inside a step and at a transition's end only an ok outcome with data folds,
+  so no row takes an ignored one, and the step commits as it would with ok. Where "nothing to do" must keep the node where it is, the row
+  decides it before the variant is entered, or the handler declares that outcome rejected. A background handler's
+  ignored outcome, as any of its outcomes, is a step its row decides.
 - **A refusal carries data.** A rejected outcome declared with data, such as `tooLong`, hands it to the failed step,
   whose `FAILURE` row decides from it (see [Refusals](/docs/refusals)).
 - **Two records are the engine's.** Beside the declared outcomes, a result may hold a record of kind `error`, a
@@ -311,7 +315,10 @@ A handler never chooses the next state: it answers an outcome, and the rows deci
   node keeps taking messages; leaving the variant aborts it, and a late answer is dropped. Its answer is a step of its
   own, decided by its variant's row of the outcome's name, and the `done()` of the send whose step, or whose
   transition's end, started it waits for that step. A step that changes its arguments before it answered aborts it
-  and starts it again; once it answered, it runs again only when its node enters the variant again. A `timedOut(ms)`
+  and starts it again; once it answered, it runs again only when its node enters the variant again. A value it starts
+  with but must not restart on, such as a speed limit the user may change during an upload, goes into a prop of its
+  own: the row that enters the variant copies it there, the handler's arguments read that copy, and an update handler
+  that reads the original applies its later changes. A `timedOut(ms)`
   among its outcomes, which only a background handler declares, is answered by the engine when it has not answered in
   time.
 - **A call** waits for nothing: a row answers `StateResult.call(ref, args)`, the node stays as it is, and the call

@@ -4,8 +4,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
- * The code blocks of the documentation, README.md and every page.md of the docs site, checked against the engine's
- * source.
+ * The code blocks of the documentation, README.md, the agent guide (packages/core/agent-guide.md) and every page.md of
+ * the docs site, checked against the engine's source.
  *
  * - A fence is ``` or ~~~, of any length and indentation. Every block in `typescript` or `ts` compiles, under the
  *   compiler options of the installation page's tsconfig block, and runs, as below. A block marked
@@ -128,6 +128,7 @@ const engineExports = ts
 
 const pages = [
   "README.md",
+  "packages/core/agent-guide.md",
   ...readdirSync(join(repo, "docs/src/app"), { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith("page.md"))
     .map((path) => `docs/src/app/${path}`)

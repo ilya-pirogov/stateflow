@@ -39,8 +39,10 @@ export interface Dummies extends Disposable {
   /** From now on `handler` answers what `script` picks with its outcome factories; a transition or a background
    * handler answers what the script picks without waiting for the test, so `pending` does not list its call. */
   answer<R extends HandlerRef>(handler: R, script: (args: ArgsOf<R>, answer: Answers<R>) => AnswerOf<R>): void;
-  /** A copy, as of now, of the calls of `handler` that are open, oldest first. A call stays listed after its transition
-   * ended without it (a timeout, an abort); resolving it then changes nothing, since the engine drops a late answer. */
+  /** A copy, as of now, of the calls of `handler` that are open, oldest first. A call stays listed until it is
+   * resolved, also after its transition or its background run ended (a timeout, an abort, leaving the variant);
+   * resolving it then changes nothing, since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is
+   * left of its timeout: resolving the work's open call ends that wait, and the engine drops the answer. */
   pending<R extends HandlerRef>(handler: R): readonly OpenCall<R>[];
   /** A copy, as of now, of the arguments of every call of `handler`, oldest first. */
   calls<R extends HandlerRef>(handler: R): readonly ArgsOf<R>[];
