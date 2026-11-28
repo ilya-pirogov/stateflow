@@ -1716,8 +1716,14 @@ function runStep(
     // transitions a lock's release waits for, so the application sees the temp while their work runs. lock() sets
     // lockHolder before it waits for the pending transitions, so a commit made during that wait, while the lock is
     // being taken, is told at that lock's release.
-    if (meta.lockHolder === null || starting.length > 0) {
-      collector.logEvents(tellEvents(target, meta));
+    if (meta.lockHolder === null) {
+      // With no lock held or being taken, every commit before this one was told at once or at its lock's release, so
+      // the states last told are those this step started from, its own diff is what changed since, and `to` is what
+      // applyState just committed.
+      collector.logEvents(tellEvents(meta, to, done.changes));
+    } else if (starting.length > 0) {
+      // The commits this lock made before this step are not told yet: the diff starts at the states last told.
+      collector.logEvents(tellEvents(meta, to, prepareStep(meta, meta.toldStates, to).changes));
     }
 
     // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.

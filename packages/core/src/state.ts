@@ -32,7 +32,7 @@
  * ```
  */
 
-import { definitionOf, emptyItems, type Items, isItems } from "./collections";
+import { emptyItems, type Items } from "./collections";
 import type { CallSpec, DataOf, HandlerRef, HandlerSpec, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import type { StateResult } from "./result";
 import { sealProps } from "./seal-props";
@@ -421,32 +421,8 @@ function factory<TProps, TVariants extends PropertyKey, TSignals>(
         "the engine copies props without a constructor when it rebuilds a node",
     );
   }
-  sealProps(inst); // deep-freeze plain data / accept immutable-value-like / skip Boxes / verdict on live instances
-  checkHolds(value, inst);
+  sealProps(value, inst); // freezes the props' data and checks the nested states they hold against `.holds()`
   return instantiate(value, inst) as StateInstance<TProps, TVariants, TSignals>;
-}
-
-/**
- * Throws when `props`, which `variant`'s parser returned, hold a nested state or an Items where the definition's
- * `.holds()` does not declare its definition: in a prop it leaves out, or of another definition than the one it names
- * there, or anywhere when it declares nothing it holds. An Items is checked by its definition, not item by item, since
- * with() takes only instances of that definition.
- */
-function checkHolds(variant: StateVariant, props: object): void {
-  for (const prop of Object.keys(props)) {
-    // A getter is a value the parser derived; the engine never calls it, so it holds no node.
-    const value: unknown = Object.getOwnPropertyDescriptor(props, prop)?.value;
-    const held = isState(value) ? value[VARIANT][DEF] : isItems(value) ? definitionOf(value) : undefined;
-    const declared = variant[DEF][HOLDS][prop];
-    // Called only here: it may return a definition not built yet when the instance is.
-    if (held !== undefined && held !== declared?.()) {
-      throw new StateFlowError(
-        "SF102",
-        `${String(variant)}: ${prop} holds ${String(held)}; ` +
-          `${String(variant[DEF])} declares ${declared === undefined ? "none" : String(declared())} there`,
-      );
-    }
-  }
 }
 
 /**
@@ -827,8 +803,8 @@ class StateBuilder<
         configurable: false,
         writable: false,
       },
-      // checkHolds reads `holds[prop]` for every prop: without a prototype, a prop named like an Object.prototype
-      // member (toString) finds no inherited member there.
+      // checkHeld in seal-props.ts reads `holds[prop]` for any prop: without a prototype, a prop named like an
+      // Object.prototype member (toString) finds no inherited member there.
       [HOLDS]: {
         value: Object.freeze(Object.assign(Object.create(null), this.#holds)),
         enumerable: false,

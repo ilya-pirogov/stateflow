@@ -1,5 +1,6 @@
-import { FrozenMap, FrozenSet, isItems } from "./collections";
-import { isState } from "./state";
+import { definitionOf, FrozenMap, FrozenSet, isItems } from "./collections";
+import { isState, type StateVariant } from "./state";
+import { DEF, HOLDS, VARIANT } from "./symbols";
 import { isImmutableValueLike, isPlainObject, StateFlowError } from "./utils";
 
 /** Refuses a live value found in a prop's data: a raw Set or Map, or an unfrozen instance of any other class. */
@@ -88,7 +89,30 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
 }
 
 /**
- * Seals a freshly-parsed state instance's own enumerable prop VALUES. Called from `factory()`
+ * Throws when `prop` of `props`, which `variant`'s parser returned, holds a nested state or an Items where the
+ * definition's `.holds()` does not declare its definition: in a prop it leaves out, or of another definition than the
+ * one it names there, or anywhere when it declares nothing it holds. An Items is checked by its definition, not item by
+ * item, since with() takes only instances of that definition.
+ */
+function checkHeld(variant: StateVariant, props: object, prop: string): void {
+  // The own data property, not `props[prop]`, which runs a getter: a getter is a value the parser derived, never a
+  // position, so whatever it returns holds no node.
+  const value: unknown = Object.getOwnPropertyDescriptor(props, prop)?.value;
+  const held = isState(value) ? value[VARIANT][DEF] : isItems(value) ? definitionOf(value) : undefined;
+  const declared = variant[DEF][HOLDS][prop];
+  // Called here, when an instance is built, not when `.holds()` is: it may name a definition built after this one.
+  if (held !== undefined && held !== declared?.()) {
+    throw new StateFlowError(
+      "SF102",
+      `${String(variant)}: ${prop} holds ${String(held)}; ` +
+        `${String(variant[DEF])} declares ${declared === undefined ? "none" : String(declared())} there`,
+    );
+  }
+}
+
+/**
+ * Seals a freshly-parsed state instance's own enumerable prop VALUES, and in the same walk checks each prop that holds
+ * a nested state against what `variant` declares it holds (see checkHeld). Called from `factory()`
  * AFTER the parser and BEFORE the top-level `Object.freeze(inst)`. Does NOT freeze `inst` itself.
  * A prop that holds a state instance or an Items directly holds nested states, built and sealed
  * already; anywhere deeper in a prop's data, frozen or not, one is refused.
@@ -97,11 +121,13 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
  * (structuredClone / parse-through-schema) before it enters props, or this freeze will lock the
  * caller's live object.
  */
-export function sealProps(inst: object): void {
+export function sealProps(variant: StateVariant, inst: object): void {
   const seen = new WeakSet<object>();
   for (const key of Object.keys(inst)) {
     const value = (inst as Record<string, unknown>)[key];
-    if (!isState(value) && !isItems(value)) {
+    if (isState(value) || isItems(value)) {
+      checkHeld(variant, inst, key);
+    } else {
       freezeValue(key, value, seen);
     }
   }

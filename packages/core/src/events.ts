@@ -1,14 +1,21 @@
 /**
  * The declared events (see `.events()` of the state builder), decided at a delivery point (a lock's release, a commit
  * made while no lock is held or being taken, a temp step), the release's log entry, listeners and listen. flow.ts calls
- * tellEvents from runStep and tellRelease from lock; they call back prepareSnapshot, prepareStep (for its node diff),
- * stateMeta and finishEntry. None runs while modules load.
+ * tellEvents from runStep and tellRelease from lock; tellRelease calls back prepareSnapshot, prepareStep (for its node
+ * diff) and finishEntry; listen calls back stateMeta. None runs while modules load.
  */
 import { finishEntry, prepareSnapshot, prepareStep, type StateFlowMeta, stateMeta } from "./flow";
 import type { StateFlowLogEntry } from "./logger";
 import { ResultCollector, Verdict } from "./result";
 import type { Signal } from "./signal";
-import { type AnyDefinition, type EventContext, type EventRef, getName, type StateInstance } from "./state";
+import {
+  type AnyDefinition,
+  type EventContext,
+  type EventRef,
+  type FlowSnapshot,
+  getName,
+  type StateInstance,
+} from "./state";
 import { DEF, EVENTS, MESSAGE_KIND, VARIANT } from "./symbols";
 import { positionKey, type StateChange, topLevel } from "./tree";
 
@@ -29,16 +36,17 @@ const RELEASE: Signal = Object.freeze({
 
 /**
  * Tells the declared events of what committed since the last delivery point (see `.events()` of the state builder):
- * compares `meta.toldStates`, the states at that point, with the committed ones, and for each state, in the flow's
- * order, tells the events of every node that differs, in pre-order (see tellNode), or, for a top-level state that did
- * not change, its own events on its instance; nothing when nothing changed. The committed states then become
- * `meta.toldStates`. Returns what it decided, for the delivery point's log entry.
+ * `changes` is the node diff from `meta.toldStates`, the states at that point, to `after`, the committed ones. For each
+ * state, in the flow's order, it tells the events of every node that differs, in pre-order (see tellNode), or, for a
+ * top-level state that did not change, its own events on its instance; nothing when nothing changed. `after` then
+ * becomes `meta.toldStates`. Returns what it decided, for the delivery point's log entry.
  */
-export function tellEvents(target: object, meta: StateFlowMeta): StateFlowLogEntry["events"] {
+export function tellEvents(
+  meta: StateFlowMeta,
+  after: FlowSnapshot,
+  changes: readonly StateChange[],
+): StateFlowLogEntry["events"] {
   const before = meta.toldStates;
-  const after = prepareSnapshot(target, meta);
-  // Only the step's node diff is read: nothing runs.
-  const { changes } = prepareStep(meta, before, after);
   if (changes.length === 0) {
     return [];
   }
@@ -118,7 +126,9 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
 /** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,
  * of kind `release`, when it decided any. */
 export function tellRelease(target: object, meta: StateFlowMeta): void {
-  const decided = tellEvents(target, meta);
+  const after = prepareSnapshot(target, meta);
+  // Only the node diff of the steps the lock committed is read: nothing runs.
+  const decided = tellEvents(meta, after, prepareStep(meta, meta.toldStates, after).changes);
   if (decided.length > 0) {
     const collector = new ResultCollector(meta.name, RELEASE);
     collector.logEvents(decided);
