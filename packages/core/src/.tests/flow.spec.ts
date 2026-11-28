@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, type MockedFunction, vi } from "vitest";
 
-import { applyFlow, dispatch, listen, lock, settled } from "../flow";
+import { listen } from "../events";
+import { applyFlow, dispatch, lock, settled } from "../flow";
 import { ok } from "../outcomes";
 import { ResultKind, StateResult } from "../result";
 import { defineSignal } from "../signal";

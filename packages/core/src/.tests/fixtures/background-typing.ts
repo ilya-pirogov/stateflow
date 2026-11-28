@@ -1,4 +1,4 @@
-// A compile fixture for work.spec.ts, never run: every line marked EXPECT ERROR must fail to compile, and no other
+// A compile fixture for background.spec.ts, never run: every line marked EXPECT ERROR must fail to compile, and no other
 // line may. The comment above a marked line says why it must fail.
 import {
   type DisposableBox,

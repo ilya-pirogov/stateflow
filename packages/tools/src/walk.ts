@@ -294,8 +294,8 @@ function holdOn(target: object, listed: Listed, held: Map<string, WalkCall>): Di
 
 /**
  * Takes an answer move: answers its held call with its outcome, the outcome's sample as its data (see inertPayload);
- * a timedOut, which the engine answers on the work's own timer, by advancing `clock` from one timer to the next until
- * it has, each earlier timer of the object, another work's deadline included, running on the way.
+ * a timedOut, which the engine answers on the background handler's own timer, by advancing `clock` from one timer to
+ * the next until it has, each earlier timer of the object, another handler's deadline included, running on the way.
  */
 async function answerHeld(
   { answers, outcome }: Answer,

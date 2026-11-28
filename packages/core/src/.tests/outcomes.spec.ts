@@ -36,13 +36,13 @@ describe("outcomes of declared synchronous handlers", () => {
   type StreamProps = { track: string | null; volume: number; applied: number | null };
   const blank: StreamProps = { track: null, volume: 0, applied: null };
 
-  // Log entries and a work's answer arrive on later microtasks; a timer turn is after all of them.
+  // Log entries and a background handler's answer arrive on later microtasks; a timer turn is after all of them.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
   const variantOf = (instance: object): string => String(stateVar(instance));
 
   /**
    * A stream: start enters live, change gives live another instance, stop leaves it, each with failed as its failed.
-   * live declares open (enter), check (enter), apply (update), close (exit), announce (commit) and watch (a work);
+   * live declares open (enter), check (enter), apply (update), close (exit), announce (commit) and watch (background);
    * failed declares note (enter). `failures` collects what failed's FAILURE row gets.
    */
   function defineStream(failures: FailureData[] = []) {
@@ -113,8 +113,8 @@ describe("outcomes of declared synchronous handlers", () => {
   /**
    * `setup`, followed by a default for every handler of `stream` it leaves unregistered, since the target's first send
    * needs each: an enter, update, exit or commit handler answers an outcome that changes nothing (open none, check
-   * fine, apply skipped, close closed, announce announced, note noted), and the work never answers. `setup` registers
-   * through a copy of `sm` that notes each handler it registers, since a handler is registered once.
+   * fine, apply skipped, close closed, announce announced, note noted), and the background handler never answers.
+   * `setup` registers through a copy of `sm` that notes each handler it registers, since a handler is registered once.
    */
   function withTheRest(stream: Stream, setup: (sm: StateManager) => void) {
     return (sm: StateManager) => {
@@ -558,7 +558,7 @@ describe("outcomes of declared synchronous handlers", () => {
       return pending.done();
     });
 
-    it("a send whose step started a work reports its handlers' records on its result and on its done(), the work's after them", async () => {
+    it("a send whose step started a background handler reports its handlers' records on its result and on its done(), the background handler's after them", async () => {
       const stream = defineStream();
       const { target } = applyStream(stream, (sm) => {
         sm.addHandler(stream.live.handlers.open, (_args, { answer }) => answer.opened({ track: "mic" }));

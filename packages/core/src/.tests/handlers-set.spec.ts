@@ -73,8 +73,8 @@ describe("every declared handler is set", () => {
     };
   }
 
-  /** A ticker: start enters on, whose work watch answers seen, which on's row folds into n; bump gives on another
-   * instance that leaves the work's arguments as they were. */
+  /** A ticker: start enters on, whose background handler watch answers seen, which on's row folds into n; bump gives
+   * on another instance that leaves the handler's arguments as they were. */
   function defineTicker() {
     const ticker = defineState<{ n: number; bumps: number }>()
       .name("ticker")
@@ -212,7 +212,7 @@ describe("every declared handler is set", () => {
       expect(calls).toEqual(["motor.idle.brake", "motor.running.spin", "motor.idle.brake", "motor.running.spin"]);
     });
 
-    it("asks the stand-in for a handler only where the handler runs, not on a step that leaves its work running", () => {
+    it("asks the stand-in for a handler only where the handler runs, not on a step that leaves its background handler running", () => {
       const ticker = defineTicker();
       const target = { ticker: { n: 0, bumps: 0 } };
       apply(target, [ticker], () => {});
@@ -244,7 +244,7 @@ describe("every declared handler is set", () => {
       expect(calls).toEqual(["motor.idle.brake", "motor.running.spin"]);
     });
 
-    it("after its dispose, a work's answer folds, though the work has no implementation", async () => {
+    it("after its dispose, a background handler's answer folds, though the handler has no implementation", async () => {
       const ticker = defineTicker();
       const target = { ticker: { n: 0, bumps: 0 } };
       apply(target, [ticker], () => {});

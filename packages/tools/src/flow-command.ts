@@ -19,8 +19,9 @@
  *   the module's builder, and fails when there is one.
  * - `compare <left> <right>` prints compareJson of the two JSON files (two prints, two records, two walk reports) and
  *   fails when they differ. Two flow reports are compared by describe --check.
- * `<module>` is a path to a module that exports `definitions`, every definition its flows hold, nested ones included,
- * and `subject`, a WalkSubject whose `build` is the builder the dry run and the replay use too.
+ * `<module>` is a path to a module that exports `definitions`, the definitions its flows are applied with (what they
+ * hold is read from their `.holds()`), and `subject`, a WalkSubject whose `build` is the builder the dry run and the
+ * replay use too.
  * Node's own TypeScript support cannot run this file: it needs a file extension on every relative import and takes no
  * directory import, and the engine's source, this package and a consumer's modules import without them. Run it with
  * vite-node, which resolves them as the tests do, given the config that maps @state-flow/core to one module: `npx

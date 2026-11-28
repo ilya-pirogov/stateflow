@@ -17,7 +17,7 @@ import { dryRun, startCoverage } from "..";
  */
 describe("tools on a flow that declares its handlers", () => {
   const start = defineSignal("start");
-  /** A ticker: start enters on, which declares the enter handler show and the work watch. */
+  /** A ticker: start enters on, which declares the enter handler show and the background handler watch. */
   const ticker = defineState<{ n: number }>()
     .name("ticker")
     .signals({ start })
@@ -42,7 +42,7 @@ describe("tools on a flow that declares its handlers", () => {
     return target;
   };
 
-  it("dryRun answers for a flow that declares a work, and lists the declared handlers its step calls", async () => {
+  it("dryRun answers for a flow that declares a background handler, and lists the declared handlers its step calls", async () => {
     const answer = await dryRun(build({}), start(), build);
 
     expect(answer).toMatchObject({

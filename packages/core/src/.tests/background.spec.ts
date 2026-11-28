@@ -33,13 +33,13 @@ import {
 import errorCodes from "../error-codes.json";
 
 /**
- * Work that does not hold the lock: a variant declares a handler `on: "background"`, which starts once a step that
- * enters the variant at a node has committed. The node stays in the variant and takes signals while the work runs;
+ * A background handler does not hold the lock: a variant declares it `on: "background"`, and it starts once a step that
+ * enters the variant at a node has committed. The node stays in the variant and takes signals while the handler runs;
  * leaving the variant aborts it, and a late answer is dropped. The answer comes back as a step of its own, which the
- * variant's row of the outcome's name decides, and the done() of the send that started the work waits for it.
+ * variant's row of the outcome's name decides, and the done() of the send that started the handler waits for it.
  * Definitions are made inside each test, because defineFlow binds once per variant.
  */
-describe("work that does not hold the lock", () => {
+describe("a background handler, which does not hold the lock", () => {
   const open = defineSignal("open");
   const close = defineSignal("close");
   const relabel = defineSignal<{ label: string }>("relabel");
@@ -58,9 +58,9 @@ describe("work that does not hold the lock", () => {
   const blank: Props = { constraints: "default", label: "", track: null, error: null };
 
   /**
-   * A microphone: open enters live, whose work opens a track with the mic's constraints. gotTrack moves it to streaming
-   * with the track, refused to failed, and the row of nothingAsked refuses; alreadyOpen has no row. relabel and
-   * constrain give live another instance, which changes the work's arguments only for constrain.
+   * A microphone: open enters live, whose background handler opens a track with the mic's constraints. gotTrack moves
+   * it to streaming with the track, refused to failed, and the row of nothingAsked refuses; alreadyOpen has no row.
+   * relabel and constrain give live another instance, which changes the handler's arguments only for constrain.
    */
   function defineMic() {
     const mic = defineState<Props>()
@@ -169,7 +169,8 @@ describe("work that does not hold the lock", () => {
     return { target, entries, warmUps };
   }
 
-  /** An implementation of the work `R` that answers when the test says: each call is kept with what it got. */
+  /** An implementation of the background handler `R` that answers when the test says: each call is kept with what it
+   * got. */
   function controlled<R extends HandlerRef>() {
     const calls: Array<{
       args: Parameters<Implementation<R>>[0];
@@ -196,13 +197,13 @@ describe("work that does not hold the lock", () => {
     return { target, entries };
   }
 
-  // Log entries and a work's answer arrive on later microtasks; a timer turn is after all of them.
+  // Log entries and a background handler's answer arrive on later microtasks; a timer turn is after all of them.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
   const variantOf = (instance: Props): string => String(stateVar(instance));
   const suffix = (code: string): string => ` [${code}] ${(errorCodes as Record<string, { fix: string }>)[code].fix}`;
 
   describe("start", () => {
-    it("a work starts once the step that entered its variant committed, with its builder's arguments and a signal that has not aborted", () => {
+    it("a background handler starts once the step that entered its variant committed, with its builder's arguments and a signal that has not aborted", () => {
       const mic = defineMic();
       const seen: string[] = [];
       const { calls, implementation } = controlled<OpenTrack>();
@@ -219,7 +220,7 @@ describe("work that does not hold the lock", () => {
       expect(calls[0].tools.signal.aborted).toBe(false);
     });
 
-    it("no work starts for a step another enter handler refuses, which commits nothing", () => {
+    it("no background handler starts for a step another enter handler refuses, which commits nothing", () => {
       // A microphone whose live also declares the enter handler check, which refuses.
       const mic = defineState<Props>()
         .name("mic")
@@ -250,7 +251,7 @@ describe("work that does not hold the lock", () => {
       expect(calls).toEqual([]);
     });
 
-    it("no work starts for an initial instance or a start instance, which no step entered, nor for a later instance of the same variant", () => {
+    it("no background handler starts for an initial instance or a start instance, which no step entered, nor for a later instance of the same variant", () => {
       const initial = defineState<Props>()
         .name("mic")
         .signals({ relabel })
@@ -282,7 +283,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("the answer's step", () => {
-    it("done() awaited inside the lock that started the work resolves once the answer's own step committed, and the variant's row of the outcome moves the node", async () => {
+    it("done() awaited inside the lock that started the background handler resolves once the answer's own step committed, and the variant's row of the outcome moves the node", async () => {
       const mic = defineMic();
       const box = DisposableBox.of(new Track());
       const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.gotTrack({ track: box }));
@@ -387,7 +388,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("the lock", () => {
-    it("the lock is free while the work runs: another lock's signal is taken by the variant", async () => {
+    it("the lock is free while the background handler runs: another lock's signal is taken by the variant", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target } = applyMic(mic, implementation);
@@ -405,7 +406,7 @@ describe("work that does not hold the lock", () => {
       expect(calls[0].tools.signal.aborted).toBe(false);
     });
 
-    it("an answer while the lock that started the work holds pending transitions, one or two, commits after the last one's end and before the lock's release", async () => {
+    it("an answer while the lock that started the background handler holds pending transitions, one or two, commits after the last one's end and before the lock's release", async () => {
       for (const count of [1, 2] as const) {
         const mic = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
@@ -548,7 +549,7 @@ describe("work that does not hold the lock", () => {
       }
     });
 
-    it("done() of a work's send awaited under a later lock of the same target does not resolve while that lock is held: the answer folds only after its release", async () => {
+    it("done() of a background handler's send awaited under a later lock of the same target does not resolve while that lock is held: the answer folds only after its release", async () => {
       vi.useFakeTimers();
       try {
         const mic = defineMic();
@@ -579,7 +580,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("the lock of a queued send", () => {
-    it("a work that a send queued behind its lock's pending transitions, one or two, started folds under that lock: done() awaited inside it resolves", async () => {
+    it("a background handler started by a send queued behind its lock's pending transitions, one or two, folds under that lock: done() awaited inside it resolves", async () => {
       for (const count of [1, 2] as const) {
         const mic = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
@@ -603,8 +604,8 @@ describe("work that does not hold the lock", () => {
     });
   });
 
-  describe("the end of a work", () => {
-    it("leaving the variant aborts the work as dropped (SF096); its late answer makes no step, its box is disposed once, and done() records it dropped", async () => {
+  describe("the end of a background handler's run", () => {
+    it("leaving the variant aborts the background handler as dropped (SF096); its late answer makes no step, its box is disposed once, and done() records it dropped", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target, entries } = applyMic(mic, implementation);
@@ -639,7 +640,7 @@ describe("work that does not hold the lock", () => {
       expect(entries.map((entry) => entry.signal)).toEqual([String(open()), String(close())]);
     });
 
-    it("removing the node from its parent's Items aborts its work as dropped likewise", async () => {
+    it("removing the node from its parent's Items aborts its background handler as dropped likewise", async () => {
       const mic = defineMic();
       const add = defineSignal<{ key: string }>("add");
       const remove = defineSignal<{ key: string }>("remove");
@@ -670,7 +671,7 @@ describe("work that does not hold the lock", () => {
       expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ path: "room.mics[a]", kind: "dropped" }]);
     });
 
-    it("an answer whose work ended while it waited for the lock is dropped at its turn (SF095), and its box is disposed", async () => {
+    it("an answer whose background handler's run ended while it waited for the lock is dropped at its turn (SF095), and its box is disposed", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target, entries } = applyMic(mic, implementation);
@@ -697,7 +698,7 @@ describe("work that does not hold the lock", () => {
       });
     });
 
-    it("another instance of the same variant keeps the work running, and its answer folds into the node as it is then", async () => {
+    it("another instance of the same variant keeps the background handler running, and its answer folds into the node as it is then", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target } = applyMic(mic, implementation);
@@ -762,7 +763,7 @@ describe("work that does not hold the lock", () => {
       expect(entries).toHaveLength(1);
     });
 
-    it("disposeFlow aborts the work as disposed (SF046), done() records it dropped, and the late answer's box is disposed", async () => {
+    it("disposeFlow aborts the background handler as disposed (SF046), done() records it dropped, and the late answer's box is disposed", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target } = applyMic(mic, implementation);
@@ -783,7 +784,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("a restart", () => {
-    it("a step that gives the node another instance from which the work's arguments differ aborts the running work as dropped (SF101) and starts it again with the new arguments; the earlier run's late answer is dropped with its box", async () => {
+    it("a step that gives the node another instance from which the background handler's arguments differ aborts the running handler as dropped (SF101) and starts it again with the new arguments; the earlier run's late answer is dropped with its box", async () => {
       const mic = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
       const { target, entries } = applyMic(mic, implementation);
@@ -818,7 +819,7 @@ describe("work that does not hold the lock", () => {
       ]);
     });
 
-    it("a step whose new instance gives the same arguments keeps the work running, whoever made the instance: a parent's row too", async () => {
+    it("a step whose new instance gives the same arguments keeps the background handler running, whoever made the instance: a parent's row too", async () => {
       const mic = defineMic();
       const rename = defineSignal<{ key: string; label: string }>("rename");
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
@@ -847,7 +848,7 @@ describe("work that does not hold the lock", () => {
       expect(target.room.mics.get("a")?.label).toBe("renamed");
     });
 
-    it("a builder that throws on the new instance restarts the work: the running work ends as dropped (SF101), the new start records the throw as an error, and the node stays", async () => {
+    it("a builder that throws on the new instance restarts the background handler: the running one ends as dropped (SF101), the new start records the throw as an error, and the node stays", async () => {
       const set = defineSignal<{ v: number }>("set");
       const job = defineState<{ v: number }>()
         .name("job")
@@ -891,7 +892,7 @@ describe("work that does not hold the lock", () => {
       expect(String(target.job)).toBe("job.busy(v=-1)");
     });
 
-    it("a step queued behind the starting lock's pending transitions, one or two, restarts the work at its turn, after the last end: the earlier run's answer, which waited behind it, is dropped at its turn (SF095), and the new run's folds", async () => {
+    it("a step queued behind the starting lock's pending transitions, one or two, restarts the background handler at its turn, after the last end: the earlier run's answer, which waited behind it, is dropped at its turn (SF095), and the new run's folds", async () => {
       for (const count of [1, 2] as const) {
         const mic = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
@@ -938,7 +939,7 @@ describe("work that does not hold the lock", () => {
       }
     });
 
-    it("a work that answered or threw does not start again while its node stays in the variant, though a step changes its arguments", async () => {
+    it("a background handler that answered or threw does not start again while its node stays in the variant, though a step changes its arguments", async () => {
       for (const end of ["answered", "threw"] as const) {
         const mic = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
@@ -959,7 +960,7 @@ describe("work that does not hold the lock", () => {
       }
     });
 
-    it("the step of a work's own answer does not start it again when the outcome's row keeps the variant and changes the arguments", async () => {
+    it("the step of a background handler's own answer does not start it again when the outcome's row keeps the variant and changes the arguments", async () => {
       const job = defineState<{ tries: number }>()
         .name("job")
         .signals({ open })
@@ -984,7 +985,7 @@ describe("work that does not hold the lock", () => {
       expect(String(target.job)).toBe("job.busy(tries=1)");
     });
 
-    it("a running work whose arguments changed ends as dropped (SF101) whatever is set for it, and starts again only when something is: after its stand-in's dispose it does not, and its late answer folds nothing", async () => {
+    it("a running background handler whose arguments changed ends as dropped (SF101) whatever is set for it, and starts again only when something is: after its stand-in's dispose it does not, and its late answer folds nothing", async () => {
       const feeder = defineState<{ n: number; seen: number | null }>()
         .name("feeder")
         .signals({ open })
@@ -1034,8 +1035,8 @@ describe("work that does not hold the lock", () => {
     });
 
     /**
-     * A door whose open enters opening, whose work swing answers swung, or the engine tooSlow after 50 ms; with
-     * `transitions` lamps beside it (see warmingLamps).
+     * A door whose open enters opening, whose background handler swing answers swung, or the engine tooSlow after
+     * 50 ms; with `transitions` lamps beside it (see warmingLamps).
      */
     function defineDoor(transitions: 0 | 1 | 2 = 0) {
       const door = defineState<{ state: string; track: DisposableBox<Track> | null }>()
@@ -1070,7 +1071,7 @@ describe("work that does not hold the lock", () => {
       return { door, calls, target, warmUps };
     }
 
-    it("a work that has not answered within its timedOut gets that outcome from the engine: its row moves the node, done() records it, the work's signal aborts as timeout (SF100), and the late answer is dropped with its box", async () => {
+    it("a background handler that has not answered within its timedOut gets that outcome from the engine: its row moves the node, done() records it, its signal aborts as timeout (SF100), and the late answer is dropped with its box", async () => {
       vi.useFakeTimers();
       try {
         const { door, calls, target } = defineDoor();
@@ -1127,7 +1128,7 @@ describe("work that does not hold the lock", () => {
       }
     });
 
-    it("a timedOut while the starting lock's transitions, one or two, are pending aborts the work's signal at once, and its outcome folds after the last end", async () => {
+    it("a timedOut while the starting lock's transitions, one or two, are pending aborts the background handler's signal at once, and its outcome folds after the last end", async () => {
       vi.useFakeTimers();
       try {
         for (const count of [1, 2] as const) {
@@ -1207,7 +1208,7 @@ describe("work that does not hold the lock", () => {
       return meter;
     }
 
-    it("another state's row of a work's outcome takes it in the outcome's step, whatever its kind, and may move its node", async () => {
+    it("another state's row of a background handler's outcome takes it in the outcome's step, whatever its kind, and may move its node", async () => {
       const mic = defineMic();
       const meter = defineMeter((m) => meter.busy(m));
       type Answers = Parameters<Implementation<OpenTrack>>[1]["answer"];
@@ -1261,7 +1262,7 @@ describe("work that does not hold the lock", () => {
       expect([variantOf(target.mic), String(target.meter)]).toEqual(["mic.live", "meter.idle(n=0)"]);
     });
 
-    it("a sibling of the answering node, of its state, does not take its outcome: only the node whose work answered moves", async () => {
+    it("a sibling of the answering node, of its state, does not take its outcome: only the node whose background handler answered moves", async () => {
       const mic = defineMic();
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
@@ -1339,7 +1340,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("done()", () => {
-    it("done() of a send whose step started a work and declared a transition, sent at once or queued behind one or two pending transitions, resolves after the end and the fold, with every record: the step's, the end's, the work's and its fold step's", async () => {
+    it("done() of a send whose step started a background handler and declared a transition, sent at once or queued behind one or two pending transitions, resolves after the end and the fold, with every record: the step's, the end's, the background handler's and its fold step's", async () => {
       for (const pending of [0, 1, 2] as const) {
         const go = defineSignal("go");
         const deck = defineState<{ n: number }>()
@@ -1487,7 +1488,7 @@ describe("work that does not hold the lock", () => {
       expect(done.outcomes.map(({ handler, name }) => `${handler} ${name}`)).toEqual(["radio.listening.listen heard"]);
     });
 
-    it("done() gives the works' records, each with its fold step's, in the order the works started, neither in the order of their nodes nor in the order they answered", async () => {
+    it("done() gives the background handlers' records, each with its fold step's, in the order they started, neither in the order of their nodes nor in the order they answered", async () => {
       const prime = defineSignal("prime");
       const go = defineSignal("go");
       const deck = defineState<{ n: number }>()
@@ -1511,7 +1512,7 @@ describe("work that does not hold the lock", () => {
         .signals({ prime, go })
         .variant("open", { initial: true })
         .build();
-      // go restarts b's work, its arguments changed, before it enters a: the works start b first.
+      // go restarts b's background handler, its arguments changed, before it enters a: b's starts first.
       defineFlow(rack.open, {
         signals: {
           prime: (r) => ({ decks: r.decks.with("b", deck.playing({ n: 0 })) }),
@@ -1530,7 +1531,7 @@ describe("work that does not hold the lock", () => {
       const sent = dispatch(target, go());
       const [, restarted, entered] = calls;
 
-      // a's work, which started last, answers first.
+      // a's background handler, which started last, answers first.
       entered.resolve(entered.tools.answer.spun());
       await tick();
       restarted.resolve(restarted.tools.answer.spun());
@@ -1545,7 +1546,7 @@ describe("work that does not hold the lock", () => {
       ]);
     });
 
-    it("done() of an accepted abort whose step starts a work waits for that work's fold, as any send's does", async () => {
+    it("done() of an accepted abort whose step starts a background handler waits for its fold, as any send's does", async () => {
       const stop = defineSignal("stop");
       const kiln = defineState<{ n: number }>()
         .name("kiln")
@@ -1660,7 +1661,7 @@ describe("work that does not hold the lock", () => {
   });
 
   describe("registration and types", () => {
-    it("a work's arguments, its outcomes and its records are typed from its declaration", () => {
+    it("a background handler's arguments, its outcomes and its records are typed from its declaration", () => {
       const mic = defineMic();
       type Tools = Parameters<Implementation<OpenTrack>>[1];
       const records = (result: Result) => result.outcomesOf(mic.live.handlers.openTrack);
@@ -1680,7 +1681,7 @@ describe("work that does not hold the lock", () => {
 
     it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-      const file = join(repo, "src/.tests/fixtures/work-typing.ts");
+      const file = join(repo, "src/.tests/fixtures/background-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
       const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, repo);
       const program = ts.createProgram([file], options);

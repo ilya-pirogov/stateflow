@@ -87,16 +87,16 @@ async function abortAt<W extends object>(world: W, run: (world: W) => Promise<un
   return use === undefined ? null : { handler: [...new Set(names)].join(", "), wait, waitedOn, used: use };
 }
 /**
- * Checks that the transition and background handlers `run` reaches stop using `world` once their work's signal aborts.
+ * Checks that the transition and background handlers `run` reaches stop using `world` once their signal aborts.
  * `run` builds its objects with the world it is given, handlers on, and drives them; it is called once per wait, each
- * time with a new wrapper of the same `world`, and must not settle before the works it started settled: a wait made
+ * time with a new wrapper of the same `world`, and must not settle before the handlers it started settled: a wait made
  * after it settled is not reached. A wait is a call of a function member of the wrapper that returns a Promise,
  * numbered from 1. Run n holds back wait n's answer, disposes every target the run dispatched to (disposeFlow: the
- * work's signal aborts, kind disposed, and no other handler runs), hands the answer over once the world settled it, and
- * waits a macrotask. A call of the wrapper's function members after the dispose is going on, and throws instead of
+ * handlers' signals abort, kind disposed, and no other handler runs), hands the answer over once the world settled it,
+ * and waits a macrotask. A call of the wrapper's function members after the dispose is going on, and throws instead of
  * calling `world`. A call inside disposeFlow (a box's dispose, the signal's abort listeners) reaches `world` and is not
- * counted: the engine makes the abort the work's notice to release what it holds. A late return does not count, as the
- * engine drops it. The run's rejection after the abort is ignored; one before it is thrown.
+ * counted: the engine makes the abort the handler's notice to release what it holds. A late return does not count, as
+ * the engine drops it. The run's rejection after the abort is ignored; one before it is thrown.
  * Returns the first failure, or null once a run settled before its wait: `handler` the names the log shows of the
  * background handlers of each variant a node was in at the dispose, and of the transition handlers on each variant
  * whose work settled after the abort, each once, joined by ", " ("" if there is none); `wait`; `waitedOn` the method
@@ -109,7 +109,7 @@ async function abortAt<W extends object>(world: W, run: (world: W) => Promise<un
  * listener that starts work in the world, whose later call of the wrapper throws outside any handler.
  * Counted though the handler started nothing: a release it makes through the wrapper after the wait, in reply to the
  * abort, which the check cannot tell from a use; and the dispose of a box its late result holds, which the engine
- * disposes as the work settles, when that dispose calls the wrapper. A held wait the world never settles keeps the
+ * disposes as that result settles, when that dispose calls the wrapper. A held wait the world never settles keeps the
  * check waiting.
  */
 export async function checkAbort<W extends object>(world: W, run: (world: W) => Promise<unknown>) {

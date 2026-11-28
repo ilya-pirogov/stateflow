@@ -102,6 +102,8 @@ reports and the nested states a state may hold are declared in the state file to
 
 - `dispatch()` is no longer marked deprecated: it sends without a lock, for a synchronous teardown, a send before any
   lock, and an abort of a transition another caller's lock holds.
+- Tools: `replay` and `parsePrint` take the definitions the flow is applied with, typed as `listStates` takes them, and
+  find the ones they hold by their `.holds()`; a nested definition need not be listed.
 - The shipped `agent-guide.md` teaches declared handlers, their outcomes and events, and testing on the tools'
   dummies.
 
@@ -139,6 +141,8 @@ reports and the nested states a state may hold are declared in the state file to
   for a background handler's answer, or `release`). `Message` and `MessageKind` are exported.
 - `.holds({ <prop>: state })` declares the props that hold nested states; a state that holds itself names it by a
   function, `() => folder`.
+- `declaredTree(definitions)`: the definitions given and those their `.holds()` declare, at any depth, each once, as a
+  tool reads every definition a flow can hold.
 - Declared events: `.events({ <name>: (before, after, ctx) => payload | undefined })`, and
   `listen(target, state.events.<name>, (payload, { path, key }) => ...)`, which returns a Disposable. A nested state's
   events run once per node that changed. `EventRef` types an event.

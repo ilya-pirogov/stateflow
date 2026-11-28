@@ -22,7 +22,7 @@ type Script = (args: object, answer: Factories) => unknown;
 interface OpenCall<R extends HandlerRef> {
   readonly args: ArgsOf<R>;
   /** Answers the call now. A background handler's answer folds as a step of its own, after this returns: await
-   * `done()` of the send that started the work to see it. */
+   * `done()` of the send that started the handler to see it. */
   resolve(pick: (answer: Answers<R>) => AnswerOf<R>): void;
 }
 
@@ -140,7 +140,7 @@ export function doNothingOn(target: object): Disposable | undefined {
 
 /**
  * A background handler's call that the walk or replay holds open, to answer it from its own moves or record: its answer
- * factories, its work's AbortSignal, which tells when the engine ended it, and `settle`, which answers it. An OpenCall
+ * factories, its AbortSignal, which tells when the engine ended it, and `settle`, which answers it. An OpenCall
  * is the dummies' view of a call for a test, which answers it through `resolve`.
  */
 export interface HeldCall {

@@ -184,9 +184,9 @@ export interface CallSpec {
  *   dropped. A `timedOut(ms)` among the outcomes is answered by the engine when the handler has not answered within
  *   `ms`, and its signal then aborts; the implementation's answer after that is dropped. Otherwise its answer, at once
  *   or by a promise, is a step of its own once it settles, decided by the variant's row of the outcome's name and by
- *   other states' rows of that name (see defineFlow), and the `done()` of the send whose step started the handler waits
- *   for it. A throw, or a rejected promise, is recorded as its `error` and changes no state. The DisposableBoxes of an
- *   answer's data that no committed state holds afterwards are disposed.
+ *   other states' rows of that name (see defineFlow), and the `done()` of the send whose step, or whose transition's
+ *   end, started the handler waits for it. A throw, or a rejected promise, is recorded as its `error` and changes no
+ *   state. The DisposableBoxes of an answer's data that no committed state holds afterwards are disposed.
  *
  * An enter, update, exit or call handler runs inside its step (see StateManager for the order). The step's AbortSignal,
  * which all of them but an exit handler get, aborts when the step does not commit, whatever kept it from committing: a

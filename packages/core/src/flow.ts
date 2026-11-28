@@ -139,9 +139,6 @@ import {
 } from "./tree";
 import { isThenable, StateFlowError, TransitionAborted } from "./utils";
 
-// listen belongs to the declared events; it is exported here with the rest of a flow's API.
-export { listen } from "./events";
-
 const managementStateMap = new WeakMap<object, StateFlowMeta>();
 
 /** The values of the DisposableBoxes the engine disposed, each once (see disposeCarried); a WeakSet, so it holds none

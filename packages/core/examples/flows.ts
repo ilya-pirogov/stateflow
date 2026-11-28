@@ -1,13 +1,13 @@
 /**
- * The engine's examples for the tools' command (packages/tools/src/flow-command.ts): every definition the examples
- * export, and a walk subject on the session's media. The builder registers no handler: Player and Session take no flow
+ * The engine's examples for the tools' command (packages/tools/src/flow-command.ts): the definitions their flows are
+ * applied with, and a walk subject on the session's media. The builder registers no handler: Player and Session take no flow
  * config, so they cannot start from given states, and every reducer is the definitions' own, so a plain target reaches
  * every state they reach. The signals are made here by name, as the examples keep theirs to themselves.
  */
 import { applyFlow, Box, defineSignal, type FlowConfig, lock } from "../src";
 import { driverState, media, producer, transport } from "./examples";
 
-export const definitions = [driverState, media, producer, transport];
+export const definitions = [driverState, media];
 
 export const subject = {
   /** A target of media on `flow`, which starts as a Session's does unless `flow.start` names media. */

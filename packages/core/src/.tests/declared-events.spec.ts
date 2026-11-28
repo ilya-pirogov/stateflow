@@ -105,7 +105,8 @@ describe("declared events", () => {
   defineFlow(lamp.warming, {});
   defineFlow(lamp.on, {});
 
-  /** A microphone: open enters live, whose work, the test's, answers opened, which takes it to streaming. */
+  /** A microphone: open enters live, whose background handler, the test's, answers opened, which takes it to
+   * streaming. */
   const mic = defineState<{ n: number }>()
     .name("mic")
     .signals({ open })
@@ -130,7 +131,8 @@ describe("declared events", () => {
     })
     .build();
 
-  /** A target of every state above, the room holding members a and b; its lamp's and mic's works answer when told. */
+  /** A target of every state above, the room holding members a and b; its lamp's transition handler and its mic's
+   * background handler answer when told. */
   function applyAll() {
     const entries: StateFlowLogEntry[] = [];
     const warmUps: Array<() => void> = [];
@@ -294,7 +296,7 @@ describe("declared events", () => {
     });
   });
 
-  describe("a work's answer, by where it folds", () => {
+  describe("a background handler's answer, by where it folds", () => {
     it("folded while no lock is held, it is told at once", async () => {
       const { target, entries, answers } = applyAll();
       const variants = heard(target, mic.events.variant);

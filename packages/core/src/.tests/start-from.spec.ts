@@ -177,7 +177,7 @@ describe("a flow that starts from a given state", () => {
     );
   });
 
-  it("starts no work for a given instance, nested ones included, as no step entered its variant; a step that enters the variant later starts it", () => {
+  it("starts no background handler for a given instance, nested ones included, as no step entered its variant; a step that enters the variant later starts it", () => {
     const pump = defineState<{ rate: number }>()
       .name("pump")
       .signals(signals)

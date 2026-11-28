@@ -28,8 +28,8 @@ describe("facts", () => {
   type Props = { label: string; reason: string | null };
   const blank: Props = { label: "", reason: null };
 
-  /** A microphone: open makes it live, whose work openTrack answers gotTrack, which its row under outcomes takes to
-   * streaming; the fact trackEnded takes a live or streaming microphone to failed. */
+  /** A microphone: open makes it live, whose background handler openTrack answers gotTrack, which its row under
+   * outcomes takes to streaming; the fact trackEnded takes a live or streaming microphone to failed. */
   function defineMic() {
     const mic = defineState<Props>()
       .name("mic")
@@ -69,7 +69,7 @@ describe("facts", () => {
     return { target, entries };
   }
 
-  // Log entries and a work's answer arrive on later microtasks; a timer turn is after all of them.
+  // Log entries and a background handler's answer arrive on later microtasks; a timer turn is after all of them.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("a fact is reduced as a signal: the row under facts of the node's variant decides its step, with the fact's payload, and a variant with no row for it ignores it", async () => {
@@ -99,7 +99,7 @@ describe("facts", () => {
     });
   });
 
-  it("a work's outcome is decided by the variant's row of its name under outcomes, which may move the node", async () => {
+  it("a background handler's outcome is decided by the variant's row of its name under outcomes, which may move the node", async () => {
     const mic = defineMic();
     const { target } = applyMic(mic, "headset");
 
@@ -110,7 +110,7 @@ describe("facts", () => {
     expect(target.mic.label).toBe("headset");
   });
 
-  it("each log entry names the kind of its message: signal for a signal, outcome for a work's answer, fact for a fact", async () => {
+  it("each log entry names the kind of its message: signal for a signal, outcome for a background handler's answer, fact for a fact", async () => {
     const mic = defineMic();
     const { target, entries } = applyMic(mic);
 

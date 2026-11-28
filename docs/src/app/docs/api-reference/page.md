@@ -1064,7 +1064,7 @@ const remove = addFlowTap({
 });
 ```
 
-### listStates and listHandlers
+### listStates, listHandlers and declaredTree
 
 List what a flow is made of, as plain data `JSON.stringify` writes as it is. Neither adds anything to a dispatch.
 
@@ -1099,6 +1099,10 @@ function listHandlers(target: object): Array<{
   name: string;
   set: "stand-in" | "implementation" | null;
 }>
+
+function declaredTree(
+  states: readonly StateDefinition<any, never, any, any>[],
+): Set<StateDefinition<any, never, any, any>>
 ```
 
 `listStates` lists the definitions it is given and those their `.holds()` declare, at any depth, each once, in
@@ -1116,6 +1120,10 @@ as what a row returns.
 `set`, what runs for it: `"stand-in"` while [replaceHandlers](#replace-handlers) is in force, else
 `"implementation"`, else `null`, which a send refuses (SF103). It throws for a target that was never applied, or whose
 flow was disposed.
+
+`declaredTree` gives the definitions it is given and those their `.holds()` declare, at any depth, each once, in the
+order `listStates` lists them: every definition a flow applied with `states` can hold, read from the definitions
+alone.
 
 ```typescript
 const mute = defineSignal("mute");
@@ -2283,20 +2291,22 @@ listing the missing items.
 function recordSessions(): Disposable & { record(target: object): string }
 function replay(
   record: string,
-  definitions: readonly object[],
+  definitions: readonly StateDefinition<any, never, any, any>[],
   build: (flow: FlowConfig & { timers: TestClock }) => object,
 ): Promise<{ differences: string[]; replayed: string }>
 function printStates(target: object): string
 function printValue(value: unknown): string
-function parsePrint(print: string, definitions: readonly object[]): any
+function parsePrint(print: string, definitions: readonly StateDefinition<any, never, any, any>[]): any
 ```
 
 `recordSessions()` records the session of every flow of the page from the engine's tap until its scope ends;
 `record(target)` gives one target's session as text. `replay` runs a record again on the object `build` returns,
 answering each declared handler from the record, a background handler's call by its node and a timedOut by moving the
-clock, and lists every difference from the recorded session; an empty list means none. `definitions` are every
-definition the flow holds, nested ones too: the record names each variant and each Items' definition, and replay looks
-them up there. A background handler started by a send made inside `build` is not answered from the record.
+clock, and lists every difference from the recorded session; an empty list means none. `definitions` are the
+definitions the flow is applied with: the record names each variant and each Items' definition, and replay looks them
+up there and in the definitions their `.holds()` declare (see
+[declaredTree](#list-states-list-handlers-and-declared-tree)). `parsePrint` reads its `definitions` the same way. A
+background handler started by a send made inside `build` is not answered from the record.
 `printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
 states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed value a new
 stand-in.

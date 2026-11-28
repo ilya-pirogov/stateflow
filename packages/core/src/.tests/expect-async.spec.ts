@@ -144,8 +144,9 @@ describe("expect() on async dispatch transitions", () => {
     expect(() => result.expect(ResultKind.OK)).toThrow();
   });
 
-  /** A target whose `go` enters busy, whose work `run` answers `outcome`; busy's row of refused refuses. */
-  function makeWorking(outcome: "finished" | "refused") {
+  /** A target whose `go` enters busy, whose background handler `run` answers `outcome`; busy's row of refused
+   * refuses. */
+  function makeJob(outcome: "finished" | "refused") {
     const go = defineSignal("go");
     const job = defineState<{ n: number }>()
       .name("job")
@@ -170,8 +171,8 @@ describe("expect() on async dispatch transitions", () => {
     return { context, go };
   }
 
-  it("expect(OK) on a send whose step started a work is checked at done(), on the merge with the work's fold: a fold its row refuses makes done() throw, though the send itself is OK, and leaks no unhandledRejection", async () => {
-    const { context, go } = makeWorking("refused");
+  it("expect(OK) on a send whose step started a background handler is checked at done(), on the merge with its fold: a fold its row refuses makes done() throw, though the send itself is OK, and leaks no unhandledRejection", async () => {
+    const { context, go } = makeJob("refused");
 
     const sent = dispatch(context, go());
     expect(sent.kind).toBe(ResultKind.OK);
@@ -182,9 +183,9 @@ describe("expect() on async dispatch transitions", () => {
     expect(unhandled).toHaveLength(0);
   });
 
-  it("expect(Rejected).done() on a send whose step started a work accepts the Rejected its fold gives, and expect(OK).done() an OK fold", async () => {
-    const refused = makeWorking("refused");
-    const finished = makeWorking("finished");
+  it("expect(Rejected).done() on a send whose step started a background handler accepts the Rejected its fold gives, and expect(OK).done() an OK fold", async () => {
+    const refused = makeJob("refused");
+    const finished = makeJob("finished");
 
     const rejectedFinal = await dispatch(refused.context, refused.go()).expect(ResultKind.Rejected).done();
     const okFinal = await dispatch(finished.context, finished.go()).expect(ResultKind.OK).done();

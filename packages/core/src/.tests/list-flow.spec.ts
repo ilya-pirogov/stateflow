@@ -200,7 +200,7 @@ describe("listStates and listHandlers", () => {
     const ping = defineSignal("ping");
     const linkLost = defineFact("linkLost");
 
-    /** A socket nested in a link: open declares an enter handler, a work with a timedOut, and a call. */
+    /** A socket nested in a link: open declares an enter handler, a background handler with a timedOut, and a call. */
     function defineSocket() {
       const socket = defineState<{ url: string }>()
         .name("socket")

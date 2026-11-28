@@ -247,7 +247,7 @@ describe("the call", () => {
     expect(variantOf(target.lamp)).toBe("lamp.broken");
   });
 
-  it("the row of a work's outcome may answer a call, which runs in that outcome's step", async () => {
+  it("the row of a background handler's outcome may answer a call, which runs in that outcome's step", async () => {
     const socket = defineState<{ id: string }>()
       .name("socket")
       .signals({ tick })

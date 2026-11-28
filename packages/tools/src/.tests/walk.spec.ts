@@ -650,8 +650,8 @@ function lampSubject(samples: WalkSamples | undefined): WalkSubject<{ lamp: Infe
     definitions: [lamp],
     actions: {
       plug: {
-        // done() waits for the fold of the work its send started: awaited with the lock released, so the lamp takes
-        // facts while it warms.
+        // done() waits for the fold of the background handler its send started: awaited with the lock released, so the
+        // lamp takes facts while it warms.
         call: async (t) => {
           const send = await lock(t);
           const done = send(plug()).done();

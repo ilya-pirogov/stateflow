@@ -2,6 +2,7 @@ import {
   Box,
   type DispatchFn,
   DisposableBox,
+  declaredTree,
   defineSignal,
   disposeFlow,
   type FlowConfig,
@@ -37,26 +38,28 @@ class StandIn {
  * replay's own record, as recordSessions writes one: what the object did this time, for a caller that checks the states
  * it reached, since the object itself is disposed by then.
  *
- * `definitions` are every definition the flow holds, nested ones too: the record names each variant and each Items'
- * definition, and they are looked up here. `build` gets the flow's config to pass to applyFlow: the record's start
- * states rebuilt, as `FlowConfig.start` takes them, and a new TestClock as its timers, which this drives. A boxed or
- * referenced value in those states is a stand-in that holds nothing. When the object's own code reads such a value
- * outside a row (an event's listener), `build` first gives the stand-in what that code reads, with
- * `Object.assign(box.deref(), members)`: the stand-in stays the one object its number names. Dispatches the object
- * makes while it is built stand for the record's first steps and are compared, not sent again; the rest are sent in
- * order under one lock held for the whole replay, so nothing the object starts on its own sends in between. When an
- * abort is sent, how the clock moves and how each handler call is answered are in the format file's Replay and Time.
- * The handlers of each target the replay dispatches to are replaced, from its first dispatch on (see replaceHandlers).
- * The object is disposed (`disposeFlow`) once it is at rest, so nothing it set to run later runs after.
+ * `definitions` are the definitions the flow is applied with: the record names each variant and each Items'
+ * definition, which are looked up in them and in the definitions their `.holds()` declare, at any depth (see
+ * declaredTree). `build` gets the flow's config to pass to applyFlow: the record's start states rebuilt, as
+ * `FlowConfig.start` takes them, and a new TestClock as its timers, which this drives. A boxed or referenced value in
+ * those states is a stand-in that holds nothing. When the object's own code reads such a value outside a row (an
+ * event's listener), `build` first gives the stand-in what that code reads, with `Object.assign(box.deref(), members)`:
+ * the stand-in stays the one object its number names. Dispatches the object makes while it is built stand for the
+ * record's first steps and are compared, not sent again; the rest are sent in order under one lock held for the whole
+ * replay, so nothing the object starts on its own sends in between. When an abort is sent, how the clock moves and how
+ * each handler call is answered are in the format file's Replay and Time. The handlers of each target the replay
+ * dispatches to are replaced, from its first dispatch on (see replaceHandlers). The object is disposed (`disposeFlow`)
+ * once it is at rest, so nothing it set to run later runs after.
  *
  * @throws Error before anything runs, naming the reason: the record's `cannotReplay` is set; the record names an
  *   outcome that its handler, as `definitions` declare it, does not declare; or the record names a variant or a
- *   definition that `definitions` does not hold (one renamed since the recording). Rejects with what a step's dispatch
- *   throws on replay, as a dispatch that threw in the session (a string form that throws) does again.
+ *   definition that neither `definitions` nor what they hold has (one renamed since the recording). Rejects with
+ *   what a step's dispatch throws on replay, as a dispatch that threw in the session (a string form that throws) does
+ *   again.
  */
 export async function replay(
   record: string,
-  definitions: readonly object[],
+  definitions: Parameters<typeof listStates>[0],
   build: Build,
 ): Promise<{ differences: string[]; replayed: string }> {
   const recorded = JSON.parse(record) as Recorded;
@@ -157,8 +160,8 @@ async function sendSteps(
       if (call !== undefined && deadline === undefined) {
         call.settle(call.answer[outcome as string](data));
       } else if (call !== undefined) {
-        // A timedOut, which its declaration tells by its deadline: the engine answers it on the work's own timer and
-        // aborts the work's signal then, which the clock reaches as it moves from one timer to the next.
+        // A timedOut, which its declaration tells by its deadline: the engine answers it on the background handler's
+        // own timer and aborts its signal then, which the clock reaches as it moves from one timer to the next.
         await advanceUntil(clock, () => call.signal.aborted);
       }
     } else {
@@ -185,13 +188,14 @@ async function settle(clock: TestClock, ended: Promise<void>): Promise<void> {
   await ended;
 }
 /**
- * What each name in a record, a print or a list of handlers names: each definition of `definitions` by its name and
- * each variant by its id "<state>.<variant>", since a definition's own enumerable values are its variants and the
- * string form of each is that name or id. The function it returns throws for a name that none of them has.
+ * What each name in a record, a print or a list of handlers names: each definition of `definitions` and of what
+ * their `.holds()` declare (see declaredTree) by its name, and each variant by its id "<state>.<variant>", since a
+ * definition's own enumerable values are its variants and the string form of each is that name or id. The function it
+ * returns throws for a name that none of them has.
  */
-function namesOf(definitions: readonly object[]): (name: string) => any {
+function namesOf(definitions: Parameters<typeof listStates>[0]): (name: string) => any {
   const byName = new Map<string, unknown>(
-    definitions
+    [...declaredTree(definitions)]
       .flatMap((definition) => [definition, ...Object.values(definition)])
       .map((named) => [String(named), named]),
   );
@@ -206,13 +210,13 @@ function namesOf(definitions: readonly object[]): (name: string) => any {
 
 /**
  * The value `print`, one canonical print (docs/canonical-print.md; printStates and printValue write it), holds, as a
- * flow takes it: a state rebuilt by its variant in `definitions` (every definition the print names, nested ones too),
- * an Items as its definition's, a variant as the one named, and each boxed or referenced value a new stand-in, one
- * per number, in a box of the kind written. Plain JSON is a print of itself, but for a key that starts with "$", which
- * the print writes with one more and this reads back with one less.
- * @throws Error naming a variant or a definition the print names that `definitions` do not hold
+ * flow takes it: a state rebuilt by its variant in `definitions` (the definitions the flow is applied with, and those
+ * their `.holds()` declare), an Items as its definition's, a variant as the one named, and each boxed or referenced
+ * value a new stand-in, one per number, in a box of the kind written. Plain JSON is a print of itself, but for a key
+ * that starts with "$", which the print writes with one more and this reads back with one less.
+ * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has
  */
-export function parsePrint(print: string, definitions: readonly object[]): any {
+export function parsePrint(print: string, definitions: Parameters<typeof listStates>[0]): any {
   return decode(JSON.parse(print), namesOf(definitions), new Map());
 }
 
@@ -271,8 +275,8 @@ function decode(value: unknown, named: (name: string) => any, standIns: Map<numb
  * record names it: a background handler's answer by its step's signal, "<handler id>:<outcome>", and an answer inside
  * a step by its call, "<moment> <state>.<variant>:<outcome>"; with a timedOut's deadline, undefined for any other.
  */
-function declaredOutcomes(definitions: readonly object[]): Map<string, number | undefined> {
-  const handlers = listStates(definitions as Parameters<typeof listStates>[0]).flatMap((definition) =>
+function declaredOutcomes(definitions: Parameters<typeof listStates>[0]): Map<string, number | undefined> {
+  const handlers = listStates(definitions).flatMap((definition) =>
     definition.variants.flatMap((variant) =>
       variant.handlers.map((handler) => ({ ...handler, variant: `${definition.name}.${variant.name}` })),
     ),
@@ -304,7 +308,7 @@ function undeclaredIn(recorded: Recorded, declared: Map<string, number | undefin
  * as its throw and an unsettled work as no answer, and a transition handler's only once the replay sent the step its
  * recorded call is in. A call with none left answers as an unscripted dummy does (see dummies): the replay went another
  * way than the session. A background handler's call waits in `backgroundCalls`, under its handler and node, for the
- * step that holds its answer; a later call of it on the node takes the place of one whose work the engine dropped.
+ * step that holds its answer; a later call of it on the node takes the place of one whose run the engine dropped.
  */
 function answerFromRecord(
   target: object,

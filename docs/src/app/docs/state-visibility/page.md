@@ -308,7 +308,7 @@ function currentStates(target: Record<string, unknown>): Record<string, string> 
 }
 ```
 
-What a flow is made of is listed as plain data: `listStates` gives the states, variants, marks, messages, rows, declared handlers with their outcomes, events and nested states of the definitions you name, and `listHandlers` gives the declared handlers of a target and what runs for each. See [listStates and listHandlers](/docs/api-reference#list-states-and-list-handlers). The tools draw the same model as a diagram (`drawStates`) and as a report of one fact per line (`flowReport`).
+What a flow is made of is listed as plain data: `listStates` gives the states, variants, marks, messages, rows, declared handlers with their outcomes, events and nested states of the definitions you name, and `listHandlers` gives the declared handlers of a target and what runs for each. See [listStates, listHandlers and declaredTree](/docs/api-reference#list-states-list-handlers-and-declared-tree). The tools draw the same model as a diagram (`drawStates`) and as a report of one fact per line (`flowReport`).
 
 The running version is on the global object: `globalThis.__STATE_FLOW__.version`.
 

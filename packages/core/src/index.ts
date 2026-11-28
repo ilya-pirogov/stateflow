@@ -2,6 +2,7 @@ import packageJson from "./package-json";
 
 export { Box, BoxOptions, DisposableBox, isBox } from "./box";
 export { definitionOf, FrozenMap, FrozenSet, Items } from "./collections";
+export { listen } from "./events";
 
 export {
   addFlowTap,
@@ -15,7 +16,6 @@ export {
   FlowSubscriber,
   FlowTap,
   FlowTapStep,
-  listen,
   listHandlers,
   lock,
   replaceHandlers,
@@ -72,6 +72,7 @@ export {
 // FAILURE keys a failure's row; the others key members of exported types. Exported so that a consumer's declarations
 // can name them.
 export { FAILURE, PARSER, SIGNALS, STRING_REPR, VARIANT } from "./symbols";
+export { declaredTree } from "./tree";
 export { Infer, StateFlowError, serializeDebug, TransitionAborted } from "./utils";
 
 declare global {

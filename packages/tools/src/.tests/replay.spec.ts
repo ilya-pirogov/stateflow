@@ -28,14 +28,12 @@ import {
   driverState,
   media,
   Player,
-  producer,
   recordingWorld,
   runPlayerExample,
   runSessionExample,
   Session,
-  transport,
 } from "../../../core/examples/examples";
-import { dummies, recordSessions, replay, standInBox, TestClock } from "..";
+import { dummies, parsePrint, printStates, printValue, recordSessions, replay, standInBox, TestClock } from "..";
 
 /** A transition handler for a world that never answers: it rejects once its signal aborts, as a handler stops. */
 function neverAnswering(_args: object, { signal }: { readonly signal: AbortSignal }): Promise<never> {
@@ -524,18 +522,29 @@ describe("recordSessions and replay", () => {
     });
     expect(calls).toEqual([]);
   });
-  it("replays the session example, nested states, boxes and an abort its work answered", async () => {
+  it("replays the session example, nested states, boxes and an abort its work answered, given media alone: media's .holds() names the transport and the producers", async () => {
     const recording = recordSessions();
     const session = await firstTarget(() => runSessionExample(recordingWorld().world));
     const record = recording.record(session);
     recording[Symbol.dispose]();
+    expect(record).toContain('"$state":"transport.open"');
+    expect(record).toContain('"$state":"producer.active"');
     expect(record).toContain('{"$box":');
     expect(record).toContain('{"abort":true,');
     const { world, calls } = recordingWorld();
-    expect(await replay(record, [media, transport, producer], () => new Session(world))).toMatchObject({
+    expect(await replay(record, [media], () => new Session(world))).toMatchObject({
       differences: [],
     });
     expect(calls).toEqual([]);
+  });
+  it("parsePrint reads a print of the session's states given media alone: media's .holds() names the transport and the producers", async () => {
+    const session = new Session(recordingWorld().world);
+    await session.open();
+    await session.addProducer("cam", { id: "cam" });
+    const print = printStates(session);
+    expect(print).toContain('"$state":"transport.open"');
+    expect(print).toContain('"$state":"producer.active"');
+    expect(printValue(parsePrint(print, [media]))).toBe(print);
   });
   it("replays an accepted abort whose work never settles: the abort waits out the timeout", async () => {
     const recording = recordSessions();
@@ -787,7 +796,7 @@ describe("recordSessions and replay", () => {
     expect(builds).toBe(0);
   });
   it("leaves a background handler's answer that no open call on its node takes to the differences, with its clock still", async () => {
-    // The record starts with the kiln lit, so the replay starts it lit, and no work runs for a start.
+    // The record starts with the kiln lit, so the replay starts it lit, and no background handler runs for a start.
     let answerReading: (() => void) | undefined;
     const readingKilnOf = (flow: FlowConfig) => {
       const target = { kiln: { n: 0 } };
@@ -916,7 +925,7 @@ describe("recordSessions and replay", () => {
     expect(found.map((difference) => difference.split(":")[0])).toEqual(["step 1"]);
     expect(found[0]).toMatch(/"n":1.*\n.*"n":2/);
   });
-  it("starts a replay in the middle of a session from states that hold an empty Items", async () => {
+  it("starts a replay in the middle of a session from states that hold an empty Items, the shelf's book listed too", async () => {
     const target = shelfOf({});
     await sendAll(target, put({ key: "a" }), take({ key: "a" })); // used, with no book
     const recording = recordSessions();
@@ -926,14 +935,15 @@ describe("recordSessions and replay", () => {
     expect(record).toContain('"start":{"shelf":{"$state":"shelf.used","props":{"books":{"$items":[],"of":"book"}}}}');
     expect(await replay(record, [shelf, book], shelfOf)).toMatchObject({ differences: [] });
   });
-  it("refuses a record that names a variant the definitions given do not hold", async () => {
+  it("refuses a record that names a definition no given definition is or holds at any depth", async () => {
     const recording = recordSessions();
     const target = shelfOf({});
     await sendAll(target, put({ key: "a" }));
     const record = recording.record(target);
     recording[Symbol.dispose]();
-    await expect(replay(record, [shelf], shelfOf)).rejects.toThrow(
-      "book is named, which the definitions given do not hold",
+    // The record names the shelf's Items as of novel: a definition renamed since the recording.
+    await expect(replay(record.replaceAll('"of":"book"', '"of":"novel"'), [shelf], shelfOf)).rejects.toThrow(
+      "novel is named, which the definitions given do not hold",
     );
   });
   it("runs no handler of the object it built once it returns", async () => {
