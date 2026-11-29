@@ -63,8 +63,8 @@
  *   before it commits, and it commits whole or not at all. The temp step, the end step, the failed end and the failed
  *   step are steps.
  * - round: one pass of a step's handlers, with the folds and the answers their outcomes bring: moves 3 to 5, then 6.
- * - the failed step: the step that commits the failed states after a handler refused a step (failPath in step.ts). In
- *   the second form, it commits broken.
+ * - the failed step: the step that commits the failed states after a handler refused a step (failed-step.ts). In the
+ *   second form, it commits broken.
  * - face: the snapshot one side of every answer would commit, the committed snapshot with that side put in (see
  *   plan.ts). In the second form, the nextFace is `{ audio: muted, meter: idle }`, the tempFace `{ audio: muting,
  *   meter: idle }` and the failedFace `{ audio: broken, meter: idle }`.
@@ -108,13 +108,14 @@
  *    7. prepareDispatch (plan.ts) plans their answers.
  *    8. runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's outcome alike: 9 when
  *       no answer declares a transition, 14 when answers declare transitions.
- *       9. runOk (step.ts) runs the first step:
- *          10. runStep (step.ts) runs the step's handlers in rounds, folds their outcomes, commits, and hands the
- *              changes to the subscribers (applyState).
- *              11. afterCommit (step.ts) tells the events (tellCommit in events.ts), runs the commit handlers,
+ *       9. runOk (transition.ts) runs the first step:
+ *          10. runStep (step.ts) runs the step. settleStep runs its handlers in rounds, folds their outcomes and lets
+ *              the other states answer them (answerOutcomes in outcome-answers.ts).
+ *              11. commitStep (step.ts) commits what the rounds left and hands the changes to the subscribers
+ *                  (applyState). Then it tells the events (tellCommit in events.ts), runs the commit handlers,
  *                  disposes the DisposableBoxes the states dropped (disposeCarried in disposal.ts), and starts and
  *                  ends background runs.
- *          12. failPath (step.ts), only when a handler refused the first step, runs the failed step.
+ *          12. failPath (failed-step.ts), only when a handler refused the first step, runs the failed step.
  *          13. finish (run.ts) ends the run's log entry and tells the taps. The send returns the result.
  *       14. startTransition (transition.ts) starts the transitions. One with no work ends at once, through 18.
  *          15. runTempStep (transition.ts) runs the temp step through 10 and 11. The transitions are pending from its
@@ -151,12 +152,18 @@
  * Reducing and planning, without touching the world:
  * - reducer-scope.ts: the flag that says code runs in reducer scope.
  * - reducers.ts: where the rows run and the outcomes fold.
- * - tree.ts: the tree of states: where a node is, composing, adopting, and the diff of two snapshots.
- * - plan.ts: the plan of a dispatch, its checks, the faces, and the step between two snapshots.
+ * - tree.ts: the tree of states: where a node is, composing, adopting, the face of a transition's end, and the diff of
+ *   two snapshots.
+ * - plan.ts: the plan of a dispatch, its checks, the failedFace, and the step between two snapshots.
+ * - abort-plan.ts: what an accepted abort changes in the plan of its dispatch.
  * Running:
  * - run.ts: a run from its start to its log entry.
  * - step.ts: the step: its rounds, folds, commit, and what follows a commit.
- * - transition.ts: runPlan, and the declared transition from its temp step to its end.
+ * - failed-step.ts: the failed step.
+ * - outcome-answers.ts: what other states answer to an outcome inside a step, and the rules those answers keep.
+ * - handler-calls.ts: a declared handler's arguments, its call, and the records of its outcome.
+ * - transition.ts: runPlan, the first step of a dispatch with no transition, and the declared transition from its temp
+ *   step to its end.
  * - abort.ts: the abort of pending transitions.
  * - queue.ts: the queue behind a pending transition.
  * - background.ts: the background handlers and their runs.

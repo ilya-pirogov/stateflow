@@ -617,24 +617,25 @@ export type OutcomeToFold = {
  * name. */
 export type OutcomeWithData = OutcomeToFold & { name: string };
 
+/** What {@link fold} gives back. */
+export type FoldOutput = {
+  /** The snapshot as folded, frozen. */
+  snapshot: FlowSnapshot;
+  /** Null when none failed; with `stopsAtFailure` the first failure, without it the merge of every failure. */
+  failure: Result | null;
+  /** The outcomes that folded, in their order. */
+  taken: OutcomeToFold[];
+};
+
 /**
  * Folds `outcomes` into `snapshot`, the snapshot the step prepared, in their order. Each one's row gets the node as
  * folded so far, and what it returns takes the node's place.
  * - A failure is the step's failure (see {@link foldOne}). With `stopsAtFailure` it stops the fold.
  * - Without it, in the failed step, which commits whatever happens, the fold skips that outcome and goes on.
- * - When nothing folded it returns `snapshot` itself: the step tells by identity that a round changed nothing (runStep
+ * - When nothing folded it returns `snapshot` itself: the step tells by identity that a round changed nothing (runRound
  *   in step.ts).
- *
- * @returns
- * - `snapshot`: the snapshot as folded, frozen.
- * - `failure`: null when none failed; with `stopsAtFailure` the first failure, without it the merge of every failure.
- * - `taken`: the outcomes that folded, in their order.
  */
-export function fold(
-  snapshot: FlowSnapshot,
-  outcomes: readonly OutcomeToFold[],
-  stopsAtFailure: boolean,
-): { snapshot: FlowSnapshot; failure: Result | null; taken: OutcomeToFold[] } {
+export function fold(snapshot: FlowSnapshot, outcomes: readonly OutcomeToFold[], stopsAtFailure: boolean): FoldOutput {
   let folded = snapshot;
   const failures: Result[] = [];
   const taken: OutcomeToFold[] = [];

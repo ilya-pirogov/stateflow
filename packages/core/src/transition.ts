@@ -1,7 +1,7 @@
 /**
  * The declared transition: its temp step, its work, its deadline and its end, each a step of step.ts. Also runPlan,
- * which runs a dispatch's plan as one step or as transitions. flow.ts, background.ts and abort.ts run their plans
- * through runPlan. An end drains the queue.
+ * which runs a dispatch's plan as one step (runOk) or as transitions. flow.ts, background.ts and abort.ts run their
+ * plans through runPlan. An end drains the queue.
  *
  * Its words, defined at the top of index.ts: a run, a plan, a step, the failed step, a face, the tempFace, an answer,
  * its next, temp and failed states, a declaring node, a row, fold, a commit delegate, a transitional and an
@@ -14,9 +14,12 @@
  * When an accepted abort commits the failed state: see completeAbort in abort.ts.
  */
 import { disposeCarried } from "./disposal";
+import { failPath, runFailedStep } from "./failed-step";
+import { argsOf, callDeclared, stepRecords } from "./handler-calls";
 import { declaredFor, transitionResult } from "./handlers";
 import { ResultCollector } from "./log-entry";
 import { prepareSnapshot } from "./meta";
+import { answerOutcomes } from "./outcome-answers";
 import {
   checkedOutcome,
   type HandlerRef,
@@ -25,26 +28,16 @@ import {
   type Outcome,
   type OutcomeRecord,
 } from "./outcomes";
-import { endFace, findFaceBoxError, type NothingCommits, type Plan, prepareStep, type Step } from "./plan";
+import { findFaceBoxError, type NothingCommits, type Plan, prepareStep, type Step } from "./plan";
 import { drainQueue } from "./queue";
 import { type DeclaredAnswer, fold, type OutcomeWithData } from "./reducers";
 import { HandlerResult, Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish } from "./run";
 import type { FlowSnapshot } from "./state";
-import {
-  answerOutcomes,
-  argsOf,
-  callDeclared,
-  failPath,
-  type Refused,
-  runFailedStep,
-  runOk,
-  runStep,
-  stepRecords,
-} from "./step";
+import { type RefusedStep, runStep } from "./step";
 import { VARIANT } from "./symbols";
 import { taps, tellTaps } from "./taps";
-import { type HandlerCall, pathName } from "./tree";
+import { endFace, type HandlerCall, pathName } from "./tree";
 import { deferred, TransitionAborted } from "./utils";
 
 /**
@@ -137,7 +130,7 @@ type Ended = { outcome: Result; abortWith: TransitionAborted | null };
 /**
  * Runs `plan`, what a dispatch's reducers decided on `committed`:
  * - a refusal or an Ignored: it is the run's result.
- * - no answer declared a transition: its first step runs (see runOk in step.ts).
+ * - no answer declared a transition: its first step runs (see {@link runOk}).
  * - answers declared transitions: they start (see startTransition).
  */
 export function runPlan(run: DispatchRun, committed: FlowSnapshot, plan: Plan | NothingCommits): Result {
@@ -145,6 +138,31 @@ export function runPlan(run: DispatchRun, committed: FlowSnapshot, plan: Plan | 
     return finish(run, committed, plan);
   }
   return plan.reduction.declared.length > 0 ? startTransition(run, plan) : runOk(run, plan);
+}
+
+/**
+ * Runs a dispatch whose reducers declared no transition: its first step commits the next states. When a handler
+ * refuses that step, the failed step follows in the same entry (see failPath in failed-step.ts). Returns the
+ * dispatch's result.
+ */
+function runOk(run: DispatchRun, plan: Plan): Result {
+  let outcome: Result = Verdict.ok();
+  try {
+    const stepped = runStep(run, plan.first, { kind: "first" });
+    if (stepped.to === null) {
+      outcome = failPath(run, plan, stepped);
+    }
+  } catch (err) {
+    // The step logs its changes by printing each instance with its state's `.stringRepr()` function. One that throws
+    // stops the step before its commit (see logChanges in step.ts). The throw goes on to the caller; the entry still
+    // records it.
+    outcome = Verdict.error(err);
+    throw err;
+  } finally {
+    // The states the target has: the next states, the failed step's, or, refused with no failed state, those it had.
+    finish(run, prepareSnapshot(run.target, run.meta), outcome);
+  }
+  return outcome;
 }
 
 /**
@@ -172,7 +190,7 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
   }
   const endedInSend: Result[] = [];
   const working: Transition[] = [];
-  // An end replaces only its declaring node and keeps what stands below it (see endFace in plan.ts). So an end that
+  // An end replaces only its declaring node and keeps what stands below it (see endFace in tree.ts). So an end that
   // runs here does not change whether another transition has work.
   for (const t of transitions) {
     if (plannedEnd(t).planned.length > 0) {
@@ -197,7 +215,7 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
 
 /**
  * The end of `t`, planned from what committed last: the step to the next state, which changes only the declaring node
- * (see endFace in plan.ts), and its work. The work is every transition handler of every asynchronous variant that the
+ * (see endFace in tree.ts), and its work. The work is every transition handler of every asynchronous variant that the
  * step's enter calls enter, nested states included. They come in the order of the calls, and for each call in the
  * order its variant declares them. endTransition prepares the end again when it runs, since another transition's end
  * may commit first.
@@ -247,12 +265,13 @@ function newTransition(run: DispatchRun, declared: DeclaredAnswer): Transition {
 /**
  * Runs the temp step of `transitions`: a full step with the dispatch's other answers, marked temp in the dispatch's
  * entry.
- * - The transitions are pending from its commit on (see afterCommit in step.ts).
+ * - The transitions are pending from its commit on (see commitStep in step.ts).
  * - It finishes the entry before the work is planned. So the entry records the pending result `ends`, even when a
  *   transition has no work and its end runs inside the send, in an entry of its own.
  * - One that changes nothing makes no call and commits nothing new, as any step.
- * - When a handler refuses it, the failed step runs (see failPath in step.ts), and no transition starts. So no next
- *   state commits: the failed step takes over each next state's face as planned, with what the temp step carried.
+ * - When a handler refuses it, the failed step runs (see failPath in failed-step.ts), and no transition starts. So no
+ *   next state commits: the failed step takes over each next state's face as planned, with what the temp step
+ *   carried.
  *
  * @returns What the step committed; or, when a handler refused it, the failed step's result.
  */
@@ -286,14 +305,14 @@ function runTempStep(
 
 /**
  * Starts the work of `t`: calls each planned transition handler at once, with the transition's signal and the
- * arguments its builder makes from `endTo` (see argsOf in step.ts). `endTo` is the snapshot planned for the end, before
- * any fold (see plannedEnd).
+ * arguments its builder makes from `endTo` (see argsOf in handler-calls.ts). `endTo` is the snapshot planned for the
+ * end, before any fold (see plannedEnd).
  * - Their synchronous parts run inside the step guard, so none dispatches to or disposes its own target.
  * - Each result goes to onWorkSettled as it settles, unless the deadline ends the transition first (see onTimeout).
  * - The signal aborts at every end that commits none of the work's results, and only there.
  * - As the signal aborts, the DisposableBoxes of `endTo` and of the results settled by then are disposed, unless the
- *   committed states hold them. After a refused end step the failed end has disposed them already (see runFailedStep in
- *   step.ts). onWorkSettled disposes those of a result that settles later.
+ *   committed states hold them. After a refused end step the failed end has disposed them already (see runFailedStep
+ *   in failed-step.ts). onWorkSettled disposes those of a result that settles later.
  */
 function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly PlannedWork[]): void {
   const { target, meta } = t.run;
@@ -538,16 +557,16 @@ function endRun(t: Transition, reason: TransitionAborted | null): DispatchRun {
  * Reaches the next state once the work of `t` succeeded, in the entry of `run`. `end` is the step to the next state.
  * - The outcomes with data the work answered fold into the target of `end`, in the order of the calls that returned
  *   them.
- * - The other states take them (see answerOutcomes in step.ts).
+ * - The other states take them (see answerOutcomes in outcome-answers.ts).
  * - The end step commits what that gives, so its handlers see the fold and the answers.
  * - When it commits, the commit delegates of the work's results run first, in the order of the works.
  *
  * @returns null when the next state committed. Otherwise what kept it from committing:
  *   - The fold's or an answer's failure, or a DisposableBox rule the end's snapshot breaks.
- *   - The end step's refusal. It hands the failed end what it carried (see runFailedStep in step.ts).
+ *   - The end step's refusal. It hands the failed end what it carried (see runFailedStep in failed-step.ts).
  *   - A throw from the end step, as an Error. The end step has disposed what it carried already.
  */
-function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
+function reachNext(run: DispatchRun, t: Transition, end: Step): RefusedStep | null {
   const outcomesWithData = workResults(t.works);
   // The end step stops at its first failure, as every step but a failed one does.
   const stopsAtFailure = true;
@@ -596,7 +615,7 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
  * `refusal` as a refused end that hands the failed end nothing it carried. The work's signal aborts after such an end,
  * and its listener disposes what the end carried (see startWork).
  */
-function refusedCarryingNothing(refusal: Result): Refused {
+function refusedCarryingNothing(refusal: Result): RefusedStep {
   return { refusal, outcomesToSweep: [], snapshotsToSweep: [] };
 }
 
@@ -635,25 +654,26 @@ function workResults(works: readonly WorkCall[]): OutcomeWithData[] {
  * The failed end of `t`, written to the entry of `run`, marked failed: the declaring node goes from `from`, what
  * committed last, to the failed state its reducer declared. So a transitional temp state never stays. The other
  * answers of the dispatch committed in the temp step and keep their next states. The failed end is a failed step after
- * `refused` (see runFailedStep in step.ts). `failureKind`, the kind of FAILURE's data, is timeout when the deadline
- * ended the transition, and null when the data takes the refusal's kind. A throw while it logs its changes is its
- * outcome, as an Error.
+ * `refusedStep` (see runFailedStep in failed-step.ts). `failureKind`, the kind of FAILURE's data, is timeout when the
+ * deadline ended the transition, and null when the data takes the refusal's kind. A throw while it logs its changes is
+ * its outcome, as an Error.
  */
 function failEnd(
   run: DispatchRun,
   t: Transition,
   from: FlowSnapshot,
-  refused: Refused,
+  refusedStep: RefusedStep,
   failureKind: "timeout" | null,
 ): Result {
   run.collector.setTransition("failed");
   const { declared } = t;
   try {
-    // runFailedStep commits the declaring node's failed state, with FAILURE folded in (failureOutcomes in step.ts).
+    // runFailedStep commits the declaring node's failed state, with FAILURE folded in (failureOutcomes in
+    // failed-step.ts).
     return runFailedStep(
       run,
       prepareStep(run.meta, from, endFace(from, declared, declared.failed)),
-      refused,
+      refusedStep,
       failureKind,
     );
   } catch (err) {

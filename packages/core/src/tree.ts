@@ -1,15 +1,16 @@
 /**
  * The tree of a flow's states: a top-level state's instance and, at positions in its props, the nested states it
  * holds, at any depth. Pure functions over frozen instances: where a node is, how a node is rebuilt around changed
- * nested states, how the rows' answers compose into a snapshot, and how two snapshots differ node by node. Nothing
- * here touches a target or calls a handler.
+ * nested states, how the rows' answers and a transition's end compose into a snapshot, and how two snapshots differ
+ * node by node. Nothing here touches a target or calls a handler.
  *
  * Its words, defined at the top of index.ts: a node, a nested state, fold, an answer, its next, temp and failed
- * states, a step, a face, to compose, to adopt, an origin, a transitional and an asynchronous variant.
+ * states, a declaring node, a step, a face, to compose, to adopt, an origin, a transitional and an asynchronous
+ * variant.
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
-import type { Answer, Decided } from "./reducers";
+import type { Answer, Decided, DeclaredAnswer } from "./reducers";
 import { type AnyDefinition, type FlowSnapshot, instantiate, isState, type StateInstance } from "./state";
 import { DEF, HOLDS, IS_ASYNC, IS_TRANSITIONAL, VARIANT } from "./symbols";
 
@@ -234,8 +235,8 @@ const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
  * The origin of `x` (see the top of index.ts). It exists so a step can tell a node a row decided from one the engine
- * only rebuilt around new children: findLostChange and failureOutcomes (step.ts) compare origins. Two instances of one
- * origin differ only in their nested states.
+ * only rebuilt around new children: findLostChange and failureOutcomes (failed-step.ts) compare origins. Two
+ * instances of one origin differ only in their nested states.
  */
 export function originOf(x: StateInstance): StateInstance {
   return rebuiltFrom.get(x) ?? x;
@@ -362,7 +363,7 @@ export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decide
  * - A child the row kept as it was (`...s`) comes as it stands in `cur`.
  * - A node the row built anew stays, with the same rule applied below it.
  * - Where `cur` holds no node at a position of `x`, `x`'s own child stays. The failed step of an abort may have
- *   dropped it (failedStepFace in plan.ts).
+ *   dropped it (failedStepFace in abort-plan.ts).
  */
 export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
   if (x === built) {
@@ -382,10 +383,24 @@ export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance
 }
 
 /**
+ * `from` with `end` at the declaring node of `declared`, adopted (see {@link adopt}): an end changes only that node.
+ * - `end` is the next state or a failed state that `declared`'s row answered, built beside the temp state from the
+ *   same instance.
+ * - `from` holds the temp state as it committed, with what changed in it since: the answers below it, the outcomes
+ *   folded into it, and the ends of the transitions below it.
+ */
+export function endFace(from: FlowSnapshot, declared: DeclaredAnswer, end: StateInstance): Face {
+  // `from` holds the declaring node: it committed it, or it is an abort's failedFace that holds the transitional
+  // node at or below it (see failedStepFace in abort-plan.ts).
+  const temp = instanceAt(from, declared.node.path) as StateInstance;
+  return replaceAt(from, declared.node.path, adopt(end, declared.transition.temp, temp));
+}
+
+/**
  * The path of the first node at or below `before` that the step changed and that `x` would decide again; null when
- * there is none. It finds what {@link adopt}, above, cannot keep, so findAnswerError (step.ts) refuses it before
- * answerOutcome adopts `x`. `before` is the node at `path` before the step, and `cur` that node as the step left it.
- * `x` is another state's answer to an outcome with data, built from `before`.
+ * there is none. It finds what {@link adopt}, above, cannot keep, so findAnswerError (outcome-answers.ts) refuses it
+ * before answerOutcome adopts `x`. `before` is the node at `path` before the step, and `cur` that node as the step
+ * left it. `x` is another state's answer to an outcome with data, built from `before`.
  * - A node the step left as it was (`cur` is `before`) loses nothing.
  * - A node the step removed, or gave an instance of another origin, the step decided: an answer there decides it twice.
  * - Below a node the step only rebuilt, a child that `x` keeps as `before` holds it loses nothing: adopt brings in the

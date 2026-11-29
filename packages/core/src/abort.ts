@@ -150,10 +150,10 @@ function pathsOf(transitions: readonly Transition[]): string {
  * - When disposeFlow ran during the wait, no step runs.
  *
  * When a handler refuses the abort's own step, the failed step commits an aborted transition's failed state only where
- * that step would leave the node in its temp state. failedStepFace (plan.ts) plans that face, and failPath (step.ts)
- * commits it. Take `audio`, with the variants unmuted, muting (transitional), muted, broken and idle. It is aborted
- * while `muting`, and its transition's failed state is `broken`. An enter handler of the variant the abort answers
- * refuses the abort's step:
+ * that step would leave the node in its temp state. failedStepFace (abort-plan.ts) plans that face, and failPath
+ * (failed-step.ts) commits it. Take `audio`, with the variants unmuted, muting (transitional), muted, broken and idle.
+ * It is aborted while `muting`, and its transition's failed state is `broken`. An enter handler of the variant the
+ * abort answers refuses the abort's step:
  * - `broken` commits: the abort's row answers `audio.unmuted(a)`, with no failed state. Its failed step would keep
  *   `muting`, which commits only as a temp state.
  * - `broken` does not commit: the abort's row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`, whose failed

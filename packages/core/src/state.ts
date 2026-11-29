@@ -78,7 +78,7 @@ export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
 
 /**
  * What led to a failed step, as a row keyed FAILURE gets it. One record serves every kind; the failed step builds it
- * from the refusal (runFailedStep in step.ts). Which fields hold what, by `kind`:
+ * from the refusal (runFailedStep in failed-step.ts). Which fields hold what, by `kind`:
  *
  * | kind | the failure | reason | error | outcome, data |
  * |---|---|---|---|---|

@@ -7,15 +7,12 @@
  * Its words, defined at the top of index.ts: a run, a step, a row, the lock, the queue, a background handler and a
  * background run. noOutcome is in outcomes.ts.
  *
- * An answer is a step, so this module imports flow.ts and step.ts, and each of them imports this module. None of them
- * runs anything while modules load. What each takes from the other:
- * - flow.ts takes awaitBackgroundRuns and endBackgroundRun; this module takes lock.
- * - step.ts takes the start, restart and end of runs; this module takes argsChanged, callDeclared, nodeArgs and the
- *   records (errorRecord, recordOf).
- * One way only: this module takes runPlan from transition.ts, and abort.ts takes awaitBackgroundRuns.
+ * An answer is a step, so this module imports flow.ts, and flow.ts imports this module. Neither runs anything while
+ * modules load. flow.ts takes awaitBackgroundRuns and endBackgroundRun; this module takes lock.
  */
 import { disposeCarried } from "./disposal";
 import { lock } from "./flow";
+import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./handler-calls";
 import { type Declared, declaredFor } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta } from "./meta";
 import {
@@ -36,7 +33,6 @@ import { mergeResults, type Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
-import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./step";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
 import { runPlan } from "./transition";
 import { type HandlerCall, instanceAt } from "./tree";
@@ -95,7 +91,7 @@ export function endLeftBackgroundRuns(meta: StateFlowMeta, done: Step): void {
 
 /**
  * Restarts each running background run at a node that `done`, a committed step, gave another instance of the same
- * variant, when its arguments changed (see argsChanged in step.ts):
+ * variant, when its arguments changed (see argsChanged in handler-calls.ts):
  * - The run ends as dropped (see endBackgroundRun), whatever is set for its handler.
  * - It starts again on the new instance when an implementation or a stand-in is set for its handler.
  */
@@ -144,7 +140,7 @@ export function startEnteredBackgroundRuns(run: DispatchRun, done: Step): void {
 /**
  * The start of a background run: runs `declared` on the node of `call`, an enter or update call of a committed step.
  * - The implementation gets the run's signal and the arguments its builder makes from the node's committed instance
- *   (see nodeArgs in step.ts).
+ *   (see nodeArgs in handler-calls.ts).
  * - Its answer goes to onBackgroundRunAnswered.
  * - A throw, a rejection, or an answer that no answer factory made (SF053) goes to onBackgroundRunFailed.
  * - The first timedOut its outcomes declare sets the run's timer on the flow's timers, once the implementation
@@ -256,7 +252,7 @@ function takeAnswer(target: object, meta: StateFlowMeta, backgroundRun: Backgrou
   const message = answerMessage(backgroundRun, outcome);
   sendAnswer(target, meta, backgroundRun, message)
     // A state's `.stringRepr()` that throws while the step logs its changes throws out of the dispatch (see runOk in
-    // step.ts).
+    // transition.ts).
     .catch((error: unknown) => Verdict.error(error).withSignal(message))
     .then((result) => {
       disposeAnswer(target, meta, backgroundRun, outcome);

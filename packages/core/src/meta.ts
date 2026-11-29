@@ -65,7 +65,8 @@ export type StateFlowMeta = {
   pending: Transition[];
   /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
    * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An
-   * end that commits meanwhile may not decide a node those answers decide (see findAnswerError in step.ts). */
+   * end that commits meanwhile may not decide a node those answers decide (see findAnswerError in
+   * outcome-answers.ts). */
   aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
   /** The sends made while a transition is pending (see QueuedSend in queue.ts); run in order once the last pending
    * transition ended. */

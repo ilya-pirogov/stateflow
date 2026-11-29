@@ -505,7 +505,7 @@ export class StateResult<TCallId extends string = never> extends Result {
    * A row's answer: the node takes `next`, an instance of the row's own state, when every handler of the step passes.
    * When a handler refuses the step:
    * - with `failed`, the node goes to it. The dispatch's result is the refusal, with the refusals of the failed step's
-   *   own handlers added as an Error (runFailedStep in step.ts).
+   *   own handlers added as an Error (runFailedStep in failed-step.ts).
    * - without `failed`, the node stays as it was and nothing of the step commits.
    *
    * @param next - The instance the node takes.

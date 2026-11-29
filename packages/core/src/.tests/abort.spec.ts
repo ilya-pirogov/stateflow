@@ -903,7 +903,7 @@ describe("abort", () => {
 
       // The abort's failed step commits the failedFace, where job, whose abort answer names no failed state, keeps
       // its temp state running. A transitional variant commits only as a temp state, so the engine ends job's
-      // transition at its failed state in that step (failedStepFace in plan.ts).
+      // transition at its failed state in that step (failedStepFace in abort-plan.ts).
       const aborting = send(stop(), { abort: true });
 
       await flush();
