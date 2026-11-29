@@ -365,7 +365,7 @@ describe("dryRun", () => {
       "transport.open closeSocket",
     ]);
   });
-  it("lists no update handler of a node that changed only because a nested state in it changed", async () => {
+  it("lists the update handler of a node that changed only because a nested state its builder reads changed, as the engine runs it", async () => {
     const bump = defineSignal("bump");
     const kid = defineState<{ n: number }>()
       .name("kid")
@@ -407,8 +407,11 @@ describe("dryRun", () => {
       await send(bump()).done();
     }
     remove();
-    expect(told).toEqual(["update mom.kid"]);
-    expect(answer.handlers).toEqual([{ variant: "kid.on", kind: "update", name: "kidUpdate" }]);
+    expect(told).toEqual(["update mom", "update mom.kid"]);
+    expect(answer.handlers).toEqual([
+      { variant: "mom.on", kind: "update", name: "momUpdate" },
+      { variant: "kid.on", kind: "update", name: "kidUpdate" },
+    ]);
   });
   it("answers for the signal alone when the build sends one, a transition included", async () => {
     const go = defineSignal("go");

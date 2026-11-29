@@ -58,7 +58,7 @@ describe("declared synchronous handlers", () => {
     return lamp;
   }
 
-  /** A meter whose update handler show reads the lamp through its ctx; switchOn counts. */
+  /** A meter whose update handler show gets its count; switchOn counts. */
   function defineMeter() {
     const meter = defineState<MeterProps>()
       .name("meter")
@@ -66,11 +66,7 @@ describe("declared synchronous handlers", () => {
       .variant("reading", {
         initial: true,
         handlers: {
-          show: {
-            on: "update",
-            args: (m, ctx) => ({ count: m.count, lamp: variantOf(ctx.read("lamp")) }),
-            outcomes: { shown: ok() },
-          },
+          show: { on: "update", args: (m) => ({ count: m.count }), outcomes: { shown: ok() } },
         },
       })
       .build();
@@ -111,11 +107,10 @@ describe("declared synchronous handlers", () => {
 
       expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
 
-      // The exit builder reads the instance left, the others the instance entered or updated; show's ctx reads the
-      // snapshot the step prepared, which holds the lamp on before it commits.
+      // The exit builder reads the instance left, the others the instance entered or updated.
       expect(seen).toEqual([
         ["release", { level: 0 }, "lamp.off"],
-        ["show", { count: 1, lamp: "lamp.on" }, "lamp.off"],
+        ["show", { count: 1 }, "lamp.off"],
         ["light", { level: 1, label: "desk" }, "lamp.off"],
         ["announce", { label: "desk" }, "lamp.on"],
       ]);

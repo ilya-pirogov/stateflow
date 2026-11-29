@@ -44,13 +44,16 @@ reports and the nested states a state may hold are declared in the state file to
 
 ### Changed (breaking)
 
-- A declared update handler runs only when its arguments changed: when what its builder makes from the new instance
-  differs from what it makes from the instance before, in a key or a key's value by `Object.is`, or the builder throws
-  on the instance before, which cannot show the two are the same. What the builder reads through `ctx` or from a
-  nested state of the node is not watched: a change there alone runs no update handler and restarts no background
-  handler, and when the parent changes in one step and the node updates in a later one, the builder sees the parent's
-  new value on both sides. A handler that must follow such a change gets a signal to its node from the code that made
-  it, under the same lock.
+- A declared update handler runs, and a running background handler starts again, when its arguments changed: when
+  what its builder makes from the new instance differs by value from what it makes from the instance before (as
+  `equalAnswers: "value"` compares props), or the builder throws on the instance before, which cannot show the two are
+  the same. The new instance is a row's or the engine's rebuild of the node around a nested state that changed, so a
+  change below the node that its builder reads runs the handler in the step that makes it. What an outcome's fold puts
+  into the node or below it restarts a background handler, but runs an update handler only when a later round of the
+  same step updates the node; otherwise it reaches the handler with another change of its arguments.
+- The builder of an update or a background handler is `args(instance, { key })`: it gets the node's key in its
+  parent's `Items` in place of a row's `ctx`, so it reads no other state and no parent. A value of another state
+  reaches it through the node's props, by a row of the node for the same signal or for one sent under the same lock.
 - A variant may not be named `events`, `name`, `length`, `caller` or `arguments`, members the definition has already,
   as it may not be named `items` (SF091); a name written literally does not compile.
 - A nested state sits only in a prop that `.holds({ <prop>: state })` declares, as an instance of that state, null or

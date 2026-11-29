@@ -15,6 +15,7 @@ import {
   type FlowConfig,
   type HandlerRef,
   type Implementation,
+  type InstanceOf,
   ignored,
   lock,
   ok,
@@ -847,6 +848,58 @@ describe("a background handler, which does not hold the lock", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0].tools.signal.aborted).toBe(false);
       expect(target.room.mics.get("a")?.label).toBe("renamed");
+    });
+
+    it("a nested state its builder reads restarts a running background handler only when it changes the arguments", () => {
+      const tune = defineSignal<{ hz: number }>("tune");
+      const dial = defineState<{ hz: number }>().name("dial").signals({ tune }).variant("x", { initial: true }).build();
+      defineFlow(dial.x, { signals: { tune: (_d, { hz }) => ({ hz }) } });
+      const radio = defineState<{ dial: InstanceOf<typeof dial> }>()
+        .name("radio")
+        .holds({ dial })
+        .signals({ open })
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: { play: { on: "background", args: (r) => ({ hz: r.dial.hz }), outcomes: { played: ok() } } },
+        })
+        .build();
+      defineFlow(radio.off, { signals: { open: (r) => radio.on(r) } });
+      defineFlow(radio.on, {});
+      const { calls, implementation } = controlled<typeof radio.on.handlers.play>();
+      const target = { radio: { dial: dial.x({ hz: 0 }) } };
+      applyFlow(target, [radio], (sm) => sm.addHandler(radio.on.handlers.play, implementation));
+      dispatch(target, open());
+
+      // The dial's own row tunes it; the engine rebuilds the radio around the new dial.
+      dispatch(target, tune({ hz: 5 }));
+      dispatch(target, tune({ hz: 5 }));
+
+      expect(calls.map((call) => call.args)).toEqual([{ hz: 0 }, { hz: 5 }]);
+      expect(calls[0].tools.signal.reason).toMatchObject({ kind: "dropped", code: "SF101" });
+      expect(calls[1].tools.signal.aborted).toBe(false);
+    });
+
+    it("arguments equal by value keep the background handler running: a fresh object under a key is no change", () => {
+      const crate = defineState<{ w: number; label: string }>()
+        .name("crate")
+        .signals({ open, relabel })
+        .variant("off", { initial: true })
+        .variant("live", {
+          handlers: { pack: { on: "background", args: (c) => ({ size: { w: c.w } }), outcomes: { packed: ok() } } },
+        })
+        .build();
+      defineFlow(crate.off, { signals: { open: (c) => crate.live(c) } });
+      defineFlow(crate.live, { signals: { relabel: (c, { label }) => ({ ...c, label }) } });
+      const { calls, implementation } = controlled<typeof crate.live.handlers.pack>();
+      const target = { crate: { w: 2, label: "" } };
+      applyFlow(target, [crate], (sm) => sm.addHandler(crate.live.handlers.pack, implementation));
+      dispatch(target, open());
+
+      dispatch(target, relabel({ label: "fragile" }));
+
+      expect(calls.map((call) => call.args)).toEqual([{ size: { w: 2 } }]);
+      expect(calls[0].tools.signal.aborted).toBe(false);
+      expect(target.crate.label).toBe("fragile");
     });
 
     it("a builder that throws on the new instance restarts the background handler: the running one ends as dropped (SF101), the new start records the throw as an error, and the node stays", async () => {
@@ -1706,7 +1759,7 @@ describe("a background handler, which does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/background-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);

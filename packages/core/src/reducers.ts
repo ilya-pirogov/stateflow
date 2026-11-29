@@ -450,10 +450,10 @@ function normalize(
 }
 
 /**
- * Whether `a` and `b`, the props of two instances or two plain records or arrays inside props, have the same own
- * enumerable keys and, under each, values equal by {@link sameData}.
+ * Whether `a` and `b`, the props of two instances, two plain records or arrays inside props, or two arguments one
+ * handler's builder made, have the same own enumerable keys and, under each, values equal by {@link sameData}.
  */
-function sameProps(a: object, b: object): boolean {
+export function sameProps(a: object, b: object): boolean {
   // A spread copies exactly the own enumerable props, symbol keys too (Object.keys leaves those out); the comparison
   // reads only the copies.
   const ownA = { ...a };

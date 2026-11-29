@@ -473,7 +473,7 @@ describe("DisposableBox", () => {
     });
 
     it("when an outcome places a box the engine disposed already", () => {
-      // Its builder reads conn, which rewrap changes, so the handler runs.
+      // Its builder reads conn, which rewrap changes to another resource, so the handler runs.
       const link = defineLink({
         relink: {
           on: "update",
@@ -490,7 +490,7 @@ describe("DisposableBox", () => {
       dispatch(target, attach({ conn: DisposableBox.of(fresh) }));
       expect(old.disposed).toBe(1);
 
-      const result = dispatch(target, rewrap({ conn: fresh }));
+      const result = dispatch(target, rewrap({ conn: new Conn() }));
 
       expect(result.error?.message).toMatch(
         /^link\.spare holds Box\(Conn#\d+\) when the outcomes fold, which the engine disposed already \[SF028\] Make a new box for the resource instead of reusing the disposed one\.$/,

@@ -16,7 +16,8 @@ import {
 /**
  * What a declared handler receives: the arguments its builder makes from the instance it is about (for an exit
  * handler, the instance it leaves) and from a reducer's ctx on the step's snapshot, which reads the other states and a
- * nested state's key in its parent's Items (undefined at the top level and for a single nested state); and, beside
+ * nested state's key in its parent's Items (undefined at the top level and for a single nested state), or for an update
+ * or a background handler from an object that holds only that key; and, beside
  * them, its tools: the factories of its outcomes, and for an enter or update handler its step's AbortSignal, for a
  * transition handler its transition's. Definitions are made inside each test, because defineFlow binds once per
  * variant.
@@ -202,7 +203,7 @@ describe("handler arguments", () => {
     expect(written).toBe(false);
   });
 
-  it("a nested state's builders get its key in the parent's Items from their ctx, undefined for a single nested state, and its enter and update implementations the step's AbortSignal", () => {
+  it("a nested state's builders get its key in the parent's Items from their second argument, undefined for a single nested state, and its enter and update implementations the step's AbortSignal", () => {
     const set = defineSignal<{ n: number }>("set");
     const part = defineState<{ n: number }>()
       .name("part")
@@ -213,7 +214,7 @@ describe("handler arguments", () => {
       .variant("b", {
         handlers: {
           attach: { on: "enter", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { attached: ok() } },
-          adjust: { on: "update", args: (p, ctx) => ({ n: p.n, key: ctx.key }), outcomes: { adjusted: ok() } },
+          adjust: { on: "update", args: (p, { key }) => ({ n: p.n, key }), outcomes: { adjusted: ok() } },
         },
       })
       .build();
@@ -259,6 +260,54 @@ describe("handler arguments", () => {
       ["enter", "s1", true],
       ["update", undefined, true],
       ["update", "s1", true],
+    ]);
+  });
+
+  it("an update or a background handler's builder gets, beside the instance, an object that holds only the node's key", () => {
+    const open = defineSignal("open");
+    const set = defineSignal<{ n: number }>("set");
+    const dial = defineState<{ n: number }>()
+      .name("dial")
+      .signals({ open, set })
+      .variant("off", { initial: true })
+      .variant("on", {
+        handlers: {
+          adjust: {
+            on: "update",
+            args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+            outcomes: { adjusted: ok() },
+          },
+          watch: {
+            on: "background",
+            args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+            outcomes: { seen: ok() },
+          },
+        },
+      })
+      .build();
+    defineFlow(dial.off, { signals: { open: (d) => dial.on(d) } });
+    defineFlow(dial.on, { signals: { set: (_d, { n }) => ({ n }) } });
+    const calls: unknown[] = [];
+    const target = { dial: { n: 0 } };
+    applyFlow(target, [dial], (sm) => {
+      sm.addHandler(dial.on.handlers.adjust, (args, { answer }) => {
+        calls.push(["update", args]);
+        return answer.adjusted();
+      });
+      // It never answers, so the change of n starts it again.
+      sm.addHandler(dial.on.handlers.watch, (args) => {
+        calls.push(["background", args]);
+        return new Promise<never>(() => {});
+      });
+    });
+
+    dispatch(target, open());
+    dispatch(target, set({ n: 1 }));
+
+    expect(calls).toEqual([
+      ["background", { n: 0, given: ["key"] }],
+      ["update", { n: 1, given: ["key"] }],
+      ["background", { n: 1, given: ["key"] }],
     ]);
   });
 

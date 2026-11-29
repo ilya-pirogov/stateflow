@@ -37,8 +37,9 @@ describe("nested states", () => {
 
   type Recorded = { label: string; state: unknown; key: unknown };
 
-  /** What an enter, exit or update handler that records its call builds: its instance and its key. */
-  const record = (state: unknown, ctx: ReducerContext) => ({ state, key: ctx.key });
+  /** What an enter, exit or update handler that records its call builds: its instance and its key, which the second
+   * argument of every moment's builder holds. */
+  const record = (state: unknown, { key }: { key: unknown }) => ({ state, key });
 
   /**
    * An enter, exit and update handler, each building what `record` builds, for the variants of the state `name` whose
@@ -167,7 +168,7 @@ describe("nested states", () => {
 
       expect(dispatch(t, poke()).kind).toBe(ResultKind.OK);
 
-      expect(labels(calls)).toEqual(["mid.x update", "leaf.x update l", "cell.x update c"]);
+      expect(labels(calls)).toEqual(["top.x update", "mid.x update", "leaf.x update l", "cell.x update c"]);
       expect(String(t.top)).toBe(
         "top.x(mid=mid.x(n=1 leaves=Items(1){l=leaf.x(id=l n=1)}) cells=Items(1){c=cell.x(n=1)})",
       );
@@ -330,7 +331,7 @@ describe("nested states", () => {
       expect(labels(calls)).toEqual(["room.open update"]);
     });
 
-    it("a node the engine rebuilt only to hold a changed nested state gets no call; a reducer's new instance of the same variant updates", () => {
+    it("a node the engine rebuilt to hold a changed nested state updates, as a reducer's new instance of the same variant does", () => {
       const poke = defineSignal<{ id: number }>("poke");
       const cell = defineState<{ id: number; n: number }>()
         .name("cell")
@@ -363,12 +364,12 @@ describe("nested states", () => {
       applyFlow(t, [grid], () => {});
       using _recorders = recordDeclared(t, calls);
 
-      // Twice: a rebuild of a rebuild keeps the origin of the instance the reducer built.
+      // Twice: a rebuild of a rebuild updates too. The grid's builder gets its instance, which each rebuild changes.
       for (const n of [1, 2]) {
         calls.length = 0;
         dispatch(t, poke({ id: 1 }));
 
-        expect(labels(calls)).toEqual(["cell.x update b"]);
+        expect(labels(calls)).toEqual(["grid.x update", "cell.x update b"]);
         expect(String(t.grid)).toBe(`grid.x(n=0 cells=Items(2){a=cell.x(id=0 n=0) b=cell.x(id=1 n=${n})})`);
       }
 
@@ -499,7 +500,7 @@ describe("nested states", () => {
 
       expect(dispatch(t, pause({ key: "cam" })).kind).toBe(ResultKind.OK);
 
-      expect(labels(calls)).toEqual(["producer.active exit cam", "producer.paused enter cam"]);
+      expect(labels(calls)).toEqual(["producer.active exit cam", "media.active update", "producer.paused enter cam"]);
       expect(stateVar(t.media.producers.get("cam") as InstanceOf<typeof producer>)).toBe(producer.paused);
       expect(t.media.producers.get("mic")).toBe(mic);
     });
@@ -1092,7 +1093,7 @@ describe("nested states", () => {
 
       expect(String(t.job)).toBe("job.done(part=part.x(n=1))");
       expect(String(t.panel)).toBe("panel.x(lamp=lamp.on(on=F))");
-      expect(labels(calls)).toEqual(["lamp.off exit", "part.x update", "lamp.on enter"]);
+      expect(labels(calls)).toEqual(["lamp.off exit", "part.x update", "panel.x update", "lamp.on enter"]);
       expect(entries.map((entry) => entry.stateChanges.map((change) => change.stateName))).toEqual([
         ["job", "job.part", "panel", "panel.lamp"],
         ["job"],

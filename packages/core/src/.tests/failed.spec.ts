@@ -442,7 +442,7 @@ describe("failed", () => {
       return { lamp, panel };
     }
 
-    it("exited by the refused step, it stays as it was with no call from the failed step, whether or not a child's failed rebuilt it; a child that its failed replaces is exited again", () => {
+    it("exited by the refused step, it stays as it was: the failed step gives it no call, or an update when a child's failed rebuilt it; a child that its failed replaces is exited again", () => {
       for (const lampFailed of [true, false]) {
         const { lamp, panel } = definePanel(lampFailed);
         // A second state with failed, so a failed step runs when the lamp declares none.
@@ -493,11 +493,12 @@ describe("failed", () => {
         // The refused step exited the panel and its lamp; what those exits did stays done.
         expect(calls.slice(0, 2), String(lampFailed)).toEqual(["exit lamp.off", "exit panel.idle"]);
         if (lampFailed) {
-          // The engine rebuilt the panel around the lamp's failed: no call for the panel. The failed step leaves the
-          // lamp the refused step left, so it exits it again.
+          // The engine rebuilt the panel around the lamp's failed: an update of the panel, whose builder gets its
+          // instance. The failed step leaves the lamp the refused step left, so it exits it again.
           expect(String(typed.panel.lamp)).toBe("lamp.broken(watts=1)");
           expect(failedStep).toEqual([
             "exit lamp.off",
+            "update panel.idle",
             "enter lamp.broken",
             "enter door.jammed(n=0) from door.closed(n=0)",
             "commit door.jammed(n=0)",
@@ -1362,8 +1363,12 @@ describe("failed", () => {
 
       expect(String(result)).toBe("Rejected: no power");
       expect(target.panel).toBe(before);
-      expect(calls).toEqual(["exit lamp.off(watts=1)", "enter lamp.on(watts=1) from lamp.off(watts=1)"]);
-      // The attempt rebuilt the panel around the lamp; the failed step changes nothing.
+      // The attempt rebuilt the panel around the lamp, which updates it; the failed step changes nothing.
+      expect(calls).toEqual([
+        "exit lamp.off(watts=1)",
+        "update panel.idle(lamp=lamp.on(watts=1))",
+        "enter lamp.on(watts=1) from lamp.off(watts=1)",
+      ]);
       expect(entries.map((entry) => entry.stateChanges)).toEqual([
         [
           {

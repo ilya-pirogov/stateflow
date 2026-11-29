@@ -81,6 +81,7 @@ import {
 } from "./logger";
 import {
   answersOf,
+  type BackgroundSpec,
   type CallSpec,
   checkedOutcome,
   type HandlerRef,
@@ -89,6 +90,7 @@ import {
   noOutcome,
   type Outcome,
   type OutcomeRecord,
+  type UpdateSpec,
 } from "./outcomes";
 import { isInReducer, runInReducer } from "./reducer-scope";
 import {
@@ -102,6 +104,7 @@ import {
   reduce,
   reduceOutcome,
   reducerContext,
+  sameProps,
   type TreeReducers,
 } from "./reducers";
 import { type AskedCall, HandlerResult, mergeResults, Result, ResultCollector, ResultKind, Verdict } from "./result";
@@ -139,6 +142,7 @@ import {
   type HandlerCall,
   heldAt,
   instanceAt,
+  originOf,
   type Path,
   type Place,
   pathName,
@@ -1563,12 +1567,16 @@ function runFailedStep(run: DispatchRun, step: Step, refused: Refused, cause: "t
 }
 
 /**
- * FAILURE, with `data`, as an outcome to fold for each node the failed step `step` enters or updates whose variant
- * has a row for it, in the order the step makes those calls, updates before enters. Every such node lies inside a
- * failed that a reducer declared, since a node without one keeps its instance.
+ * FAILURE, with `data`, as an outcome to fold for each node the failed step `step` enters or gives an instance of
+ * another origin, whose variant has a row for it, in the order the step makes those calls, updates before enters.
+ * Every such node lies inside a failed that a reducer declared. `step.update` also holds the nodes the engine only
+ * rebuilt around a failed below them: they keep their origin (see originOf), so they take no FAILURE.
  */
 function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
-  return [...step.update, ...step.enter].flatMap((call) =>
+  const replaced = step.update.filter(
+    (call) => originOf(call.instance) !== originOf(instanceAt(step.from, call.path) as StateInstance),
+  );
+  return [...replaced, ...step.enter].flatMap((call) =>
     FAILURE in call.instance[VARIANT][OUTCOME_ROWS] ? [{ call, name: FAILURE, data }] : [],
   );
 }
@@ -1673,6 +1681,12 @@ function runStep(
   const outcomesWithData: OutcomeWithData[] = [...givenOutcomesWithData];
   const planned: FlowSnapshot[] = [...givenPlanned, step.to];
 
+  // The instance each node entered or updated in an earlier round, which its handlers saw there, before the round's
+  // fold; a later round may rebuild such a node again, and its update handlers then compare with what they saw, not
+  // with where the step began.
+  const seen = new Map<string, StateInstance>();
+  const lastSeen = (call: HandlerCall) => seen.get(call.name) ?? (instanceAt(step.from, call.path) as StateInstance);
+
   meta.inStep = true;
   try {
     let refusal: Result | null = null;
@@ -1684,6 +1698,7 @@ function runStep(
         run,
         step.from,
         round,
+        lastSeen,
         failures,
         floor,
         starting.map((t) => t.declared),
@@ -1704,6 +1719,9 @@ function runStep(
       if (ran.answered === ran.folded) {
         to = ran.folded;
         break;
+      }
+      for (const call of [...round.update, ...round.enter]) {
+        seen.set(call.name, call.instance);
       }
       round = prepareStep(meta, ran.folded, ran.answered);
       planned.push(round.to);
@@ -1829,9 +1847,10 @@ export function disposeCarried(
  * reducers asked for, which only the first step of a dispatch or an accepted abort has, in its first round (see
  * askedCalls; prepareStep, which builds every later round and the failed step, asks for none), the fold of `failures`
  * and of the outcomes with data the update and enter handlers answer into `round.to`, in the order of their calls, and
- * the other states' answers to those outcomes (see {@link answerOutcomes}); `declared` are the transitions whose temps
- * the step commits, none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit
- * delegates, which the handlers' results add to.
+ * the other states' answers to those outcomes (see {@link answerOutcomes}); `lastSeen` gives the instance an update
+ * call's node had when its handlers last saw it (see runMoment), `declared` are the transitions whose temps the step commits,
+ * none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit delegates, which the
+ * handlers' results add to.
  *
  * @returns The round's failure: outside a floor step, the first moment's refusal, which stops the round, or the fold's
  *   or an answer's; in a floor step, the merge of all of them; null when none failed. Also the target with the outcomes
@@ -1842,6 +1861,7 @@ function runRound(
   run: DispatchRun,
   from: FlowSnapshot,
   round: Step,
+  lastSeen: (call: HandlerCall) => StateInstance,
   failures: readonly OutcomeToFold[],
   floor: boolean,
   declared: readonly DeclaredAnswer[],
@@ -1851,7 +1871,7 @@ function runRound(
   const outcomesWithData: OutcomeWithData[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter", "call"] as const) {
-    const refused = runMoment(run, kind, round[kind], from, round.to, outcomesWithData, signal, delegates);
+    const refused = runMoment(run, kind, round[kind], lastSeen, round.to, outcomesWithData, signal, delegates);
     if (refused !== null) {
       refusals.push(refused);
       if (!floor) {
@@ -2046,10 +2066,9 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, in its tools; an exit
  *   handler gets none.
  * - Which run: all of them; an update handler only when its arguments changed: when what its builder makes from the
- *   new instance, on `snapshot`, and from the node's instance in `from`, the snapshot the step started from, differ
- *   (see {@link argsChanged}). Otherwise it is not called, logged or recorded. In a later round too the instance
- *   before is the one in `from`, since the one the round replaces may be an engine rebuild an earlier round's fold
- *   made.
+ *   new instance and from `lastSeen(call)` differ (see {@link argsChanged}). Otherwise it is not called, logged or
+ *   recorded. `lastSeen(call)` is the node's instance where the step started, or the one an earlier round entered or
+ *   updated, which its handlers saw: in between, an earlier round's fold may have rebuilt the node, unseen.
  * - What is collected: each handler's result is logged and its outcome recorded in `run.outcomes`; the outcomes with
  *   data go to `outcomesWithData` with their calls, and the commit delegates the outcomes carry, whatever their kind,
  *   to `delegates`, in the order of the calls.
@@ -2061,7 +2080,7 @@ function runMoment(
   run: DispatchRun,
   kind: "exit" | "update" | "enter" | "call",
   calls: ReadonlyArray<HandlerCall & { asked?: AskedCall }>,
-  from: FlowSnapshot,
+  lastSeen: (call: HandlerCall) => StateInstance,
   snapshot: FlowSnapshot,
   outcomesWithData: OutcomeWithData[],
   signal: AbortSignal,
@@ -2088,7 +2107,7 @@ function runMoment(
       let result: Result;
       try {
         const args = asked?.args ?? argsOf(declared.spec, call.instance, call, snapshot);
-        if (kind === "update" && !argsChanged(declared.spec, call, from, () => args)) {
+        if (declared.spec.on === "update" && !argsChanged(declared.spec, call, lastSeen(call), () => args)) {
           continue;
         }
         answered = callDeclared(declared, args, stepSignal);
@@ -2117,41 +2136,46 @@ function runMoment(
 }
 
 /**
- * The arguments the builder of `spec` makes from `instance`, an instance of the node of `call`, and a reducer's ctx
- * on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads the instance and the
- * snapshot and nothing else, as a reducer does. A throw goes to the caller.
+ * The arguments the builder of `spec`, a handler that runs in a step, makes from `instance`, an instance of the node of
+ * `call`, and a reducer's ctx on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads
+ * the instance and the snapshot and nothing else, as a reducer does; an update handler's from the node alone (see
+ * nodeArgs). A throw goes to the caller.
  */
 export function argsOf(spec: HandlerSpec, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
+  if (spec.on === "update") {
+    return nodeArgs(spec, instance, call);
+  }
   const parentPath = above(call.path);
   const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
-  // runMoment passes a call's own arguments and never builds them here, so `spec` is another moment's.
-  const built = spec as Exclude<HandlerSpec, CallSpec>;
+  // runMoment passes a call's own arguments and never builds them here, and a background handler's are built by
+  // nodeArgs (see startBackgroundRun), so `spec` is another moment's.
+  const built = spec as Exclude<HandlerSpec, CallSpec | BackgroundSpec>;
   return runInReducer(() => built.args(instance, reducerContext(snapshot, parent, call.key)));
 }
 
-/** Whether two objects one builder made hold the same keys with the same values, each compared by Object.is. */
-function sameArgs(before: object, after: object): boolean {
-  const keys = Object.keys(after);
-  return (
-    keys.length === Object.keys(before).length &&
-    keys.every(
-      (key) =>
-        key in before && Object.is((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key]),
-    )
-  );
+/**
+ * The arguments the builder of `spec`, an update or a background handler, makes from `instance`, an instance of the
+ * node of `call`, and the node's key, in reducer scope: from the node alone, so they change only where the node does
+ * (see HandlerSpec). A throw goes to the caller.
+ */
+export function nodeArgs(spec: UpdateSpec | BackgroundSpec, instance: StateInstance, call: HandlerCall): object {
+  return runInReducer(() => spec.args(instance, { key: call.key }));
 }
 
 /**
- * Whether the builder `spec` makes other arguments for the node of `call`, an update call of the step that started
- * from `from`, from its instance in `from`, on `from`, than `after` builds from the new instance: when the two differ
- * in a key one of them lacks, or in a key's value by Object.is (see sameArgs). `after` runs inside the check, so a
- * throw from either side cannot show they are the same and counts as a change: the handler then runs, or starts, on
- * the new instance, where a throw is its Error.
+ * Whether the builder of `spec`, an update or a background handler, makes other arguments from `before`, the node of
+ * `call` as its handlers last saw it, than `after` builds from its new instance, compared by value (see sameProps).
+ * `after` runs inside the check, so a throw from either side cannot show they are the same and counts as a change: the
+ * handler then runs, or starts, on the new instance, where a throw is its Error.
  */
-export function argsChanged(spec: HandlerSpec, call: HandlerCall, from: FlowSnapshot, after: () => object): boolean {
+export function argsChanged(
+  spec: UpdateSpec | BackgroundSpec,
+  call: HandlerCall,
+  before: StateInstance,
+  after: () => object,
+): boolean {
   try {
-    // An update call's node holds an instance of the same variant on the snapshot the step started from (see runStep).
-    return !sameArgs(argsOf(spec, instanceAt(from, call.path) as StateInstance, call, from), after());
+    return !sameProps(nodeArgs(spec, before, call), after());
   } catch {
     return true;
   }

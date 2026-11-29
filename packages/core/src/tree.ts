@@ -224,8 +224,8 @@ const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
  * The instance a reducer (or the target's initial props) built, of which `x` is `x` itself or an engine rebuild
- * that only swapped nested states. Two instances of one origin differ only in their nested states, so the
- * diff gives the node no update call.
+ * that only swapped nested states. Two instances of one origin differ only in their nested states, so a rebuild is
+ * no decision of the step's on that node: findLostChange, and failureOutcomes in flow.ts, tell the two apart by it.
  */
 export function originOf(x: StateInstance): StateInstance {
   return rebuiltFrom.get(x) ?? x;
@@ -505,9 +505,9 @@ export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance
 
 /**
  * Adds to `diff` what the step from `prev` to `next`, the node at `path` before and after, does there and below: the
- * same instance does nothing, here or below. Another instance of the same variant updates, unless both are of one
- * origin, an engine rebuild around changed nested states. Anything else (another variant, a position that appears or
- * empties, another definition at a position) exits `prev` if there is one and enters `next` if there is one. Then the
+ * same instance does nothing, here or below. Another instance of the same variant updates, an engine rebuild around
+ * changed nested states included. Anything else (another variant, a position that appears or empties, another
+ * definition at a position) exits `prev` if there is one and enters `next` if there is one. Then the
  * positions of `prev`, and those only `next` has, in order. Calls and changes come in pre-order: the caller reverses
  * each tree's exits so children exit first.
  */
@@ -524,9 +524,7 @@ export function diffNode(
   const name = pathName(path);
   diff.changes.push({ path, stateName: name, old: prev, next });
   if (prev !== undefined && next !== undefined && prev[VARIANT] === next[VARIANT]) {
-    if (originOf(prev) !== originOf(next)) {
-      diff.update.push({ path, name, instance: next, key });
-    }
+    diff.update.push({ path, name, instance: next, key });
   } else {
     if (prev !== undefined) {
       diff.exit.push({ path, name, instance: prev, key });

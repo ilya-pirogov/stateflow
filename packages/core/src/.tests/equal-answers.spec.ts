@@ -387,7 +387,7 @@ describe("FlowConfig.equalAnswers", () => {
     });
   });
 
-  it("\"value\": a parent's equal answer takes its child's answer with no update of its own, and a child's equal answer leaves the parent the same object", async () => {
+  it("\"value\": a parent's equal answer takes its child's answer, and a child's equal answer leaves the parent the same object", async () => {
     const tock = defineSignal("tock");
     const cell = defineState<{ n: number }>()
       .name("cell")
@@ -423,7 +423,8 @@ describe("FlowConfig.equalAnswers", () => {
 
     dispatch(t, go());
 
-    expect(calls).toEqual(["cell update"]);
+    // The grid's builder gets its instance, which the rebuild around the new cell changes.
+    expect(calls).toEqual(["grid update", "cell update"]);
     expect(String(t.grid)).toBe("grid.x(n=0 cell=cell.x(n=1))");
 
     const before = t.grid;

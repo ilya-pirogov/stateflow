@@ -6,8 +6,10 @@ import {
   defineSignal,
   defineState,
   dispatch,
+  FAILURE,
   type InstanceOf,
   type Items,
+  lock,
   ok,
   ResultKind,
   rejected,
@@ -17,10 +19,11 @@ import {
 } from "..";
 
 /**
- * A declared update handler runs only when its arguments changed: of the nodes a step gives another instance of the
- * same variant, whoever built it, the handler runs on those where a key of what its builder makes from the new instance
- * differs by Object.is from what it makes from the instance before. defineFlow binds a variant once, so a definition is
- * made inside the test that binds its rows, or once for a describe whose tests share them.
+ * A declared update handler runs exactly when its arguments changed: its builder reads the node alone, so of the nodes a
+ * step gives another instance of the same variant, a row's or the engine's rebuild around changed nested states, the
+ * handler runs on those where what its builder makes from the new instance differs by value from what it makes from
+ * the instance before. defineFlow binds a variant once, so a definition is made inside the test that binds its rows,
+ * or once for a describe whose tests share them.
  */
 describe("update handlers run when their arguments changed", () => {
   const turn = defineSignal<{ level: number }>("turn");
@@ -112,6 +115,40 @@ describe("update handlers run when their arguments changed", () => {
       dispatch(target, turn({ level: 4 }));
 
       expect(declared).toEqual([{ level: 3 }, { level: 4 }]);
+    });
+
+    it("arguments equal by value are no change: a fresh object or a fresh array under a key runs nothing", () => {
+      const dial = defineState<DialProps>()
+        .name("dial")
+        .signals({ turn, label })
+        .variant("set", {
+          initial: true,
+          handlers: {
+            range: {
+              on: "update",
+              args: (d) => ({ range: { min: 0, max: d.level }, marks: [0, d.level] }),
+              outcomes: { ranged: ok() },
+            },
+          },
+        })
+        .build();
+      defineFlow(dial.set, {
+        signals: { turn: (d, { level }) => ({ ...d, level }), label: (d, { text }) => ({ ...d, text }) },
+      });
+      const target = { dial: { level: 0, text: "" } };
+      const ranged: unknown[] = [];
+      apply(target, [dial], (sm) => {
+        sm.addHandler(dial.set.handlers.range, (args, { answer }) => {
+          ranged.push(args);
+          return answer.ranged();
+        });
+      });
+
+      dispatch(target, label({ text: "volume" }));
+      dispatch(target, turn({ level: 2 }));
+      dispatch(target, label({ text: "gain" }));
+
+      expect(ranged).toEqual([{ range: { min: 0, max: 2 }, marks: [0, 2] }]);
     });
 
     it("a key the arguments gain or lose is a change, though its value is undefined on both sides", () => {
@@ -253,33 +290,37 @@ describe("update handlers run when their arguments changed", () => {
     });
   });
 
-  describe("what the builder reads through its ctx", () => {
-    const flip = defineSignal("flip");
+  describe("a value of another state", () => {
+    const follow = defineSignal("follow");
 
     /** The flow's definitions by name, as a state module would import them with `import type`. */
     type Defs = { lamp: typeof lamp; meter: typeof meter };
 
-    // turn reaches both: the lamp is on above level 0, the meter counts. flip reaches the lamp only.
+    // turn reaches both: the lamp is on above level 0, the meter counts. The meter's show gets the lamp's on through
+    // the meter's own props, which its row of follow copies from the lamp.
     const lamp = defineState<{ on: boolean }, Defs>()
       .name("lamp")
-      .signals({ turn, flip })
+      .signals({ turn })
       .variant("x", { initial: true })
       .build();
-    const meter = defineState<{ turns: number }, Defs>()
+    const meter = defineState<{ turns: number; on: boolean }, Defs>()
       .name("meter")
-      .signals({ turn })
+      .signals({ turn, follow })
       .variant("x", {
         initial: true,
-        handlers: {
-          show: { on: "update", args: (_m, ctx) => ({ on: ctx.read("lamp").on }), outcomes: { shown: ok() } },
-        },
+        handlers: { show: { on: "update", args: (m) => ({ on: m.on }), outcomes: { shown: ok() } } },
       })
       .build();
-    defineFlow(lamp.x, { signals: { turn: (_l, { level }) => ({ on: level > 0 }), flip: (l) => ({ on: !l.on }) } });
-    defineFlow(meter.x, { signals: { turn: (m) => ({ turns: m.turns + 1 }) } });
+    defineFlow(lamp.x, { signals: { turn: (_l, { level }) => ({ on: level > 0 }) } });
+    defineFlow(meter.x, {
+      signals: {
+        turn: (m) => ({ ...m, turns: m.turns + 1 }),
+        follow: (m, _payload, ctx) => ({ ...m, on: ctx.read("lamp").on }),
+      },
+    });
 
-    function applyMeter() {
-      const target = { lamp: { on: false }, meter: { turns: 0 } };
+    it("a value of another state that the node's row takes, for a signal sent under the same lock, runs the handler in that signal's step", async () => {
+      const target = { lamp: { on: false }, meter: { turns: 0, on: false } };
       const shown: unknown[] = [];
       apply(target, [lamp, meter], (sm) => {
         sm.addHandler(meter.x.handlers.show, (args, { answer }) => {
@@ -287,27 +328,22 @@ describe("update handlers run when their arguments changed", () => {
           return answer.shown();
         });
       });
-      return { target, shown };
-    }
 
-    it("a value read through ctx.read that changed runs the handler of a node the step updated", () => {
-      const { target, shown } = applyMeter();
-
-      // The meter is updated both times; only the second turn switches the lamp it reads.
-      dispatch(target, turn({ level: 0 }));
-      dispatch(target, turn({ level: 1 }));
+      // The meter is updated by every send; only the second follow takes a lamp that turned on.
+      {
+        await using send = await lock(target);
+        send(turn({ level: 0 }));
+        send(follow());
+      }
+      {
+        await using send = await lock(target);
+        send(turn({ level: 1 }));
+        expect(shown).toEqual([]);
+        send(follow());
+      }
 
       expect(target.meter.turns).toBe(2);
       expect(shown).toEqual([{ on: true }]);
-    });
-
-    it("a change in another state alone runs no update handler, though the builder reads it", () => {
-      const { target, shown } = applyMeter();
-
-      dispatch(target, flip());
-
-      expect(target.lamp.on).toBe(true);
-      expect(shown).toEqual([]);
     });
   });
 
@@ -357,6 +393,52 @@ describe("update handlers run when their arguments changed", () => {
 
       expect(target.panel.note).toBe(1);
       expect(followed).toEqual([{ shown: 3 }]);
+    });
+
+    it("a node a later round rebuilds again compares with what its handlers saw in the earlier round, so arguments unchanged since then run nothing", () => {
+      const nudge = defineSignal<{ level: number }>("nudge");
+      const knob = defineState<{ level: number; shown: number }>()
+        .name("knob")
+        .signals({ nudge })
+        .variant("x", {
+          initial: true,
+          handlers: {
+            apply: { on: "update", args: (k) => ({ level: k.level }), outcomes: { applied: ok<{ level: number }>() } },
+          },
+        })
+        .build();
+      defineFlow(knob.x, {
+        signals: { nudge: (k, { level }) => ({ ...k, level }) },
+        outcomes: { applied: (k, { level }) => ({ ...k, shown: level }) },
+      });
+      const tally = defineState<{ count: number }>().name("tally").variant("x", { initial: true }).build();
+      defineFlow(tally.x, { outcomes: { applied: (t) => ({ count: t.count + 1 }) } });
+      const panel = defineState<{ main: InstanceOf<typeof knob>; tally: InstanceOf<typeof tally> }>()
+        .name("panel")
+        .holds({ main: knob, tally })
+        .variant("x", {
+          initial: true,
+          handlers: {
+            follow: { on: "update", args: (p) => ({ level: p.main.level }), outcomes: { followed: ok() } },
+          },
+        })
+        .build();
+      const target = { panel: { main: knob.x({ level: 0, shown: 0 }), tally: tally.x({ count: 0 }) } };
+      const followed: unknown[] = [];
+      apply(target, [panel], (sm) => {
+        sm.addHandler(knob.x.handlers.apply, ({ level }, { answer }) => answer.applied({ level }));
+        sm.addHandler(panel.x.handlers.follow, (args, { answer }) => {
+          followed.push(args);
+          return answer.followed();
+        });
+      });
+
+      // The first round rebuilds the panel around the nudged knob, and follow runs on level 3; the tally's row for
+      // applied then changes the tally in a second round, which rebuilds the panel again with level 3 still.
+      dispatch(target, nudge({ level: 3 }));
+
+      expect(target.panel.tally.count).toBe(1);
+      expect(followed).toEqual([{ level: 3 }]);
     });
   });
 
@@ -435,17 +517,22 @@ describe("update handlers run when their arguments changed", () => {
       expect(levels).toEqual([1]);
     });
 
-    it("an engine rebuild of a parent that only swapped its nested states runs no update handler on it, though its builder reads them", () => {
+    /** A board of knobs a and b whose update handler follow gets what `read` makes of its knobs. */
+    function defineBoard(read: (knobs: Items<ReturnType<typeof defineKnob>>) => object) {
       const knob = defineKnob();
       const board = defineState<{ knobs: Items<typeof knob> }>()
         .name("board")
         .holds({ knobs: knob })
         .variant("x", {
           initial: true,
-          handlers: { follow: { on: "update", args: (b) => ({ knobs: b.knobs }), outcomes: { followed: ok() } } },
+          handlers: { follow: { on: "update", args: (b) => read(b.knobs), outcomes: { followed: ok() } } },
         })
         .build();
-      const target = { board: { knobs: knob.items().with("a", knob.x({ level: 0, count: 0 })) } };
+      const knobs = knob
+        .items()
+        .with("a", knob.x({ level: 0, count: 0 }))
+        .with("b", knob.x({ level: 0, count: 0 }));
+      const target = { board: { knobs } };
       const followed: unknown[] = [];
       apply(target, [board], (sm) => {
         sm.addHandler(board.x.handlers.follow, (args, { answer }) => {
@@ -454,13 +541,65 @@ describe("update handlers run when their arguments changed", () => {
         });
         sm.addHandler(knob.x.handlers.apply, (_args, { answer }) => answer.applied());
       });
+      return { target, followed };
+    }
 
-      // The knob's own row counts; the engine rebuilds the board to hold the new knob, and a rebuild is no update of the
-      // board (see diffNode), so its handler's arguments are not built.
+    it("a change of a nested state that the parent's builder reads runs the parent's update handler once a step, with the new arguments, however many of its nested states changed", () => {
+      const { target, followed } = defineBoard((knobs) => ({ counts: [...knobs.values()].map((k) => k.count) }));
+
+      // Each knob's own row counts: the engine rebuilds the board around the new knobs, both in one step.
       dispatch(target, poke());
 
       expect(target.board.knobs.get("a")?.count).toBe(1);
+      expect(followed).toEqual([{ counts: [1, 1] }]);
+    });
+
+    it("a change of a nested state that the parent's builder does not read runs nothing on the parent", () => {
+      const { target, followed } = defineBoard((knobs) => ({ levels: [...knobs.values()].map((k) => k.level) }));
+
+      dispatch(target, poke());
+
+      expect(target.board.knobs.get("b")?.count).toBe(1);
       expect(followed).toEqual([]);
+    });
+
+    it("a parent the engine only rebuilds around its child's failed takes no FAILURE", () => {
+      const push = defineSignal("push");
+      const lamp = defineState<{ watts: number }>()
+        .name("lamp")
+        .signals({ push })
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        })
+        .variant("broken")
+        .build();
+      defineFlow(lamp.off, { signals: { push: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
+      const panel = defineState<{ lamp: InstanceOf<typeof lamp>; note: string }>()
+        .name("panel")
+        .holds({ lamp })
+        .variant("x", {
+          initial: true,
+          handlers: { follow: { on: "update", args: (p) => ({ lamp: String(p.lamp) }), outcomes: { followed: ok() } } },
+        })
+        .build();
+      defineFlow(panel.x, { outcomes: { [FAILURE]: (p) => ({ ...p, note: "failed" }) } });
+      const target = { panel: { lamp: lamp.off({ watts: 1 }), note: "" } };
+      const followed: unknown[] = [];
+      apply(target, [panel], (sm) => {
+        sm.addHandler(lamp.on.handlers.arrive, (_args, { answer }) => answer.noPower());
+        sm.addHandler(panel.x.handlers.follow, (args, { answer }) => {
+          followed.push(args);
+          return answer.followed();
+        });
+      });
+
+      expect(String(dispatch(target, push()))).toBe("Rejected: no power");
+
+      // The refused step rebuilt the panel around lamp.on, the failed step around lamp.broken.
+      expect(followed).toEqual([{ lamp: "lamp.on(watts=1)" }, { lamp: "lamp.broken(watts=1)" }]);
+      expect(String(target.panel.lamp)).toBe("lamp.broken(watts=1)");
+      expect(target.panel.note).toBe("");
     });
   });
 });

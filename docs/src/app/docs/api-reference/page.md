@@ -208,8 +208,10 @@ records; what varies from one answer to the next is its data. One kind may have 
 `ok<{ stream: Stream }>("got a stream")` and `ok<{ stream: Stream }>("got the default stream")`.
 
 **Arguments.** `args(instance, ctx)` builds what the implementation gets from the node's instance and a row's `ctx`
-(see [Rows](#rows)), in row scope: it reads its instance and the snapshot, and `Box.deref()` throws there. A builder
-that throws is the handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
+(see [Rows](#rows)), in row scope: it reads its instance and the snapshot, and `Box.deref()` throws there. An update
+or a background handler's builder is `args(instance, { key })` instead: it gets the node's key in its parent's
+`Items` and no other state, so it reads the node alone, the states it holds included. A builder that throws is the
+handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
 `args: passedByCaller<A>()`; a call that takes nothing declares `passedByCaller<Record<string, never>>()` (see
 [StateResult.call](#state-result-call)).
 
@@ -225,30 +227,35 @@ that throws is the handler's Error. A call's arguments are not built: the row th
 | `transition` | as the work of a declared transition whose next enters the variant (`async: true`), after its temp step committed; the transition holds the lock until its end | ends the transition in its failed | an ok outcome's folds into next at the end |
 | `background` | once a step that entered the variant committed, with the lock free; the node keeps taking messages | its row decides, in a step of its own | its row takes it, in a step of its own |
 
-- An **update** handler runs only when its arguments changed: what its builder makes from the new instance, on the
-  step's target, and from the instance before, on the snapshot the step started from, differ. A builder that throws
-  on the instance before cannot show the two are the same, so that counts as a change. Arguments are compared key by
-  key: they differ in a key one of them lacks or in a key's value by `Object.is`, so a builder returns flat values,
-  since a fresh object or array under a key is a change every time.
-- What a builder reads through `ctx` (the parent, another state) or from a nested state of the node is not watched:
-  a change there alone is no update of the node, so it runs no update handler and restarts no background handler.
-  Nor is it counted later: when the parent changes in one step and the node updates in a later one, the builder sees
-  the parent's new value on both sides. When a handler must follow such a change, the code that made it sends this
-  node a signal under the same lock, and the node's row puts what changed into its props.
+- An **update** handler runs when its arguments changed: what its builder makes from the new instance and from the
+  instance before differ. The new instance is a row's, or the engine's rebuild of the node around a nested state that
+  changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance
+  before cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
+  `equalAnswers: "value"` compares props: a primitive by `===` (so `NaN` never is equal), a Box by the value it
+  wraps, a `FrozenSet` or a `FrozenMap` by its elements, an array or a plain record key by key, anything else only
+  when it is the same object (a nested state's instance, an `Items`, a `Map`, a `Set`, a class instance). So a fresh
+  object of equal values is no change.
+- A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
+  one the code that changed the other state sends under the same lock.
+- An outcome's fold comes after its round's handlers ran. What it puts into a node or below it restarts the node's
+  running background handler when it changed its arguments, since the restart compares with the node where the step
+  started. An update handler compares with the instance its handlers last saw in the step, so the fold runs it only
+  when a later round of the same step updates the node; otherwise the next step starts from the folded node, and the
+  value reaches the handler with another change of its arguments.
 - An ok outcome with data of an **enter**, **update** or **transition** handler folds through the variant's row of
   its name (see [Outcome rows](#outcome-rows)), and every other state with a row of that name takes it in the same
   step. A rejected one refuses the step: the failed step's `FAILURE` gets its name and its data (see [Failed](#failed)).
   Other states take neither a rejected nor an ignored outcome of these handlers.
 - A **commit** handler cannot refuse its step: its outcome is logged, a throw is logged as its Error, and a promise
   it returns is not awaited.
-- A **background** handler runs once per entry. A step that gives its node another instance of the variant keeps it
-  running while its builder makes the same arguments, compared as an update handler's are; when they differ, or the
-  builder throws, the run is aborted, its late answer dropped, and it starts again with the new ones if the handler
-  still has an implementation or a stand-in. Once it answered or threw, it does not start again until the node leaves
-  the variant and enters it again. A step that leaves the variant aborts it for good, and so does `disposeFlow`. An
-  answer is a message of kind `outcome`, `<handler id>:<outcome>`: a step of its own, decided by the variant's row of
-  its name and by other states' rows of that name (see [Outcome rows](#outcome-rows)). Nothing starts for an initial
-  or a `start` instance, which no step entered.
+- A **background** handler runs once per entry. A step that gives its node another instance of the variant, a row's
+  or the engine's rebuild, keeps it running while its builder makes the same arguments, compared as an update
+  handler's are; when they differ, or the builder throws, the run is aborted, its late answer dropped, and it starts
+  again with the new ones if the handler still has an implementation or a stand-in. Once it answered or threw, it
+  does not start again until the node leaves the variant and enters it again. A step that leaves the variant aborts
+  it for good, and so does `disposeFlow`. An answer is a message of kind `outcome`, `<handler id>:<outcome>`: a step
+  of its own, decided by the variant's row of its name and by other states' rows of that name (see
+  [Outcome rows](#outcome-rows)). Nothing starts for an initial or a `start` instance, which no step entered.
 - `timedOut(ms)`, among a background handler's outcomes, is answered by the engine when the handler has not answered
   within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal aborts with a
   `TransitionAborted` of kind `timeout`. It is of kind rejected, carries no data and declares no reason. Only the first

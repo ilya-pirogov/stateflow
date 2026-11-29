@@ -127,6 +127,10 @@ p.variant("f", { handlers: { h: { on: "update", args: () => ({}), outcomes: { la
 p.variant("g", { handlers: { h: { on: "exit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 p.variant("i", { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 p.variant("j", { async: true, handlers: { h: { on: "transition", args: () => ({}), outcomes: { t: timedOut(5) } } } }); // EXPECT ERROR
+// An update handler's builder gets the node's instance and its key: it reads no other state, nor the parent.
+p.variant("k", { handlers: { h: { on: "update", args: (_n, { key }) => ({ key }), outcomes: { o: ok() } } } });
+p.variant("l", { handlers: { h: { on: "update", args: (_n, c) => ({ x: c.read("lamp") }), outcomes: { o: ok() } } } }); // EXPECT ERROR
+p.variant("m", { handlers: { h: { on: "update", args: (_n, ctx) => ({ x: ctx.parent }), outcomes: { o: ok() } } } }); // EXPECT ERROR
 
 // The row of an enter or update outcome with data folds it, typed by the outcome's data.
 defineFlow(lamp.on, { outcomes: { lit: (l, { watts }) => ({ ...l, level: watts }) } });

@@ -232,14 +232,16 @@ handler has no implementation, naming each one missing.
 | `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw folds nothing | a step of its own, which its row decides; with no row it changes nothing |
 
 - **Entering a variant is no update.** A step that enters a variant runs its enter handlers, not its update ones. An
-  update handler runs when a step gives a node in the variant another instance of it and the arguments its builder
-  makes differ from those of the instance before, key by key: a key one side lacks, or a key's value by `Object.is`.
-  So a builder returns flat values; a fresh object or array under a key differs every time.
-- **What `ctx` or a nested state carries is not watched.** What a builder reads through `ctx` (the parent, another
-  state) or from a nested state of the node runs no update handler and restarts no background handler when it alone
-  changes. Nor is it counted later: when the parent changes in one step and the node updates in a later one, the
-  builder sees the parent's new value on both sides. When a handler must follow such a change, the code that made it
-  sends this node a signal under the same lock, and the node's row puts what changed into its props.
+  update handler runs when a step gives a node in the variant another instance of it, by a row or by a nested state
+  that changed, and the arguments its builder makes differ by value from those of the instance before: a fresh
+  object of equal values is no change.
+- **An update or a background handler reads its node alone.** Its builder gets the instance and `{ key }`, not a
+  row's `ctx`, so its arguments change only where the node or a state it holds does, and the step that changes them
+  runs the update handler, or starts the background one again. A value of another state comes into the node's props
+  by a row: of the same signal, or of one the code that changed that state sends under the same lock. What an
+  outcome's fold puts into the node or below it restarts a running background handler whose arguments it changed,
+  but runs an update handler only when a later round of the same step updates the node; otherwise the value reaches
+  it with another change of its arguments.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
   node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its variant's row of its name decides, as a signal's row does.
@@ -425,10 +427,11 @@ defineFlow(producer.active, {
 ```
 
 - The parent's instance says which children exist and in which variants; the engine compares the old and the new
-  tree position by position and runs the children's enter, exit and update handlers. Exits run children first;
-  enters and updates run parents first.
+  tree position by position and runs the children's enter, exit and update handlers. A parent whose child changed is
+  rebuilt around it, which is an update of the parent too. Exits run children first; enters and updates run parents
+  first.
 - A nested row gets its parent's instance as `ctx.parent` and its key as `ctx.key`; a handler's arguments builder
-  gets the same `ctx`.
+  gets the same `ctx`, except an update or a background handler's, which gets only `{ key }`.
 - A child's answer lands at its position in its parent's answer. A parent that replaced or removed a child whose own
   row answered too is an Error.
 - A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () =>

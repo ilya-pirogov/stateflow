@@ -164,7 +164,7 @@ describe("Items", () => {
       .variant("on", {
         initial: true,
         handlers: {
-          note: { on: "update", args: (t, ctx) => ({ key: ctx.key, element: t }), outcomes: { noted: ok() } },
+          note: { on: "update", args: (t, { key }) => ({ key, element: t }), outcomes: { noted: ok() } },
         },
       })
       .build();

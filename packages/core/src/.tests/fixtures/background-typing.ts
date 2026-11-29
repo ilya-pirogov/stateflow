@@ -80,3 +80,9 @@ sm.addHandler(door.opening.handlers.swing, async (_args, { answer }) => answer.t
 // A timedOut refuses, so its row is required.
 defineFlow(door.opening, {}); // EXPECT ERROR
 defineFlow(door.opening, { outcomes: { tooSlow: (d) => door.shut(d) } });
+
+// A background handler's builder gets the node's instance and its key: it reads no other state, nor the parent.
+const latch = defineState<{ n: number }>().name("latch");
+latch.variant("a", { handlers: { h: { on: "background", args: (_l, { key }) => ({ key }), outcomes: { o: ok() } } } });
+latch.variant("b", { handlers: { h: { on: "background", args: (_l, c) => ({ x: c.read("mic") }), outcomes: {} } } }); // EXPECT ERROR
+latch.variant("c", { handlers: { h: { on: "background", args: (_l, ctx) => ({ x: ctx.parent }), outcomes: {} } } }); // EXPECT ERROR

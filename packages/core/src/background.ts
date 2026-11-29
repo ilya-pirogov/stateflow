@@ -6,7 +6,6 @@
  */
 import {
   argsChanged,
-  argsOf,
   callDeclared,
   type DispatchRun,
   deferred,
@@ -15,6 +14,7 @@ import {
   finish,
   lock,
   newRun,
+  nodeArgs,
   prepareDispatch,
   prepareSnapshot,
   queueBehindTransition,
@@ -25,6 +25,7 @@ import {
 } from "./flow";
 import { type Declared, declaredFor } from "./handlers";
 import {
+  type BackgroundSpec,
   checkedOutcome,
   type HandlerRef,
   type HandlerSpecs,
@@ -36,9 +37,9 @@ import {
 import { reduceOutcome } from "./reducers";
 import { mergeResults, type Result, ResultKind, Verdict } from "./result";
 import type { OutcomeMessage } from "./signal";
-import type { FlowSnapshot } from "./state";
+import type { StateInstance } from "./state";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
-import type { HandlerCall } from "./tree";
+import { type HandlerCall, instanceAt } from "./tree";
 import { TransitionAborted } from "./utils";
 
 /**
@@ -104,15 +105,20 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
     for (const [name, ref] of Object.entries(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
       const running = meta.backgroundRuns.get(backgroundRunKey(call, ref));
       const spec = specs[name];
+      // A running run last saw the node as it is where the step started: no committed step since its start changed
+      // its arguments.
       if (
+        spec.on === "background" &&
         running !== undefined &&
-        argsChanged(spec, call, done.from, () => argsOf(spec, call.instance, call, done.to))
+        argsChanged(spec, call, instanceAt(done.from, call.path) as StateInstance, () =>
+          nodeArgs(spec, call.instance, call),
+        )
       ) {
         const reason = `the arguments of ${call.name}'s background handler ${ref.id} changed; the handler starts again`;
         endBackgroundRun(meta, running, new TransitionAborted("dropped", "SF101", reason));
         const again = declaredFor(meta, variant, "background", call.name).find((declared) => declared.ref === ref);
         if (again !== undefined) {
-          startBackgroundRun(run, done.to, call, again);
+          startBackgroundRun(run, call, again);
         }
       }
     }
@@ -127,19 +133,19 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
 export function startEnteredBackgroundRuns(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
     for (const declared of declaredFor(run.meta, call.instance[VARIANT], "background", call.name)) {
-      startBackgroundRun(run, done.to, call, declared);
+      startBackgroundRun(run, call, declared);
     }
   }
 }
 
 /**
- * Starts the background run `declared` on the node of `call`, an enter or update call of a step that committed
- * `snapshot`: its implementation gets the arguments its builder makes from the node's committed instance, with the
- * run's signal (see argsOf). Its answer goes to onBackgroundRunAnswered; a throw from either, a rejection, or an answer
- * that no answer factory made (SF053) to onBackgroundRunFailed. The first timedOut declared among its outcomes sets its
+ * Starts the background run `declared` on the node of `call`, an enter or update call of a committed step: its
+ * implementation gets the arguments its builder makes from the node's committed instance, with the run's signal (see
+ * nodeArgs). Its answer goes to onBackgroundRunAnswered; a throw from either, a rejection, or an answer that no answer
+ * factory made (SF053) to onBackgroundRunFailed. The first timedOut declared among its outcomes sets its
  * timer on the flow's timers once the implementation returned (see onBackgroundRunTimedOut).
  */
-function startBackgroundRun(run: DispatchRun, snapshot: FlowSnapshot, call: HandlerCall, declared: Declared): void {
+function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
   const { ref } = declared;
   const backgroundRun: BackgroundRun = {
@@ -152,10 +158,12 @@ function startBackgroundRun(run: DispatchRun, snapshot: FlowSnapshot, call: Hand
   };
   meta.backgroundRuns.set(backgroundRunKey(call, ref), backgroundRun);
   run.backgroundRuns.push(backgroundRun);
+  // Both callers take `declared` from declaredFor's background handlers.
+  const spec = declared.spec as BackgroundSpec;
   let answered: Promise<Outcome>;
   try {
+    const args = nodeArgs(spec, call.instance, call);
     // A background handler may answer at once (see Implementation); its answer is a step of its own either way.
-    const args = argsOf(declared.spec, call.instance, call, snapshot);
     answered = Promise.resolve(callDeclared(declared, args, backgroundRun.controller.signal)).then((value) =>
       checkedOutcome(value, ref.id),
     );

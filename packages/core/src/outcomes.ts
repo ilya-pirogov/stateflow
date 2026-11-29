@@ -122,15 +122,15 @@ interface EnterSpec<TProps = any, TDefs = any> {
 }
 
 /**
- * An update handler. It runs before the commit of a step that gives a node another instance of the variant, on the new
- * instance and the snapshot the step prepared, and only when its arguments changed: when what its builder makes from
- * the new instance, on the snapshot the step prepared, and from the instance before, on the snapshot the step started
- * from, differ (see HandlerSpec), or the builder throws on the instance before; a throw on the new instance is the
- * handler's Error. Its outcomes do what an enter handler's do (see {@link EnterSpec}).
+ * An update handler. It runs before the commit of a step that gives a node another instance of the variant, whether a
+ * row made it or the engine rebuilt the node around nested states that changed, on the new instance, and only when its
+ * arguments changed: when what its builder makes from the new instance and from the instance before differ (see
+ * HandlerSpec), or the builder throws on the instance before; a throw on the new instance is the handler's Error. Its
+ * outcomes do what an enter handler's do (see {@link EnterSpec}).
  */
-interface UpdateSpec<TProps = any, TDefs = any> {
+export interface UpdateSpec<TProps = any> {
   readonly on: "update";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: TProps, ctx: KeyContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
 }
 
@@ -179,10 +179,10 @@ interface TransitionSpec<TProps = any, TDefs = any> {
  * AbortSignal of its own. One with no implementation does not start, and nothing starts for an initial or a start
  * instance, which no step entered. The node stays in the variant and takes signals meanwhile.
  *
- * A step that gives the node another instance of the variant keeps the handler running while the builder makes the
- * same arguments from the instance before, on the snapshot the step started from, and from the new one, on what it
- * committed (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the run is
- * aborted, and the handler starts again with the new arguments when an implementation or a stand-in (see
+ * A step that gives the node another instance of the variant, a row's or the engine's rebuild around changed nested
+ * states, keeps the handler running while the builder makes the same arguments from the instance before and from the
+ * committed one (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the
+ * run is aborted, and the handler starts again with the new arguments when an implementation or a stand-in (see
  * replaceHandlers) is set for it; a new start records a throw on the new instance. It runs once per entry: once it
  * answered or threw, another instance of the variant does not start it again. A step that leaves the variant at the
  * node aborts the run, and so does disposeFlow: its signal aborts with a TransitionAborted of kind dropped or disposed,
@@ -196,10 +196,16 @@ interface TransitionSpec<TProps = any, TDefs = any> {
  * `error` and changes no state. The DisposableBoxes of an answer's data that no committed state holds afterwards are
  * disposed.
  */
-interface BackgroundSpec<TProps = any, TDefs = any> {
+export interface BackgroundSpec<TProps = any> {
   readonly on: "background";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: TProps, ctx: KeyContext) => object;
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
+}
+
+/** What the builder of an update or a background handler gets beside the node's instance: `key`, the node's key in its
+ * parent's Items, which never changes while the node lives; undefined at the top level and for a single nested state. */
+interface KeyContext {
+  readonly key: unknown;
 }
 
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
@@ -240,11 +246,13 @@ export interface CallSpec {
  * what it may answer (`outcomes`). Each moment's contract is stated at its own type: {@link EnterSpec},
  * {@link UpdateSpec}, {@link ExitSpec}, {@link CallSpec}, {@link CommitSpec}, {@link TransitionSpec} and
  * {@link BackgroundSpec}; the options of a variant, StateManager, Implementation and defineFlow each add only their own
- * part. EnterSpec, UpdateSpec and TransitionSpec have one shape and differ only in when they run.
+ * part. EnterSpec and TransitionSpec have one shape and differ only in when they run.
  *
  * `args` builds the arguments from the node's instance and a reducer's ctx, in reducer scope, so a builder reads the
  * instance and the snapshot and nothing else, as a reducer does, and a Box.deref there throws; a call's arguments are
- * passed by the row that asks for it instead (see {@link CallSpec}).
+ * passed by the row that asks for it instead (see {@link CallSpec}). The builder of an update or a background handler
+ * gets only the node's key in place of the ctx (see {@link KeyContext}), so it reads the node alone, the states it
+ * holds included.
  *
  * An enter, update, exit or call handler runs inside its step (see StateManager for the order). The step's AbortSignal,
  * which an enter, update or call handler gets, aborts when the step does not commit, whatever kept it from committing:
@@ -262,21 +270,28 @@ export interface CallSpec {
  * background handler's signal that a step aborts: none may dispatch to or dispose its own target synchronously, which
  * throws.
  *
- * Arguments differ, for an update handler and for the restart of a background one, in a key one of them lacks or in a
- * key's value by Object.is, so a builder returns flat values: a fresh object or array under a key is a change every
- * time. What a builder reads through its ctx (the parent, another state) or from a nested state of the node is not
- * watched: a change there alone is no update of the node, so it runs no update handler and restarts no background
- * handler, and a later update of the node does not count it as a change either, since the instance before is then built
- * on a snapshot that holds it already.
+ * An update handler runs, and a running background handler starts again, when its arguments changed. They are
+ * compared by value, as `equalAnswers: "value"` compares props: the same keys, and under each a value that is the same
+ * by === (so NaN never is), a Box that wraps the same value, a FrozenSet or a FrozenMap with the same elements, or an
+ * array or a plain record equal in the same way; anything else only if it is the same object: a nested state's
+ * instance, an Items, a Map, a Set or a class instance. So a fresh object of equal values is no change. A value of
+ * another state reaches the node through its props: a row of the node takes it, for the same signal or for one the
+ * code that changed the other state sends under the same lock.
+ *
+ * An outcome's fold comes after its round's handlers ran. A running background handler compares the committed instance
+ * with the one where the step started, so a fold that changed its arguments starts it again. An update handler
+ * compares with the instance its handlers last saw in the step: what a fold put into its node or below it runs the
+ * handler only when a later round of the same step updates the node; otherwise the next step starts from the folded
+ * node, so that value reaches the handler only with another change of its arguments.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | EnterSpec<TProps, TDefs>
-  | UpdateSpec<TProps, TDefs>
+  | UpdateSpec<TProps>
   | ExitSpec<TProps, TDefs>
   | CallSpec
   | CommitSpec<TProps, TDefs>
   | TransitionSpec<TProps, TDefs>
-  | BackgroundSpec<TProps, TDefs>;
+  | BackgroundSpec<TProps>;
 
 /** The moments a declared handler runs at, its `on`: enter, update, exit, call, commit, transition and background
  * (see each at its member of {@link HandlerSpec}). */
