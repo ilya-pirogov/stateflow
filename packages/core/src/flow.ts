@@ -39,8 +39,8 @@ import { prepareDispatch } from "./plan";
 import { queueBehindTransition } from "./queue";
 import { isInReducer } from "./reducer-scope";
 import { reduce } from "./reducers";
-import { type Result, Verdict } from "./result";
-import { NOTHING_ABORTED, newRun } from "./run";
+import { Result, Verdict } from "./result";
+import { finish, newRun } from "./run";
 import type { Signal } from "./signal";
 import { checkHandlersSet } from "./stand-ins";
 import {
@@ -487,7 +487,11 @@ function dispatchNow(
     checkHandlersSet(target, meta);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED));
+  // The reducers' own refusal or Ignored is the result: nothing is planned and no step runs.
+  if (reduction instanceof Result) {
+    return finish(run, committed, reduction);
+  }
+  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction));
   // done() also waits for the background runs the steps started.
   return awaitBackgroundRuns(result, run.backgroundRuns);
 }

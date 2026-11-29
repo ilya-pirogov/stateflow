@@ -637,7 +637,11 @@ export type FoldOutput = {
  * - When nothing folded it returns `snapshot` itself: the step tells by identity that a round changed nothing (runRound
  *   in step.ts).
  */
-export function fold(snapshot: FlowSnapshot, outcomes: readonly OutcomeToFold[], stopsAtFailure: boolean): FoldOutput {
+export function fold(
+  snapshot: FlowSnapshot,
+  outcomes: readonly OutcomeToFold[],
+  { stopsAtFailure }: { stopsAtFailure: boolean },
+): FoldOutput {
   let folded = snapshot;
   const failures: Result[] = [];
   const taken: OutcomeToFold[] = [];

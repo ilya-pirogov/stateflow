@@ -50,8 +50,7 @@ export function answerOutcomes(
   meta: StateFlowMeta,
   stepStart: FlowSnapshot,
   folded: FoldOutput,
-  stopsAtFailure: boolean,
-  declared: readonly DeclaredAnswer[],
+  { stopsAtFailure, declared }: { stopsAtFailure: boolean; declared: readonly DeclaredAnswer[] },
 ): { snapshot: FlowSnapshot; failure: Result | null } {
   // A failed fold stops the step before any other state takes an outcome; an outcome whose fold failed, which a failed
   // step skipped at its node, is not among `taken` and reaches no other state.

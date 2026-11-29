@@ -58,9 +58,6 @@ export type DispatchRun = {
   outcomes: OutcomeRecord[];
 };
 
-/** No transitions: what a dispatch that is not an abort aborts, and what an abort that ends none aborts. */
-export const NOTHING_ABORTED: readonly Transition[] = [];
-
 /** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry. It aborts nothing until
  * abortTransition (abort.ts) sets what it aborts. */
 export function newRun(
@@ -82,7 +79,7 @@ export function newRun(
     mute: options.mute === true,
     collector: new ResultCollector(meta.name, signal),
     abort: false,
-    aborted: NOTHING_ABORTED,
+    aborted: [],
     lockId,
     backgroundRuns: [],
     outcomes: [],

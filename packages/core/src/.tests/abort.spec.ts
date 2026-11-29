@@ -906,7 +906,7 @@ describe("abort", () => {
 
       // The abort's failed step commits the failedFace, where job, whose abort answer names no failed state, keeps
       // its temp state running. A transitional variant commits only as a temp state, so the engine ends job's
-      // transition at its failed state in that step (failedStepFace in abort-plan.ts).
+      // transition at its failed state in that step (abortFailedStepFace in abort-plan.ts).
       const aborting = send(stop(), { abort: true });
 
       await flush();
@@ -1265,9 +1265,9 @@ describe("abort", () => {
       }
     });
 
-    // The failed step builds its face (failedStepFace) once a handler refuses the abort's step. Once any DisposableBox
-    // was made, the plan's box check builds that face too, before the step runs. The count of boxes made never goes
-    // down, so the first row holds only while no earlier case in this file makes one.
+    // The failed step builds its face (abortFailedStepFace) once a handler refuses the abort's step. The abort's plan
+    // builds that face too, before the step runs, and its box check reads it once any DisposableBox was made. The count
+    // of boxes made never goes down, so the first row holds only while no earlier case in this file makes one.
     it.each([
       "no DisposableBox was made",
       "a DisposableBox was made",

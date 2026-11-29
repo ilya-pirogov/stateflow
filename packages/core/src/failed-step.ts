@@ -8,7 +8,7 @@
  * round, a row, fold, an origin, a face, a declared transition, an accepted abort, a transitional variant. FAILURE is
  * in symbols.ts.
  */
-import { failedStepFace } from "./abort-plan";
+import { abortFailedStepFace } from "./abort-plan";
 import { disposeCarried } from "./disposal";
 import { failedFaceOf, type Plan, prepareStep, type Step } from "./plan";
 import type { OutcomeToFold } from "./reducers";
@@ -25,15 +25,16 @@ import { StateFlowError } from "./utils";
  * - Every answer goes to the failed state its reducer declared. An answer with no failed state stays as it was.
  * - The failed step is the diff from the snapshot the reducers ran on to the failedFace (see plan.ts).
  * - In an abort's dispatch, it also ends at its failed state each aborted transition that the failedFace would leave in
- *   a transitional variant (see failedStepFace in abort-plan.ts).
+ *   a transitional variant (see abortFailedStepFace in abort-plan.ts).
  * - It takes over what the refused step carried (see {@link runFailedStep}).
  * - In a transition's dispatch, the entry is marked failed when the failed step changes something.
  */
 export function failPath(run: DispatchRun, plan: Plan, refusedStep: RefusedStep): Result {
   const failedFace = failedFaceOf(plan.committed, plan.reduction);
-  // Besides the face, failedStepFace says whether it ended an aborted transition at its failed state. The abort, not
-  // the refusal, ended that transition, so FAILURE's data then has the kind "aborted".
-  const { face: failed, movedAbortedToFailed } = failedStepFace(run.meta, plan.committed, failedFace, run.aborted);
+  // A dispatch that aborts nothing gets `failedFace` back unchanged. Besides the face, abortFailedStepFace says whether
+  // it ended an aborted transition at its failed state. The abort, not the refusal, ended that transition, so
+  // FAILURE's data then has the kind "aborted".
+  const { face: failed, movedAbortedToFailed } = abortFailedStepFace(run.meta, plan.committed, failedFace, run.aborted);
   const step = prepareStep(run.meta, plan.committed, failed);
   if (plan.reduction.declared.length > 0 && step.changes.length > 0) {
     run.collector.setTransition("failed");

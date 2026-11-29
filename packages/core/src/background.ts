@@ -29,8 +29,8 @@ import {
 import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
 import { reduceBackgroundAnswer } from "./reducers";
-import { mergeResults, type Result, ResultKind, Verdict } from "./result";
-import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
+import { mergeResults, Result, ResultKind, Verdict } from "./result";
+import { type DispatchRun, finish, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
@@ -339,7 +339,11 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
     meta.reducers,
     meta.byValue,
   );
-  return runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED));
+  // The rows' own refusal or Ignored is the result: nothing is planned and no step runs.
+  if (reduction instanceof Result) {
+    return finish(run, committed, reduction);
+  }
+  return runPlan(run, committed, prepareDispatch(meta, committed, reduction));
 }
 
 /**

@@ -363,7 +363,7 @@ export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decide
  * - A child the row kept as it was (`...s`) comes as it stands in `cur`.
  * - A node the row built anew stays, with the same rule applied below it.
  * - Where `cur` holds no node at a position of `x`, `x`'s own child stays. The failed step of an abort may have
- *   dropped it (failedStepFace in abort-plan.ts).
+ *   dropped it (abortFailedStepFace in abort-plan.ts).
  */
 export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
   if (x === built) {
@@ -391,7 +391,7 @@ export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance
  */
 export function endFace(from: FlowSnapshot, declared: DeclaredAnswer, end: StateInstance): Face {
   // `from` holds the declaring node: it committed it, or it is an abort's failedFace that holds the transitional
-  // node at or below it (see failedStepFace in abort-plan.ts).
+  // node at or below it (see abortFailedStepFace in abort-plan.ts).
   const temp = instanceAt(from, declared.node.path) as StateInstance;
   return replaceAt(from, declared.node.path, adopt(end, declared.transition.temp, temp));
 }

@@ -3,17 +3,18 @@
  * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
  * calls abortTransition from dispatch and from a lock's send.
  *
- * Its words, defined at the top of index.ts: a run, an answer, a declaring node, a plan, to adopt, a declared
+ * Its words, defined at the top of index.ts: a run, an answer, a declaring node, a plan, a face, to adopt, a declared
  * transition, its temp state, work and deadline, the tempFace, the queue, an accepted abort. The decided tree is
  * Decided in reducers.ts.
  */
+import { abortAfterEndsFace, abortFailedStepFace } from "./abort-plan";
 import { awaitBackgroundRuns } from "./background";
 import { type DispatchOptions, prepareSnapshot, type StateFlowMeta } from "./meta";
-import { askedCalls, type Plan, prepareDispatch, prepareStep, replaces } from "./plan";
+import { askedCalls, checkPlan, draftPlan, findConflict, type Plan, prepareStep, replaces } from "./plan";
 import { drainQueue } from "./queue";
 import { type Answer, type Decided, type DeclaredAnswer, type Reduction, reduce } from "./reducers";
 import { Result, ResultKind, Verdict } from "./result";
-import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
+import { type DispatchRun, finish, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
 import { endAborted, moveDeadlineToWait, runPlan, type Transition } from "./transition";
@@ -59,24 +60,13 @@ export function abortTransition(
     );
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const aborted = reduction instanceof Result ? NOTHING_ABORTED : answeredBy(reduction, meta.pending);
-  const plan = prepareDispatch(meta, committed, reduction, aborted);
+  if (reduction instanceof Result) {
+    return finish(run, committed, refusalOf(reduction, name));
+  }
+  const aborted = answeredBy(reduction, meta.pending);
+  const plan = prepareAbort(meta, committed, reduction, aborted);
   if (plan instanceof Result) {
-    let refusal: Result;
-    if (plan.kind === ResultKind.Ignored) {
-      refusal = Verdict.rejected("SF037", `${name} changes nothing; the transition continues`);
-    } else if (plan.kind === ResultKind.Rejected) {
-      // A refusal may carry no message (`StateResult.rejected("")`). The signal's name then says what was refused.
-      refusal = Verdict.rejected("SF038", `${plan.message ?? `${name} was rejected`}; the transition continues`);
-    } else {
-      // An Error result always carries an Error: every way to build one goes through toError (result.ts). Its
-      // message may be empty (`throw new Error()`), as a refusal's may.
-      const error = plan.error as Error;
-      refusal = Verdict.error(
-        new StateFlowError("SF039", `${error.message || `${name} failed`}; the transition continues`, error),
-      );
-    }
-    return finish(run, committed, refusal);
+    return finish(run, committed, refusalOf(plan, name));
   }
   if (aborted.length === 0) {
     return finish(
@@ -116,6 +106,26 @@ export function abortTransition(
 }
 
 /**
+ * How an abort of the signal named `name` is refused when its reducers or its plan give `refused`, so that every
+ * transition continues: Ignored as SF037, Rejected as SF038, an Error as SF039.
+ */
+function refusalOf(refused: Result, name: string): Result {
+  if (refused.kind === ResultKind.Ignored) {
+    return Verdict.rejected("SF037", `${name} changes nothing; the transition continues`);
+  }
+  if (refused.kind === ResultKind.Rejected) {
+    // A refusal may carry no message (`StateResult.rejected("")`). The signal's name then says what was refused.
+    return Verdict.rejected("SF038", `${refused.message ?? `${name} was rejected`}; the transition continues`);
+  }
+  // An Error result always carries an Error: every way to build one goes through toError (result.ts). Its message may
+  // be empty (`throw new Error()`), as a refusal's may.
+  const error = refused.error as Error;
+  return Verdict.error(
+    new StateFlowError("SF039", `${error.message || `${name} failed`}; the transition continues`, error),
+  );
+}
+
+/**
  * The transitions of `pending` that `reduction`, an abort's, answered for:
  * - An answer answers for the transition of the deepest pending node at or above it. So an answer inside a temp state
  *   answers for that temp state's transition, and not for that of a pending node above it.
@@ -136,6 +146,35 @@ function deepestAt(path: Path, pending: readonly Transition[]): Transition | und
   return above.find((t) => above.every((other) => within(t.declared.node.path, other.declared.node.path)));
 }
 
+/**
+ * Plans `reduction`, an abort's answers on `committed`, and checks the plan as prepareDispatch (plan.ts) checks a
+ * send's, in the same order. The abort ends `aborted` and leaves the other pending transitions pending, so it replaces
+ * two faces of the draft before the checks (see abort-plan.ts).
+ *
+ * @returns The plan; or an Error, so that nothing commits.
+ */
+function prepareAbort(
+  meta: StateFlowMeta,
+  committed: FlowSnapshot,
+  reduction: Reduction,
+  aborted: readonly Transition[],
+): Plan | Result {
+  // compose (tree.ts) needs each answered node to stand in the states the answers above it give, before any face.
+  const conflict = findConflict(reduction);
+  if (conflict !== null) {
+    return conflict;
+  }
+  const draft = draftPlan(meta, committed, reduction);
+  const abortDraft = {
+    ...draft,
+    afterEndsFace: abortAfterEndsFace(meta, draft.afterEndsFace, aborted),
+    // Checked on the states before the abort's wait. failPath (failed-step.ts) builds it again on the adopted plan.
+    failedStepFace:
+      draft.failedStepFace === null ? null : abortFailedStepFace(meta, committed, draft.failedStepFace, aborted).face,
+  };
+  return checkPlan(committed, reduction, abortDraft) ?? { committed, reduction, first: draft.first };
+}
+
 /** The paths of the declaring nodes of `transitions`, as the log names them, joined for a message. */
 function pathsOf(transitions: readonly Transition[]): string {
   return transitions.map((t) => pathName(t.declared.node.path)).join(", ");
@@ -151,8 +190,8 @@ function pathsOf(transitions: readonly Transition[]): string {
  *
  * When a handler refuses the abort's own step, the failed step puts an aborted node in its transition's failed state
  * only where that step would otherwise leave the node in a transitional variant, which commits only as a temp state.
- * failedStepFace (abort-plan.ts) plans that, and failPath (failed-step.ts) commits it. For example, `audio` is aborted
- * while `muting`, its transition's failed state is `broken`, and an enter handler refuses the abort's step:
+ * abortFailedStepFace (abort-plan.ts) plans that, and failPath (failed-step.ts) commits it. For example, `audio` is
+ * aborted while `muting`, its transition's failed state is `broken`, and an enter handler refuses the abort's step:
  * - the abort's row answers `audio.unmuted(a)`, with no failed state: the failed step would keep `muting`, so `broken`
  *   commits.
  * - the row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`: the failed step commits `idle`, not `broken`.
