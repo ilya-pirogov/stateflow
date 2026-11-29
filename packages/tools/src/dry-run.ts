@@ -16,8 +16,8 @@ import { doNothingOn, onFirstDispatch } from "./stand-ins";
 /**
  * What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the rows decide it.
  * The signal is dispatched to a second object that `build` returns from `target`'s committed states as they are at the
- * call (each DisposableBox holding a stand-in, see inertStates) and a TestClock that never moves, so it costs one build
- * per question. The answer is plain data:
+ * call (each DisposableBox holding an inert proxy, see inertStates) and a TestClock that never moves, so it costs one
+ * build per question. The answer is plain data:
  * - `result`: the step's kind (ResultKind's name), its message (an Error's message for an Error) and its code, as the
  *   tap's FlowTapStep.result gives them; for a declared transition, the temp step's, "InTransition";
  * - `transition`: "temp" when the step is a declared transition's first, absent otherwise;

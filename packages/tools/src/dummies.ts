@@ -111,17 +111,17 @@ export function dummies(target: object): Dummies {
 
 /**
  * A DisposableBox for a test on dummies, where a state holds a world object that the test does not have: in an
- * outcome's data a dummy answers, or in the props of a state a flow starts from (FlowConfig.start). It holds a
- * stand-in named `name`, which has none of the members of `T`. It counts how often the engine disposed it,
+ * outcome's data a dummy answers, or in the props of a state a flow starts from (FlowConfig.start). It holds a fake
+ * value named `name`, which has none of the members of `T`. It counts how often the engine disposed it,
  * `box.deref().disposals`. It needs no target.
  */
 export function standInBox<T>(name: string): DisposableBox<T & { readonly disposals: number }> {
-  const standIn = {
+  const fake = {
     disposals: 0,
     [Symbol.dispose]() {
-      standIn.disposals += 1;
+      fake.disposals += 1;
     },
   };
-  // The stand-in is no T: the cast lets the box stand where a T's box is expected, and nothing derefs it there.
-  return DisposableBox.of(standIn as unknown as T & typeof standIn, { displayName: name });
+  // The fake value is no T: the cast lets the box stand where a T's box is expected, and nothing derefs it there.
+  return DisposableBox.of(fake as unknown as T & typeof fake, { displayName: name });
 }

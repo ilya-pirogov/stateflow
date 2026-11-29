@@ -2059,7 +2059,7 @@ A dummy answers what its script says, so a logic test on dummies cannot notice a
 otherwise: the handlers' own test, on a fake world, does.
 
 `standInBox(name)` is a `DisposableBox` for where a state holds a world object a test does not have, in an outcome's
-data or in a `start` instance's props: it holds a stand-in named `name`, which has none of the members of `T` and
+data or in a `start` instance's props: it holds a fake value named `name`, which has none of the members of `T` and
 counts how often the engine disposed it, `box.deref().disposals`.
 
 ```typescript
@@ -2159,15 +2159,16 @@ function dryRun(
 }>
 ```
 
-What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the rows decide it.
-The signal is sent to a second object that `build` returns from `target`'s committed states, each `DisposableBox`
-holding a stand-in, on a `TestClock` that never moves. `result` is the step's kind, message and code; `transition` is
-`"temp"` when the step is a declared transition's first; `changes` are the nodes it would commit, each side in the
+What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the rows decide it. The
+signal is sent to a second object that `build` returns from `target`'s committed states, each `DisposableBox` holding an
+inert proxy of its value, on a `TestClock` that never moves. `result` is the step's kind, message and code; `transition`
+is `"temp"` when the step is a declared transition's first; `changes` are the nodes it would commit, each side in the
 canonical print; `handlers` are the declared handlers it would call, in the engine's order: its exit, update, enter and
 commit handlers, then the transition and background handlers it starts; `events` are the declared events the step
-decides, each by the path of its node and the event's id. Not in it: what a declared handler would answer, anything after the first step, and what the build sends. Every target the build sends to stands in for its
-declared handlers, answering `noOutcome`, unless it has a stand-in already. It throws while a transition is pending on
-`target`, and when a transition the build declared waits for something no stand-in answers.
+decides, each by the path of its node and the event's id. Not in it: what a declared handler would answer, anything
+after the first step, and what the build sends. Every target the build sends to stands in for its declared handlers,
+answering `noOutcome`, unless it has a stand-in already. It throws while a transition is pending on `target`, and when a
+transition the build declared waits for something no stand-in answers.
 
 ### walk and walkPath
 
@@ -2243,12 +2244,13 @@ method waited on and the first method called after the abort; or null once a run
 ```typescript {% shorthand=true %}
 function checkOutcomes(definitions: readonly StateDefinition[], options: { readonly tsconfig: string }): Array<
   | {
+      kind: "unanswered";
       handler: string;    // "<state>.<variant>.<name>"
       outcome: string;
       registered: string; // the addHandler call, "<file>:<line>"; "" when none registers the handler
       unfollowed: string[];
     }
-  | { registered: string; unfollowed: string[] }
+  | { kind: "unread"; registered: string; unfollowed: string[] }
 >
 ```
 
@@ -2257,13 +2259,14 @@ implementation an `addHandler` call registers does not answer, whatever handler 
 handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `addHandler` call
 registers. It builds the TypeScript program of the files `tsconfig` names, test files left out, takes each
 implementation given as the second argument of an `addHandler` call, reads the handler from the type of the first, and
-walks the implementation's body and every function of the program's own sources, the engine's excepted, that the
-walked code calls or names. An outcome counts as answered when a walked body calls one of the handler's answer
-factories, `answer.gotStream(...)`, or hands the factory to a helper. A finding has one form for both ways an outcome goes unanswered: an implementation that does not answer it
-names its `addHandler` call in `registered`; a declared handler that no `addHandler` call registers has every outcome
-listed with `registered` empty, so a product on dummies is reported for each handler it has not written yet. Each
-registration is checked on its own, so two implementations of one handler are each reported. `unfollowed` lists the
-calls in the walked bodies that reach no function body in the sources, which may answer what was not seen.
+walks the implementation's body and every function of the program's own sources, the engine's excepted, that the walked
+code calls or names. An outcome counts as answered when a walked body calls one of the handler's answer factories,
+`answer.gotStream(...)`, or hands the factory to a helper. Each finding says its `kind`. An outcome nothing answers is
+`unanswered`: one an implementation does not answer names its `addHandler` call in `registered`; one of a handler no
+`addHandler` call registers has `registered` empty, so a product on dummies is reported for each handler it has not
+written yet. Each registration is checked on its own, so two implementations of one handler are each reported.
+`unfollowed` lists the calls in the walked bodies that reach no function body in the sources, which may answer what was
+not seen.
 
 The walk follows a name by one rule: what a name holds is walked when the walked code names it, wherever it is
 declared, by a call or any other use (hands it on, returns it, stores it, spreads it, destructures it, constructs it).
@@ -2291,10 +2294,12 @@ only where a class written in the walked code is written. The walk reads no flow
 a return count as any other.
 
 Its limits: an `addHandler` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
-a finding of its own, listed with only `registered` and `unfollowed`, never a pass, and the handler it registers is
-reported as registered by no call. An answer factory is told by the engine's `Answers` type by name. It throws while the
-program does not compile. In a program that maps two copies of the engine to their sources, a walk takes as the
-engine's the copy whose `addHandler` the call resolves to, and walks the other copy's functions as the program's own.
+a finding of its own, of kind `unread`, never a pass, and the handler it registers is reported as registered by no
+call. An answer factory is told by where it is declared: in the type `Answers` of the engine's folder, so a type of the
+program's own by that name is no factory. The engine's folder is that of the `StateManager.addHandler` a call resolves
+to, an interface and a method told by their names. It throws while the program does not compile. In a program that
+maps two copies of the engine to their sources, a walk takes as the engine's the copy whose `addHandler` the call
+resolves to, and walks the other copy's functions as the program's own.
 
 ### drawStates
 

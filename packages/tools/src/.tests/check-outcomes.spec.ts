@@ -80,7 +80,7 @@ function lineOf(file: string, text: string, part: string): string {
 
 /** The finding of `outcome` of the declared handler `handler`, which no addHandler call registers. */
 function unregistered(handler: string, outcome: string) {
-  return { handler, outcome, registered: "", unfollowed: [] };
+  return { kind: "unanswered", handler, outcome, registered: "", unfollowed: [] };
 }
 
 const imports = `import type { Answers, Implementation, StateManager } from "@state-flow/core";
@@ -163,6 +163,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup, "setup.spec.ts": test, "setup.bench.ts": test })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "latch,"),
@@ -183,6 +184,7 @@ export function setup(sm: StateManager, ready: boolean) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -201,6 +203,7 @@ export function setup(sm: StateManager, decide: (answer: LatchAnswers) => Return
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -221,6 +224,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup }, ["*.ts"], join(core, "src/index.ts"))).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -253,12 +257,41 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.release",
         outcome: "done",
         registered: lineOf("setup.ts", setup, "release,"),
         unfollowed: [],
       },
     ]);
+  });
+
+  it("takes only the engine's own Answers for an answer factory: a project's type of that name changes no finding", () => {
+    const setup = (typeName: string) => `import type { StateManager } from "@state-flow/core";
+import { door } from "./door";
+
+type ${typeName} = { note(): string };
+const notes: ${typeName} = { note: () => "latched" };
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    notes.note();
+    return answer.done();
+  });
+}
+`;
+    const findings = [
+      {
+        kind: "unanswered",
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup("Notes"), "sm.addHandler"),
+        // The member is read through the type the const is annotated with, which holds no body.
+        unfollowed: [`${lineOf("setup.ts", setup("Notes"), "notes.note()")} notes.note`],
+      },
+    ];
+    expect(check([], { "setup.ts": setup("Notes") })).toEqual(findings);
+    expect(check([], { "setup.ts": setup("Answers") })).toEqual(findings);
   });
 
   it("checks an implementation registered for a ref chosen at run time against each handler it may be", () => {
@@ -269,8 +302,8 @@ export function setup(sm: StateManager, first: boolean) {
 `;
     const registered = lineOf("setup.ts", setup, "sm.addHandler");
     expect(check([], { "setup.ts": setup })).toEqual([
-      { handler: "door.open.latch", outcome: "jammed", registered, unfollowed: [] },
-      { handler: "door.open.release", outcome: "stuck", registered, unfollowed: [] },
+      { kind: "unanswered", handler: "door.open.latch", outcome: "jammed", registered, unfollowed: [] },
+      { kind: "unanswered", handler: "door.open.release", outcome: "stuck", registered, unfollowed: [] },
     ]);
   });
 
@@ -316,13 +349,14 @@ export function setup(sm: StateManager) {
 `;
     const unread = (part: string) => {
       const registered = lineOf("setup.ts", setup, part);
-      return { registered, unfollowed: [`${registered} sm.addHandler`] };
+      return { kind: "unread", registered, unfollowed: [`${registered} sm.addHandler`] };
     };
     expect(check([], { "setup.ts": setup })).toEqual([
       unread("sm.addHandler(ref,"),
       unread("sm.addHandler(door.open.handlers[key]"),
       unread("sm.addHandler(refById"),
       {
+        kind: "unanswered",
         handler: "door.open.release",
         outcome: "stuck",
         registered: lineOf("setup.ts", setup, "release,"),
@@ -366,6 +400,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -427,6 +462,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "latch,"),
@@ -451,8 +487,15 @@ export function setup(sm: StateManager) {
 `;
     const [first, second] = setup.split("\n").flatMap((line, index) => (line.includes("latch,") ? [index + 1] : []));
     expect(check([], { "setup.ts": setup })).toEqual([
-      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${first}`, unfollowed: [] },
       {
+        kind: "unanswered",
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${first}`,
+        unfollowed: [],
+      },
+      {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: `setup.ts:${second}`,
@@ -473,6 +516,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -497,6 +541,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -532,6 +577,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "latch,"),
@@ -565,8 +611,20 @@ export function setup(sm: StateManager) {
 `;
     const [first, second] = setup.split("\n").flatMap((line, index) => (line.includes("latch,") ? [index + 1] : []));
     expect(check([], { "setup.ts": setup })).toEqual([
-      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${first}`, unfollowed: [] },
-      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${second}`, unfollowed: [] },
+      {
+        kind: "unanswered",
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${first}`,
+        unfollowed: [],
+      },
+      {
+        kind: "unanswered",
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${second}`,
+        unfollowed: [],
+      },
     ]);
   });
 
@@ -593,6 +651,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "latch,"),
@@ -618,6 +677,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "latch,"),
@@ -641,6 +701,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -670,12 +731,14 @@ export function setup(sm: StateManager) {
     const registered = setup.split("\n").flatMap((line, index) => (line.includes("sm.addHandler") ? [index + 1] : []));
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: `setup.ts:${registered[0]}`,
         unfollowed: [`${lineOf("setup.ts", setup, "return decide(answer)")} decide`],
       },
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: `setup.ts:${registered[1]}`,
@@ -721,6 +784,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "done",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -752,6 +816,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "done",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -829,6 +894,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),
@@ -860,7 +926,7 @@ export function setup(sm: StateManager) {
     const registered = lineOf("setup.ts", setup, "sm.addHandler");
     const unfollowed = [`${lineOf("setup.ts", setup, "return decide(answer)")} decide`];
     expect(check([], { "setup.ts": setup })).toEqual([
-      { handler: "door.open.latch", outcome: "jammed", registered, unfollowed },
+      { kind: "unanswered", handler: "door.open.latch", outcome: "jammed", registered, unfollowed },
     ]);
   });
 
@@ -882,6 +948,7 @@ export function setup(sm: StateManager) {
 `;
     expect(check([], { "first.ts": first, "second.ts": second, "setup.ts": setup })).toEqual([
       {
+        kind: "unanswered",
         handler: "door.open.latch",
         outcome: "jammed",
         registered: lineOf("setup.ts", setup, "sm.addHandler"),

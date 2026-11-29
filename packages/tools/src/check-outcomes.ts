@@ -7,11 +7,12 @@
  */
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
-import { callsOf, compile, engineFolderOf, placeOf } from "./program";
+import { callsOf, compile, engineFolderOf, folderOf, placeOf } from "./program";
 import { walkCalls } from "./walk-calls";
 
 /** A declared outcome that nothing answers. */
-interface OutcomeFinding {
+interface UnansweredOutcome {
+  readonly kind: "unanswered";
   /** The handler's id, `<state>.<variant>.<name>`. */
   readonly handler: string;
   /** The outcome's name, as its handler declares it. */
@@ -34,25 +35,39 @@ interface OutcomeFinding {
  * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler. It lists itself in `unfollowed`, and
  * registers nothing the check can see: a declared handler that only such calls register has its outcomes listed too.
  */
-type UnreadRegistration = Pick<OutcomeFinding, "registered" | "unfollowed">;
+type UnreadRegistration = { readonly kind: "unread" } & Pick<UnansweredOutcome, "registered" | "unfollowed">;
 
 /**
  * Whether `signature` is an answer factory's. A factory is recognized by where its signature is declared: inside the
- * engine's type `Answers` (outcomes.ts), by its name. What it returns does not tell: a function typed to return an
- * outcome may only throw.
+ * type alias `Answers` of the engine's folder (outcomes.ts). A project's own type of that name is not the engine's.
+ * What a signature returns does not tell: a function typed to return an outcome may only throw.
+ *
+ * The engine's folder is that of the `StateManager.addHandler` a registration calls (see registers): the engine
+ * declares `addHandler` and `Answers` in one folder, in its source and in its build. A project that declares its own
+ * `StateManager` with an `addHandler` beside its own `Answers` is taken for the engine.
  */
-function isAnswerFactory(signature: ts.Signature): boolean {
+function isAnswerFactory(signature: ts.Signature, engineFolder: string): boolean {
+  const declared = signature.declaration;
   return (
-    signature.declaration !== undefined &&
-    ts.findAncestor(signature.declaration, ts.isTypeAliasDeclaration)?.name.text === "Answers"
+    declared !== undefined &&
+    folderOf(declared) === engineFolder &&
+    ts.findAncestor(declared, ts.isTypeAliasDeclaration)?.name.text === "Answers"
   );
 }
 
+/** The place of `Id`, the handler's id, among the type arguments of the engine's `HandlerRef<Id, S>` (outcomes.ts). */
+const handlerIdAt = 0;
+/** The place of `S`, the handler's declaration, among the type arguments of `HandlerRef<Id, S>`. */
+const declarationAt = 1;
+
 /**
- * Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers:
- * - each outcome that the implementation an `addHandler` call registers does not answer, whatever handler it registers;
- * - each outcome of a handler of `definitions`, or of the definitions they hold at any depth (see listStates), that no
- *   `addHandler` call registers, with `registered` empty.
+ * Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers, and the registrations
+ * it cannot read. Each finding says its `kind`:
+ * - `unanswered`: an outcome that the implementation an `addHandler` call registers does not answer, whatever handler
+ *   it registers;
+ * - `unanswered` with `registered` empty: an outcome of a handler of `definitions`, or of the definitions they hold at
+ *   any depth (see listStates), that no `addHandler` call registers;
+ * - `unread`: an `addHandler` call whose handler it cannot read (see UnreadRegistration).
  *
  * It builds a TypeScript program of the files `tsconfig` names, test files left out, and throws when that program does
  * not compile. In the program's own sources it reads the handler from the type of an `addHandler` call's first
@@ -64,7 +79,7 @@ function isAnswerFactory(signature: ts.Signature): boolean {
 export function checkOutcomes(
   definitions: Parameters<typeof listStates>[0],
   options: { readonly tsconfig: string },
-): Array<OutcomeFinding | UnreadRegistration> {
+): Array<UnansweredOutcome | UnreadRegistration> {
   const program = compile(options.tsconfig);
   const { checker } = program;
 
@@ -72,10 +87,10 @@ export function checkOutcomes(
     return checker.getTypeOfSymbol(checker.getPropertyOfType(type, name) as ts.Symbol);
   }
 
-  /** The outcome that `site` makes when it is an answer factory; undefined for anything else. */
-  function made(site: ts.Expression): ts.Type | undefined {
+  /** The outcome that `site` makes when it is an answer factory of the engine in `engineFolder`; else undefined. */
+  function made(site: ts.Expression, engineFolder: string): ts.Type | undefined {
     const [signature] = checker.getTypeAtLocation(site).getCallSignatures();
-    return signature !== undefined && isAnswerFactory(signature)
+    return signature !== undefined && isAnswerFactory(signature, engineFolder)
       ? checker.getReturnTypeOfSignature(signature)
       : undefined;
   }
@@ -91,15 +106,16 @@ export function checkOutcomes(
 
   /**
    * The id and the declaration of the one handler a ref of the type `ref` names; undefined for a ref that names no one
-   * handler. Only a ref of one handler has a string literal for its id. Both are read from the type's arguments, in the
-   * order of the engine's `HandlerRef<Id, S>` (outcomes.ts): the declaration sits under a key only the engine names.
+   * handler. Only a ref of one handler has a string literal for its id. Both are read from the type's arguments (see
+   * handlerIdAt): the declaration sits under a key only the engine names.
    */
   function handlerOf(ref: ts.Type): { id: ts.StringLiteralType; declaration: ts.Type } | undefined {
     // getTypeArguments reads only a TypeReference, which a generic helper's type parameter `R` is not.
     const isReference =
       (ref.flags & ts.TypeFlags.Object) !== 0 && ((ref as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0;
-    const [id, declaration] = isReference ? checker.getTypeArguments(ref as ts.TypeReference) : [];
-    return id?.isStringLiteral() ? { id, declaration } : undefined;
+    const typeArguments = isReference ? checker.getTypeArguments(ref as ts.TypeReference) : [];
+    const id = typeArguments[handlerIdAt];
+    return id?.isStringLiteral() ? { id, declaration: typeArguments[declarationAt] } : undefined;
   }
 
   /**
@@ -109,17 +125,20 @@ export function checkOutcomes(
   function check(
     call: ts.CallExpression,
     handler: ReturnType<typeof handlerOf>,
-  ): Array<OutcomeFinding | UnreadRegistration> {
+  ): Array<UnansweredOutcome | UnreadRegistration> {
     if (handler === undefined) {
-      return [{ registered: placeOf(call), unfollowed: [`${placeOf(call)} ${call.expression.getText()}`] }];
+      return [
+        { kind: "unread", registered: placeOf(call), unfollowed: [`${placeOf(call)} ${call.expression.getText()}`] },
+      ];
     }
     const { id, declaration } = handler;
     // HandlerSpec's `outcomes` (outcomes.ts).
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
-    const sites = walkCalls(program, engineFolderOf(program, call), call.arguments[1], (node) => {
-      const called = made(node.expression);
-      const handedOn = node.arguments.map(made);
+    const engineFolder = engineFolderOf(program, call);
+    const sites = walkCalls(program, engineFolder, call.arguments[1], (node) => {
+      const called = made(node.expression, engineFolder);
+      const handedOn = node.arguments.map((argument) => made(argument, engineFolder));
       for (const outcome of [called, ...handedOn]) {
         // The engine's `Outcome<Id, Name>` (outcomes.ts) carries its handler's id in `handler` and its own name in
         // `name`, as literal types. Another handler's outcome does not count: the engine refuses it here (SF053). One
@@ -136,7 +155,15 @@ export function checkOutcomes(
       .getPropertiesOfType(outcomes)
       .filter((outcome) => !isTimedOut(outcome))
       .filter((outcome) => !found.has(outcome.name))
-      .map((outcome) => ({ handler: id.value, outcome: outcome.name, registered: placeOf(call), unfollowed }));
+      .map(
+        (outcome): UnansweredOutcome => ({
+          kind: "unanswered",
+          handler: id.value,
+          outcome: outcome.name,
+          registered: placeOf(call),
+          unfollowed,
+        }),
+      );
   }
 
   /**
@@ -167,7 +194,15 @@ export function checkOutcomes(
       handler.outcomes
         // A timedOut lists its deadline, as its type declares it (see isTimedOut).
         .filter((outcome) => outcome.timeoutMs === undefined)
-        .map((outcome) => ({ handler: handler.id, outcome: outcome.name, registered: "", unfollowed: [] })),
+        .map(
+          (outcome): UnansweredOutcome => ({
+            kind: "unanswered",
+            handler: handler.id,
+            outcome: outcome.name,
+            registered: "",
+            unfollowed: [],
+          }),
+        ),
     );
   return [...unanswered, ...unregistered];
 }

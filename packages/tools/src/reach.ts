@@ -27,11 +27,11 @@ interface Begun {
 }
 
 /**
- * Starts `action`, named `name`, on `object`: a fact's signal, computed now, is sent under one lock and each send
- * awaited to its end. Returns its record, which it keeps up to date; `commits` counts the nodes each target's steps
- * committed.
+ * Starts `action`, named `name`, on `object`, and returns at once: a fact's signal, computed now, is sent under one
+ * lock and each send awaited to its end. The record it returns fills in later, as the clock advances and the action
+ * runs; run reads it once the step took its moves. `commits` counts the nodes each target's steps committed.
  */
-function begin<T extends object>(
+function startAction<T extends object>(
   object: T,
   [name, action]: [string, WalkAction<T>],
   commits: WeakMap<object, number>,
@@ -143,7 +143,7 @@ export async function run<T extends object>(
     if (isAnswer(move)) {
       await answerHeld(move, held, clock, subject.samples);
     } else {
-      begun.push(begin(object, [name, move], commits));
+      begun.push(startAction(object, [name, move], commits));
     }
     await clock.advance(subject.stepTime);
   }

@@ -41,11 +41,11 @@ interface Reached<T> extends Route<T> {
 }
 
 /**
- * The route to the first state: the builder's object takes one move with no name that does nothing. So its step, as
- * every other, advances the clock and waits for the object to settle. The move reads no object, so it takes `never`:
+ * The route of the first step: the builder's object takes one move with no name that does nothing. So the first step,
+ * as every other, advances the clock and waits for the object to settle. The move reads no object, so it takes `never`:
  * its `call` is a method, whose parameter TypeScript checks both ways, so it fits a walk of any object.
  */
-const firstRoute: Route<never> = { restStates: {}, replayMoves: [["", { call() {} }]] };
+const firstStepNoOp: Route<never> = { restStates: {}, replayMoves: [["", { call() {} }]] };
 
 /** What the walk takes from the subject's definitions (see listStates and Listed). */
 function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): Listed {
@@ -87,8 +87,8 @@ function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcom
 
 /**
  * The facts the walk sends `object`: each one that a variant of its nodes has a row for, nested ones' included, once.
- * Each is a fact action with its sample's payload (see inertPayload), so it is sent twice (see begin) and checked as
- * firstFailure checks a fact. A factory made here gives the fact its name, by which its rows are found.
+ * Each is a fact action with its sample's payload (see inertPayload), so it is sent twice (see startAction) and checked
+ * as firstFailure checks a fact. A factory made here gives the fact its name, by which its rows are found.
  */
 function factMoves<T extends object>(
   object: T,
@@ -143,24 +143,38 @@ function firstFailure<T extends object>(
   return null;
 }
 
+/**
+ * The key that tells a reached state apart: the canonical print of the states the object holds (printStates,
+ * docs/canonical-print.md), the calls open and the names of the actions still running. At rest only the print varies:
+ * no call is open and every action ended (see "settles").
+ */
+function keyOf<T extends object>({ object, begun, open }: Observed<T>): string {
+  const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
+  return JSON.stringify([printStates(object), open.map(({ handler, path }) => `${handler} at ${path}`), running]);
+}
+
+/**
+ * The route by which a step reaches a state again, `route` being the one that reached it. A held call cannot be copied
+ * to a new object, so while one is open the route stays `route`, from the last state at rest. At rest it starts from
+ * the states the object holds, by name (statesOf), and takes no move.
+ */
+function routeTo<T extends object>({ object, open }: Observed<T>, route: Route<T>): Route<T> {
+  return open.length > 0 ? route : { restStates: statesOf(object), replayMoves: [] };
+}
+
 /** The state a step reached along `route` at `path`: its key, the route to reach it again, and the moves from it. */
 function reachedState<T extends object>(
   subject: WalkSubject<T>,
   listed: Listed,
-  { object, begun, open }: Observed<T>,
+  observed: Observed<T>,
   route: Route<T>,
   path: string[],
 ): Reached<T> {
-  const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
+  const { object, open } = observed;
   return {
-    // A state is keyed by the canonical print of the states the object holds (printStates, docs/canonical-print.md).
-    // At rest that is the whole key: no call is open and every action ended (see "settles"). A state where a call is
-    // open is keyed also by the calls open and the names of the actions still running.
-    key: JSON.stringify([printStates(object), open.map(({ handler, path: node }) => `${handler} at ${node}`), running]),
+    key: keyOf(observed),
     path,
-    // A held call cannot be copied to a new object. While one is open, a step reaches this state again by the route
-    // that reached it, from the last state at rest. At rest, from the states the object holds, by name (statesOf).
-    ...(open.length > 0 ? route : { restStates: statesOf(object), replayMoves: [] }),
+    ...routeTo(observed, route),
     // The moves from the state, in this order:
     // - the subject's actions, in the order of Object.keys;
     // - each fact that a variant of its states has a row for, nested states' included, once, named by the fact's name
@@ -269,7 +283,7 @@ export async function walk<T extends object>(
     report.states = seen.size;
     return { reached: result, isNew };
   };
-  const first = count(await step(subject, listed, firstRoute, []));
+  const first = count(await step(subject, listed, firstStepNoOp, []));
   if (first === null) {
     return report;
   }
@@ -323,7 +337,7 @@ export async function walkPath<T extends object>(
 ): Promise<WalkFailure | null> {
   const listed = listedOf(subject);
   checkSamples(listed, subject.samples);
-  let result = await step(subject, listed, firstRoute, []);
+  let result = await step(subject, listed, firstStepNoOp, []);
   for (const name of path) {
     if ("check" in result) {
       return result;

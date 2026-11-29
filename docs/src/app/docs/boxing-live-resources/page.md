@@ -193,7 +193,7 @@ connection.transport.wire !== null; // true
 
 Once `open` commits, the step that leaves `open` disposes the connection. With a plain `Box`, the work releases the connection itself on every abort of its signal, and an exit handler of `open` releases it: at once, before the commit, so also in a step that a later handler refuses, and once more when the failed step after that one leaves `open` too.
 
-A test holds a stand-in where the world's value goes: the tools' `standInBox(name)` is a `DisposableBox` of a stand-in that counts how often the engine disposed it (see [Testing](/docs/testing)).
+A test holds a fake value where the world's value goes: the tools' `standInBox(name)` is a `DisposableBox` of a fake value that counts how often the engine disposed it (see [Testing](/docs/testing)).
 
 ## FrozenSet and FrozenMap
 

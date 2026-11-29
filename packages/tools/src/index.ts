@@ -4,10 +4,10 @@
  * The words the comments of these modules build on:
  * - world: what a product's handlers talk to and its facts report, a browser or a server; a test has none.
  * - stand-in: what the engine runs in place of every declared handler's implementation on one target while
- *   replaceHandlers keeps it in force (stand-ins.ts holds the tools' own); of a world object, what a DisposableBox
- *   holds in its place (standInBox, inertStates).
+ *   replaceHandlers keeps it in force (stand-ins.ts holds the tools' own).
  * - dummy: the stand-in for one declared handler that dummies() sets: it records each call and answers as a test
  *   scripts it.
+ * - fake value: what a DisposableBox holds in place of a world object a test does not have (standInBox, replay).
  * - telling: one time something is told to a tap (a dispatch, a step's end).
  * - held call: a background handler's call that a tool's stand-in leaves open, to answer it from a move of the walk or
  *   a step of a record (held-calls.ts, HeldCall).

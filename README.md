@@ -21,6 +21,7 @@ dummies, before any real handler exists; the real handlers come last, on that fr
   An implementation is registered by the handler's name and typed from its declaration: its arguments, and one answer
   factory per outcome. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the
   program answers: one an implementation never answers, and every outcome of a handler no `addHandler` call registers.
+  Each finding says its `kind`: an outcome `unanswered`, or a registration the check could not read, `unread`.
 - **Logic first, on dummies.** `dummies(target)` of the tools stands in for every declared handler of a target, with a
   spy and the declared outcomes to answer; a test scripts only the answers it is about.
 - **Waiting for the world is declared.** A transition (`StateResult.transition(next, temp, failed)`) holds the lock

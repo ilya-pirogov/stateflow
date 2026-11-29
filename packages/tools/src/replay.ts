@@ -1,4 +1,4 @@
-/** The words stand-in, held call and at rest are defined at the top of index.ts. */
+/** The words stand-in, fake value, held call and at rest are defined at the top of index.ts. */
 import {
   Box,
   type DispatchFn,
@@ -28,10 +28,11 @@ import { type Call, type Recorded, recordSessions, type Step } from "./recorder"
 import { answersLater, type Factories, onFirstDispatch } from "./stand-ins";
 
 /**
- * What stands for a boxed value or a referenced one: a class, so the print writes it as a reference again. Its dispose
- * does nothing, so a DisposableBox can hold it. It holds nothing else, as a record holds nothing of the value.
+ * The fake value in place of a boxed value or a referenced one: a class, so the print writes it as a reference again.
+ * Its dispose does nothing, so a DisposableBox can hold it. It holds nothing else, as a record holds nothing of the
+ * value.
  */
-class StandIn {
+class FakeValue {
   [Symbol.dispose](): void {}
 }
 
@@ -44,18 +45,18 @@ class StandIn {
  * replay's own record, as recordSessions writes one: what the object did this time, for a caller that checks the states
  * it reached, since the object itself is disposed by then.
  *
- * `definitions` are the definitions the flow is applied with: the record names each variant and each Items'
- * definition, which are looked up in them and in the definitions their `.holds()` declare, at any depth (see
- * declaredTree). `build` gets the flow's config to pass to applyFlow: the record's start states rebuilt, as
- * `FlowConfig.start` takes them, and a new TestClock as its timers, which this drives. A boxed or referenced value in
- * those states is a stand-in that holds nothing. When the object's own code reads such a value outside a row (an
- * event's listener), `build` first gives the stand-in what that code reads, with `Object.assign(box.deref(), members)`:
- * the stand-in stays the one object its number names. Dispatches the object makes while it is built stand for the
- * record's first steps and are compared, not sent again; the rest are sent in order under one lock held for the whole
- * replay, so nothing the object starts on its own sends in between. When an abort is sent, how the clock moves and how
- * each handler call is answered are in the format file's Replay and Time. The handlers of each target the replay
- * dispatches to are replaced, from its first dispatch on (see replaceHandlers). The object is disposed (`disposeFlow`)
- * once it is at rest, so nothing it set to run later runs after.
+ * `definitions` are the definitions the flow is applied with: the record names each variant and each Items' definition,
+ * which are looked up in them and in the definitions their `.holds()` declare, at any depth (see declaredTree). `build`
+ * gets the flow's config to pass to applyFlow: the record's start states rebuilt, as `FlowConfig.start` takes them, and
+ * a new TestClock as its timers, which this drives. A boxed or referenced value in those states is a fake value that
+ * holds nothing. When the object's own code reads such a value outside a row (an event's listener), `build` first gives
+ * the fake value what that code reads, with `Object.assign(box.deref(), members)`: the fake value stays the one object
+ * its number names. Dispatches the object makes while it is built stand for the record's first steps and are compared,
+ * not sent again; the rest are sent in order under one lock held for the whole replay, so nothing the object starts on
+ * its own sends in between. When an abort is sent, how the clock moves and how each handler call is answered are in the
+ * format file's Replay and Time. The handlers of each target the replay dispatches to are replaced, from its first
+ * dispatch on (see replaceHandlers). The object is disposed (`disposeFlow`) once it is at rest, so nothing it set to
+ * run later runs after.
  *
  * A record holds no key function, so when it holds a keyed set the object is built twice: first with no start, every
  * handler off (see handlersOff) and a clock of its own, to read the keyed sets its states hold at any depth, and
@@ -97,8 +98,8 @@ export async function replay(
         "all of them built with one key function",
     );
   };
-  const standIns = new Map<number, StandIn>();
-  const start = decode(recorded.start, named, standIns, keyFunctionFor) as NonNullable<FlowConfig["start"]>;
+  const fakes = new Map<number, FakeValue>();
+  const start = decode(recorded.start, named, fakes, keyFunctionFor) as NonNullable<FlowConfig["start"]>;
   // The recorded calls of each variant and kind, in the session's order: while the replay commits what the session did,
   // it makes the same calls in the same order, so each call takes the next one. A call sits in the step last dispatched
   // when the session told it, so a work's answer waits until the replay has sent that step: `sent` resolves once it
@@ -110,7 +111,7 @@ export async function replay(
     const sent = new Promise<void>((resolve) => {
       markSent = resolve;
     });
-    for (const call of decode(step.calls, named, standIns, keyFunctionFor) as Call[]) {
+    for (const call of decode(step.calls, named, fakes, keyFunctionFor) as Call[]) {
       const queue = queues.get(`${call.kind} ${call.variant}`) ?? [];
       queue.push([call, sent]);
       queues.set(`${call.kind} ${call.variant}`, queue);
@@ -118,7 +119,7 @@ export async function replay(
     return {
       abort: step.abort,
       signal: step.signal,
-      payload: decode(step.payload, named, standIns, keyFunctionFor),
+      payload: decode(step.payload, named, fakes, keyFunctionFor),
       markSent,
     };
   });
@@ -240,10 +241,10 @@ function namesOf(definitions: Parameters<typeof listStates>[0]): (name: string) 
  * The value `print`, one canonical print (docs/canonical-print.md; printStates and printValue write it), holds, as a
  * flow takes it: a state rebuilt by its variant in `definitions` (the definitions the flow is applied with, and those
  * their `.holds()` declare), an Items as its definition's, a variant as the one named, and each boxed or referenced
- * value a new stand-in, one per number, in a box of the kind written. Plain JSON is a print of itself, except for a key
- * that starts with "$", which the print writes with one more and this reads back with one less. A print holds no key
- * function, so a keyed set is rebuilt with the key function of the keyed sets of its definition in `sets`; a print with
- * no keyed set needs none.
+ * value a new fake value, one per number, in a box of the kind written. Plain JSON is a print of itself, except for a
+ * key that starts with "$", which the print writes with one more and this reads back with one less. A print holds no
+ * key function, so a keyed set is rebuilt with the key function of the keyed sets of its definition in `sets`; a print
+ * with no keyed set needs none.
  * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has;
  *   or naming the definition of a keyed set of which `sets` holds no keyed set, or keyed sets with different key
  *   functions, or one whose key function files an item elsewhere than the print has it
@@ -317,11 +318,11 @@ function itemsIn(value: unknown): Array<Items<any, unknown>> {
 function decode(
   value: unknown,
   named: (name: string) => any,
-  standIns: Map<number, StandIn>,
+  fakes: Map<number, FakeValue>,
   keyFunctionFor: (of: string) => NonNullable<Items<any, unknown>["key"]>,
 ): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => decode(item, named, standIns, keyFunctionFor));
+    return value.map((item) => decode(item, named, fakes, keyFunctionFor));
   }
   // null, a boolean, a number or a string: Object() wraps a primitive in a new object and returns an object as it is
   if (Object(value) !== value) {
@@ -338,24 +339,24 @@ function decode(
     case "$undefined":
       return undefined;
     case "$box":
-      return Box.of(decode({ $ref: x.$box }, named, standIns, keyFunctionFor));
+      return Box.of(decode({ $ref: x.$box }, named, fakes, keyFunctionFor));
     case "$disposableBox":
-      return DisposableBox.of(decode({ $ref: x.$disposableBox }, named, standIns, keyFunctionFor) as StandIn);
+      return DisposableBox.of(decode({ $ref: x.$disposableBox }, named, fakes, keyFunctionFor) as FakeValue);
     case "$variant":
       return named(x.$variant);
     case "$ref": {
-      const standIn = standIns.get(x.$ref) ?? new StandIn();
-      standIns.set(x.$ref, standIn);
-      return standIn;
+      const fake = fakes.get(x.$ref) ?? new FakeValue();
+      fakes.set(x.$ref, fake);
+      return fake;
     }
     case "$map":
-      return new FrozenMap(decode(x.$map, named, standIns, keyFunctionFor) as Array<[unknown, unknown]>);
+      return new FrozenMap(decode(x.$map, named, fakes, keyFunctionFor) as Array<[unknown, unknown]>);
     case "$set":
-      return new FrozenSet(decode(x.$set, named, standIns, keyFunctionFor) as unknown[]);
+      return new FrozenSet(decode(x.$set, named, fakes, keyFunctionFor) as unknown[]);
     case "$state":
-      return named(x.$state)(decode(x.props, named, standIns, keyFunctionFor));
+      return named(x.$state)(decode(x.props, named, fakes, keyFunctionFor));
     case "$items": {
-      const entries = decode(x.$items, named, standIns, keyFunctionFor) as Array<[unknown, StateInstance]>;
+      const entries = decode(x.$items, named, fakes, keyFunctionFor) as Array<[unknown, StateInstance]>;
       if (x.keyed === true) {
         const empty: Items<any, unknown> = named(x.of).items({ key: keyFunctionFor(x.of) });
         const set = entries.reduce((items, [, item]) => items.with(item), empty);
@@ -379,7 +380,7 @@ function decode(
   return Object.fromEntries(
     Object.entries(x).map(([key, held]) => [
       key.startsWith("$$") ? key.slice(1) : key,
-      decode(held, named, standIns, keyFunctionFor),
+      decode(held, named, fakes, keyFunctionFor),
     ]),
   );
 }
