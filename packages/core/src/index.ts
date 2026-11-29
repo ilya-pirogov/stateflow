@@ -17,7 +17,7 @@
  * In its second form, audio's row in move 2 answers a declared transition, `StateResult.transition(audio.muted(a),
  * audio.muting(a), audio.broken(a))`. There muted is asynchronous and muting transitional. The temp step commits muting
  * at once. Then the work, muted's transition handlers, runs, and the sends made meanwhile wait in the queue. The end
- * step commits muted when the work succeeds. The failed end commits broken when it fails (transition.ts).
+ * step commits muted when the work succeeds. The failed end commits broken when it fails (transition-end.ts).
  *
  * The library's words, those a state file is written in:
  * - target: the object applyFlow sets a flow up on (flow.ts). Its props `audio` and `meter` hold the top-level states.
@@ -111,9 +111,9 @@
  *       handler nobody set throws, SF103).
  *    6. reduce (reducers.ts) runs the rows of the signal.
  *    7. prepareDispatch (plan.ts) plans their answers.
- *    8. runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's outcome alike: 9 when
- *       no answer declares a transition, 14 when answers declare transitions.
- *       9. runOk (transition.ts) runs the first step:
+ *    8. runPlan (transition-start.ts) runs the plan, for a send, an abort and a background handler's outcome alike: 9
+ *       when no answer declares a transition, 14 when answers declare transitions.
+ *       9. runOk (transition-start.ts) runs the first step:
  *          10. runStep (step.ts) runs the step. settleStep runs its handlers in rounds, folds their outcomes and lets
  *              the other states answer them (answerOutcomes in outcome-answers.ts).
  *              11. commitStep (step.ts) commits what the rounds left and hands the changes to the subscribers
@@ -122,13 +122,14 @@
  *                  ends background runs.
  *          12. failPath (failed-step.ts), only when a handler refused the first step, runs the failed step.
  *          13. finish (run.ts) ends the run's log entry and tells the taps. The send returns the result.
- *       14. startTransition (transition.ts) starts the transitions. One with no work ends at once, through 18.
- *          15. runTempStep (transition.ts) runs the temp step through 10 and 11. The transitions are pending from its
- *              commit on. When a handler refuses it, 12 runs and no transition starts. It ends the send's entry (13).
- *          16. startWork (transition.ts) starts each transition's work. The send returns a pending result.
+ *       14. startTransition (transition-start.ts) starts the transitions. One with no work ends at once, through 18.
+ *          15. runTempStep (transition-start.ts) runs the temp step through 10 and 11. The transitions are pending
+ *              from its commit on. When a handler refuses it, 12 runs and no transition starts. It ends the send's
+ *              entry (13).
+ *          16. startWork (transition-start.ts) starts each transition's work. The send returns a pending result.
  *    17. awaitBackgroundRuns (background.ts) makes the send's done() wait for the background runs its steps started.
- * 18. endTransition (transition.ts), as a work settles or the deadline passes, runs the end step or the failed end, in
- *     a run of its own whose entry 13 ends.
+ * 18. endTransition (transition-end.ts), as a work settles or the deadline passes, runs the end step or the failed end,
+ *     in a run of its own whose entry 13 ends.
  * 19. drainQueue (queue.ts) runs the sends queued meanwhile, each from 3.
  * 20. releaseLock (flow.ts), at the end of the lock's scope, waits until no transition is pending, flushes the labeled
  *     log group, tells the release (tellRelease in events.ts) and hands the lock on.
@@ -167,8 +168,9 @@
  * - failed-step.ts: the failed step.
  * - outcome-answers.ts: what other states answer to an outcome inside a step, and the rules those answers keep.
  * - handler-calls.ts: a declared handler's arguments, its call, and the records of its outcome.
- * - transition.ts: runPlan, the first step of a dispatch with no transition, and the declared transition from its temp
- *   step to its end.
+ * - transition.ts: what a declared transition is, its stages, and the hand-off of its deadline to an abort's wait.
+ * - transition-start.ts: runPlan, the first step of a dispatch with no transition, a transition's temp step and work.
+ * - transition-end.ts: a transition's end step and failed end, and its end at an accepted abort or at disposeFlow.
  * - abort.ts: the abort of pending transitions.
  * - queue.ts: the queue behind a pending transition.
  * - background.ts: the background handlers and their runs.

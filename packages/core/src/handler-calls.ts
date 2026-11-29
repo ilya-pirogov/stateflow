@@ -1,8 +1,8 @@
 /**
  * A declared handler's call, as every moment makes it: the arguments its builder makes (argsOf, nodeArgs), whether
  * they changed (argsChanged), the call of its implementation (callDeclared), and the records a send's result reports
- * of its outcome (stepRecords, recordOf, errorRecord). step.ts, transition.ts and background.ts call handlers with
- * them.
+ * of its outcome (stepRecords, recordOf, errorRecord). step.ts, transition-start.ts and background.ts call handlers
+ * with them. transition-end.ts makes the records of a transition's work with stepRecords.
  *
  * Its words, defined at the top of index.ts: a node, a declared handler, a moment, an outcome, a step, a background
  * handler. noOutcome is in outcomes.ts.

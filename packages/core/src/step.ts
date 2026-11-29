@@ -1,8 +1,8 @@
 /**
  * The step, the unit that commits: its rounds of handlers and the fold of their outcomes, the commit and its delivery
- * to the subscribers, and what follows a commit. Every step runs through runStep: transition.ts runs the first, temp
- * and end steps, and failed-step.ts the failed step. After a commit, a step tells events.ts and starts and ends
- * background runs.
+ * to the subscribers, and what follows a commit. Every step runs through runStep: transition-start.ts runs the first
+ * and temp steps, transition-end.ts the end step, and failed-step.ts the failed step. After a commit, a step tells
+ * events.ts and starts and ends background runs.
  *
  * Its words, defined at the top of index.ts: a run, a step, the failed step, a round, a row, fold, an outcome, a
  * moment, a declared transition, pending, a commit delegate, a background run. The step guard is StateFlowMeta.inStep
@@ -40,8 +40,8 @@ import { isThenable, StateFlowError } from "./utils";
  * A refused step: its `refusal`, and what it carried, which the failed step after it takes over (see runFailedStep in
  * failed-step.ts). It carried the outcomes with data its handlers answered and the snapshots it planned. They are kept
  * only so the failed step disposes their DisposableBoxes with its own. Both are empty where no step ran, or where the
- * step threw and disposed them itself. runStep returns it; reachNext and endTransition in transition.ts build it
- * for a transition's failed end.
+ * step threw and disposed them itself. runStep returns it; reachNext and endTransition in transition-end.ts build
+ * it for a transition's failed end.
  */
 export type RefusedStep = {
   refusal: Result;
@@ -61,12 +61,12 @@ type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
 
 /**
  * Which step runStep runs, as its caller says, with what that caller hands it besides the step:
- * - first: the first step of a dispatch that declares no transition (see runOk in transition.ts).
+ * - first: the first step of a dispatch that declares no transition (see runOk in transition-start.ts).
  * - temp: a declared transition's temp step, with `starting`, the transitions its dispatch declared. They are pending
- *   from its commit on (see runTempStep in transition.ts).
+ *   from its commit on (see runTempStep in transition-start.ts).
  * - end: a declared transition's end step, with what its work carried: the commit delegates of the work's results,
  *   which run before the step's own, its outcomes with data, and the end's face as planned (see reachNext in
- *   transition.ts).
+ *   transition-end.ts).
  * - failed: a failed step, with FAILURE to fold into its nodes and what the refused step carried (see runFailedStep in
  *   failed-step.ts).
  */

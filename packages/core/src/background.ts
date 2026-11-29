@@ -34,7 +34,7 @@ import { type DispatchRun, finish, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
-import { runPlan } from "./transition";
+import { runPlan } from "./transition-start";
 import { type HandlerCall, instanceAt } from "./tree";
 import { deferred, TransitionAborted } from "./utils";
 
@@ -252,7 +252,7 @@ function onBackgroundRunTimedOut(
 function takeAnswer(target: object, meta: StateFlowMeta, backgroundRun: BackgroundRun, outcome: Outcome): void {
   const message = answerMessage(backgroundRun, outcome);
   sendAnswer(target, meta, backgroundRun, message)
-    // A `.stringRepr()` that threw as the step logged (see the header of transition.ts): the answer's Error.
+    // A `.stringRepr()` that threw as the step logged (see the header of transition-start.ts): the answer's Error.
     .catch((error: unknown) => Verdict.error(error).withSignal(message))
     .then((result) => {
       disposeAnswer(target, meta, backgroundRun, outcome);

@@ -1,7 +1,7 @@
 /**
  * The abort of pending declared transitions (DispatchOptions.abort): which transitions an abort's answers end, its wait
- * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
- * calls abortTransition from dispatch and from a lock's send.
+ * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition-start.ts).
+ * flow.ts calls abortTransition from dispatch and from a lock's send.
  *
  * Its words, defined at the top of index.ts: a run, an answer, a declaring node, a plan, a face, to adopt, a declared
  * transition, its temp state, work and deadline, the tempFace, the queue, an accepted abort. The decided tree is
@@ -17,7 +17,9 @@ import { Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
-import { endAborted, moveDeadlineToWait, runPlan, type Transition } from "./transition";
+import { moveDeadlineToWait, type Transition } from "./transition";
+import { endAborted } from "./transition-end";
+import { runPlan } from "./transition-start";
 import { adopt, face, instanceAt, type Path, pathName, within } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
@@ -183,7 +185,7 @@ function pathsOf(transitions: readonly Transition[]): string {
 /**
  * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed:
  * - Each of `aborted` ends Rejected "aborted by <signal>", and the abort's entry lists its works as dropped (see
- *   endAborted in transition.ts).
+ *   endAborted in transition-end.ts).
  * - The abort's own dispatch runs its plan, put on what committed during the wait (see adoptReduction). A transition
  *   the abort left pending may have ended meanwhile.
  * - When disposeFlow ran during the wait, no step runs.
@@ -232,8 +234,8 @@ function completeAbort(
     // As for any send, the abort's done() waits for the background runs its own steps started.
     outcome = awaitBackgroundRuns(result, run.backgroundRuns).done();
   } catch (err) {
-    // A `.stringRepr()` that threw as the step logged (see the header of transition.ts): no caller is on the stack to
-    // take it, so it is the abort's Error.
+    // A `.stringRepr()` that threw as the step logged (see the header of transition-start.ts): no caller is on the
+    // stack to take it, so it is the abort's Error.
     outcome = Verdict.error(err).withSignal(signal);
   }
   // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending. The last

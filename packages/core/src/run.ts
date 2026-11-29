@@ -23,8 +23,8 @@ import type { StateChange } from "./tree";
  *   answer. `abort` is false, `aborted` empty and `works` absent.
  * - an abort's, opened by newRun in abortTransition (abort.ts): `abort` is true. Once the abort is accepted,
  *   `aborted` holds the transitions it aborts and `works` their works.
- * - a transition's end's, opened by endRun (transition.ts): its own entry, `works` and `outcomes`; the rest, its list
- *   of background runs included, comes from the run of the dispatch that declared the transition.
+ * - a transition's end's, opened by endRun (transition-end.ts): its own entry, `works` and `outcomes`; the rest, its
+ *   list of background runs included, comes from the run of the dispatch that declared the transition.
  */
 export type DispatchRun = {
   target: object;
@@ -50,8 +50,8 @@ export type DispatchRun = {
    * background.ts). */
   lockId: symbol | null;
   /** The background runs its steps started, which the done() of its result waits for (see awaitBackgroundRuns in
-   * background.ts). The run of a transition's end shares its send's list (see endRun in transition.ts), so the runs an
-   * end starts join it, even after the send returned. */
+   * background.ts). The run of a transition's end shares its send's list (see endRun in transition-end.ts), so the
+   * runs an end starts join it, even after the send returned. */
   backgroundRuns: BackgroundRun[];
   /** The records of the outcomes its steps' declared exit, update, enter and call handlers answered, in the order of
    * their calls, which the result of its entry reports (see finish). */
@@ -97,7 +97,8 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
   if (taps.size > 0) {
     const { entry } = run.collector;
     // The works of the transition this entry ends or drops have not settled since it wrote them: a work settles on a
-    // later microtask (see startWork in transition.ts), and everything from there to here runs in one synchronous call.
+    // later microtask (see startWork in transition-start.ts), and everything from there to here runs in one synchronous
+    // call.
     const step: FlowTapStep = {
       signal: run.signal,
       abort: run.abort,

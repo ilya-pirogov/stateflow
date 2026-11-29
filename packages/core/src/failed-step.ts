@@ -1,8 +1,8 @@
 /**
  * The failed step: the step that commits the failed states after a handler refused a step, or after a declared
- * transition failed. failPath plans it after a refused first or temp step; failEnd (transition.ts) after a transition's
- * work failed, timed out or was refused at its end. Both run it through runFailedStep, which runs it as a step of
- * step.ts with FAILURE folded in first (failureOutcomes).
+ * transition failed. failPath plans it after a refused first or temp step; failEnd (transition-end.ts) after a
+ * transition's work failed, timed out or was refused at its end. Both run it through runFailedStep, which runs it as a
+ * step of step.ts with FAILURE folded in first (failureOutcomes).
  *
  * Its words, defined at the top of index.ts: a run, a plan, an answer, its failed state, a step, the failed step, a
  * round, a row, fold, an origin, a face, a declared transition, an accepted abort, a transitional variant. FAILURE is

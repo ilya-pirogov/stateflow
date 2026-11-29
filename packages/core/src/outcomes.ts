@@ -145,8 +145,8 @@ interface CommitSpec<TProps = any, TDefs = any> {
 }
 
 /**
- * A transition handler, declared only on a variant declared `{ async: true }`. The engine runs it in startWork,
- * onWorkSettled and endTransition (transition.ts).
+ * A transition handler, declared only on a variant declared `{ async: true }`. The engine runs it in startWork and
+ * onWorkSettled (transition-start.ts), and endTransition (transition-end.ts).
  * - It is part of the work of a declared transition whose end enters the variant (see StateResult.transition).
  * - Its builder gets the instance and a row's ctx on the snapshot the end prepared.
  * - It gets the transition's AbortSignal. The signal aborts when the work's outcome will not commit, with a

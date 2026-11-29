@@ -2,7 +2,7 @@
  * What other states answer to an outcome inside a step: after the outcomes with data fold into their own nodes, the
  * rows other states have for those outcomes run, and their answers compose into the step's snapshot (answerOutcomes).
  * The rules those answers keep, so that no state is decided twice in one step, are findAnswerError's. step.ts runs it
- * in each round, and transition.ts at a declared transition's end.
+ * in each round, and transition-end.ts at a declared transition's end.
  *
  * Its words, defined at the top of index.ts: a step, a round, a row, an outcome, fold, an answer, its next, temp and
  * failed states, a declared transition, a declaring node, pending, an accepted abort, a face, to compose, to adopt,

@@ -54,7 +54,8 @@ import {
   type StateVariant,
 } from "./state";
 import { DEF, HANDLERS, VARIANT } from "./symbols";
-import { endPendingAtDispose, runPlan } from "./transition";
+import { endPendingAtDispose } from "./transition-end";
+import { runPlan } from "./transition-start";
 import { declaredTree, findAsynchronousEntry, findTransitional, pathName, topLevel } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
@@ -615,7 +616,7 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
  * - So do the `done()` of an abort waiting for its work, at once, and every send queued behind it.
  * - Its work's signal aborts last, with that TransitionAborted, once the teardown is done. The DisposableBoxes of its
  *   next state as planned and of the work's results are disposed then, or as those results settle (see startWork in
- *   transition.ts).
+ *   transition-start.ts).
  * - No exit handler runs: the signal is the work's only notice to release what it holds.
  *
  * Every background run (see BackgroundSpec) is aborted the same way, after it. The done() of the send that started it

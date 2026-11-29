@@ -1,8 +1,8 @@
 /**
  * What a dispatch decides, prepared without touching the world: the plan of its reducers' answers and its checks
  * (prepareDispatch), the step between two snapshots (prepareStep), and the failedFace. Nothing here runs a handler or
- * commits. flow.ts, background.ts and abort.ts plan a dispatch with it; step.ts, failed-step.ts and transition.ts
- * prepare and check their steps with it.
+ * commits. flow.ts, background.ts and abort.ts plan a dispatch with it; step.ts, failed-step.ts, transition-start.ts
+ * and transition-end.ts prepare and check their steps with it.
  *
  * Its words, defined at the top of index.ts: an answer, its next, temp and failed states, a declaring node, a plan, a
  * face, to compose, a step, the failed step, a transitional and an asynchronous variant.

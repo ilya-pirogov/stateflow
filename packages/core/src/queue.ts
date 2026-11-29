@@ -1,7 +1,7 @@
 /**
  * The queue behind a pending declared transition: a send made meanwhile waits there (queueBehindTransition) and runs
- * once no transition is pending (drainQueue). flow.ts and background.ts queue; transition.ts and abort.ts drain at an
- * end.
+ * once no transition is pending (drainQueue). flow.ts and background.ts queue; transition-start.ts and abort.ts drain
+ * at an end.
  *
  * Its words, defined at the top of index.ts: a declared transition and its end, pending, the queue, an accepted
  * abort.
