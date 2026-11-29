@@ -230,22 +230,13 @@ function resultMethodOf(checker: ts.TypeChecker, call: ts.CallExpression): strin
 }
 
 /**
- * The role of the factory call `call`, reached through the calls `through` (see walkCalls), the first that applies:
- * - in the nearest StateResult call that encloses it: its argument's role in transition or ok, a move elsewhere;
- * - the role of the call that reached its function;
- * - a move.
- *
- * A role is read where the factory's call stands. A factory built before and handed to StateResult later is a move,
- * and a transition whose temporary variant is built before the call draws no end.
+ * The role of `call` from the nearest StateResult call that encloses it in its own file: its argument's role in
+ * transition or ok, a move in any other method. Undefined when no StateResult call encloses it.
  */
-function roleOf(
-  checker: ts.TypeChecker,
-  call: ts.Node,
-  through: readonly ts.CallExpression[],
-): Pick<Built, "role" | "at"> {
+function roleInEnclosingResult(checker: ts.TypeChecker, call: ts.Node): Pick<Built, "role" | "at"> | undefined {
   for (let node = call; node.parent !== undefined; node = node.parent) {
-    // The climb crosses inline callbacks, `StateResult.ok(pick(() => s.on()))`: they have no call of their own in
-    // `through`, so the argument they are written in gives their role.
+    // The climb crosses inline callbacks, `StateResult.ok(pick(() => s.on()))`: the argument they are written in gives
+    // their role.
     const parent = node.parent;
     const method = ts.isCallExpression(parent) ? resultMethodOf(checker, parent) : undefined;
     if (method !== undefined) {
@@ -253,10 +244,40 @@ function roleOf(
       return { role: argumentRoles[method]?.[at.arguments.indexOf(node as ts.Expression)] ?? "move", at };
     }
   }
-  const via = through.at(-1);
-  // No StateResult call encloses it, up to the file's root: it is in a helper's body. The helper's call in the row
-  // gives the role, so `StateResult.transition(opened(l), ...)` draws what `opened` builds as the next state.
-  return via === undefined ? { role: "move" } : roleOf(checker, via, through.slice(0, -1));
+  return undefined;
+}
+
+/**
+ * The role of the factory call `call`, reached through the calls `through` (see walkCalls): its role in the StateResult
+ * call that encloses it (see roleInEnclosingResult), else that of the innermost call in `through` that has one, else a
+ * move. An inline callback has no call of its own in `through`. A factory in a helper's body takes the role of the
+ * helper's call in the row, so `StateResult.transition(opened(l), ...)` draws what `opened` builds as the next state.
+ *
+ * A role is read where the value is built, not where it is used: a factory built before and handed to StateResult
+ * later is a move, and a transition whose temporary variant is built before the call draws no end.
+ */
+function roleOf(
+  checker: ts.TypeChecker,
+  call: ts.Node,
+  through: readonly ts.CallExpression[],
+): Pick<Built, "role" | "at"> {
+  // A copy, reversed so the innermost call comes first; `through` stays outermost first.
+  const innermostFirst = [...through].reverse();
+  for (const site of [call, ...innermostFirst]) {
+    const role = roleInEnclosingResult(checker, site);
+    if (role !== undefined) {
+      return role;
+    }
+  }
+  return { role: "move" };
+}
+
+/**
+ * The engine's folder, read from the program's first defineFlow call. Every row the diagram reads comes from a
+ * defineFlow call, so the program holds one, and each such call resolves to the engine's function.
+ */
+function engineFolderFromFirstFlow(source: Source): string {
+  return engineFolderOf(source, source.flows[0]);
 }
 
 /**
@@ -288,8 +309,7 @@ function readRow(
   const { checker } = source;
   const built: Built[] = [];
   let callsOkOrTransition = false;
-  // A defineFlow call is a call of the engine's; every row comes from one.
-  const unfollowed = walkCalls(source, engineFolderOf(source, source.flows[0]), start, (call, through) => {
+  const unfollowed = walkCalls(source, engineFolderFromFirstFlow(source), start, (call, through) => {
     const method = resultMethodOf(checker, call);
     callsOkOrTransition ||= method === "ok" || method === "transition";
     const callees = calleesOf(call.expression);
@@ -348,20 +368,18 @@ function stayArrow(variantId: string, row: string): string {
 
 /**
  * Whether the row whose code is `rowCode` may leave its node in place, given whether its code calls StateResult's ok or
- * transition (`callsOkOrTransition`) and builds a variant of its own state (`buildsOwn`). A row that can only ignore or
- * refuse draws no arrow to its own variant.
+ * transition (`callsOkOrTransition`) and builds a variant of its own state (`buildsOwn`). It may when one of these
+ * holds:
+ * - it may answer props, which keep the node in its variant: `setEnabled: (mic, { enabled }) => ({ ...mic, enabled })`;
+ * - it may ask for a call, which runs a handler and moves nothing: `resetEcho: (mic) => StateResult.call(...)`;
+ * - it may answer an instance it was given and did not build, bare or through ok or transition:
+ *   `dim: () => StateResult.ok(lamp)`, where `lamp` is the lamp's instance handed to the row.
+ *
+ * A row that can only ignore or refuse draws no arrow to its own variant.
  */
 function staysInPlace(rowCode: RowCode, callsOkOrTransition: boolean, buildsOwn: boolean): boolean {
-  return (
-    // It may answer props, which keep the node in its variant:
-    // `setEnabled: (mic, { enabled }) => ({ ...mic, enabled })`;
-    rowCode.mayBeProps ||
-    // or ask for a call, which runs a handler and moves nothing: `resetEcho: (mic) => StateResult.call(...)`;
-    rowCode.mayCall ||
-    // or answer an instance it was given and did not build, bare or through ok or transition:
-    // `dim: () => StateResult.ok(lamp)`, where `lamp` is the lamp's instance handed to the row.
-    ((rowCode.mayBeInstance || callsOkOrTransition) && !buildsOwn)
-  );
+  const mayAnswerGivenInstance = (rowCode.mayBeInstance || callsOkOrTransition) && !buildsOwn;
+  return rowCode.mayBeProps || rowCode.mayCall || mayAnswerGivenInstance;
 }
 
 /**

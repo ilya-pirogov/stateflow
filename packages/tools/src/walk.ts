@@ -7,11 +7,11 @@
  */
 import { defineFact, listStates } from "@state-flow/core";
 import { heldVariants } from "./coverage";
-import { answerMoves } from "./held-calls";
+import { answerMoves, heldCallKey } from "./held-calls";
 import { inertPayload } from "./inert-boxes";
 import { printStates, statesOf } from "./print";
-import { type Observed, type Route, run } from "./reach";
-import type { ListedOutcome, Move, WalkAction, WalkSamples, WalkSubject } from "./walk-types";
+import { type Route, run } from "./reach";
+import type { ListedOutcome, Move, Observed, WalkAction, WalkSamples, WalkSubject } from "./walk-types";
 
 /** The first check that failed and the moves from the first state that make it fail. */
 interface WalkFailure {
@@ -150,7 +150,7 @@ function firstFailure<T extends object>(
  */
 function keyOf<T extends object>({ object, begun, open }: Observed<T>): string {
   const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
-  return JSON.stringify([printStates(object), open.map(({ handler, path }) => `${handler} at ${path}`), running]);
+  return JSON.stringify([printStates(object), open.map(({ handler, path }) => heldCallKey(handler, path)), running]);
 }
 
 /**

@@ -1,11 +1,13 @@
 /**
- * The shapes the walk's modules share: what a walk drives (WalkSubject) and the moves a step takes. With them here,
- * walk.ts, reach.ts and held-calls.ts import each other one way: walk.ts from reach.ts, both from held-calls.ts.
+ * The shapes the walk's modules share: what a walk drives (WalkSubject), the moves a step takes and what a step
+ * observes (Observed). With them here, walk.ts, reach.ts and held-calls.ts import each other's functions one way:
+ * walk.ts from reach.ts, both from held-calls.ts. Types are imported both ways: Observed holds held-calls.ts' WalkCall.
  * - a move: one of the subject's actions, a fact the walk sends with its sample, or an answer to a held call;
  * - a held call (held-calls.ts): a background handler's call that the walk holds open until a move answers it.
  */
 import type { listStates, Signal } from "@state-flow/core";
 import type { Build } from "./clock";
+import type { WalkCall } from "./held-calls";
 
 /**
  * One thing that can happen to the object:
@@ -23,7 +25,7 @@ export type WalkAction<T> =
 /** An outcome the walk answers a background handler with, as listStates lists it: a timedOut with its deadline. */
 export type ListedOutcome = { name: string; timeoutMs?: number };
 
-/** A move that answers the held call `answers`, "<handler id> at <node path>", with `outcome`. */
+/** A move that answers the held call whose key is `answers` (see heldCallKey) with `outcome`. */
 export type Answer = { answers: string; outcome: ListedOutcome };
 
 /** What a step can take: one of the subject's actions, a fact's action the walk makes, or an answer to a held call. */
@@ -41,6 +43,33 @@ export type Move<T> = WalkAction<T> | Answer;
 export interface WalkSamples {
   readonly facts: Readonly<Record<string, object | undefined>>;
   readonly outcomes: Readonly<Record<string, object | undefined>>;
+}
+
+/**
+ * An action under way in a step: its name, whether it ended, whether it threw nothing except a refusal, and, for a
+ * fact, whether its last send committed.
+ */
+export interface Begun {
+  name: string;
+  ended: boolean;
+  threwOnlyRefusals: boolean;
+  lastSendCommitted: boolean;
+}
+
+/** What a step saw once it took its moves (see run, reach.ts). */
+export interface Observed<T> {
+  object: T;
+  begun: Begun[];
+  /**
+   * The calls still open. One that ended unanswered, its node gone from the variant or its timedOut answered, has its
+   * signal aborted.
+   */
+  open: WalkCall[];
+  /**
+   * Whether a step of the object ended in an Error of the engine's or a row's own (see firstFailure's "no engine
+   * Error", walk.ts).
+   */
+  failed: boolean;
 }
 
 /** What the walk drives. */

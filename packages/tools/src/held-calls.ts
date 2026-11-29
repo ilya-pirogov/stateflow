@@ -27,6 +27,11 @@ export interface WalkCall extends HeldCall {
   outcomes: ListedOutcome[];
 }
 
+/** The key a held call is found by: `<handler id> at <node path>`. */
+export function heldCallKey(handler: string, path: string): string {
+  return `${handler} at ${path}`;
+}
+
 /** Whether `move` answers a held call, rather than being one of the actions. */
 export function isAnswer<T>(move: Move<T>): move is Answer {
   return "answers" in move;
@@ -35,13 +40,16 @@ export function isAnswer<T>(move: Move<T>): move is Answer {
 /** The moves that answer `call`, one per outcome, each named as the log names the answer, with its node:
  * "<handler id>:<outcome> at <node path>". */
 export function answerMoves(call: WalkCall): Array<[string, Answer]> {
-  const answers = `${call.handler} at ${call.path}`;
-  return call.outcomes.map((outcome) => [`${call.handler}:${outcome.name} at ${call.path}`, { answers, outcome }]);
+  const key = heldCallKey(call.handler, call.path);
+  return call.outcomes.map((outcome) => {
+    const moveName = `${call.handler}:${outcome.name} at ${call.path}`;
+    return [moveName, { answers: key, outcome }];
+  });
 }
 
 /**
  * Stands in for every declared handler of `target` (see replaceHandlers): a background handler that `outcomes` lists,
- * by its id, holds its call in `held`, under "<handler id> at <node path>"; every other one does nothing (see
+ * by its id, holds its call in `held`, under its key (see heldCallKey); every other one does nothing (see
  * nothingFor). Returns what ends it; or undefined, changing nothing, when a stand-in is in force on `target` already
  * (see hasStandIn): the subject's dummies, or this step's own stand-in, set when the build sent to the object.
  */
@@ -62,7 +70,14 @@ export function holdOn(
       // A cast: only a background handler has outcomes listed, and the engine gives it both.
       const { answer, signal } = tools as { readonly answer: Factories; readonly signal: AbortSignal };
       return new Promise((settle) =>
-        held.set(`${handler.id} at ${path}`, { handler: handler.id, path, outcomes: answered, answer, signal, settle }),
+        held.set(heldCallKey(handler.id, path), {
+          handler: handler.id,
+          path,
+          outcomes: answered,
+          answer,
+          signal,
+          settle,
+        }),
       );
     };
   });

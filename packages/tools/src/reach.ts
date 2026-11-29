@@ -7,23 +7,12 @@ import { TestClock } from "./clock";
 import { answerHeld, holdOn, isAnswer, type WalkCall } from "./held-calls";
 import { inertStates } from "./inert-boxes";
 import { onFirstDispatch } from "./stand-ins";
-import type { ListedOutcome, Move, WalkAction, WalkSubject } from "./walk-types";
+import type { Begun, ListedOutcome, Move, Observed, WalkAction, WalkSubject } from "./walk-types";
 
 /** How a step reaches a state: a new object started from `restStates`, by state name, takes `replayMoves` in order. */
 export interface Route<T> {
   restStates: Record<string, StateInstance>;
   replayMoves: Array<[string, Move<T>]>;
-}
-
-/**
- * An action under way in a step: its name, whether it ended, whether it threw nothing except a refusal, and, for a
- * fact, whether its last send committed.
- */
-interface Begun {
-  name: string;
-  ended: boolean;
-  threwOnlyRefusals: boolean;
-  lastSendCommitted: boolean;
 }
 
 /**
@@ -69,22 +58,6 @@ function startAction<T extends object>(
       begun.ended = true;
     });
   return begun;
-}
-
-/** What a step saw once it took its moves (see run). */
-export interface Observed<T> {
-  object: T;
-  begun: Begun[];
-  /**
-   * The calls still open. One that ended unanswered, its node gone from the variant or its timedOut answered, has its
-   * signal aborted.
-   */
-  open: WalkCall[];
-  /**
-   * Whether a step of the object ended in an Error of the engine's or a row's own (see firstFailure's "no engine
-   * Error", walk.ts).
-   */
-  failed: boolean;
 }
 
 /**

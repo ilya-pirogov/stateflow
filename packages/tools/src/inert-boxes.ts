@@ -7,12 +7,14 @@ import { DisposableBox, Items, isState, type StateInstance, stateVar } from "@st
 
 /**
  * `value` with each DisposableBox replaced by a DisposableBox of an inert proxy of its value, at any depth of nested
- * states and Items; every state instance is built anew by its variant's factory. The engine refuses a state that holds
- * a value it disposed (SF028), and another object started from the same state may have dropped, and so disposed, a
- * value this one still holds. The inert proxy reads as the value does, its keys and array-ness included. A method it
- * hands out is bound to the value, so one that reads a private field of its class runs, and is the same function at
- * every read, so a listener added with one read is removed with another. The box stays a DisposableBox, as the prop's
- * type and a state's parser may require, and the print writes it as it writes the value.
+ * states and Items. Every state instance is built anew by its variant's factory.
+ *
+ * The engine refuses a state that holds a value it disposed (SF028). Another object started from the same state may
+ * have dropped a value this one still holds, and so disposed it. The inert proxy:
+ * - reads as the value does, its keys and array-ness included;
+ * - hands out each method bound to the value, so a method that reads a private field of its class runs;
+ * - hands out the same function at every read of a method, so a listener added with one read is removed with another;
+ * - stays in a DisposableBox, as the prop's type and a state's parser may require. The print writes it as the value.
  */
 function withInertBoxes(value: unknown): unknown {
   if (value instanceof DisposableBox) {
@@ -38,6 +40,7 @@ function withInertBoxes(value: unknown): unknown {
     let items = value;
     for (const [itemKey, item] of value) {
       const fresh = withInertBoxes(item) as never;
+      // A keyed set has a key function and takes the item alone. A map has none and takes each item's key.
       items = value.key === undefined ? items.with(itemKey, fresh) : items.with(fresh);
     }
     return items;

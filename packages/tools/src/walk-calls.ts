@@ -4,7 +4,7 @@
  *     function implementation(answer: LatchAnswers) {
  *       settle(answer);                                   // a call: settle is walked now
  *       setTimeout(confirm, 10);                          // a name used as a value: confirm is walked after the calls
- *       const rules = { refuse: () => answer.jammed() };  // part of the value of `rules`: not walked here
+ *       const rules = { refuse: () => answer.jammed() };  // held back by `rules`: not walked here
  *       return rules.refuse();                            // the binding's name is used: refuse is walked now
  *     }
  *
@@ -25,8 +25,10 @@ type StopAt = (call: ts.CallExpression, through: readonly ts.CallExpression[]) =
 interface Walk extends Program {
   readonly engineFolder: string;
   readonly stopAt: StopAt;
-  /** The bodies walked and the values named, each taken once. */
-  readonly walked: Set<ts.Node>;
+  /** The function bodies walked, each once. */
+  readonly walkedBodies: Set<ts.Node>;
+  /** The values queued in namedLater, each once. */
+  readonly queuedValues: Set<ts.Node>;
   /** The values the walked code names without calling them, walked after the calls, each with the calls that led to
    * the name. */
   readonly namedLater: Array<{ value: ts.Node; through: readonly ts.CallExpression[] }>;
@@ -51,8 +53,7 @@ function withoutCasts(node: ts.Node): ts.Node {
 /**
  * What a site leads to (see targetOf), one of four cases:
  * - `inPlace`: the site itself, which names nothing: a function written in place;
- * - `noValue`: the site leads to no value: it is the name a declaration declares, which is no use of it, or a name
- *   with no declared value;
+ * - `noValue`: the site leads to no value (see leadsToValue);
  * - `declaration`: a declaration not read through. A function's or a class's holds its code. A `let`'s, a parameter's
  *   or a destructured name's may hold another value than its initializer, so its initializer is not read;
  * - `value`: the value a const, a property or a field holds, without its casts (see withoutCasts).
@@ -103,6 +104,16 @@ function targetOf(walk: Walk, site: ts.Node, seen: ReadonlySet<ts.Node> = new Se
 }
 
 /**
+ * A site leads to a value unless it is the name a declaration declares, or a name with no declared value:
+ *
+ *     setTimeout(confirm, 10);       // leads to the function `confirm` declares
+ *     (answer) => settle(answer);    // the parameter's own name, `answer` before the arrow, leads to none
+ */
+function leadsToValue(target: Target): target is Extract<Target, { node: ts.Node }> {
+  return target.kind !== "noValue";
+}
+
+/**
  * Whether `node` is in the own sources and not in the engine's folder. A program whose paths map the engine to its
  * source holds the engine among its sources. The callbacks and parameters the engine's bodies call would otherwise be
  * listed by every walk. In a program that holds two copies of the engine, only the copy in `engineFolder` is the
@@ -130,20 +141,20 @@ function bodyOf(declaration: ts.Node): ts.Node | undefined {
  * once.
  */
 function walkBody(walk: Walk, body: ts.Node, through: readonly ts.CallExpression[]): void {
-  if (!walk.walked.has(body)) {
-    walk.walked.add(body);
+  if (!walk.walkedBodies.has(body)) {
+    walk.walkedBodies.add(body);
     visit(walk, body, through);
   }
 }
 
 /**
- * Walks the body of the function `site` names, reached through the calls `through`. Lists `site` when it leads to no
- * value, or to one in the own sources that is no function with a body. A library's function and the engine's are
- * skipped.
+ * Walks at once the body of the function `site` is or names (a call's callee, or the walk's start), reached through the
+ * calls `through`. Lists `site` when it leads to no value, or to one in the own sources that is no function with a
+ * body. A library's function and the engine's are skipped.
  */
-function enter(walk: Walk, site: ts.Node, through: readonly ts.CallExpression[]): void {
+function walkCallee(walk: Walk, site: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, withoutCasts(site));
-  if (target.kind === "noValue") {
+  if (!leadsToValue(target)) {
     walk.unfollowed.push(site);
     return;
   }
@@ -159,42 +170,53 @@ function enter(walk: Walk, site: ts.Node, through: readonly ts.CallExpression[])
 }
 
 /**
- * Whether `name` only reaches a member of its value that the own sources declare, as `rules` and `nested` do in
- * `rules.nested.accept`. The member's own name is then the use:
- * - `rules.accept` walks `accept`, not the rest of `rules`;
- * - a `let`'s object counts through its member's name (`spare.jam()`);
- * - a member of a library's, `steps.forEach`, uses the whole value.
+ * A name, a `let`'s included, that reaches a member the own sources declare reaches only that member:
+ *
+ *     rules.refuse(answer);   // `rules` reaches only `refuse`: the rest of `rules` is not walked
+ *     steps.forEach(settle);  // `steps` is used whole: forEach is a library's member
  */
-function reachesOwnMember(walk: Walk, name: ts.Node): boolean {
+function reachesOnlyOwnMember(walk: Walk, name: ts.Node): boolean {
   const reached = ts.isPropertyAccessExpression(name.parent) && name.parent.name === name ? name.parent : name;
   const access = reached.parent;
   if (!ts.isPropertyAccessExpression(access) || access.expression !== reached) {
     return false;
   }
   const member = targetOf(walk, access.name);
-  return member.kind !== "noValue" && isOwn(walk, member.node);
+  return leadsToValue(member) && isOwn(walk, member.node);
 }
 
 /**
- * Queues what `name` names, to be walked after the calls: a function, a class, or the value a const or a property
- * holds, in the own sources outside the engine. Skipped when `name` reaches an own member only (see reachesOwnMember)
- * or was queued already. Unlike enter, it adds no call to `through` and lists nothing.
+ * What a name leads to holds code unless it is the declaration of a `let`, a parameter, a destructured name or a
+ * module imported whole, which may hold another value than the one written:
+ *
+ *     setTimeout(confirm, 10);   // holds code: `confirm` leads to a function, a class or a const's value
+ *     setTimeout(next, 10);      // holds none: `next` is a `let`
+ */
+function holdsCode(target: Extract<Target, { node: ts.Node }>): boolean {
+  return (
+    target.kind !== "declaration" ||
+    ts.isFunctionLike(target.node) ||
+    ts.isClassDeclaration(target.node) ||
+    // A named class expression, `const make = class Lamp {}`: `Lamp` used inside the class leads to the class.
+    ts.isExpression(target.node)
+  );
+}
+
+/**
+ * Queues what `name` leads to, to be walked after the calls, when it holds code in the own sources outside the engine,
+ * `name` is not only the way to a member, and it is not queued already. Unlike walkCallee, it adds no call to `through`
+ * and lists nothing.
  */
 function noteNamed(walk: Walk, name: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, name);
   if (
-    target.kind !== "noValue" &&
-    !reachesOwnMember(walk, name) &&
-    !walk.walked.has(target.node) &&
+    leadsToValue(target) &&
+    holdsCode(target) &&
     isOwn(walk, target.node) &&
-    // A declaration holds code when it is a function, a class or an expression. That of a `let`, a parameter, a
-    // destructured name or a module imported whole holds none.
-    (target.kind !== "declaration" ||
-      ts.isFunctionLike(target.node) ||
-      ts.isClassDeclaration(target.node) ||
-      ts.isExpression(target.node))
+    !reachesOnlyOwnMember(walk, name) &&
+    !walk.queuedValues.has(target.node)
   ) {
-    walk.walked.add(target.node);
+    walk.queuedValues.add(target.node);
     walk.namedLater.push({ value: target.node, through });
   }
 }
@@ -215,39 +237,40 @@ function walkValue(walk: Walk, value: ts.Node, through: readonly ts.CallExpressi
 }
 
 /**
- * Whether `node`, a function or a name written inside a walked body, is part of a binding's value: it is written in a
- * class, or in the initializer of a variable that declares one name, with no call and no other function between them.
- * It then counts only through the binding's name, and in a binding nothing refers to, never. These count where they
- * are written:
- * - a destructuring;
- * - the calls an initializer runs (`const x = answer.done()`);
- * - a function written as an argument, a returned value or an assignment's right side.
+ * A class, or a variable that declares one name, holds back each function and name in its value, up to a call or
+ * another function, until the binding's name is used:
+ *
+ *     const rules = { refuse: () => answer.jammed() };   // held back by `rules`: walked once `rules` is used
+ *     const done = answer.done();                        // not held back: the call runs where it is written
  */
-function isPartOfBindingValue(node: ts.Node): boolean {
-  const holder = ts.findAncestor(node.parent, (ancestor) =>
-    ts.isFunctionLike(ancestor) || ts.isCallOrNewExpression(ancestor)
-      ? "quit"
-      : (ts.isVariableDeclaration(ancestor) && ts.isIdentifier(ancestor.name)) || ts.isClassDeclaration(ancestor),
-  );
-  return holder !== undefined;
+function isHeldBackByBinding(node: ts.Node): boolean {
+  for (let ancestor = node.parent; ancestor !== undefined; ancestor = ancestor.parent) {
+    if (ts.isFunctionLike(ancestor) || ts.isCallOrNewExpression(ancestor)) {
+      return false;
+    }
+    if ((ts.isVariableDeclaration(ancestor) && ts.isIdentifier(ancestor.name)) || ts.isClassDeclaration(ancestor)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
- * Passes `stopAt` every call under `node`, enters each call it does not stop at, and queues what each name there names.
- * Skipped where they are written: a type, a function declaration, and a function or a name that is part of a binding's
- * value (see isPartOfBindingValue). A binding's value is walked when the walked code names the binding.
+ * Passes `stopAt` every call under `node`, walks the callee of each call it does not stop at, and queues what each
+ * name there names. Skipped where they are written: a type, a function declaration, and a function or a name a binding
+ * holds back (see isHeldBackByBinding). A binding's value is walked when the walked code names the binding.
  */
 function visit(walk: Walk, node: ts.Node, through: readonly ts.CallExpression[]): void {
   const isName = ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node);
   if (
     isType(node) ||
     ts.isFunctionDeclaration(node) ||
-    ((isName || ts.isFunctionLike(node)) && isPartOfBindingValue(node))
+    ((isName || ts.isFunctionLike(node)) && isHeldBackByBinding(node))
   ) {
     return;
   }
   if (ts.isCallExpression(node) && !walk.stopAt(node, through)) {
-    enter(walk, node.expression, [...through, node]);
+    walkCallee(walk, node.expression, [...through, node]);
   }
   if (isName) {
     noteNamed(walk, node, through);
@@ -271,8 +294,16 @@ function visit(walk: Walk, node: ts.Node, through: readonly ts.CallExpression[])
  * - no flow is read, so a branch never taken counts.
  */
 export function walkCalls(program: Program, engineFolder: string, start: ts.Node, stopAt: StopAt): ts.Node[] {
-  const walk: Walk = { ...program, engineFolder, stopAt, walked: new Set(), namedLater: [], unfollowed: [] };
-  enter(walk, start, []);
+  const walk: Walk = {
+    ...program,
+    engineFolder,
+    stopAt,
+    walkedBodies: new Set(),
+    queuedValues: new Set(),
+    namedLater: [],
+    unfollowed: [],
+  };
+  walkCallee(walk, start, []);
   // A function both named and called is read in the role of its call. A for-of over an array also visits what is
   // pushed while it runs, so the loop takes the names its own walks queue.
   for (const { value, through } of walk.namedLater) {
