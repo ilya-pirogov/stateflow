@@ -336,6 +336,7 @@ class Items<TDef, K = string> implements ReadonlyMap<K, InstanceOf<TDef>> {
   with(key: K, item: InstanceOf<TDef>): Items<TDef, K>; // a map
   with(item: InstanceOf<TDef>): Items<TDef, K>;         // a keyed set
   without(key: K): Items<TDef, K>;
+  readonly key: ((item: InstanceOf<TDef>) => K) | undefined; // a keyed set's key function, undefined for a map
   // and ReadonlyMap's size, get, has, keys, values, entries, forEach and iterator
 }
 
@@ -2321,7 +2322,11 @@ function replay(
 ): Promise<{ differences: string[]; replayed: string }>
 function printStates(target: object): string
 function printValue(value: unknown): string
-function parsePrint(print: string, definitions: readonly StateDefinition<any, never, any, any>[]): any
+function parsePrint(
+  print: string,
+  definitions: readonly StateDefinition<any, never, any, any>[],
+  sets?: readonly Items<any, unknown>[],
+): any
 ```
 
 `recordSessions()` records the session of every flow of the page from the engine's tap until its scope ends;
@@ -2331,9 +2336,15 @@ clock, and lists every difference from the recorded session; an empty list means
 definitions the flow is applied with: the record names each variant and each Items' definition, and replay looks them
 up there and in the definitions their `.holds()` declare (see
 [declaredTree](#list-states-list-handlers-and-declared-tree)). `parsePrint` reads its `definitions` the same way. A
-background handler started by a send made inside `build` is not answered from the record. A record holds no key
-function, so a replay rebuilds a keyed set as a map: once a row adds to it with `with(item)`, which a map refuses
-(SF002), the replay reports differences the session never had. A flow whose sessions are replayed holds a map there.
+background handler started by a send made inside `build` is not answered from the record.
 `printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
 states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed value a new
 stand-in.
+
+A print marks a keyed set but cannot hold its key function, so each keyed set is rebuilt with the key function of a
+keyed set of its definition: `parsePrint` takes those from `sets`, and `replay`, when the record holds a keyed set,
+from a first object `build` returns, built with no start, its handlers off and a clock of its own, and disposed at
+once. Both throw, naming the definition, when no keyed set of it is found there, or keyed sets of it with different
+key functions, or one that files a printed item elsewhere than the print has it: the object `build` returns must hold
+a keyed set of each such definition in its initial states, built with the key function the record's were. An Items
+with no mark is read as a map.

@@ -15,7 +15,7 @@
 | an array | its elements in order; a hole as `{"$hole":true}` |
 | a plain object (prototype Object.prototype or null) | an object of its own enumerable string-keyed props, in its own key order |
 | a state instance | `{"$state":"<state>.<variant>","props":<an object of its props, by key>}` |
-| an Items | `{"$items":[[<key>,<state>],...],"of":"<state>"}`: its pairs in its own order, which sets the order of handler calls, then the name of the definition it holds instances of (`definitionOf`), which an empty one is built again from |
+| an Items | `{"$items":[[<key>,<state>],...],"of":"<state>"}`: its pairs in its own order, which sets the order of handler calls, then the name of the definition it holds instances of (`definitionOf`), which an empty one is built again from; a keyed set adds `,"keyed":true` after it, since its key function cannot be written. An Items with no mark is read as a map; a print written before the mark writes a keyed set with none too |
 | a Map, a FrozenMap | `{"$map":[[<key>,<value>],...]}`, sorted |
 | a Set, a FrozenSet | `{"$set":[...]}`, sorted |
 | a DisposableBox | `{"$disposableBox":<n>}`, n the number of the value it wraps. What a box of either kind wraps is never written, a state variant or data included: the engine compares boxes by the identity of what they wrap, and no reducer can read it |

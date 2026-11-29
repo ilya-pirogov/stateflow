@@ -32,9 +32,6 @@ export let emptyItems: <TDef, K>(def: AnyDefinition, key: KeyFunction<TDef, K> |
  */
 export let replaceItem: <TDef, K>(items: Items<TDef, K>, key: K, item: InstanceOf<TDef>) => Items<TDef, K>;
 
-/** The key function of a keyed set, undefined for a map; the engine checks a reducer's new element with it. */
-export let keyFunctionOf: <TDef, K>(items: Items<TDef, K>) => KeyFunction<TDef, K> | undefined;
-
 /** The definition whose instances an Items holds, also when it is empty: applyFlow reads the definitions a flow starts
  * with from it, and a tool that writes an Items as data names it by it, so an empty one can be built again. */
 export let definitionOf: (items: Items<unknown, unknown>) => AnyDefinition;
@@ -73,8 +70,15 @@ export class Items<TDef, K = string> implements ReadonlyMap<K, InstanceOf<TDef>>
   static {
     emptyItems = (def, key) => new Items(def, key, new Map());
     replaceItem = (items, key, item) => new Items(items.#def, items.#keyOf, new Map(items.#map).set(key, item));
-    keyFunctionOf = (items) => items.#keyOf;
     definitionOf = (items) => items.#def;
+  }
+
+  /**
+   * A keyed set's key function, which `with(item)` files an element under; undefined for a map. A tool that writes an
+   * Items as data builds a keyed set again with it, since a function cannot be written.
+   */
+  get key(): KeyFunction<TDef, K> | undefined {
+    return this.#keyOf;
   }
 
   get size(): number {

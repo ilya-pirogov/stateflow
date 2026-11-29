@@ -106,6 +106,12 @@ reports and the nested states a state may hold are declared in the state file to
   find the ones they hold by their `.holds()`; a nested definition need not be listed.
 - The shipped `agent-guide.md` teaches declared handlers, their outcomes and events, and testing on the tools'
   dummies.
+- Tools: the canonical print marks a keyed set, `"keyed":true` after `"of"`; an Items with no mark reads as a map.
+  `replay` rebuilds a keyed set with the key function of the object `build` returns, which it builds once more for it,
+  with no start and its handlers off, so a session that adds to a keyed set replays with no difference where it
+  reported one; `parsePrint` takes those keyed sets as its third argument. Both throw, naming the definition, when
+  they find no keyed set of it, keyed sets of it with different key functions, or one that files a printed item
+  elsewhere than the print has it.
 
 ### Added
 
@@ -139,6 +145,7 @@ reports and the nested states a state may hold are declared in the state file to
   The kind is in the type: `.signals()` takes only what `defineSignal` makes, `.facts()` only what `defineFact` makes.
   The engine reduces a fact as a signal; a log entry's `messageKind` says which it took (`signal`, `fact`, `outcome`
   for a background handler's answer, or `release`). `Message` and `MessageKind` are exported.
+- `Items.key`: a keyed set's key function, undefined for a map.
 - `.holds({ <prop>: state })` declares the props that hold nested states; a state that holds itself names it by a
   function, `() => folder`.
 - `declaredTree(definitions)`: the definitions given and those their `.holds()` declare, at any depth, each once, as a

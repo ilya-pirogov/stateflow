@@ -147,6 +147,14 @@ describe("Items", () => {
     expect(() => member.items().with(c)).toThrow("Items of member: a map takes with(key, item)");
   });
 
+  it("key is a keyed set's key function, kept by with and without, and undefined for a map", () => {
+    const byId = (item: { id: string }) => item.id;
+    const set = member.items({ key: byId });
+
+    expect([set.key, set.with(a).key, set.with(a).without("a").key]).toEqual([byId, byId, byId]);
+    expect(member.items().with("a", a).key).toBeUndefined();
+  });
+
   it("a keyed-set element whose reducer changes its key is an Error, and nothing commits", () => {
     const rename = defineSignal<{ id: string; to: string }>("rename");
     const bump = defineSignal<{ id: string }>("bump");

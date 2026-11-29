@@ -97,6 +97,58 @@ function shelfOf(flow: FlowConfig): object {
   applyFlow(target, [shelf], () => {}, flow);
   return target;
 }
+// A rack of tracks in a keyed set, each filed under its id; and a store of bins in a keyed set by name, each bin holding
+// tracks as a rack does, whose put adds a track to its first bin.
+const track = defineState<{ id: string }>().name("track").variant("on", { initial: true }).build();
+const rack = defineState<{ tracks: Items<typeof track> }>()
+  .name("rack")
+  .holds({ tracks: track })
+  .signals({ put })
+  .variant("on", { initial: true })
+  .build();
+defineFlow(rack.on, { signals: { put: (s, { key: id }) => ({ tracks: s.tracks.with(track.on({ id })) }) } });
+const bin = defineState<{ name: string; tracks: Items<typeof track> }>()
+  .name("bin")
+  .holds({ tracks: track })
+  .variant("on", { initial: true })
+  .build();
+const store = defineState<{ bins: Items<typeof bin> }>()
+  .name("store")
+  .holds({ bins: bin })
+  .signals({ put })
+  .variant("on", { initial: true })
+  .build();
+defineFlow(store.on, {
+  signals: {
+    put: (s, { key: id }) => {
+      const [first] = s.bins.values();
+      return { bins: s.bins.with(bin.on({ ...first, tracks: first.tracks.with(track.on({ id })) })) };
+    },
+  },
+});
+/** A target of `rack` on the flow config `flow`, whose tracks are a keyed set, or `tracks` when given. */
+function rackOf(flow: FlowConfig, tracks = track.items({ key: (t) => t.id })): object {
+  const target = { rack: { tracks } };
+  applyFlow(target, [rack], () => {}, flow);
+  return target;
+}
+/** A target of `store` on the flow config `flow`, which starts with one bin, holding no track. */
+function storeOf(flow: FlowConfig): object {
+  const bins = bin.items({ key: (b) => b.name }).with(bin.on({ name: "b", tracks: track.items({ key: (t) => t.id }) }));
+  const target = { store: { bins } };
+  applyFlow(target, [store], () => {}, flow);
+  return target;
+}
+/** The record of `put b` on the target `make` builds, sent once `put a` was sent before the recording. */
+async function recordPutB(make: (flow: FlowConfig) => object): Promise<string> {
+  const target = make({});
+  await sendAll(target, put({ key: "a" }));
+  const recording = recordSessions();
+  await sendAll(target, put({ key: "b" }));
+  const record = recording.record(target);
+  recording[Symbol.dispose]();
+  return record;
+}
 // A toggle whose first add, made by its constructor, is answered by a listener of its first change with a flip a timer
 // turn later; each of its two variants has an enter handler that counts its calls.
 const flip = defineSignal("flip");
@@ -131,6 +183,31 @@ function switchOf(flow: FlowConfig): object {
     dispatch(target, flip());
   });
   dispatch(target, add());
+  return target;
+}
+// A deck of tracks whose constructor flips it on, a variant whose enter handler counts its calls.
+const deck = defineState<{ tracks: Items<typeof track> }>()
+  .name("deck")
+  .holds({ tracks: track })
+  .signals({ flip })
+  .variant("off", { initial: true })
+  .variant("on", { handlers: counted })
+  .build();
+defineFlow(deck.off, { signals: { flip: (s) => deck.on(s) } });
+/** A target of `deck` holding `tracks` on the flow config `flow`, which dispatches a flip while it is built. */
+function deckOf(flow: FlowConfig, tracks: Items<typeof track>): object {
+  const target = { deck: { tracks } };
+  applyFlow(
+    target,
+    [deck],
+    (sm) =>
+      sm.addHandler(deck.on.handlers.count, (_args, { answer }) => {
+        enterCalls++;
+        return answer.counted();
+      }),
+    flow,
+  );
+  dispatch(target, flip());
   return target;
 }
 // A job whose go is a transition with wait as its temp and idle as its failed; slow is one that times out after an hour
@@ -935,6 +1012,53 @@ describe("recordSessions and replay", () => {
     expect(record).toContain('"start":{"shelf":{"$state":"shelf.used","props":{"books":{"$items":[],"of":"book"}}}}');
     expect(await replay(record, [shelf, book], shelfOf)).toMatchObject({ differences: [] });
   });
+  it("replays a row that adds to a keyed set the start holds: the set is rebuilt with the key function of the built object's own", async () => {
+    const record = await recordPutB(rackOf);
+    expect(record).toContain(
+      '"tracks":{"$items":[["a",{"$state":"track.on","props":{"id":"a"}}]],"of":"track","keyed":true}',
+    );
+    expect(await replay(record, [rack], rackOf)).toMatchObject({ differences: [] });
+  });
+  it("replays a row that adds to a keyed set nested in an item of another keyed set, both held by the initial states", async () => {
+    const record = await recordPutB(storeOf);
+    expect(record).toContain(
+      '"stop":{"store":{"$state":"store.on","props":{"bins":{"$items":[["b",{"$state":"bin.on","props":{"name":"b","tracks":{"$items":[["a",{"$state":"track.on","props":{"id":"a"}}],["b",{"$state":"track.on","props":{"id":"b"}}]],"of":"track","keyed":true}',
+    );
+    expect(await replay(record, [store], storeOf)).toMatchObject({ differences: [] });
+  });
+  it("refuses a record that holds a keyed set of a definition the object build returns holds no keyed set of, saying what it must hold", async () => {
+    const record = await recordPutB(rackOf);
+    // The object's initial states hold the rack's tracks as a map.
+    await expect(replay(record, [rack], (flow) => rackOf(flow, track.items()))).rejects.toThrow(
+      "track: a keyed set of it is rebuilt, and no keyed set of it is found to take its key function from; the object build returns must hold a keyed set of that definition in its initial states, all of them built with one key function",
+    );
+  });
+  it("refuses a record whose keyed set was built with another key function than the object build returns holds, naming the definition", async () => {
+    const record = await recordPutB((flow) => rackOf(flow, track.items({ key: (t) => `k:${t.id}` })));
+    await expect(replay(record, [rack], rackOf)).rejects.toThrow(
+      "track: a keyed set of it is rebuilt, and the key function found does not file the item printed under k:a there: the printed set was built with another",
+    );
+  });
+  it("reads the key functions from a first object built with its handlers off and disposed, and builds once for a record with no keyed set", async () => {
+    for (const [tracks, builds] of [
+      [track.items({ key: (t) => t.id }), 2],
+      [track.items(), 1],
+    ] as const) {
+      const recording = recordSessions();
+      const record = recording.record(deckOf({}, tracks));
+      recording[Symbol.dispose]();
+      expect(record).toContain('"signal":"flip"');
+      enterCalls = 0;
+      const built: object[] = [];
+      const replayed = await replay(record, [deck], (flow) => {
+        built.push(deckOf(flow, tracks));
+        return built[built.length - 1];
+      });
+      expect(replayed).toMatchObject({ differences: [] });
+      expect([enterCalls, built.length]).toEqual([0, builds]);
+      expect(() => dispatch(built[0], flip())).toThrow("is disposed");
+    }
+  });
   it("refuses a record that names a definition no given definition is or holds at any depth", async () => {
     const recording = recordSessions();
     const target = shelfOf({});
@@ -958,5 +1082,31 @@ describe("recordSessions and replay", () => {
     await turn();
     await turn();
     expect(enterCalls).toBe(0);
+  });
+});
+describe("parsePrint", () => {
+  const byId = (t: { id: string }) => t.id;
+  const print = printValue(rack.on({ tracks: track.items({ key: byId }).with(track.on({ id: "a" })) }));
+  it("reads a keyed set back as a keyed set with the key function of the set given of its definition, and prints it as it was", () => {
+    const parsed = parsePrint(print, [rack], [track.items({ key: byId })]);
+    expect(printValue(parsed)).toBe(print);
+    expect([...parsed.tracks.with(track.on({ id: "b" })).keys()]).toEqual(["a", "b"]);
+  });
+  it("throws for a keyed set whose definition no set given has, naming it and what to pass", () => {
+    expect(() => parsePrint(print, [rack])).toThrow(
+      "track: a keyed set of it is rebuilt, and no keyed set of it is found to take its key function from; pass parsePrint a keyed set of that definition as its third argument, or several built with one key function",
+    );
+  });
+  it("throws for two sets given of one definition whose key functions are not the same function", () => {
+    const sets = [track.items({ key: byId }), track.items({ key: (t) => t.id })];
+    expect(() => parsePrint(print, [rack], sets)).toThrow(
+      "track: a keyed set of it is rebuilt, and the keyed sets of it found have different key functions; pass parsePrint a keyed set of that definition as its third argument, or several built with one key function",
+    );
+  });
+  it("reads an Items with no keyed mark as a map, and needs no set", () => {
+    const unmarked = printValue(rack.on({ tracks: track.items().with("a", track.on({ id: "a" })) }));
+    const parsed = parsePrint(unmarked, [rack]);
+    expect(printValue(parsed)).toBe(unmarked);
+    expect([...parsed.tracks.with("b", track.on({ id: "b" })).keys()]).toEqual(["a", "b"]);
   });
 });

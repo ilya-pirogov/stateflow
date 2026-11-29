@@ -158,15 +158,9 @@ function withInertBoxes(value: unknown): unknown {
   }
   if (value instanceof Items) {
     let items = value;
-    for (const [key, item] of value) {
+    for (const [itemKey, item] of value) {
       const fresh = withInertBoxes(item) as never;
-      // A map takes with(key, item) and a keyed set with(item), throwing SF003 for the other form; Items has no
-      // public way to tell the two apart.
-      try {
-        items = items.with(key, fresh);
-      } catch {
-        items = items.with(fresh);
-      }
+      items = value.key === undefined ? items.with(itemKey, fresh) : items.with(fresh);
     }
     return items;
   }

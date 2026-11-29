@@ -9,7 +9,7 @@
  *   snapshot.
  */
 import { isBox } from "./box";
-import { FrozenMap, FrozenSet, type Items, keyFunctionOf, keyString } from "./collections";
+import { FrozenMap, FrozenSet, type Items, keyString } from "./collections";
 import { runInReducer } from "./reducer-scope";
 import {
   type DeclaredTransition,
@@ -344,7 +344,7 @@ function keyedElement(parent: StateInstance | undefined, path: Path): KeyedEleme
   if (parent === undefined || !("key" in position)) {
     return undefined;
   }
-  const keyFunction = keyFunctionOf(Reflect.get(parent, position.prop) as Items<AnyDefinition, unknown>);
+  const keyFunction = (Reflect.get(parent, position.prop) as Items<AnyDefinition, unknown>).key;
   return keyFunction === undefined ? undefined : { key: position.key, keyFunction };
 }
 

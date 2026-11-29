@@ -701,7 +701,7 @@ The start writes no log entry, and events compare the first delivery point with 
 - **`checkPurity(run)`**: runs a scenario twice and names the first step whose rows answered differently.
 - **`checkAbort(world, run)`**: checks that the transition handlers a scenario reaches stop using the world once their signal aborts.
 - **`startCoverage(states)`** and **`coverageGate(report, level)`**: what the tests reach of the variants, rows, ends of transitions, refusals of handlers and phases of collections.
-- **`recordSessions()`** and **`replay(record, definitions, build)`**: record a session of every flow of the page, and run it again on new objects, answering each declared handler from the record; the replay lists every difference. A background handler started by a send made inside `build` is not answered from the record. A record holds no key function, so a replay rebuilds a keyed set as a map: once a row adds to it with `with(item)`, which a map refuses (SF002), the replay reports differences the session never had. A flow whose sessions are replayed holds a map there.
+- **`recordSessions()`** and **`replay(record, definitions, build)`**: record a session of every flow of the page, and run it again on new objects, answering each declared handler from the record; the replay lists every difference. A background handler started by a send made inside `build` is not answered from the record. A record holds no key function: when it holds a keyed set, the replay first builds an object with no start to read the key functions of its keyed sets, so that object must hold a keyed set of each such definition in its initial states, or the replay throws naming the definition.
 
 ```typescript
 import { dryRun } from "@state-flow/tools";

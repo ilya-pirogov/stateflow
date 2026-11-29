@@ -83,10 +83,11 @@ function write(value: unknown, numbers: Map<unknown, number>, out: string[]): vo
   }
   if (value instanceof Items) {
     // Its [key, state] pairs as an array, in its own order: it sets the order of the nested states' handler calls.
-    // Then its definition's name, which an empty one is built again from.
+    // Then its definition's name, which an empty one is built again from, and on a keyed set a mark: a key function
+    // cannot be written, so a reader takes one from elsewhere (see parsePrint).
     out.push(`{"$items":`);
     write([...value], numbers, out);
-    out.push(`,"of":${JSON.stringify(String(definitionOf(value)))}}`);
+    out.push(`,"of":${JSON.stringify(String(definitionOf(value)))}${value.key === undefined ? "" : `,"keyed":true`}}`);
     return;
   }
   if (value instanceof Map || value instanceof Set) {

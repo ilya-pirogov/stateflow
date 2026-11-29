@@ -5,11 +5,13 @@ import {
   DisposableBox,
   declaredTree,
   defineSignal,
+  definitionOf,
   disposeFlow,
   type FlowConfig,
   FrozenMap,
   FrozenSet,
-  type Items,
+  Items,
+  isState,
   listStates,
   lock,
   noOutcome,
@@ -19,6 +21,8 @@ import {
   sync,
 } from "@state-flow/core";
 import { advanceUntil, type Build, TestClock } from "./clock";
+import { handlersOff } from "./handlers-off";
+import { statesOf } from "./print";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
 import { answersLater, type Factories, type HeldCall, onFirstDispatch } from "./stand-ins";
 
@@ -52,11 +56,16 @@ class StandIn {
  * dispatches to are replaced, from its first dispatch on (see replaceHandlers). The object is disposed (`disposeFlow`)
  * once it is at rest, so nothing it set to run later runs after.
  *
- * @throws Error before anything runs, naming the reason: the record's `cannotReplay` is set; the record names an
- *   outcome that its handler, as `definitions` declare it, does not declare; or the record names a variant or a
- *   definition that neither `definitions` nor what they hold has (one renamed since the recording). Rejects with
- *   what a step's dispatch throws on replay, as a dispatch that threw in the session (a string form that throws) does
- *   again.
+ * A record holds no key function, so when it holds a keyed set the object is built twice: first with no start, every
+ * handler off (see handlersOff) and a clock of its own, to read the keyed sets its states hold at any depth, and
+ * disposed at once; each keyed set of the record is rebuilt with the key function of that object's keyed sets of its
+ * definition. A record with no keyed set builds the object once.
+ *
+ * @throws Error before the replay's object is built, naming the reason: the record's `cannotReplay` is set; the record
+ *   names an outcome that its handler, as `definitions` declare it, does not declare; the record names a variant or a
+ *   definition that neither `definitions` nor what they hold has (one renamed since the recording); or a keyed set of
+ *   the record cannot take the key function of the first object's (see parsePrint). Rejects with what a step's
+ *   dispatch throws on replay, as a dispatch that threw in the session (a string form that throws) does again.
  */
 export async function replay(
   record: string,
@@ -75,8 +84,18 @@ export async function replay(
     );
   }
   const named = namesOf(definitions);
+  // The Items of a first object, built only when the decode meets a keyed set, so a record with none builds once.
+  let firstObjectSets: Array<Items<any, unknown>> | undefined;
+  const keyFunctionFor = (of: string) => {
+    firstObjectSets ??= itemsBuiltBy(build);
+    return sharedKeyFunction(
+      of,
+      firstObjectSets,
+      "the object build returns must hold a keyed set of that definition in its initial states, all of them built with one key function",
+    );
+  };
   const standIns = new Map<number, StandIn>();
-  const start = decode(recorded.start, named, standIns) as NonNullable<FlowConfig["start"]>;
+  const start = decode(recorded.start, named, standIns, keyFunctionFor) as NonNullable<FlowConfig["start"]>;
   // The recorded calls of each variant and kind, in the session's order: while the replay commits what the session did,
   // it makes the same calls in the same order, so each call takes the next one. A call sits in the step last dispatched
   // when the session told it, so a work's answer waits until the replay has sent that step: `sent` resolves once it
@@ -88,12 +107,17 @@ export async function replay(
     const sent = new Promise<void>((resolve) => {
       markSent = resolve;
     });
-    for (const call of decode(step.calls, named, standIns) as Call[]) {
+    for (const call of decode(step.calls, named, standIns, keyFunctionFor) as Call[]) {
       const queue = queues.get(`${call.kind} ${call.variant}`) ?? [];
       queue.push([call, sent]);
       queues.set(`${call.kind} ${call.variant}`, queue);
     }
-    return { abort: step.abort, signal: step.signal, payload: decode(step.payload, named, standIns), markSent };
+    return {
+      abort: step.abort,
+      signal: step.signal,
+      payload: decode(step.payload, named, standIns, keyFunctionFor),
+      markSent,
+    };
   });
   // The open call of each background handler on each node, by `<handler id> at <path>`: it takes the answer of the
   // record's step that names them when the replay reaches that step.
@@ -214,20 +238,87 @@ function namesOf(definitions: Parameters<typeof listStates>[0]): (name: string) 
  * flow takes it: a state rebuilt by its variant in `definitions` (the definitions the flow is applied with, and those
  * their `.holds()` declare), an Items as its definition's, a variant as the one named, and each boxed or referenced
  * value a new stand-in, one per number, in a box of the kind written. Plain JSON is a print of itself, except for a key
- * that starts with "$", which the print writes with one more and this reads back with one less.
- * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has
+ * that starts with "$", which the print writes with one more and this reads back with one less. A print holds no key
+ * function, so a keyed set is rebuilt with the key function of the keyed sets of its definition in `sets`; a print with
+ * no keyed set needs none.
+ * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has;
+ *   or naming the definition of a keyed set of which `sets` holds no keyed set, or keyed sets with different key
+ *   functions, or one whose key function files an item elsewhere than the print has it
  */
-export function parsePrint(print: string, definitions: Parameters<typeof listStates>[0]): any {
-  return decode(JSON.parse(print), namesOf(definitions), new Map());
+export function parsePrint(
+  print: string,
+  definitions: Parameters<typeof listStates>[0],
+  sets: ReadonlyArray<Items<any, unknown>> = [],
+): any {
+  const named = namesOf(definitions);
+  const keyFunctionFor = (of: string) =>
+    sharedKeyFunction(
+      of,
+      sets,
+      "pass parsePrint a keyed set of that definition as its third argument, or several built with one key function",
+    );
+  return decode(JSON.parse(print), named, new Map(), keyFunctionFor);
+}
+
+/**
+ * The one key function of the keyed sets of the definition named `of` in `sets`. A print holds no key function, so a
+ * keyed set of it is rebuilt with this one; it throws, naming the definition and ending in `advice`, when `sets` holds
+ * no keyed set of it, or keyed sets of it with different key functions.
+ */
+function sharedKeyFunction(
+  of: string,
+  sets: ReadonlyArray<Items<any, unknown>>,
+  advice: string,
+): NonNullable<Items<any, unknown>["key"]> {
+  const [key, ...others] = new Set(
+    sets.filter((set) => set.key !== undefined && String(definitionOf(set)) === of).map((set) => set.key),
+  );
+  if (key === undefined) {
+    throw new Error(
+      `${of}: a keyed set of it is rebuilt, and no keyed set of it is found to take its key function from; ${advice}`,
+    );
+  }
+  if (others.length > 0) {
+    throw new Error(
+      `${of}: a keyed set of it is rebuilt, and the keyed sets of it found have different key functions; ${advice}`,
+    );
+  }
+  return key;
+}
+
+/**
+ * Every Items the states of a new object of `build` hold, at any depth. The object is built with no start, every
+ * declared handler standing in (see handlersOff) and a clock of its own that never moves, and is disposed before this
+ * returns, so only its constructor runs.
+ */
+function itemsBuiltBy(build: Build): Array<Items<any, unknown>> {
+  using _off = handlersOff();
+  const target = build({ timers: new TestClock() });
+  const held = Object.values(statesOf(target)).flatMap(itemsIn);
+  disposeFlow(target);
+  return held;
+}
+/** Every Items `value` is or holds: an Items and those its items hold, a state's in its props, at any depth. */
+function itemsIn(value: unknown): Array<Items<any, unknown>> {
+  if (value instanceof Items) {
+    return [value, ...[...value.values()].flatMap(itemsIn)];
+  }
+  return isState(value) ? Object.values(value).flatMap(itemsIn) : [];
 }
 
 /**
  * `value`, a part of a parsed record, as the flow takes it (docs/session-record.md); `named` gives what a name in it
- * names.
+ * names, and `keyFunctionFor` the key function a keyed set of the definition a name names is rebuilt with (see
+ * sharedKeyFunction).
  */
-function decode(value: unknown, named: (name: string) => any, standIns: Map<number, StandIn>): unknown {
+function decode(
+  value: unknown,
+  named: (name: string) => any,
+  standIns: Map<number, StandIn>,
+  keyFunctionFor: (of: string) => NonNullable<Items<any, unknown>["key"]>,
+): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => decode(item, named, standIns));
+    return value.map((item) => decode(item, named, standIns, keyFunctionFor));
   }
   // null, a boolean, a number or a string: Object() wraps a primitive in a new object and returns an object as it is
   if (Object(value) !== value) {
@@ -244,9 +335,9 @@ function decode(value: unknown, named: (name: string) => any, standIns: Map<numb
     case "$undefined":
       return undefined;
     case "$box":
-      return Box.of(decode({ $ref: x.$box }, named, standIns));
+      return Box.of(decode({ $ref: x.$box }, named, standIns, keyFunctionFor));
     case "$disposableBox":
-      return DisposableBox.of(decode({ $ref: x.$disposableBox }, named, standIns) as StandIn);
+      return DisposableBox.of(decode({ $ref: x.$disposableBox }, named, standIns, keyFunctionFor) as StandIn);
     case "$variant":
       return named(x.$variant);
     case "$ref": {
@@ -255,20 +346,37 @@ function decode(value: unknown, named: (name: string) => any, standIns: Map<numb
       return standIn;
     }
     case "$map":
-      return new FrozenMap(decode(x.$map, named, standIns) as Array<[unknown, unknown]>);
+      return new FrozenMap(decode(x.$map, named, standIns, keyFunctionFor) as Array<[unknown, unknown]>);
     case "$set":
-      return new FrozenSet(decode(x.$set, named, standIns) as unknown[]);
+      return new FrozenSet(decode(x.$set, named, standIns, keyFunctionFor) as unknown[]);
     case "$state":
-      return named(x.$state)(decode(x.props, named, standIns));
+      return named(x.$state)(decode(x.props, named, standIns, keyFunctionFor));
     case "$items": {
-      const entries = decode(x.$items, named, standIns) as Array<[unknown, StateInstance]>;
+      const entries = decode(x.$items, named, standIns, keyFunctionFor) as Array<[unknown, StateInstance]>;
+      if (x.keyed === true) {
+        const empty: Items<any, unknown> = named(x.of).items({ key: keyFunctionFor(x.of) });
+        const set = entries.reduce((items, [, item]) => items.with(item), empty);
+        // The key function found may not be the one the set was built with, which a print cannot hold: a different one
+        // files some item elsewhere than the print has it.
+        const misfiled = entries.find(([key, item]) => set.get(key) !== item);
+        if (misfiled !== undefined) {
+          throw new Error(
+            `${x.of}: a keyed set of it is rebuilt, and the key function found does not file the item printed under ${String(misfiled[0])} there: the printed set was built with another`,
+          );
+        }
+        return set;
+      }
+      // A print without the keyed mark is a map.
       const empty: Items<any, unknown> = named(x.of).items();
       return entries.reduce((items, [key, item]) => items.with(key, item), empty);
     }
   }
   // An object of data: a key the print wrote with one more "$" gets its own back.
   return Object.fromEntries(
-    Object.entries(x).map(([key, held]) => [key.startsWith("$$") ? key.slice(1) : key, decode(held, named, standIns)]),
+    Object.entries(x).map(([key, held]) => [
+      key.startsWith("$$") ? key.slice(1) : key,
+      decode(held, named, standIns, keyFunctionFor),
+    ]),
   );
 }
 /**
