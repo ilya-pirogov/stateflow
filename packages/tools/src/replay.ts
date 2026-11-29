@@ -22,9 +22,10 @@ import {
 } from "@state-flow/core";
 import { advanceUntil, type Build, TestClock } from "./clock";
 import { handlersOff } from "./handlers-off";
+import type { HeldCall } from "./held-calls";
 import { statesOf } from "./print";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
-import { answersLater, type Factories, type HeldCall, onFirstDispatch } from "./stand-ins";
+import { answersLater, type Factories, onFirstDispatch } from "./stand-ins";
 
 /**
  * What stands for a boxed value or a referenced one: a class, so the print writes it as a reference again. Its dispose

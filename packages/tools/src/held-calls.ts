@@ -5,11 +5,19 @@
 import { replaceHandlers } from "@state-flow/core";
 import { advanceUntil, type TestClock } from "./clock";
 import { inertPayload } from "./inert-boxes";
-import { type Factories, type HeldCall, hasStandIn, nothingFor } from "./stand-ins";
-import type { WalkSamples } from "./walk";
+import { type Factories, hasStandIn, nothingFor } from "./stand-ins";
+import type { Answer, ListedOutcome, Move, WalkSamples } from "./walk-types";
 
-/** An outcome the walk answers a background handler with, as listStates lists it: a timedOut with its deadline. */
-export type ListedOutcome = { name: string; timeoutMs?: number };
+/**
+ * A background handler's call that the walk or replay holds open, to answer it from its own moves or record: its answer
+ * factories, its AbortSignal, which tells when the engine ended it, and `settle`, which answers it. Unlike a dummy's
+ * OpenCall (dummies.ts), it is a background handler's only, and the tool answers it, not the test.
+ */
+export interface HeldCall {
+  readonly answer: Factories;
+  readonly signal: AbortSignal;
+  readonly settle: (answered: unknown) => void;
+}
 
 /** A background handler's call that the walk holds open on the node `path` until a move answers it with one of
  * `outcomes`. */
@@ -19,8 +27,10 @@ export interface WalkCall extends HeldCall {
   outcomes: ListedOutcome[];
 }
 
-/** A move that answers the held call `answers`, "<handler id> at <node path>", with `outcome`. */
-export type Answer = { answers: string; outcome: ListedOutcome };
+/** Whether `move` answers a held call, rather than being one of the actions. */
+export function isAnswer<T>(move: Move<T>): move is Answer {
+  return "answers" in move;
+}
 
 /** The moves that answer `call`, one per outcome, each named as the log names the answer, with its node:
  * "<handler id>:<outcome> at <node path>". */
@@ -59,9 +69,10 @@ export function holdOn(
 }
 
 /**
- * Takes an answer move: answers its held call with its outcome, the outcome's sample as its data (see inertPayload);
- * a timedOut, which the engine answers on the background handler's own timer, by advancing `clock` from one timer to
- * the next until it has, each earlier timer of the object, another handler's deadline included, running on the way.
+ * Takes an answer move: answers its held call with its outcome, the outcome's sample as its data (see inertPayload).
+ * The engine answers a timedOut itself, on the background handler's own timer. So for one, it advances `clock` from
+ * one timer to the next until the engine has answered. Each earlier timer of the object runs on the way, another
+ * handler's deadline included.
  */
 export async function answerHeld(
   { answers, outcome }: Answer,

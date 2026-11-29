@@ -10,7 +10,7 @@
  *   scripts it.
  * - telling: one time something is told to a tap (a dispatch, a step's end).
  * - held call: a background handler's call that a tool's stand-in leaves open, to answer it from a move of the walk or
- *   a step of a record (HeldCall).
+ *   a step of a record (held-calls.ts, HeldCall).
  * - at rest: a target with no action running, no call open and no transition pending.
  * The engine's words (target, node, step, row, fold, moment) are defined at the top of the core's src/outcomes.ts.
  */
@@ -28,4 +28,5 @@ export { recordEvents, recordSessions } from "./recorder";
 export { parsePrint, replay } from "./replay";
 export { flowReport, reportChanges } from "./report";
 export { signalTable, signalTableMarkdown } from "./signal-table";
-export { type WalkSamples, type WalkSubject, walk, walkPath } from "./walk";
+export { walk, walkPath } from "./walk";
+export type { WalkSamples, WalkSubject } from "./walk-types";

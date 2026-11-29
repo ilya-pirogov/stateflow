@@ -1,65 +1,17 @@
 /**
  * The walk: it takes every move from each state it reaches, breadth first and then at random, and checks each step.
- * - a move: one of the subject's actions, a fact the walk sends with its sample, or an answer to a held call;
- * - a held call: a background handler's call that a tool's stand-in leaves open, to answer it later (held-calls.ts);
+ * - a move (walk-types.ts): one of the subject's actions, a fact the walk sends with its sample, or an answer to a held
+ *   call;
+ * - a held call (held-calls.ts): a background handler's call that the walk holds open until a move answers it;
  * - at rest: a target with no action running, no call open and no transition pending.
  */
-import { defineFact, listStates, type Signal } from "@state-flow/core";
-import type { Build } from "./clock";
+import { defineFact, listStates } from "@state-flow/core";
 import { heldVariants } from "./coverage";
-import { answerMoves, type ListedOutcome } from "./held-calls";
+import { answerMoves } from "./held-calls";
 import { inertPayload } from "./inert-boxes";
 import { printStates, statesOf } from "./print";
-import { type Move, type Observed, type Route, run } from "./reach";
-
-/**
- * One thing that can happen to the object: a call of its public methods, or a fact the world states, which returns the
- * signal that states it, or null where it does not apply (a step that then does nothing). A fact marked `stale` is one
- * the object must not take at all, as the answer to a request it gave up; `stale?: never` keeps the mark off a call.
- */
-export type WalkAction<T> =
-  | { call(object: T): unknown; stale?: never }
-  | { fact(object: T): Signal | null; stale?: boolean };
-
-/**
- * The payloads the walk sends and answers with, by name: one per fact that a variant of the definitions has a row
- * for, and one per outcome of a background handler that its own variant or another state has a row for; undefined
- * for one that carries nothing. A fact an action is named after needs none, nor does a timedOut, as the walk advances
- * the clock to it. The walk refuses to start while one is missing. A fact the definitions declare (defineFact) needs no
- * action: the walk sends it with its sample.
- */
-export interface WalkSamples {
-  readonly facts: Readonly<Record<string, object | undefined>>;
-  readonly outcomes: Readonly<Record<string, object | undefined>>;
-}
-
-/** What the walk drives. */
-export interface WalkSubject<T extends object> {
-  /** A new object on the flow config given (see Build). The first object gets no start states, so every state starts
-   * as usual. */
-  build: Build<T>;
-  /** Every definition the flow holds, as listStates takes them: the walk takes its facts and background outcomes from
-   * them. */
-  definitions: Parameters<typeof listStates>[0];
-  /**
-   * By name; a path names actions by them. A fact is what holds in the world, which the world may say again: sent
-   * again, it must commit nothing, since a commit, of an equal instance too, calls the variant's handlers again. A
-   * signal whose row commits each time it is sent (a tick, a progress, a removal that builds a new collection) is no
-   * fact: send it from a call. A row that answers a repeated fact with equal props commits too, unless the flow counts
-   * an equal answer as no change (FlowConfig.equalAnswers "value"); the builder passes the setting the flow ships with,
-   * since one added for the walk alone hides the commits its users get. A throw from a call's own code counts as the
-   * object's. An action whose world answers later sets a timer on the flow's timers and never moves the clock itself,
-   * or its step may be checked before it ended. An action named after a declared fact is that fact's move: the walk
-   * makes no move of its own for the fact and needs no sample of it.
-   */
-  actions: Record<string, WalkAction<T>>;
-  /** Needed once the definitions declare a fact or a background outcome the walk moves by. */
-  samples?: WalkSamples;
-  /** By name; each holds on a state when it returns true. */
-  invariants: Record<string, (object: T) => boolean>;
-  /** How far a step advances the clock, in ms, after each move it takes: the bound of a world that stays silent. */
-  stepTime: number;
-}
+import { type Observed, type Route, run } from "./reach";
+import type { ListedOutcome, Move, WalkAction, WalkSamples, WalkSubject } from "./walk-types";
 
 /** The first check that failed and the moves from the first state that make it fail. */
 interface WalkFailure {
@@ -80,7 +32,7 @@ interface Listed {
 
 /**
  * A state reached, by the path that reaches it, with the route a step takes to it again and the moves from it by name.
- * `key` tells it apart from other states (see judge).
+ * `key` tells it apart from other states (see reachedState).
  */
 interface Reached<T> extends Route<T> {
   key: string;
@@ -89,9 +41,9 @@ interface Reached<T> extends Route<T> {
 }
 
 /**
- * The route to the first state: the builder's object takes one move with no name that does nothing, so its step, as
- * every other, advances the clock and waits for the object to settle. `never`: the move reads no object, so the route
- * fits any walk.
+ * The route to the first state: the builder's object takes one move with no name that does nothing. So its step, as
+ * every other, advances the clock and waits for the object to settle. The move reads no object, so it takes `never`:
+ * its `call` is a method, whose parameter TypeScript checks both ways, so it fits a walk of any object.
  */
 const firstRoute: Route<never> = { restStates: {}, replayMoves: [["", { call() {} }]] };
 
@@ -134,15 +86,16 @@ function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcom
 }
 
 /**
- * The facts the walk sends `object`: each one that a variant of its nodes has a row for, nested ones' included, once,
- * as a fact action with its sample's payload (see inertPayload), so sent twice (see begin) and checked as judge checks
- * a fact. A factory made here gives the fact its name, by which its rows are found.
+ * The facts the walk sends `object`: each one that a variant of its nodes has a row for, nested ones' included, once.
+ * Each is a fact action with its sample's payload (see inertPayload), so it is sent twice (see begin) and checked as
+ * firstFailure checks a fact. A factory made here gives the fact its name, by which its rows are found.
  */
 function factMoves<T extends object>(
   object: T,
   listed: Listed,
   samples: WalkSamples | undefined,
 ): Array<[string, WalkAction<T>]> {
+  // heldVariants: the "<state>.<variant>" of every node the object holds, nested ones included.
   const names = new Set(heldVariants(object).flatMap((id) => listed.facts.get(id) ?? []));
   return [...names].map((name) => [
     name,
@@ -155,17 +108,14 @@ function factMoves<T extends object>(
 }
 
 /**
- * Judges what a step that reached `path` saw: the state reached, or the first check that failed, the checks in the
- * order below, each by its name. A throw anywhere in the step fails the check "nothing throws outside the action"
- * (see step).
+ * The first check that failed in a step that reached `path`, each check by its name, in the order below; null when
+ * none did. A throw anywhere in the step fails the check "nothing throws outside the action" (see step).
  */
-function judge<T extends object>(
+function firstFailure<T extends object>(
   subject: WalkSubject<T>,
-  listed: Listed,
   { object, begun, open, failed }: Observed<T>,
-  route: Route<T>,
   path: string[],
-): Reached<T> | WalkFailure {
+): WalkFailure | null {
   // Every action ended and `settled()` resolved, unless a background call the walk answers is open, for which an
   // action may wait. A call the dummies leave open keeps its transition pending and fails here, unless its timeout
   // falls within `stepTime`.
@@ -190,21 +140,33 @@ function judge<T extends object>(
       return { check: name, path };
     }
   }
+  return null;
+}
+
+/** The state a step reached along `route` at `path`: its key, the route to reach it again, and the moves from it. */
+function reachedState<T extends object>(
+  subject: WalkSubject<T>,
+  listed: Listed,
+  { object, begun, open }: Observed<T>,
+  route: Route<T>,
+  path: string[],
+): Reached<T> {
   const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
   return {
-    // States at rest are keyed by their canonical print (docs/canonical-print.md): at rest no call is open and every
-    // action ended (see "settles"). A state where a call is open also by the calls open and the names of the actions
-    // still running.
+    // A state is keyed by the canonical print of the states the object holds (printStates, docs/canonical-print.md).
+    // At rest that is the whole key: no call is open and every action ended (see "settles"). A state where a call is
+    // open is keyed also by the calls open and the names of the actions still running.
     key: JSON.stringify([printStates(object), open.map(({ handler, path: node }) => `${handler} at ${node}`), running]),
     path,
-    // A held call cannot be copied to a new object: while one is open, a step reaches this state again by the route
-    // that reached it, from the last state at rest; at rest, from this state's own states.
+    // A held call cannot be copied to a new object. While one is open, a step reaches this state again by the route
+    // that reached it, from the last state at rest. At rest, from the states the object holds, by name (statesOf).
     ...(open.length > 0 ? route : { restStates: statesOf(object), replayMoves: [] }),
-    // The moves from the state, in this order: the subject's actions, in the order of Object.keys; each fact that a
-    // variant of its states has a row for, nested states' included, once, named by the fact's name and sent with its
-    // sample, except a fact an action is named after; and, while a background handler's call is open, each outcome of
-    // it that its own variant or another state has a row for, named "<handler id>:<outcome> at <node path>", a
-    // timedOut taken by moving the clock to it.
+    // The moves from the state, in this order:
+    // - the subject's actions, in the order of Object.keys;
+    // - each fact that a variant of its states has a row for, nested states' included, once, named by the fact's name
+    //   and sent with its sample, except a fact an action is named after;
+    // - while a background handler's call is open, each outcome of it that its own variant or another state has a row
+    //   for, named "<handler id>:<outcome> at <node path>", a timedOut taken by moving the clock to it.
     moves: [
       ...Object.entries(subject.actions),
       ...factMoves(object, listed, subject.samples),
@@ -213,7 +175,10 @@ function judge<T extends object>(
   };
 }
 
-/** One step: a new object along `route` (see run), and the checks of judge. Returns the state reached or the failure. */
+/**
+ * One step: a new object along `route` (see run), checked (see firstFailure). Returns the first failure, or else the
+ * state reached.
+ */
 async function step<T extends object>(
   subject: WalkSubject<T>,
   listed: Listed,
@@ -222,7 +187,8 @@ async function step<T extends object>(
 ): Promise<Reached<T> | WalkFailure> {
   try {
     using scope = new DisposableStack();
-    return judge(subject, listed, await run(subject, listed.outcomes, route, scope), route, path);
+    const observed = await run(subject, listed.outcomes, route, scope);
+    return firstFailure(subject, observed, path) ?? reachedState(subject, listed, observed, route, path);
   } catch {
     // The builder, a fact's function, a timer's callback, an invariant or the print threw.
     return { check: "nothing throws outside the action", path };
@@ -253,13 +219,17 @@ function mulberry32(seed: number): () => number {
 
 /**
  * Walks `subject` with every declared handler of its objects standing in (see holdOn): breadth first to
- * `options.depth` moves, then `options.runs` random runs of `options.runLength` moves each from the first state,
- * stopping at the first failure; each step is checked as judge says. A handler no move answers does nothing
+ * `options.depth` moves, then `options.runs` random runs of `options.runLength` moves each from the first state. It
+ * stops at the first failure; each step is checked as firstFailure says. A handler no move answers does nothing
  * (noOutcome), unless the build gives the object dummies. `walkPath(subject, failure.path)` fails alike.
- * Not seen: time and timers do not carry from a step to the next. A boxed value is one value for every object started
- * from a state that holds it, so an action that changes it changes it for all and its path may not fail alone; the
- * engine never disposes it. A running action is known by its name alone, so states whose running actions share their
- * names count as one. While a call is open the "settles" check waits for the next state at rest.
+ *
+ * Not seen:
+ * - time and timers do not carry from a step to the next;
+ * - a boxed value is one value for every object started from a state that holds it. An action that changes it
+ *   changes it for all, so its path may not fail alone. The engine never disposes it;
+ * - a running action is known by its name alone, so states whose running actions share their names count as one;
+ * - while a call is open, the "settles" check waits for the next state at rest.
+ *
  * @throws Error before the first step, naming each fact and background outcome it moves by that `subject.samples`
  *   has no sample for, even when the build's dummies answer no call with them
  */

@@ -2,11 +2,19 @@
  * The state diagram: what the definitions are made of, from listStates, and where each row moves its node, from the
  * row's code.
  * - a row: what defineFlow gives a variant for one signal, fact or outcome, a function of its rows object;
- * - a role: where in a StateResult call a variant's factory is called, which says what the arrow it gives means.
+ * - a role: where in a StateResult call a variant's factory is called, which says what the arrow it gives means;
+ * - the walk (walk-calls.ts, walkCalls): how a row's code and the code it calls are read.
+ *
+ * The four kinds of arrow a row draws:
+ * - an entry: into a variant of another state, from `[*]` inside it (entryArrow);
+ * - an end: of a transition, from its temporary variant to its next or its failed end (endArrows);
+ * - a move: from the row's variant to another of its own state (moveArrow);
+ * - a stay: from the row's variant to itself, when the row may leave its node in place (staysInPlace).
  */
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
-import { callsOf, compile, engineFolderOf, placeOf, walkCalls } from "./program";
+import { callsOf, compile, engineFolderOf, placeOf } from "./program";
+import { walkCalls } from "./walk-calls";
 
 /** One definition as listStates lists it, and one of its variants. */
 type ListedState = ReturnType<typeof listStates>[number];
@@ -22,10 +30,11 @@ function rowKey(variantId: string, group: Group, row: string): string {
 }
 
 /**
- * A row's code: the function its reading starts from, as the row's declaration gives it, undefined for a row the
- * diagram cannot read (one with no declaration, a property of a mapped type such as Record's, or whose return type is
- * any or unknown, which says nothing of what it answers); and what its return type says it may answer: props, an
- * instance, a call (`StateResult.call`).
+ * A row's code:
+ * - `start`: the function its reading starts from, as the row's declaration gives it. Undefined for a row the diagram
+ *   cannot read: one with no declaration, a property of a mapped type such as Record's, or one whose return type is
+ *   any or unknown, which says nothing of what it answers;
+ * - what its return type says it may answer: props, an instance, a call (`StateResult.call`).
  */
 interface RowCode {
   start: ts.Node | undefined;
@@ -56,8 +65,8 @@ interface Built {
 }
 
 /**
- * Whether `type` is a state instance's: it has the engine's `[VARIANT]` member (StateInstance in state.ts), recognized
- * by the key's name as the engine's declaration writes it, as this file recognizes the engine's other declarations.
+ * Whether `type` is a state instance's: it has the engine's `[VARIANT]` member (StateInstance, state.ts), recognized by
+ * the key's name as the engine's declaration writes it.
  */
 function isInstance(type: ts.Type): boolean {
   return type.getProperties().some(({ valueDeclaration }) => {
@@ -72,9 +81,10 @@ function isStateResult(type: ts.Type): boolean {
 }
 
 /**
- * What a row whose return type is `returned` may answer, by the types that type may be: an instance (see isInstance);
- * props, any other object type, an intersection of them included; a call, a StateResult whose type argument, the id
- * of the handler it asks for, is not never.
+ * What a row whose return type is `returned` may answer, by the types that type may be:
+ * - an instance (see isInstance);
+ * - props: any other object type, an intersection of them included;
+ * - a call: a StateResult whose type argument, `TCallId` of `StateResult<TCallId>` (result.ts), is not never.
  */
 function answersOf(
   returned: ts.Type,
@@ -92,31 +102,37 @@ function answersOf(
   };
 }
 
-/** Whether `declaration`, the one a call resolves to, is defineFlow's, recognized by the engine's name of the function. */
+/**
+ * Whether `declaration`, the one a call resolves to, is defineFlow's, recognized by the engine's name of the function.
+ */
 function definesFlow(declaration: ts.Declaration): boolean {
   return ts.isFunctionDeclaration(declaration) && declaration.name?.text === "defineFlow";
 }
 
+/** The place of `TName`, the state's name, among the type arguments of StateDefinition and StateVariant (state.ts). */
+const stateNameAt = 3;
+/** The place of `TVariant`, the variant's name, among the type arguments of StateVariant (state.ts). */
+const variantNameAt = 4;
+
 /**
- * The state's and the variant's names of a variant's type, StateVariant<TProps, TVariants, TSignals, TName, TVariant,
- * ...> (state.ts), recognized by the engine's name of the type and the places of its parameters; undefined for any
- * other type.
+ * The state's and the variant's names of a variant's type, recognized by the engine's name of the type, StateVariant;
+ * undefined for any other type.
  */
 function variantNamesOf(type: ts.Type): [state: string, variant: string] | undefined {
   if (type.aliasSymbol?.name !== "StateVariant") {
     return undefined;
   }
-  const [state, variant] = (type.aliasTypeArguments ?? []).slice(3, 5) as ts.StringLiteralType[];
-  return [state.value, variant.value];
+  const names = (type.aliasTypeArguments ?? []) as readonly ts.StringLiteralType[];
+  return [names[stateNameAt].value, names[variantNameAt].value];
 }
 
 /**
- * The state's name of a definition's type, StateDefinition<TProps, TVariants, TSignals, TName, ...> (state.ts),
- * recognized by the engine's name of the type and the place of its parameter; undefined for any other type.
+ * The state's name of a definition's type, recognized by the engine's name of the type, StateDefinition; undefined for
+ * any other type.
  */
 function stateNameOfDefinition(type: ts.Type): string | undefined {
   return type.aliasSymbol?.name === "StateDefinition"
-    ? (type.aliasTypeArguments?.[3] as ts.StringLiteralType).value
+    ? (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value
     : undefined;
 }
 
@@ -173,10 +189,9 @@ function failedMark(role: Role): string {
 }
 
 /**
- * The arrow of the row `row` of `variantId` that builds `entered`, a variant of another drawn state: it enters that
- * variant, an arrow from `[*]` inside that state (a parent's row that puts a nested node there), labelled with the
- * row's own variant and the row, `<variantId> <row>`, and marked ` (failed end)` when built in a failed end; no other
- * role is drawn.
+ * The arrow of the row `row` of `variantId`, a parent's row, that puts a nested node in `entered`, a variant of another
+ * drawn state. It enters that variant from `[*]` inside that state, labelled `<variantId> <row>`.
+ * Of the roles, only a failed end shows: its label is marked ` (failed end)`.
  */
 function entryArrow(variantId: string, row: string, entered: Built): string {
   return `[*] --> ${entered.state}.${entered.variant}: ${variantId} ${row}${failedMark(entered.role)}`;
@@ -184,9 +199,9 @@ function entryArrow(variantId: string, row: string, entered: Built): string {
 
 /**
  * The arrows of `end`, a variant of the row's own state built in the argument `next` or `failed` of
- * `StateResult.transition(next, temp, failed)`: from `temp` the transition ends at `next`, labelled with the row, and
- * at `failed`, its failed end, labelled `<row> (failed end)`. An end starts from each temporary variant of its own
- * transition: those of the row's state that `built` holds in the same call's `temp`.
+ * `StateResult.transition(next, temp, failed)`. They start from each temporary variant of the same call: those of the
+ * row's state that `built` holds in that call's `temp`. The arrow to `next` is labelled `<row>`, the one to `failed`,
+ * the failed end, `<row> (failed end)`.
  */
 function endArrows(row: string, end: Built, built: readonly Built[]): string[] {
   return built
@@ -196,9 +211,9 @@ function endArrows(row: string, end: Built, built: readonly Built[]): string[] {
 
 /**
  * The arrow of the row `row` of `variantId` that builds `moved`, a variant of its own state, anywhere except in a
- * transition's end: it moves the node there, an arrow from the row's variant labelled with the row. Inside `temp` of
- * `StateResult.transition(next, temp, failed)` it moves the node to the transition's temporary variant; inside `failed`
- * of `StateResult.ok(next, failed)` it is the row's failed end, labelled so.
+ * transition's end. It moves the node from the row's variant there, labelled with the row:
+ * - inside `temp` of `StateResult.transition(next, temp, failed)`, to the transition's temporary variant;
+ * - inside `failed` of `StateResult.ok(next, failed)`, to the row's failed end, and its label says so.
  */
 function moveArrow(variantId: string, row: string, moved: Built): string {
   return `${variantId} --> ${moved.state}.${moved.variant}: ${row}${failedMark(moved.role)}`;
@@ -246,13 +261,15 @@ function stateLines(state: ListedState): string[] {
 }
 
 /**
- * A Mermaid state diagram of `definitions`, with those their `.holds()` declare (see listStates): one composite state
- * per definition with its variants, an arrow from `[*]` to each initial one, a note beside each variant with its
- * declared handlers (handlerLines) and beside each definition with its events and held states (stateLines), and the
- * arrows of each row of defineFlow's rows object, read from its code wherever the object is written (drawRow). It
- * builds the program of the files `options.tsconfig` names as checkOutcomes does, and throws when it does not compile.
- * After the diagram it lists, as Mermaid comments, each row it could not read and each call it could not follow.
- * Names are written into Mermaid's ids as they are: one with a hyphen, a space or a quote breaks the diagram.
+ * A Mermaid state diagram of `definitions`, with those their `.holds()` declare (see listStates):
+ * - one composite state per definition with its variants, and an arrow from `[*]` to each initial one;
+ * - a note beside each variant with its declared handlers (handlerLines), and beside each definition with its events
+ *   and held states (stateLines);
+ * - the arrows of each row of defineFlow's rows object, read from its code wherever the object is written (drawRow);
+ * - after the diagram, as Mermaid comments, each row it could not read and each call it could not follow.
+ *
+ * It builds the program of the files `options.tsconfig` names as checkOutcomes does, and throws when it does not
+ * compile. Names are written into Mermaid's ids as they are: one with a hyphen, a space or a quote breaks the diagram.
  */
 export function drawStates(
   definitions: Parameters<typeof listStates>[0],
@@ -285,16 +302,18 @@ export function drawStates(
   }
 
   /**
-   * The role of the factory call `call`, reached through the calls `through` (see walkCalls): that of the argument of
-   * the nearest call of StateResult's transition or ok it stands in, a move in any other argument; else the role of
-   * the call that reached its function; else a move. The climb goes up to the file's root, across every function on
-   * the way, on purpose: a callback written in an argument (`StateResult.ok(pick(() => s.on()))`) is walked as part of
-   * the body it is written in, with no call of its own in `through`, so the argument it is written in gives its role. A
-   * role is read where the factory's call stands: a factory built before and handed to StateResult later is a move, and
-   * a transition whose temp is built before the call draws no end.
+   * The role of the factory call `call`, reached through the calls `through` (see walkCalls), the first that applies:
+   * - in the nearest StateResult call that encloses it: its argument's role in transition or ok, a move elsewhere;
+   * - the role of the call that reached its function;
+   * - a move.
+   *
+   * A role is read where the factory's call stands. A factory built before and handed to StateResult later is a move,
+   * and a transition whose temporary variant is built before the call draws no end.
    */
   function roleOf(call: ts.Node, through: readonly ts.CallExpression[]): Pick<Built, "role" | "at"> {
     for (let node = call; node.parent !== undefined; node = node.parent) {
+      // The climb crosses inline callbacks, `StateResult.ok(pick(() => s.on()))`: they have no call of their own in
+      // `through`, so the argument they are written in gives their role.
       const parent = node.parent;
       const method = ts.isCallExpression(parent) ? resultMethodOf(parent) : undefined;
       if (method !== undefined) {
@@ -302,20 +321,25 @@ export function drawStates(
         return { role: argumentRoles[method]?.[at.arguments.indexOf(node as ts.Expression)] ?? "move", at };
       }
     }
+    // No StateResult call encloses it, up to the file's root: the call that reached its function gives its role.
     const via = through.at(-1);
     return via === undefined ? { role: "move" } : roleOf(via, through.slice(0, -1));
   }
 
   /**
-   * What the row of `state`'s variant `variant` builds, read from `start`: each variant with its role, whether it calls
-   * StateResult's ok or transition, which take an instance that the row's return type, a StateResult, does not show,
-   * and the calls the reading could not follow; undefined when it cannot follow `start` itself. A call of a variant's
-   * factory is recognized by its type, never by its text, and so is a call of the row's own definition, `def(ctx)`, which
-   * gives the node's own instance, in the row's variant; a factory chosen by a conditional, `(c ? s.on : s.dim)(x)`, is
-   * each of its branches that is one, and the call is listed as not followed when a branch is not one. A factory a
-   * helper builds takes the role of the helper's call (see roleOf). A body is read once per row, at the first call that
-   * reaches it, so a helper called in two roles in one row is drawn in the first; a helper the row only names is drawn,
-   * wherever it is declared, in the role of the code that names it.
+   * What the row of `state`'s variant `variant` builds, read from `start`; undefined when it cannot follow `start`:
+   * - each variant it builds, with its role (see roleOf);
+   * - whether it calls StateResult's ok or transition, which take an instance the row's return type does not show;
+   * - the calls the reading could not follow.
+   *
+   * A factory's call is recognized by its type, never by its text:
+   * - a variant's factory;
+   * - the row's own definition, `def(ctx)`, which gives the node's own instance, in the row's variant;
+   * - a choice by a conditional, `(c ? s.on : s.dim)(x)`: each branch that is a factory. The call is listed as not
+   *   followed when a branch is not one.
+   *
+   * A body is read once per row, at the first call that reaches it, so a helper called in two roles in one row is drawn
+   * in the first. A helper the row only names is drawn in the role of the code that names it.
    */
   function readRow(
     start: ts.Node,
@@ -348,11 +372,13 @@ export function drawStates(
 
   /**
    * Draws the row `row` of the group `group` of `state`'s variant `variant`: an arrow per variant its code builds, by
-   * its role (entryArrow, endArrows, moveArrow), and one to its own variant when it stays (staysInPlace). A row whose
-   * function the program does not give, whose return type is any or unknown, or that another definition of its state's
-   * name also has (the diagram knows a row by its state's name), is drawn to a state `<state>?` and listed,
-   * `%% not read, drawn to <state>?: <state>.<variant> <row>`. Each call its reading could not follow, which may build
-   * what was not seen, is listed once, `%% not followed in <state>.<variant> <row>: <file>:<line> <callee>`.
+   * its role (entryArrow, endArrows, moveArrow), and one to its own variant when it stays (staysInPlace). Listed after
+   * the diagram:
+   * - a row not read, drawn to a state `<state>?`: `%% not read, drawn to <state>?: <state>.<variant> <row>`. It is a
+   *   row whose function the program does not give, whose return type is any or unknown, or that another definition of
+   *   its state's name also has: the diagram knows a row by its state's name;
+   * - each call its reading could not follow, once, which may build what was not seen:
+   *   `%% not followed in <state>.<variant> <row>: <file>:<line> <callee>`.
    */
   function drawRow(state: string, variant: string, group: Group, row: string): void {
     const variantId = `${state}.${variant}`;

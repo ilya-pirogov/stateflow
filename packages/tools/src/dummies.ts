@@ -20,32 +20,45 @@ type AnswerOf<R extends HandlerRef> = Awaited<ReturnType<Implementation<R>>>;
 /** A script as the dummies keep it, whatever the declaration it was typed by. */
 type Script = (args: object, answer: Factories) => unknown;
 
-/** One call of a transition or a background handler that has not been answered. */
+/**
+ * One call of a transition or a background handler that has not been answered. Unlike a held call (held-calls.ts),
+ * it may be a transition handler's, and the test answers it.
+ */
 interface OpenCall<R extends HandlerRef> {
   readonly args: ArgsOf<R>;
-  /** Answers the call now. A background handler's answer folds as a step of its own, after this returns: await
-   * `done()` of the send that started the handler to see it. After an accepted abort, resolving the aborted
-   * transition handler's call ends the abort's wait, which otherwise lasts until the transition's timeout; the engine
-   * drops the answer. */
+  /**
+   * Answers the call now.
+   * - A background handler's answer folds as a step of its own, after this returns: await `done()` of the send that
+   *   started the handler to see it.
+   * - After an accepted abort, resolving the aborted transition handler's call ends the abort's wait, which otherwise
+   *   lasts until the transition's timeout. The engine drops the answer.
+   */
   resolve(pick: (answer: Answers<R>) => AnswerOf<R>): void;
 }
 
 /**
  * What `dummies(target)` returns, the dummies of one target: one for every handler its flow declares, registered or
- * not, which records each call and answers as the test scripts it. So a product with no real handler yet runs on them,
+ * not. Each records its calls and answers as the test scripts it. So a product with no real handler yet runs on them,
  * and a product with real handlers runs none of them. Make them before the target's first send, which checks that
- * every declared handler is set. Unscripted, an enter, update, exit, call or commit handler answers at once and does
- * nothing: the step goes on, and its result records no outcome of the handler (see noOutcome). A transition or a
- * background handler answers later: it leaves its call open until the test resolves it (`pending`). A script that
- * throws is a handler that threw. The engine checks an answer as it checks an implementation's.
+ * every declared handler is set.
+ * - Unscripted, at a moment that answers at once (enter, update, exit, call, commit), a dummy does nothing: the step
+ *   goes on, and its result records no outcome of the handler (see noOutcome).
+ * - Unscripted, at a moment that waits (transition, background), it leaves its call open until the test resolves it
+ *   (`pending`).
+ * - Scripted, at either, it answers what the script picks, at once.
+ * - A script that throws is a handler that threw. The engine checks an answer as it checks an implementation's.
  */
 export interface Dummies extends Disposable {
-  /** From now on `handler` answers what `script` picks with its outcome factories; a transition or a background
-   * handler answers what the script picks without waiting for the test, so `pending` does not list its call. */
+  /**
+   * From now on `handler` answers what `script` picks with its outcome factories. A transition or a background handler
+   * then answers without waiting for the test, so `pending` does not list its call.
+   */
   answer<R extends HandlerRef>(handler: R, script: (args: ArgsOf<R>, answer: Answers<R>) => AnswerOf<R>): void;
-  /** A copy, as of now, of the calls of `handler` that are open, oldest first. A call stays listed until it is
-   * resolved, also after its transition or its background run ended (a timeout, an abort, leaving the variant);
-   * resolving it then changes nothing, since the engine drops a late answer. */
+  /**
+   * A copy, as of now, of the calls of `handler` that are open, oldest first. A call stays listed until it is resolved,
+   * also after its transition or its background run ended (a timeout, an abort, leaving the variant). Resolving it
+   * then changes nothing: the engine drops a late answer.
+   */
   pending<R extends HandlerRef>(handler: R): readonly OpenCall<R>[];
   /** A copy, as of now, of the arguments of every call of `handler`, oldest first. */
   calls<R extends HandlerRef>(handler: R): readonly ArgsOf<R>[];
@@ -53,7 +66,7 @@ export interface Dummies extends Disposable {
 
 /**
  * Stands a dummy in for every handler the flow of `target` declares (see replaceHandlers) until the dummies are
- * disposed; then the target's next send checks again that every declared handler is set. A later `dummies()` or
+ * disposed. Then the target's next send checks again that every declared handler is set. A later `dummies()` or
  * `replaceHandlers` on the target replaces these: their scripts and their dispose then do nothing.
  * @throws StateFlowError when `target` was never applied, or its flow was disposed
  */
@@ -66,7 +79,6 @@ export function dummies(target: object): Dummies {
   const open = new Map<OpenCall<HandlerRef>, string>();
   const standIns = replaceHandlers(target, (handler, { on }) => (args, tools) => {
     const { answer } = tools as { readonly answer: Factories };
-    // Replaced, not pushed to: an array `calls` handed out stays as it was.
     called.set(handler.id, [...(called.get(handler.id) ?? []), args]);
     const script = scripts.get(handler.id);
     if (!answersLater(on)) {
@@ -92,7 +104,7 @@ export function dummies(target: object): Dummies {
     },
     pending: <R extends HandlerRef>(handler: R) =>
       [...open].filter(([, id]) => id === handler.id).map(([call]) => call) as unknown as OpenCall<R>[],
-    calls: <R extends HandlerRef>(handler: R) => (called.get(handler.id) ?? []) as ArgsOf<R>[],
+    calls: <R extends HandlerRef>(handler: R) => [...(called.get(handler.id) ?? [])] as ArgsOf<R>[],
     [Symbol.dispose]: () => standIns[Symbol.dispose](),
   };
 }
@@ -100,7 +112,7 @@ export function dummies(target: object): Dummies {
 /**
  * A DisposableBox for a test on dummies, where a state holds a world object that the test does not have: in an
  * outcome's data a dummy answers, or in the props of a state a flow starts from (FlowConfig.start). It holds a
- * stand-in named `name`, which has none of the members of `T` and counts how often the engine disposed it,
+ * stand-in named `name`, which has none of the members of `T`. It counts how often the engine disposed it,
  * `box.deref().disposals`. It needs no target.
  */
 export function standInBox<T>(name: string): DisposableBox<T & { readonly disposals: number }> {

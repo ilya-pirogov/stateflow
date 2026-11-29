@@ -1,0 +1,76 @@
+/**
+ * The shapes the walk's modules share: what a walk drives (WalkSubject) and the moves a step takes. With them here,
+ * walk.ts, reach.ts and held-calls.ts import each other one way: walk.ts from reach.ts, both from held-calls.ts.
+ * - a move: one of the subject's actions, a fact the walk sends with its sample, or an answer to a held call;
+ * - a held call (held-calls.ts): a background handler's call that the walk holds open until a move answers it.
+ */
+import type { listStates, Signal } from "@state-flow/core";
+import type { Build } from "./clock";
+
+/**
+ * One thing that can happen to the object:
+ * - a call of its public methods;
+ * - a fact the world states, which returns the signal that states it, or null where it does not apply (a step that
+ *   then does nothing).
+ *
+ * A fact marked `stale` is one the object must not take at all, as the answer to a request it gave up. `stale?: never`
+ * keeps the mark off a call.
+ */
+export type WalkAction<T> =
+  | { call(object: T): unknown; stale?: never }
+  | { fact(object: T): Signal | null; stale?: boolean };
+
+/** An outcome the walk answers a background handler with, as listStates lists it: a timedOut with its deadline. */
+export type ListedOutcome = { name: string; timeoutMs?: number };
+
+/** A move that answers the held call `answers`, "<handler id> at <node path>", with `outcome`. */
+export type Answer = { answers: string; outcome: ListedOutcome };
+
+/** What a step can take: one of the subject's actions, a fact's action the walk makes, or an answer to a held call. */
+export type Move<T> = WalkAction<T> | Answer;
+
+/**
+ * The payloads the walk sends and answers with, by name; undefined for one that carries nothing:
+ * - one per fact that a variant of the definitions has a row for;
+ * - one per outcome of a background handler that its own variant or another state has a row for.
+ *
+ * None is needed for a fact an action is named after, nor for a timedOut: the walk advances the clock to it. The walk
+ * refuses to start while one is missing. A fact the definitions declare (defineFact) needs no action: the walk sends it
+ * with its sample.
+ */
+export interface WalkSamples {
+  readonly facts: Readonly<Record<string, object | undefined>>;
+  readonly outcomes: Readonly<Record<string, object | undefined>>;
+}
+
+/** What the walk drives. */
+export interface WalkSubject<T extends object> {
+  /** A new object on the flow config given (see Build). The first object gets no start states, so every state starts
+   * as usual. */
+  build: Build<T>;
+  /** Every definition the flow holds, as listStates takes them: the walk takes its facts and background outcomes from
+   * them. */
+  definitions: Parameters<typeof listStates>[0];
+  /**
+   * The actions, by name; a path names actions by them. The rules they follow:
+   * - a fact is what holds in the world, which the world may say again. Sent again, it must commit nothing: a commit,
+   *   of an equal instance too, calls the variant's handlers again;
+   * - a signal whose row commits each time it is sent (a tick, a progress, a removal that builds a new collection) is
+   *   no fact: send it from a call;
+   * - a row that answers a repeated fact with equal props commits too, unless the flow counts an equal answer as no
+   *   change (FlowConfig.equalAnswers "value"). The builder passes the setting the flow ships with: one added for the
+   *   walk alone hides the commits its users get;
+   * - a throw from a call's own code counts as the object's;
+   * - an action whose world answers later sets a timer on the flow's timers and never moves the clock itself, or its
+   *   step may be checked before it ended;
+   * - an action named after a declared fact is that fact's move: the walk makes no move of its own for the fact and
+   *   needs no sample of it.
+   */
+  actions: Record<string, WalkAction<T>>;
+  /** Needed once the definitions declare a fact or a background outcome the walk moves by. */
+  samples?: WalkSamples;
+  /** By name; each holds on a state when it returns true. */
+  invariants: Record<string, (object: T) => boolean>;
+  /** How far a step advances the clock, in ms, after each move it takes: the bound of a world that stays silent. */
+  stepTime: number;
+}

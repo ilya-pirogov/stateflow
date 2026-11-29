@@ -1,6 +1,6 @@
 /**
- * What the tools that drive objects of their own (walk, replay, dryRun) share with each other and with a test: the clock
- * they drive them on, the build function they take, and the loop that moves the clock.
+ * What the tools that drive objects of their own (walk, replay, dryRun) share with each other and with a test: the
+ * clock they drive them on, the build function they take, and the loop that moves the clock.
  */
 import { type FlowConfig, lock, type Result, type Signal } from "@state-flow/core";
 
@@ -62,11 +62,12 @@ export class TestClock {
   }
 
   /**
-   * Moves time to `ms` after the time of the call, running each timer that falls due by then, earliest first, and
-   * what its callback queues. Overlapping calls do not add up: each runs the timers due by its own end, and time ends
-   * at the latest end any of them reached. `ms` is a finite number, and a negative one moves nothing. A callback that
-   * throws rejects the call: the timer is gone, time stays at its due time, and the timers due after it wait for the
-   * next call.
+   * Moves time to `ms` after the time of the call. It runs each timer that falls due by then, earliest first, and what
+   * its callback queues. `ms` is a finite number; a negative one moves nothing.
+   * - Overlapping calls do not add up. Each runs the timers due by its own end, and time ends at the latest end any of
+   *   them reached: `advance(10)` and `advance(5)`, called together, leave the clock at 10.
+   * - A callback that throws rejects the call. The timer is gone, time stays at its due time, and the timers due after
+   *   it wait for the next call.
    */
   async advance(ms: number): Promise<void> {
     const end = this.#now + ms;

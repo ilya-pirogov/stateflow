@@ -779,6 +779,38 @@ export function setup(sm: StateManager) {
     expect(check([], { "rules.ts": rules, "setup.ts": setup })).toEqual([]);
   });
 
+  it("follows a call of a member written in shorthand, `{ refuse }`, to the function its name names", () => {
+    const setup = `${imports}
+function refuse(answer: LatchAnswers) {
+  return answer.jammed();
+}
+
+const rules = { refuse };
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : rules.refuse(answer)));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([]);
+  });
+
+  it("counts an answer in a member written in shorthand that the implementation hands on, `.then(rules.finish)`", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+
+function finish(answer: SenseAnswers) {
+  return answer.seen();
+}
+
+const rules = { finish };
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve(answer).then(rules.finish));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([]);
+  });
+
   it("does not read through a let that is assigned again, and lists its call as not followed", () => {
     const setup = `${imports}
 type LatchAnswer = ReturnType<LatchAnswers["done"]> | ReturnType<LatchAnswers["jammed"]>;

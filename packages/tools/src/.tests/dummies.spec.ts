@@ -134,6 +134,22 @@ describe("dummies", () => {
     expect(world.pending(boil)).toHaveLength(1);
   });
 
+  it("calls hands out a copy: an array taken earlier does not grow when a later call opens", async () => {
+    const k = kettleOn();
+    using world = dummies(k);
+    const first = dispatch(k, signals.boil());
+    const taken = world.calls(boil);
+    expect(world.calls(boil)).not.toBe(taken);
+
+    // The first call ends, so the next send opens a call of its own.
+    world.pending(boil)[0]?.resolve((answer) => answer.dry());
+    await first.done();
+    dispatch(k, signals.boil());
+
+    expect(taken).toEqual([{ from: 20 }]);
+    expect(world.calls(boil)).toEqual([{ from: 20 }, { from: 20 }]);
+  });
+
   it("an accepted abort waits for the aborted work: resolving its open call runs the abort's step with no move of the clock, and the answer folds nowhere", async () => {
     // kettleOn's kettle on a TestClock, which shows that no time passes before the abort's step
     const clock = new TestClock();
