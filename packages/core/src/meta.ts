@@ -61,7 +61,7 @@ export type StateFlowMeta = {
   // Transitions and the queue.
   /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
    * reducers declared more, of several; each ends on its own (see endTransition in transition.ts). Empty while none is
-   * pending. */
+   * pending. Only moveToStage (transition.ts) adds or removes one. */
   pending: Transition[];
   /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
    * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An

@@ -6,6 +6,7 @@ import {
   defineFlow,
   defineSignal,
   defineState,
+  dispatch,
   disposeFlow,
   type FlowConfig,
   listen,
@@ -279,6 +280,54 @@ describe("FlowConfig.timers", () => {
     const original = await started.done();
     expect(original.kind).toBe(ResultKind.Rejected);
     expect(original.message).toBe("aborted by stop");
+  });
+
+  it("disposeFlow takes every pending transition off the pending list before the flow's timers clear the first timer, so a send from clearTimeout finds none pending", () => {
+    const poke = defineSignal("poke");
+    /** A job named `name` whose transition into done never ends on its own. */
+    function pendingJob(name: string) {
+      const state = defineState<{ n: number }>()
+        .name(name)
+        .signals({ start, poke })
+        .variant("idle", { initial: true })
+        .variant("running", { transitional: true })
+        .variant("done", { async: true, handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } } })
+        .variant("failed")
+        .build();
+      defineFlow(state.idle, {
+        signals: { start: (s) => StateResult.transition(state.done(s), state.running(s), state.failed(s)) },
+      });
+      return state;
+    }
+    const a = pendingJob("a");
+    const b = pendingJob("b");
+    const target = { a: { n: 0 }, b: { n: 0 } };
+    const seen: Array<string | null> = [];
+    // The flow's clearTimeout is the application's code, and it sends to the target being disposed.
+    class SendingClock extends ManualClock {
+      override clearTimeout(timer: unknown): void {
+        try {
+          seen.push(dispatch(target, poke()).code);
+        } catch (err) {
+          seen.push(String(err));
+        }
+        super.clearTimeout(timer);
+      }
+    }
+    applyFlow(
+      target,
+      [a, b],
+      (sm) => {
+        sm.addHandler(a.done.handlers.work, () => new Promise<never>(() => {}));
+        sm.addHandler(b.done.handlers.work, () => new Promise<never>(() => {}));
+      },
+      { timers: new SendingClock() },
+    );
+    dispatch(target, start());
+
+    disposeFlow(target);
+    // No row takes poke in running: each send is reduced, as no transition is pending.
+    expect(seen).toEqual(["SF064", "SF064"]);
   });
 
   it("declared events and subscribers are delivered on turns of the flow's timers", async () => {

@@ -32,8 +32,8 @@ import { checkTimeout, StateFlowError } from "./utils";
 
 /** What a result says happened. */
 export enum ResultKind {
-  /** It went through: a row's answer, a row's call (which changes no state), a transition's next state, or a handler's
-   * ok outcome. */
+  /** It went through: a row's decision, a row's call (which changes no state), a transition's next state, or a
+   * handler's ok outcome. */
   OK,
 
   /** Nothing changed: no row took the signal, or a handler answered an ignored outcome. */
@@ -41,8 +41,8 @@ export enum ResultKind {
 
   /**
    * A transition a row declared, or the result of a send that waits for a transition's end: one it declared, one it is
-   * queued behind, or one it aborts. `done()` resolves to its outcome. A send that waits for background handlers only
-   * keeps its own kind (see done).
+   * queued behind, or one it aborts. `done()` resolves to the result it waits for. A send that waits for background
+   * handlers only keeps its own kind (see done).
    */
   InTransition,
 
@@ -66,7 +66,7 @@ export interface TransitionOptions {
   timeoutMs?: number;
 }
 
-/** @internal What a declared transition adds to its answer. */
+/** @internal What a declared transition adds to its row's decision. */
 export interface DeclaredTransition {
   /** The temp state: what the node holds while the work runs. The temp step commits it first. */
   temp: StateInstance<any>;
@@ -82,15 +82,15 @@ export interface AskedCall {
   args: object;
 }
 
-/** @internal What a row's StateResult decided for its node. */
-export interface ReducerAnswer {
+/** @internal A row's decision: what its StateResult decided for its node, such as `audio.muted(a)`. */
+export interface Decision {
   /** The instance the node takes. For a call it is the node's own instance. */
   next: StateInstance<any>;
-  /** Where a refused step takes the node. Undefined keeps the node as it was; only an ok answer can leave it so. */
+  /** Where a refused step takes the node. Undefined keeps the node as it was; only an ok decision can leave it so. */
   failed: StateInstance<any> | undefined;
-  /** The temp state and timeout of a declared transition; null for any other answer. */
+  /** The temp state and timeout of a declared transition; null for any other decision. */
   transition: DeclaredTransition | null;
-  /** The call handler a StateResult.call asks for; absent for any other answer. */
+  /** The call handler a StateResult.call asks for; absent for any other decision. */
   call?: AskedCall;
 }
 
@@ -106,15 +106,29 @@ interface NamedData {
 const MERGE_ORDER: readonly ResultKind[] = [ResultKind.Ignored, ResultKind.OK, ResultKind.Rejected, ResultKind.Error];
 
 /**
- * A verdict on a signal or on a handler's work.
+ * What a result gains after it is made (see Result): the engine's records, times and names, and the kinds a caller's
+ * expect() stores. expect()'s message names the signal, the handler and what it was doing.
+ */
+type ResultContext = {
+  /** The records of the outcomes of the declared handlers a send ran (see outcomes). Set by withOutcomes. */
+  outcomes: readonly OutcomeRecord[];
+  /** When the result started and finished (see startedAt, finishedAt). Set by withTimestamps. */
+  timestamps: [number, number];
+  /** The signal the result is about. Set by withSignal. */
+  signal: Signal | null;
+  /** The handler whose result this is. Set by withHandlerName. */
+  handler: string | null;
+  /** What that handler was doing, such as "enter media.producers[cam]". Set by withStateUpdating. */
+  stateUpdating: string | null;
+  /** The kinds expect() was given on a result that still waits. done() checks the result it resolves to. */
+  expectedKinds: ResultKind[] | null;
+};
+
+/**
+ * A verdict on a signal or on a handler's work. Each subclass freezes its results.
  *
- * Each subclass freezes its results, which guards the public shape only. Besides what the constructor takes, the
- * engine sets these private fields after construction:
- * - #outcomes by withOutcomes;
- * - #timestamps by withTimestamps;
- * - #signal, #handler and #state by withSignal, withHandlerName and withStateUpdating;
- * - #expectedKinds by expect, on a result that still waits;
- * - #data, #outcomeName, #signal, #handler and #state by #verdictWith, on the copies it makes.
+ * What a result says is fixed when it is made: its kind, reason, code, data, outcome name and what done() waits for.
+ * Its context (see ResultContext) is the one part that changes afterwards.
  */
 export abstract class Result {
   readonly kind: ResultKind;
@@ -125,13 +139,12 @@ export abstract class Result {
   // The code of a refusal whose text the engine wrote, or of a merge of Errors (see `code`); null otherwise.
   readonly #code: string | null;
 
-  // The plain data a rejected outcome carries (see `data`); undefined otherwise. Not readonly: a copy or a merge sets
-  // it on the Verdict it makes, as it sets the signal, handler and state (see #verdictWith).
-  #data: Readonly<Record<string, unknown>> | undefined;
+  // The plain data a rejected outcome carries (see `data`); undefined otherwise.
+  readonly #data: Readonly<Record<string, unknown>> | undefined;
 
   // The name of the declared outcome a handler answered, which this result reports (see `outcomeName`); undefined
-  // otherwise. Not readonly: #verdictWith sets it on the copies it makes.
-  #outcomeName: string | undefined;
+  // otherwise.
+  readonly #outcomeName: string | undefined;
 
   // What done() waits for. Set only on the result of a send whose end is still to come, or whose steps started
   // background handlers. A result waits when it is InTransition or when this field is set (see expect):
@@ -139,19 +152,7 @@ export abstract class Result {
   // - a send that waits for background handlers only keeps its own kind (see awaiting).
   readonly #pending: Promise<Result> | null;
 
-  // The records of the outcomes of the declared handlers a send ran (see outcomes).
-  #outcomes: readonly OutcomeRecord[] = [];
-
-  // The kinds expect() was given on a result that still waits (see expect). done() checks the result it resolves to.
-  #expectedKinds: ResultKind[] | null = null;
-
-  // When the result started and finished (see startedAt, finishedAt).
-  #timestamps: [number, number];
-
-  // What expect()'s message names: the result's signal, its handler and what that handler was doing.
-  #signal: Signal | null = null;
-  #handler: string | null = null;
-  #state: string | null = null;
+  readonly #context: ResultContext;
 
   /** @internal Called only by the constructors of StateResult, HandlerResult and Verdict. */
   protected constructor(
@@ -176,17 +177,24 @@ export abstract class Result {
     this.#data = data;
     this.#outcomeName = outcomeName;
     const now = Date.now();
-    this.#timestamps = [now, now];
+    this.#context = {
+      outcomes: [],
+      timestamps: [now, now],
+      signal: null,
+      handler: null,
+      stateUpdating: null,
+      expectedKinds: null,
+    };
   }
 
   /** When the result was made, or the earliest of the results a merge joined (Date.now()). */
   get startedAt(): number {
-    return this.#timestamps[0];
+    return this.#context.timestamps[0];
   }
 
   /** When the result was made, or the latest of the results a merge joined (Date.now()). */
   get finishedAt(): number {
-    return this.#timestamps[1];
+    return this.#context.timestamps[1];
   }
 
   /** Whether the result's kind is one of `args`. */
@@ -195,19 +203,19 @@ export abstract class Result {
   }
 
   /**
-   * The result's outcome, once all the send started has ended. It applies a deferred `expect()` to that outcome. The
-   * send's steps are its own and the ends of the transitions it declared.
+   * The send's final result, once all the send started has ended. It applies a deferred `expect()` to that result.
+   * The send's steps are its own and the ends of the transitions it declared.
    * - A result that does not wait resolves to itself.
    * - A pending result resolves to the end its declared transition reached, or to a queued send's own result once it
    *   is reduced, or to the Error of disposeFlow when that ended the transition first.
-   * - When the send's steps started background handlers, it resolves once each answer has folded or its handler
-   *   ended. It resolves then to the merge (see merge) of the outcome above with the result of each answer's fold.
-   * - It does not wait for the background handlers that a fold started.
+   * - When the send's steps started background handlers, it resolves once each one's outcome has made its step or the
+   *   handler ended. It resolves then to the merge (see merge) of the result above with the result of each such step.
+   * - It does not wait for the background handlers that such a step started.
    * - Its `outcomes` come in the order {@link outcomes} lists.
    *
    * Where it is awaited:
-   * - Inside the lock whose send started a background handler, it resolves: the answer folds under that lock.
-   * - Inside a later lock of the same target, it never resolves: the answer waits for that lock's release. The same
+   * - Inside the lock whose send started a background handler, it resolves: the outcome's step runs under that lock.
+   * - Inside a later lock of the same target, it never resolves: the outcome waits for that lock's release. The same
    *   holds for settled() under one's own lock.
    */
   async done(): Promise<Result> {
@@ -255,11 +263,11 @@ export abstract class Result {
    *
    * A record gives the outcome's kind, its name, the reason its declaration gives, and its data. The engine adds two
    * kinds of record (see OutcomeRecord):
-   * - `error`: the handler threw, or its step refused its answer;
+   * - `error`: the handler threw, or its step refused its outcome;
    * - `dropped`: a background handler ended unanswered.
    */
   get outcomes(): readonly OutcomeRecord[] {
-    return this.#outcomes;
+    return this.#context.outcomes;
   }
 
   /**
@@ -271,12 +279,12 @@ export abstract class Result {
   outcomesOf<R extends HandlerRef<string, Exclude<HandlerSpec, { readonly on: "commit" }>>>(
     handler: R,
   ): ReadonlyArray<RecordOf<R>> {
-    return this.#outcomes.filter((record) => record.handler === handler.id) as ReadonlyArray<RecordOf<R>>;
+    return this.#context.outcomes.filter((record) => record.handler === handler.id) as ReadonlyArray<RecordOf<R>>;
   }
 
   /** @internal Sets the records of the outcomes this result reports (see {@link outcomes}). */
   withOutcomes(records: readonly OutcomeRecord[]): this {
-    this.#outcomes = records;
+    this.#context.outcomes = records;
     return this;
   }
 
@@ -286,8 +294,8 @@ export abstract class Result {
    */
   awaiting(final: Promise<Result>): Verdict {
     return this.#verdictWith(this.#reason, this.#code, final)
-      .withTimestamps(...this.#timestamps)
-      .withOutcomes(this.#outcomes);
+      .withTimestamps(...this.#context.timestamps)
+      .withOutcomes(this.#context.outcomes);
   }
 
   /**
@@ -315,15 +323,22 @@ export abstract class Result {
   expect(...kinds: ResultKind[]): this {
     if (this.kind === ResultKind.InTransition || this.#pending != null) {
       // No side promise is parked here: one that rejected would be an unhandled rejection whenever done() is never
-      // called. done() checks #expectedKinds instead.
-      this.#expectedKinds = kinds;
+      // called. done() checks the context's expectedKinds instead.
+      this.#context.expectedKinds = kinds;
       return this;
     }
 
     if (!kinds.includes(this.kind)) {
       throw new StateFlowError(
         "SF066",
-        buildErrorMessages(this.kind, this.error, this.message, this.#signal, this.#handler, this.#state),
+        buildErrorMessages(
+          this.kind,
+          this.error,
+          this.message,
+          this.#context.signal,
+          this.#context.handler,
+          this.#context.stateUpdating,
+        ),
         this.error,
       );
     }
@@ -335,19 +350,20 @@ export abstract class Result {
    * is not among them. Does nothing when expect() stored none.
    */
   #assertExpected(final: Result): Result {
-    if (this.#expectedKinds == null) {
+    const expected = this.#context.expectedKinds;
+    if (expected == null) {
       return final;
     }
-    if (!this.#expectedKinds.includes(final.kind)) {
+    if (!expected.includes(final.kind)) {
       throw new StateFlowError(
         "SF066",
         buildErrorMessages(
           final.kind,
           final.error,
           final.message,
-          final.#signal ?? this.#signal,
-          final.#handler ?? this.#handler,
-          final.#state ?? this.#state,
+          final.#context.signal ?? this.#context.signal,
+          final.#context.handler ?? this.#context.handler,
+          final.#context.stateUpdating ?? this.#context.stateUpdating,
         ),
         final.error,
       );
@@ -357,25 +373,25 @@ export abstract class Result {
 
   /** @internal Sets the times the result spans: the earliest and the latest of `ts`. */
   withTimestamps(...ts: number[]): this {
-    this.#timestamps = [Math.min(...ts), Math.max(...ts)];
+    this.#context.timestamps = [Math.min(...ts), Math.max(...ts)];
     return this;
   }
 
   /** @internal Names the signal the result is about, for expect()'s message. */
   withSignal(signal: Signal | null): this {
-    this.#signal = signal;
+    this.#context.signal = signal;
     return this;
   }
 
   /** @internal Names the handler whose result this is, for expect()'s message. */
   withHandlerName(name: string | null): this {
-    this.#handler = name;
+    this.#context.handler = name;
     return this;
   }
 
   /** @internal Names what the handler was doing ("enter media.producers[cam]"), for expect()'s message. */
   withStateUpdating(state: string | null): this {
-    this.#state = state;
+    this.#context.stateUpdating = state;
     return this;
   }
 
@@ -410,7 +426,7 @@ export abstract class Result {
       reason = new MergedErrors(errors, joinMessages(errors[0].message, errors[1].message));
       code = this.code ?? other.code;
     }
-    return winner.#verdictWith(reason, code).withTimestamps(...this.#timestamps, ...other.#timestamps);
+    return winner.#verdictWith(reason, code).withTimestamps(...this.#context.timestamps, ...other.#context.timestamps);
   }
 
   /**
@@ -422,27 +438,23 @@ export abstract class Result {
    */
   copy(): Verdict {
     this.#refuseTransition();
-    return this.#verdictWith(this.#reason, this.#code).withTimestamps(...this.#timestamps);
+    return this.#verdictWith(this.#reason, this.#code).withTimestamps(...this.#context.timestamps);
   }
 
   // A declared or pending transition is no verdict, so the engine never merges or copies one. A merge or a copy would
-  // drop the declared transition's answer, or the outcome a pending result waits for.
+  // drop the declared transition's decision, or the result a pending result waits for.
   #refuseTransition(): void {
     if (this.kind === ResultKind.InTransition) {
       throw new StateFlowError("SF067", "a pending or declared transition result cannot be merged or copied");
     }
   }
 
-  // A new Verdict of this result's kind with `reason`, `code` and `pending`. It keeps the data, signal, handler and
-  // state.
+  // A new Verdict of this result's kind with `reason`, `code` and `pending`. It keeps the data, the outcome's name, and
+  // the signal, handler and stateUpdating of the context.
   #verdictWith(reason: string | Error, code: string | null, pending: Promise<Result> | null = null): Verdict {
-    const verdict = new Verdict(this.kind, reason, pending, code);
-    verdict.#data = this.#data;
-    verdict.#outcomeName = this.#outcomeName;
-    verdict.#signal = this.#signal;
-    verdict.#handler = this.#handler;
-    verdict.#state = this.#state;
-    return verdict;
+    const verdict = new Verdict(this.kind, reason, pending, code, this.#data, this.#outcomeName);
+    const { signal, handler, stateUpdating } = this.#context;
+    return verdict.withSignal(signal).withHandlerName(handler).withStateUpdating(stateUpdating);
   }
 
   get [Symbol.toStringTag](): string {
@@ -469,40 +481,40 @@ declare const CALL_ID: unique symbol;
  * the calls of its own variant only.
  */
 export class StateResult<TCallId extends string = never> extends Result {
-  // Type-only: the id of the call handler this answer asks for. Public, because a private member loses its type in the
+  // Type-only: the id of the call handler this result asks for. Public, because a private member loses its type in the
   // emitted declarations.
   declare readonly [CALL_ID]?: TCallId;
 
-  // What the row decided; null for ignored, rejected, error and a call.
-  readonly #answer: ReducerAnswer | null;
+  // The row's decision; null for ignored, rejected, error and a call.
+  readonly #decision: Decision | null;
 
-  // The handler a call asks for; null for every other answer.
+  // The handler a call asks for; null for every other decision.
   readonly #call: AskedCall | null;
 
   private constructor(
     kind: ResultKind,
     reason: string | Error,
-    answer: ReducerAnswer | null,
+    decision: Decision | null,
     call: AskedCall | null = null,
   ) {
     super(kind, reason);
-    this.#answer = answer;
+    this.#decision = decision;
     this.#call = call;
     Object.freeze(this);
   }
 
-  /** @internal What the row decided, read by the engine; null for ignored, rejected, error and a call. */
-  get answer(): ReducerAnswer | null {
-    return this.#answer;
+  /** @internal The row's decision, read by the engine; null for ignored, rejected, error and a call. */
+  get answer(): Decision | null {
+    return this.#decision;
   }
 
-  /** @internal The handler a call asks for, with its arguments, read by the engine; null for every other answer. */
+  /** @internal The handler a call asks for, with its arguments, read by the engine; null for every other decision. */
   get call(): AskedCall | null {
     return this.#call;
   }
 
   /**
-   * A row's answer: the node takes `next`, an instance of the row's own state, when every handler of the step passes.
+   * A row's decision: the node takes `next`, an instance of the row's own state, when every handler of the step passes.
    * When a handler refuses the step:
    * - with `failed`, the node goes to it. The dispatch's result is the refusal, with the refusals of the failed step's
    *   own handlers added as an Error (runFailedStep in failed-step.ts).
@@ -684,20 +696,20 @@ export class HandlerResult extends Result {
   }
 
   /**
-   * @internal The HandlerResult a step takes for `answered`, an outcome of an exit, update, enter, call, commit or
+   * @internal The HandlerResult a step takes for `outcome`, an outcome of an exit, update, enter, call, commit or
    * transition handler.
    * - An ok outcome with data folds by its variant's row of the outcome's name. Other states' rows of that name take
    *   it.
    * - A rejected outcome carries its data as the refusal's `data`, and its name as `outcomeName`. The failed step's
    *   FAILURE row gets both.
    */
-  static of(answered: Outcome): HandlerResult {
-    const { kind, name, data, reason } = answered;
+  static of(outcome: Outcome): HandlerResult {
+    const { kind, name, data, reason } = outcome;
     return new HandlerResult(
       KIND_OF_OUTCOME[kind],
       reason ?? "",
       kind === "ok" && data !== undefined ? { name, data } : null,
-      delegatesOf(answered),
+      delegatesOf(outcome),
       kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
       name,
     );
@@ -739,8 +751,10 @@ export class Verdict extends Result {
     reason: string | Error,
     pending: Promise<Result> | null = null,
     code: string | null = null,
+    data: Readonly<Record<string, unknown>> | undefined = undefined,
+    outcomeName: string | undefined = undefined,
   ) {
-    super(kind, reason, pending, code);
+    super(kind, reason, pending, code, data, outcomeName);
     Object.freeze(this);
   }
 

@@ -32,7 +32,7 @@ import type { DispatchRun } from "./run";
 import type { FlowSnapshot, StateInstance } from "./state";
 import { DEF, VARIANT } from "./symbols";
 import { taps, tellTaps } from "./taps";
-import type { Transition } from "./transition";
+import { moveToStage, type Transition } from "./transition";
 import { type HandlerCall, instanceAt, type StateChange } from "./tree";
 import { isThenable, StateFlowError } from "./utils";
 
@@ -270,7 +270,9 @@ function commitStep(
   applyState(target, meta, done.changes, collector);
   run.changes = done.changes;
 
-  meta.pending.push(...starting);
+  for (const t of starting) {
+    moveToStage(t, "working");
+  }
   collector.logEvents(tellCommit(meta, toCommit, done.changes, starting.length > 0));
 
   // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.

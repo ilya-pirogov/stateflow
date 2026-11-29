@@ -54,7 +54,7 @@ import {
   type StateVariant,
 } from "./state";
 import { DEF, HANDLERS, VARIANT } from "./symbols";
-import { runPlan, workRecords } from "./transition";
+import { endPendingAtDispose, runPlan } from "./transition";
 import { declaredTree, findAsynchronousEntry, findTransitional, pathName, topLevel } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
@@ -639,20 +639,9 @@ export function disposeFlow(target: object): void {
   if (meta.inStep) {
     throw new StateFlowError("SF043", `Cannot dispose ${meta.name} from inside its own dispatch`);
   }
-  const pending = meta.pending.splice(0);
   const backgroundRuns = [...meta.backgroundRuns.values()];
   const disposed = new TransitionAborted("disposed", "SF046", "flow disposed");
-  for (const t of pending) {
-    meta.timers.clearTimeout(t.timer);
-    t.resolve(
-      Verdict.error(
-        new StateFlowError(
-          "SF044",
-          `flow disposed during the transition of ${pathName(t.declared.node.path)} to ${String(t.declared.next[VARIANT])}`,
-        ),
-      ).withOutcomes(workRecords(t.works, disposed)),
-    );
-  }
+  const pending = endPendingAtDispose(meta, disposed);
   for (const queued of meta.queue.splice(0)) {
     queued.settle(
       Verdict.error(

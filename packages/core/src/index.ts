@@ -49,8 +49,9 @@
  *   returns is no fold: the rows of the outcome's name decide a step of its own (background.ts).
  *
  * The engine's words:
- * - answer: what one row decided for its node, with the instance the row ran on: `audio.muted(a)` in move 2, and
- *   `meter.dimmed(m)` in move 5.
+ * - decision: what one row decided for its node, such as `audio.muted(a)` in move 2 (Decision in result.ts).
+ * - answer: a decision put at its node in the decided tree, with the instance the row ran on: `audio.muted(a)` in move
+ *   2, and `meter.dimmed(m)` in move 5 (Answer in reducers.ts).
  * - declared transition: an answer that names a temp state besides its next state, audio's in the second form.
  * - next state, temp state and failed state of an answer: muted, muting and broken in the second form. Its node goes
  *   to the next state when all goes well. It waits in the temp state until its declared transition ends. It goes to

@@ -149,15 +149,13 @@ function pathsOf(transitions: readonly Transition[]): string {
  *   the abort left pending may have ended meanwhile.
  * - When disposeFlow ran during the wait, no step runs.
  *
- * When a handler refuses the abort's own step, the failed step commits an aborted transition's failed state only where
- * that step would leave the node in its temp state. failedStepFace (abort-plan.ts) plans that face, and failPath
- * (failed-step.ts) commits it. Take `audio`, with the variants unmuted, muting (transitional), muted, broken and idle.
- * It is aborted while `muting`, and its transition's failed state is `broken`. An enter handler of the variant the
- * abort answers refuses the abort's step:
- * - `broken` commits: the abort's row answers `audio.unmuted(a)`, with no failed state. Its failed step would keep
- *   `muting`, which commits only as a temp state.
- * - `broken` does not commit: the abort's row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`, whose failed
- *   state is `idle`. Its failed step commits `idle`.
+ * When a handler refuses the abort's own step, the failed step puts an aborted node in its transition's failed state
+ * only where that step would otherwise leave the node in a transitional variant, which commits only as a temp state.
+ * failedStepFace (abort-plan.ts) plans that, and failPath (failed-step.ts) commits it. For example, `audio` is aborted
+ * while `muting`, its transition's failed state is `broken`, and an enter handler refuses the abort's step:
+ * - the abort's row answers `audio.unmuted(a)`, with no failed state: the failed step would keep `muting`, so `broken`
+ *   commits.
+ * - the row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`: the failed step commits `idle`, not `broken`.
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
@@ -195,8 +193,8 @@ function completeAbort(
     // As for any send, the abort's done() waits for the background runs its own steps started.
     outcome = awaitBackgroundRuns(result, run.backgroundRuns).done();
   } catch (err) {
-    // A state's `.stringRepr()` that throws while the step logs its changes stops it before its commit. No caller is
-    // on the stack to take the throw.
+    // A `.stringRepr()` that threw as the step logged (see the header of transition.ts): no caller is on the stack to
+    // take it, so it is the abort's Error.
     outcome = Verdict.error(err).withSignal(signal);
   }
   // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending. The last
@@ -221,9 +219,13 @@ function adoptReduction(reduction: Reduction, committed: FlowSnapshot): Reductio
   };
 }
 
-/** `was`, one node of an abort's decided tree, put on `committed` with the nodes below; its answers go to `answers`. */
+/**
+ * A new node for `was`, one node of an abort's decided tree: its answer adopted onto its instance in `committed`, and
+ * the nodes below made alike. The answer points back at the new node: the plan reads its place there (Answer.node).
+ *
+ * @param answers - Takes every adopted answer, in pre-order.
+ */
 function adoptNode(was: Decided, committed: FlowSnapshot, answers: Answer[]): Decided {
-  // `node` is made before its answer and the nodes below, since its answer points back at it.
   const node: Decided = { path: was.path, answer: null, below: [] };
   const answer = was.answer;
   if (answer !== null) {
