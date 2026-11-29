@@ -4,10 +4,11 @@
  * starts and ends here. A tap (taps.ts) is a tool's observer of every flow of the page.
  */
 import type { BackgroundRun } from "./background";
+import { ResultCollector } from "./log-entry";
 import { withGlobalLogHandlers } from "./logger";
 import type { DispatchOptions, StateFlowMeta } from "./meta";
 import type { OutcomeRecord } from "./outcomes";
-import { type Result, ResultCollector } from "./result";
+import type { Result } from "./result";
 import type { Signal } from "./signal";
 import type { FlowSnapshot } from "./state";
 import { type FlowTapStep, taps, tellTaps } from "./taps";

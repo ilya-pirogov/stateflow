@@ -4,10 +4,11 @@
  * tellCommit after a commit and flow.ts tellRelease at a lock's release; both diff the states with prepareStep
  * (plan.ts), and a release writes its entry with finishEntry (run.ts).
  */
+import { ResultCollector } from "./log-entry";
 import type { StateFlowLogEntry } from "./logger";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
 import { prepareStep } from "./plan";
-import { ResultCollector, Verdict } from "./result";
+import { Verdict } from "./result";
 import { finishEntry } from "./run";
 import type { Signal } from "./signal";
 import {

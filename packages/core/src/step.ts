@@ -34,6 +34,7 @@ import { endLeftBackgroundRuns, restartChangedBackgroundRuns, startEnteredBackgr
 import { disposeCarried } from "./disposal";
 import { tellCommit } from "./events";
 import { type Declared, declaredFor, stepResult } from "./handlers";
+import type { ResultCollector } from "./log-entry";
 import { type FlowChange, prepareSnapshot, type StateFlowMeta } from "./meta";
 import {
   answersOf,
@@ -70,15 +71,7 @@ import {
   reducerContext,
   sameProps,
 } from "./reducers";
-import {
-  type AskedCall,
-  HandlerResult,
-  mergeResults,
-  Result,
-  type ResultCollector,
-  ResultKind,
-  Verdict,
-} from "./result";
+import { type AskedCall, HandlerResult, mergeResults, Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish } from "./run";
 import type { FailureData, FlowSnapshot, StateInstance } from "./state";
 import { DEF, FAILURE, OUTCOME_ROWS, VARIANT } from "./symbols";
@@ -563,7 +556,8 @@ function answerOutcome(
   outcome: OutcomeWithData,
   declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
-  const reduction = reduceOutcome(meta.states, stepStart, outcome, null, meta.reducers, meta.byValue);
+  const notABackgroundAnswer = null;
+  const reduction = reduceOutcome(meta.states, stepStart, outcome, notABackgroundAnswer, meta.reducers, meta.byValue);
   if (reduction instanceof Result) {
     return reduction;
   }
@@ -631,7 +625,8 @@ function findAnswerError(
       );
     }
     // A node left in a transitional variant, which commits only as a temp state.
-    const left = findTransitional(before, next, node.path, true);
+    const keptNodesAreAdopted = true;
+    const left = findTransitional(before, next, node.path, keptNodesAreAdopted);
     if (left !== null) {
       return Verdict.error(
         new StateFlowError(

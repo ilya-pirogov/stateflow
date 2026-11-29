@@ -44,6 +44,7 @@
  */
 import { disposeCarried } from "./disposal";
 import { declaredFor, transitionResult } from "./handlers";
+import { ResultCollector } from "./log-entry";
 import { prepareSnapshot } from "./meta";
 import {
   checkedOutcome,
@@ -56,7 +57,7 @@ import {
 import { endFace, findFaceBoxError, type Plan, prepareStep, type Step } from "./plan";
 import { drainQueue } from "./queue";
 import { type DeclaredAnswer, fold, type OutcomeWithData } from "./reducers";
-import { HandlerResult, Result, ResultCollector, ResultKind, Verdict } from "./result";
+import { HandlerResult, Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish } from "./run";
 import type { FlowSnapshot } from "./state";
 import {

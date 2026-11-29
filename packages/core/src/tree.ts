@@ -1,18 +1,28 @@
 /**
- * The tree of a flow's states: a top-level state's instance and, at positions in its props, the nested
- * states it holds, at any depth. Pure functions over frozen instances: where a node is, how a node is rebuilt
- * around changed nested states, how the reducers' answers compose into a snapshot, and how two snapshots differ
- * node by node. Nothing here touches a target or calls a handler.
+ * The tree of a flow's states: a top-level state's instance and, at positions in its props, the nested states it
+ * holds, at any depth. Pure functions over frozen instances: where a node is, how a node is rebuilt around changed
+ * nested states, how the rows' answers compose into a snapshot, and how two snapshots differ node by node. Nothing
+ * here touches a target or calls a handler.
  *
- * A face is the snapshot that one side of the reducers' answers (each answer's next, temp or failed) would commit: the
- * committed snapshot with that side of every answer composed in (see {@link face}). With `{ audio: unmuted, video:
- * playing }` committed and `audio`'s reducer answering muted, the face of the nexts is
- * `{ audio: muted, video: playing }`.
+ * The words it takes from other modules:
+ * - an answer (reducers.ts): what one row decided for its node, with the node's instance before the signal. Its next,
+ *   temp and failed states (StateResult in result.ts) are its three sides.
+ * - a step (step.ts): one change of a target's states, whose handlers run before it commits.
+ * - to fold (reducers.ts): to take an outcome with data into its node by its variant's row.
+ * - a transitional or an asynchronous variant (state.ts): one a node holds only as a declared transition's temp state,
+ *   or enters only as its next state.
  *
- * To adopt is to put an instance a reducer built from another one onto that other one as a step has changed it since
- * (see {@link adopt}): a reducer answered `{ ...panel, title }` from the panel it saw, and the step has since folded a
- * new level into `panel.knob`; the adopted answer is a panel with the new title that holds the knob as the step left
- * it.
+ * A face is the snapshot that one side of the answers would commit: the committed snapshot with that side of every
+ * answer composed in (see {@link face}). With `{ audio: unmuted, video: playing }` committed and `audio`'s row
+ * answering muted, the face of the next states is `{ audio: muted, video: playing }`.
+ *
+ * To adopt is to put an instance a row built from another one onto that other one as a step has changed it since (see
+ * {@link adopt}). A row answered `{ ...panel, title }` from the panel it saw, and the step has since folded a new level
+ * into `panel.knob`. The adopted answer is a panel with the new title that holds the knob as the step left it.
+ *
+ * An instance's origin is the instance a row built, or the one built from the target's initial props. The engine's
+ * rebuild of a node around changed nested states keeps its base's origin (see {@link rebuild}). Any other new instance
+ * is its own origin.
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
@@ -26,12 +36,14 @@ export type Position = { readonly prop: string } | { readonly prop: string; read
 /** A node of the tree: a top-level state's name and the positions that lead from it to the node. */
 export type Path = { readonly state: string; readonly positions: readonly Position[] };
 
-/** One handler call of a step: the node's instance (for an exit, the instance it leaves) and its key in its parent's
- * Items (undefined at the top level and for a single nested state). `name` names it in the log. */
+/** One handler call of a step. */
 export type HandlerCall = {
   path: Path;
+  /** The node's path as the log names it (see {@link pathName}). */
   name: string;
+  /** The node's instance; for an exit, the instance it leaves. */
   instance: StateInstance;
+  /** The node's key in its parent's Items; undefined at the top level and for a single nested state. */
   key: unknown;
 };
 
@@ -40,7 +52,9 @@ export type StateChange = {
   path: Path;
   /** The node's path as the log names it (see {@link pathName}): the state's name for a top-level state. */
   stateName: string;
+  /** The node before the step. */
   old: StateInstance | undefined;
+  /** The node after the step. */
   next: StateInstance | undefined;
 };
 
@@ -101,17 +115,17 @@ export function pathName(path: Path): string {
 }
 
 /**
- * The value `x` holds in its own data property `prop`; undefined for a getter. A getter is a value the parser
- * derived from the props: the engine never calls it, so it is no position, and a rebuild keeps it.
+ * The value `x` holds in its own data property `prop`; undefined for a getter. A getter is a value the parser derived
+ * from the props. The engine never calls it, so it is no position, and a rebuild keeps it.
  */
 function heldIn(x: object, prop: string): unknown {
   return Object.getOwnPropertyDescriptor(x, prop)?.value;
 }
 
 /**
- * The positions of the nested states `x` holds in the props its definition's `.holds()` declares, in the order of its
- * own props, and for an Items prop in the Items' order; none for undefined. Every other prop is data: building an
- * instance refuses a nested state there (see `.holds()`).
+ * The positions of the nested states `x` holds in the props its definition's `.holds()` declares; none for undefined.
+ * They come in the order of its own props, and within an Items prop in the Items' order. Every other prop is data:
+ * building an instance refuses a nested state there (see `.holds()`).
  */
 export function childPositions(x: StateInstance | undefined): Position[] {
   const positions: Position[] = [];
@@ -165,8 +179,10 @@ export function heldAt(x: StateInstance | undefined, positions: readonly Positio
   return positions.reduce<StateInstance | undefined>((node, position) => valueAt(node, position), x);
 }
 
-/** The definitions `states` and those their `.holds()` declare, at any depth, each once, in pre-order: the definitions
- * a flow of `states` can hold, as a tool reads them without an instance. */
+/**
+ * The definitions `states` and those their `.holds()` declare, at any depth, each once, in pre-order. These are the
+ * definitions a flow of `states` can hold, as a tool reads them without an instance.
+ */
 export function declaredTree(states: readonly AnyDefinition[]): Set<AnyDefinition> {
   const defs = new Set<AnyDefinition>();
   for (const def of states) {
@@ -189,14 +205,21 @@ function addDeclaredTree(def: AnyDefinition, defs: Set<AnyDefinition>): void {
   }
 }
 
-/** A DisposableBox a node holds: the node, by its path, and the own prop that holds the box. */
-export type Place = { box: DisposableBox<any>; path: Path; prop: string };
+/** A DisposableBox a node holds. */
+export type Place = {
+  box: DisposableBox<any>;
+  /** Where the node that holds it is. */
+  path: Path;
+  /** The node's own prop that holds it. */
+  prop: string;
+};
 
 /**
- * Adds to `places` each DisposableBox that `x`, the node at `path`, holds in an own enumerable string-keyed prop, and
- * those of the nested states it holds in its props, directly or in an Items, at any depth. Each prop is read once,
- * through its descriptor, so no getter runs (see heldIn); a box inside an array or an object in a prop is not looked
- * for. `x` may also be an outcome's data, read the same way.
+ * Adds to `places` each DisposableBox that `x`, the node at `path`, holds in an own enumerable string-keyed prop. It
+ * adds those of the nested states it holds in its props too, directly or in an Items, at any depth.
+ * - Each prop is read once, through its descriptor, so no getter runs (see heldIn).
+ * - A box inside an array or an object in a prop is not looked for.
+ * - `x` may also be an outcome's data, read the same way.
  */
 export function addPlaces(x: object | null | undefined, path: Path, places: Place[]): void {
   // for-in visits the enumerable string keys, inherited ones too, which have no own descriptor; and it builds no array.
@@ -223,29 +246,29 @@ export function placesIn(snapshot: FlowSnapshot): Place[] {
   return places;
 }
 
-/**
- * The instance an engine rebuild was made from, for each instance {@link rebuild} made; see {@link originOf}.
- * A WeakMap, so it holds no instance alive.
- */
+/** The origin of each instance {@link rebuild} made (see {@link originOf}). A WeakMap: it holds no instance alive. */
 const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
- * The instance a reducer (or the target's initial props) built, of which `x` is `x` itself or an engine rebuild
- * that only swapped nested states. Two instances of one origin differ only in their nested states, so a rebuild is
- * no decision of the step's on that node: findLostChange, and failureOutcomes in step.ts, tell the two apart by it.
+ * The origin of `x` (see the module's header). Two instances of one origin differ only in their nested states, so a
+ * rebuild is no decision of the step's on that node. findLostChange and failureOutcomes (step.ts) use it to tell a
+ * rebuild from a decision.
  */
 export function originOf(x: StateInstance): StateInstance {
   return rebuiltFrom.get(x) ?? x;
 }
 
 /**
- * A new instance of `base`'s variant with `base`'s props and, at each given position, the given nested state;
- * every position must hold a nested state in `base`. It runs no user code, so it cannot throw where a step has no
- * branch for a throw: the props passed the parser and sealProps when `base` was built, so they are copied by their
- * descriptors, a getter as a getter and none called, onto an object with the prototype the parser's output had,
- * which the factory requires to be Object.prototype or null. An Items position is swapped with
- * {@link replaceItem}, which keeps the Items' order and runs no key function, and the instance is made by
- * {@link instantiate}, as the factory makes it. The result has `base`'s origin.
+ * A new instance of `base`'s variant with `base`'s props and, at each given position, the given nested state. Every
+ * position must hold a nested state in `base`. The result has `base`'s origin.
+ *
+ * It runs no user code, so it cannot throw where a step has no branch for a throw:
+ * - The props passed the parser and sealProps when `base` was built. So they are copied by their descriptors, a getter
+ *   as a getter and none called.
+ * - They go onto an object with the prototype the parser's output had, which the factory requires to be
+ *   Object.prototype or null.
+ * - An Items position is swapped with {@link replaceItem}, which keeps the Items' order and runs no key function.
+ * - The instance is made by {@link instantiate}, as the factory makes it.
  */
 export function rebuild(base: StateInstance, subs: ReadonlyArray<readonly [Position, StateInstance]>): StateInstance {
   const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(base);
@@ -267,9 +290,9 @@ export function rebuild(base: StateInstance, subs: ReadonlyArray<readonly [Posit
 }
 
 /**
- * `snapshot` with `x` at `path`, frozen. The nodes above `path` are rebuilt around it (see {@link rebuild}), so
- * they keep their origin. Every position of `path` must hold a nested state in `snapshot`. When `x` is the node
- * there already, nothing changes: the result is `snapshot` itself.
+ * `snapshot` with `x` at `path`, frozen. The nodes above `path` are rebuilt around it (see {@link rebuild}), so they
+ * keep their origin. Every position of `path` must hold a nested state in `snapshot`. When `x` is the node there
+ * already, nothing changes: the result is `snapshot` itself.
  */
 export function replaceAt(snapshot: FlowSnapshot, path: Path, x: StateInstance): FlowSnapshot {
   if (instanceAt(snapshot, path) === x) {
@@ -286,11 +309,13 @@ export function replaceAt(snapshot: FlowSnapshot, path: Path, x: StateInstance):
 }
 
 /**
- * The node `d` as a face of the reducers' answers composes it: `pick` of its own
- * answer, or else `held`, what its composed parent holds at its position (the committed node at the top
- * level), with each decided node below composed into it at its position. So an answer below lands inside
- * whatever an answer above it put there, and a node an answer above replaced stays replaced. Every position of
- * `d.below` exists in the base: the plan's conflict check ({@link findLostAnswer}) passed first.
+ * The node `d` as a face composes it, with each decided node below composed into it at its position.
+ * - Its base is `pick` of its own answer, or else `held`: what its composed parent holds at its position, the committed
+ *   node at the top level.
+ * - So an answer below lands inside whatever an answer above it put there, and a node an answer above replaced stays
+ *   replaced.
+ * - Every position of `d.below` exists in the base: findConflict in plan.ts checked it first (see
+ *   {@link findLostAnswer}).
  */
 export function compose(d: Decided, pick: (answer: Answer) => StateInstance, held: StateInstance): StateInstance {
   const base = d.answer !== null ? pick(d.answer) : held;
@@ -319,11 +344,12 @@ export function face(
 }
 
 /**
- * The first node below `d`, at any depth, whose own reducer answered and which `x`, what a reducer answered for `d`'s
- * node, does not hold at that node's position as the instance its reducer ran on; null when `x` keeps every one.
- * `x` may replace a node on the way that did not answer, as long as the replacement holds the answered node, so
- * the answer below still lands in it. Removing that node, or the answered one, or holding a copy of it,
- * loses the answer: two reducers would decide one state.
+ * The first node below `d`, at any depth, whose own row answered and which `x` loses; null when `x` keeps every one.
+ * `x` is what a row answered for `d`'s node. It keeps an answered node when it holds, at that node's position, the
+ * instance the node's row ran on.
+ * - `x` may replace a node on the way that did not answer, as long as the replacement holds the answered node. The
+ *   answer below then still lands in it.
+ * - Removing that node or the answered one, or holding a copy of it, loses the answer: two rows would decide one state.
  */
 export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decided | null {
   for (const { position, decided } of d.below) {
@@ -344,13 +370,18 @@ export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decide
 }
 
 /**
- * The path of the first node at or below `before`, the node at `path` before a step, that the step changed and that
- * `x`, another state's answer to an outcome with data built from `before`, would decide again; null when there is none.
- * `cur` is the node at `path` as the step left it. A node the step left as it was (`cur` is `before`) has nothing to
- * lose. A node it removed, or gave an instance of another origin (a reducer's, not a rebuild around its nested states),
- * the step decided, so an answer there would decide that state twice. Below a node the step only rebuilt, a child that
- * `x` keeps as `before` holds it loses nothing, since adopt brings the step's version in; one that `x` replaced or
- * dropped is looked at the same way, as `x`'s own child.
+ * The path of the first node at or below `before` that the step changed and that `x` would decide again; null when
+ * there is none. `before` is the node at `path` before the step, and `cur` that node as the step left it. `x` is
+ * another state's answer to an outcome with data, built from `before`.
+ * - A node the step left as it was (`cur` is `before`) loses nothing.
+ * - A node the step removed, or gave an instance of another origin, the step decided: an answer there decides it twice.
+ * - Below a node the step only rebuilt, a child that `x` keeps as `before` holds it loses nothing: adopt brings in the
+ *   step's version (answerOutcome in step.ts). A child that `x` replaced or dropped goes through these rules again at
+ *   its own path.
+ *
+ * For example, the step folds a new level into `panel.knob`, and rebuilds `panel` around it. Another state's row
+ * answers `{ ...panel, title }` from the panel before the step: it keeps the old knob, so nothing is lost. Had it
+ * answered a knob of its own, findLostChange would return the path of `panel.knob`.
  */
 export function findLostChange(
   x: StateInstance | undefined,
@@ -396,21 +427,23 @@ function holdsTransitional(x: StateInstance): boolean {
 
 /**
  * The path of the first node in a transitional variant at or below `next`, the node at `path`, in pre-order; null when
- * there is none. `prev` is the node at `path` in the snapshot `next` was made from, undefined for none. Where `next` is
- * that same instance, the walk goes below it only when it holds a transitional node (see {@link holdsTransitional}), as
- * a committed snapshot can: an aborted transition's temp, or a temp kept because the step after it threw. A new
- * instance enters the memo only when a later dispatch finds it unchanged: writing every new instance measured slower.
- * With `strict` the walk never goes below an instance `next` keeps from `prev`: `next` is another state's answer to a
- * outcome with data, built from `prev` as it was before the step, and what it keeps of it is not its decision, since
- * the step's own version of that node takes its place (see {@link adopt}).
+ * there is none. `prev` is the node at `path` in the snapshot `next` was made from, undefined for none.
+ * - Where `next` is `prev` itself, the walk goes below it only when it holds a transitional node (see
+ *   {@link holdsTransitional}). A committed snapshot can hold one: an aborted transition's temp state, or a temp state
+ *   kept because the step after it threw.
+ * - Fast path: transitionalWithin records an instance only when a later dispatch finds it unchanged. Recording every
+ *   new instance measured slower.
+ * - With `keptNodesAreAdopted`, the walk never goes below an instance `next` keeps from `prev`. findAnswerError in
+ *   step.ts sets it: there `next` is another state's answer to an outcome, and adopt puts the step's own version in
+ *   place of what it kept.
  */
 export function findTransitional(
   prev: StateInstance | undefined,
   next: StateInstance,
   path: Path,
-  strict = false,
+  keptNodesAreAdopted = false,
 ): Path | null {
-  if (prev === next && (strict || !holdsTransitional(next))) {
+  if (prev === next && (keptNodesAreAdopted || !holdsTransitional(next))) {
     return null;
   }
   if (next[VARIANT][IS_TRANSITIONAL]) {
@@ -421,7 +454,7 @@ export function findTransitional(
       valueAt(prev, position),
       valueAt(next, position) as StateInstance,
       below(path, position),
-      strict,
+      keptNodesAreAdopted,
     );
     if (found !== null) {
       return found;
@@ -430,14 +463,19 @@ export function findTransitional(
   return null;
 }
 
-/** A node a step enters in an asynchronous variant: where, and the instance entered. */
-export type AsynchronousEntry = { path: Path; entered: StateInstance };
+/** A node a step enters in an asynchronous variant. */
+export type AsynchronousEntry = {
+  path: Path;
+  entered: StateInstance;
+};
 
 /**
  * The first node that the step from `prev` to `next`, the node at `path` before and after, enters in an asynchronous
- * variant, in pre-order; null when it enters none. A step enters a node where it puts another variant, of the node's
- * definition or of another, or fills an empty position (see {@link diffNode}); the same instance enters nothing, here
- * or below. A node in an asynchronous variant is entered only as the next of a declared transition, whose work is its
+ * variant, in pre-order; null when it enters none.
+ * - A step enters a node where it puts another variant there, of the node's definition or of another, or fills an
+ *   empty position (see {@link diffNode}).
+ * - The same instance enters nothing, here or below.
+ * A node in an asynchronous variant is entered only as the next state of a declared transition, whose work is its
  * transition handlers.
  */
 export function findAsynchronousEntry(
@@ -487,11 +525,13 @@ export function findTransitionalIn(from: FlowSnapshot, to: FlowSnapshot): Path |
 }
 
 /**
- * `x`, an instance a reducer built from `built`, with what it shares with `built` taken from `cur`, `built` as a step
- * committed it: there the answers below it and the outcomes with data folded into them stand in place. So a child the
- * reducer kept as it was (`...s`) comes as it stands in `cur`, and a node the reducer built anew stays, with the same
- * rule applied below it. When `x` is `built` itself, it is `cur`. Where `cur` holds no node at a position of `x` (a
- * failedFace that dropped it, see plan.ts), `x`'s own child stays. Runs no user code.
+ * `x`, an instance a row built from `built`, with what it shares with `built` taken from `cur`. `cur` is `built` as a
+ * step committed it, with the answers below it and the outcomes folded into them in place. Runs no user code.
+ * - When `x` is `built` itself, the result is `cur`.
+ * - A child the row kept as it was (`...s`) comes as it stands in `cur`.
+ * - A node the row built anew stays, with the same rule applied below it.
+ * - Where `cur` holds no node at a position of `x`, `x`'s own child stays. The failed step of an abort may have
+ *   dropped it (failedStepFace in plan.ts).
  */
 export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
   if (x === built) {
@@ -511,12 +551,13 @@ export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance
 }
 
 /**
- * Adds to `diff` what the step from `prev` to `next`, the node at `path` before and after, does there and below: the
- * same instance does nothing, here or below. Another instance of the same variant updates, an engine rebuild around
- * changed nested states included. Anything else (another variant, a position that appears or empties, another
- * definition at a position) exits `prev` if there is one and enters `next` if there is one. Then the
- * positions of `prev`, and those only `next` has, in order. Calls and changes come in pre-order: the caller reverses
- * each tree's exits so children exit first.
+ * Adds to `diff` what the step from `prev` to `next`, the node at `path` before and after, does there and below:
+ * - the same instance does nothing, here or below;
+ * - another instance of the same variant updates, an engine rebuild around changed nested states included;
+ * - anything else exits `prev` if there is one and enters `next` if there is one: another variant, a position that
+ *   appears or empties, another definition at a position.
+ * Then it goes to the positions of `prev`, and to those only `next` has, in order. Calls and changes come in
+ * pre-order: the caller reverses each tree's exits so that children exit first.
  */
 export function diffNode(
   prev: StateInstance | undefined,
