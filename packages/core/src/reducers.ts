@@ -6,9 +6,9 @@
  * - the rows that fold, into their own nodes, the outcomes with data a step's handlers answer, and FAILURE's data in
  *   the failed step (see fold).
  * - the rows by which other states take an outcome, read as answers on the snapshot the step started from (see
- *   reduceOutcome).
- * - the row by which a node takes an outcome its background handler answered, read as an answer on the committed
- *   snapshot (see reduceOutcome).
+ *   reduceOutcomeInStep).
+ * - the rows by which a node and other states take an outcome a background handler answered, read as answers on the
+ *   committed snapshot (see reduceBackgroundAnswer).
  *
  * Its words: a row and fold (outcomes.ts); an answer, a step and the failed step (flow.ts); a background handler
  * (BackgroundSpec in outcomes.ts).
@@ -91,8 +91,7 @@ export type Reduction = {
  *   for the same signal.
  * - A nested node's reducer gets its parent's instance in that snapshot as ctx.parent, and its key in its parent's
  *   Items as ctx.key.
- * - Every reducer runs, and their verdicts merge in that order (see Result.merge). An answer counts as OK: a refusal
- *   wins over every answer, and an answer over Ignored.
+ * - Every reducer runs. The verdicts of those that did not answer merge in that order (see Result.merge).
  * - `known` keeps each state's reducers by name (see {@link reducersOf}).
  * - With `byValue`, an answer whose next is of its node's variant with equal props counts as the node's instance
  *   (see {@link normalize}).
@@ -107,8 +106,7 @@ export function reduce(
   byValue: boolean,
 ): Reduction | Result {
   const answers: Answer[] = [];
-  // The verdicts of the reducers that did not answer. The answers' OK takes part in the merge through the checks
-  // below: a refusal among these verdicts wins over it, and it wins over their Ignored.
+  // The verdicts of the reducers that did not answer.
   const verdicts: Result[] = [];
   const decided = new Map<string, Decided>();
   const name = signal[Symbol.toStringTag];
@@ -130,9 +128,11 @@ export function reduce(
   }
 
   const merged = mergeResults(verdicts);
+  // Any refusal wins over every answer.
   if (merged.in(ResultKind.Rejected, ResultKind.Error)) {
     return merged;
   }
+  // Otherwise an answer beats Ignored, so Ignored is the result only when no reducer answered.
   if (answers.length === 0) {
     // When no variant has a reducer, a bare Ignored would not tell whether the state or the signal is wrong.
     const variants = states.map((def) => String(snapshot[getName(def)][VARIANT]));
@@ -145,30 +145,81 @@ export function reduce(
 }
 
 /**
- * Runs the rows by which the states take an outcome that the node at `call` answered: the row of the outcome's name
- * that each node of `snapshot` has (see {@link reducersOf}). They run as a signal's reducers do (see {@link reduce}),
- * with the outcome's data in the place of the signal.
- * - The answering node takes the outcome only when a background handler answered it: then the node's own row answers
- *   as a signal's row, so it may move the node or declare a transition. Inside a step the node folds it (see
- *   {@link fold}).
- * - The other nodes of the answering node's state never take it (see the skip in the loop).
- * - Every node of another state answers with a next only. A transition, a failed state or a call is an Error (see
- *   asNextOnly).
+ * Runs the rows by which other states take `outcome`, an outcome with data that a handler answered inside a step. The
+ * answering node folds it itself (see {@link fold}). The rows run on `stepStart`, the snapshot the step started from
+ * (see {@link takeOutcome}).
  *
- * @param backgroundAnswerName - How the log names a background handler's answer (`<handler id>:<outcome>`); null for an
- *   outcome answered inside a step.
- * @returns The merged refusal (Rejected or Error), which refuses the step. For a background handler's answer no row
- *   took, Ignored, as for a signal. Otherwise the answers, none when no node took the outcome. A row that answers
- *   Ignored adds no answer.
+ * @returns The merged refusal (Rejected or Error), which refuses the step. Otherwise the answers, none when no node
+ *   took the outcome.
  */
-export function reduceOutcome(
+export function reduceOutcomeInStep(
   states: readonly StateDefinition[],
-  snapshot: FlowSnapshot,
-  { call, name, data }: OutcomeWithData,
-  backgroundAnswerName: string | null,
+  stepStart: FlowSnapshot,
+  outcome: OutcomeWithData,
   known: Map<string, TreeReducers>,
   byValue: boolean,
 ): Reduction | Result {
+  const answeringNodeTakesIt = false;
+  const { reduction, verdicts } = takeOutcome(states, stepStart, outcome, known, byValue, answeringNodeTakesIt);
+  const merged = mergeResults(verdicts);
+  return merged.in(ResultKind.Rejected, ResultKind.Error) ? merged : reduction;
+}
+
+/**
+ * Runs the rows by which the answering node and other states take `outcome`, a background handler's answer. The rows
+ * run on `committed`, the committed snapshot (see {@link takeOutcome}). The answering node's own row answers as a
+ * signal's row does, so it may move the node or declare a transition.
+ *
+ * @param answerName - How the log names the answer (`<handler id>:<outcome>`). The message of SF064, which says that no
+ *   variant has a row for the answer, names it.
+ * @returns As {@link reduce} does for a signal: the merged refusal (Rejected or Error); Ignored when no row answered;
+ *   otherwise the reduction.
+ */
+export function reduceBackgroundAnswer(
+  states: readonly StateDefinition[],
+  committed: FlowSnapshot,
+  outcome: OutcomeWithData,
+  answerName: string,
+  known: Map<string, TreeReducers>,
+  byValue: boolean,
+): Reduction | Result {
+  const answeringNodeTakesIt = true;
+  const { reduction, verdicts } = takeOutcome(states, committed, outcome, known, byValue, answeringNodeTakesIt);
+  const merged = mergeResults(verdicts);
+  if (merged.in(ResultKind.Rejected, ResultKind.Error)) {
+    return merged;
+  }
+  if (reduction.answers.length === 0) {
+    // When no variant has a row for the answer (SF064), the message names the variants: a bare Ignored would not tell
+    // whether the state or the answer is wrong.
+    const variants = states.map((def) => String(committed[getName(def)][VARIANT]));
+    return verdicts.length > 0
+      ? merged
+      : Verdict.ignored("SF064", `no reducer for ${answerName} in ${variants.join(", ")}`);
+  }
+  return reduction;
+}
+
+/**
+ * Runs the row of `outcome`'s name that each node of `snapshot` has (see {@link reducersOf}), as a signal's reducers
+ * run (see {@link reduce}), with the outcome's data in the place of the signal. The node at `outcome.call` answered it.
+ * - Without `answeringNodeTakesIt`, no node of the answering node's state takes it: that node folds it itself (see
+ *   {@link fold}).
+ * - With it, that node's own row answers as a signal's row does, not held to a next only. The other nodes of its state
+ *   never take it.
+ * - Every node of another state answers with a next only. A transition, a failed state or a call is an Error (see
+ *   asNextOnly).
+ *
+ * @returns The answers as a reduction, and the verdicts of the rows that did not answer, unmerged.
+ */
+function takeOutcome(
+  states: readonly StateDefinition[],
+  snapshot: FlowSnapshot,
+  { call, name, data }: OutcomeWithData,
+  known: Map<string, TreeReducers>,
+  byValue: boolean,
+  answeringNodeTakesIt: boolean,
+): { reduction: Reduction; verdicts: Result[] } {
   const answers: Answer[] = [];
   const verdicts: Result[] = [];
   const decided = new Map<string, Decided>();
@@ -177,15 +228,15 @@ export function reduceOutcome(
     const state = getName(def);
     for (const reducible of reducersOf(known, snapshot[state], state).outcomes[name] ?? []) {
       const { instance, path } = reducible;
-      const takenByOwnRow = backgroundAnswerName !== null && samePath(path, call.path);
+      const isOwnRow = answeringNodeTakesIt && samePath(path, call.path);
       // An outcome belongs to the node whose handler answered it, so no other node of its state takes it
       // (outcomes.spec.ts, "a sibling of the same state does not take a node's outcome").
-      if (instance[VARIANT][DEF] === answeringState && !takenByOwnRow) {
+      if (instance[VARIANT][DEF] === answeringState && !isOwnRow) {
         continue;
       }
       const where = () => `${pathName(path)}: the row ${name} of ${String(instance[VARIANT])}`;
       const returned = runReducer(reducible, data, snapshot, where, byValue);
-      const verdict = returned instanceof Result || takenByOwnRow ? returned : asNextOnly(returned, where);
+      const verdict = returned instanceof Result || isOwnRow ? returned : asNextOnly(returned, where);
       if (verdict instanceof Result) {
         verdicts.push(verdict);
         continue;
@@ -196,20 +247,8 @@ export function reduceOutcome(
       answers.push(answer);
     }
   }
-  const merged = mergeResults(verdicts);
-  if (merged.in(ResultKind.Rejected, ResultKind.Error)) {
-    return merged;
-  }
-  if (backgroundAnswerName !== null && answers.length === 0) {
-    // As for a signal (see reduce): the merged Ignored when some row ran, or SF064 naming the variants when none
-    // took it.
-    const variants = states.map((def) => String(snapshot[getName(def)][VARIANT]));
-    return verdicts.length > 0
-      ? merged
-      : Verdict.ignored("SF064", `no reducer for ${backgroundAnswerName} in ${variants.join(", ")}`);
-  }
   const declared = answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null);
-  return { decided, answers, declared };
+  return { reduction: { decided, answers, declared }, verdicts };
 }
 
 /**
@@ -261,9 +300,11 @@ type Reducible = {
 
 /**
  * The rows of one top-level state's tree, by name, each name's in pre-order (see {@link addReducers}). They stay right
- * while the state holds `top` and defineFlow has filled none of `unfilledRecords`:
+ * while the state holds `top` and no record in `unfilledRecords` is frozen:
  * - an instance is frozen and holds the same nested states for life;
- * - defineFlow fills a variant's two row records once, and freezes them.
+ * - defineFlow may fill a variant's records after its instances exist. It fills its signal record and its outcome
+ *   record together, once, and freezes each as it fills it. So a frozen record is a filled one, and an unfrozen
+ *   signal record marks both as unfilled.
  */
 export type TreeReducers = {
   /** The top-level instance whose tree was walked. */
@@ -283,7 +324,7 @@ export type TreeReducers = {
  */
 function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state: string): TreeReducers {
   const kept = known.get(state);
-  // A record that defineFlow filled since the walk is frozen now, and the kept lists lack its rows.
+  // The kept lists lack the rows of a record defineFlow filled since the walk.
   if (kept !== undefined && kept.top === top && kept.unfilledRecords.every((record) => !Object.isFrozen(record))) {
     return kept;
   }
@@ -293,8 +334,7 @@ function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state:
   const unfilledRecords: object[] = [];
   const visit = (instance: StateInstance, path: Path, parent: StateInstance | undefined, key: unknown): void => {
     const variant = instance[VARIANT];
-    // Each record once, so a variant that many nodes share is checked once per dispatch. defineFlow freezes a
-    // variant's outcome rows together with its signal record, so the signal record tells for both.
+    // Each record once, so a variant that many nodes share is checked once per dispatch.
     if (!Object.isFrozen(variant[SIGNAL_REDUCERS]) && !unfilledRecords.includes(variant[SIGNAL_REDUCERS])) {
       unfilledRecords.push(variant[SIGNAL_REDUCERS]);
     }
@@ -431,12 +471,8 @@ function normalize(
   element: KeyedElement | undefined,
   byValue: boolean,
 ): ReducerAnswer | Result {
-  if (isThenable(returned)) {
-    // Read as props it would commit an instance with none; and its rejection, which nothing awaits, is swallowed.
-    Promise.resolve(returned).catch(() => {});
-    return Verdict.error(new StateFlowError("SF059", `${where()} returned a promise; reducers are synchronous`));
-  }
   let answer: ReducerAnswer;
+  // Unlike a fold's row (see foldOne), a signal's row may answer a StateResult.
   if (returned instanceof StateResult) {
     // A call has no answer of its own, so this comes first: its node stays as it is.
     if (returned.call !== null) {
@@ -446,14 +482,17 @@ function normalize(
       return returned;
     }
     answer = returned.answer;
-  } else if (isState(returned)) {
-    answer = { next: returned, failed: undefined, transition: null };
-  } else if (typeof returned === "object" && returned !== null && !(returned instanceof Result)) {
-    // Props; a StateResult or an engine result is an object too, but no props.
-    answer = { next: before[VARIANT](returned), failed: undefined, transition: null };
   } else {
-    return Verdict.error(new StateFlowError("SF060", `${where()} returned no StateResult, instance or props`));
+    const returnedNode = readInstance(returned, before, where);
+    if (returnedNode instanceof Result) {
+      return returnedNode;
+    }
+    if (returnedNode === undefined) {
+      return Verdict.error(new StateFlowError("SF060", `${where()} returned no StateResult, instance or props`));
+    }
+    answer = { next: returnedNode, failed: undefined, transition: null };
   }
+  // Unlike a fold's row, a signal's row may answer another variant of its node's state, never another state.
   const def = before[VARIANT][DEF];
   if (answer.next[VARIANT][DEF] !== def) {
     return Verdict.error(
@@ -472,6 +511,33 @@ function normalize(
   return byValue && next !== before && next[VARIANT] === before[VARIANT] && sameProps(next, before)
     ? { ...answer, next: before }
     : answer;
+}
+
+/**
+ * What a row that ran on `before` returned, read as an instance, as {@link normalize} and {@link foldOne} both read it:
+ * - an instance is itself;
+ * - props build an instance of `before`'s variant. A parser's throw is not caught here: the caller's try makes it the
+ *   row's Error;
+ * - a promise is an Error (SF059): rows are synchronous;
+ * - a StateResult is undefined, as anything else is: only normalize reads one, before it calls this.
+ */
+function readInstance(
+  returned: unknown,
+  before: StateInstance,
+  where: () => string,
+): StateInstance | Result | undefined {
+  if (isThenable(returned)) {
+    // Read as props it would commit an instance with none; and its rejection, which nothing awaits, is swallowed.
+    Promise.resolve(returned).catch(() => {});
+    return Verdict.error(new StateFlowError("SF059", `${where()} returned a promise; reducers are synchronous`));
+  }
+  if (isState(returned)) {
+    return returned;
+  }
+  // Props; a StateResult or an engine result is an object too, but no props.
+  return typeof returned === "object" && returned !== null && !(returned instanceof Result)
+    ? before[VARIANT](returned)
+    : undefined;
 }
 
 /**
@@ -604,18 +670,15 @@ function foldOne(snapshot: FlowSnapshot, { call, name, data }: OutcomeToFold): S
     const parentPath = above(call.path);
     const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
     const returned: unknown = runInReducer(() => reducer(cur, data, reducerContext(snapshot, parent, call.key)));
-    if (isThenable(returned)) {
-      Promise.resolve(returned).catch(() => {});
-      return Verdict.error(new StateFlowError("SF059", `${where} returned a promise; reducers are synchronous`));
+    const returnedNode = readInstance(returned, cur, () => where);
+    if (returnedNode instanceof Result) {
+      return returnedNode;
     }
-    // Props, like a signal reducer's; a StateResult or an engine result is an object too, but no props.
-    const returnedNode =
-      typeof returned === "object" && returned !== null && !isState(returned) && !(returned instanceof Result)
-        ? variant(returned)
-        : returned;
-    if (!isState(returnedNode) || returnedNode[VARIANT] !== variant) {
+    // A fold's row keeps its node's variant: a StateResult (undefined here) or another variant is refused.
+    if (returnedNode === undefined || returnedNode[VARIANT] !== variant) {
+      const what = String(returnedNode ?? returned);
       return Verdict.error(
-        new StateFlowError("SF061", `${where} returned ${String(returnedNode)}, not an instance of ${String(variant)}`),
+        new StateFlowError("SF061", `${where} returned ${what}, not an instance of ${String(variant)}`),
       );
     }
     if (!sameNestedStates(cur, returnedNode)) {

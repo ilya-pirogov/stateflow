@@ -272,7 +272,7 @@ export type StateVariant<
    * - an outcome a handler of this variant answered inside a step, and FAILURE: a fold row (FoldRow in rows.ts), which
    *   returns props. foldOne in reducers.ts runs it.
    * - a background handler's answer, or another state's outcome: a row that answers as a signal's row does.
-   *   reduceOutcome in reducers.ts runs it.
+   *   reduceOutcomeInStep and reduceBackgroundAnswer in reducers.ts run it.
    * The rows are typed as returning unknown, since the record holds both kinds.
    */
   readonly [OUTCOME_ROWS]: Readonly<

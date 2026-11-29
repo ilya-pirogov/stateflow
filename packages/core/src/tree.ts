@@ -233,9 +233,9 @@ export function placesIn(snapshot: FlowSnapshot): Place[] {
 const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
- * The origin of `x` (see the head of flow.ts). Two instances of one origin differ only in their nested states, so a
- * rebuild is no decision of the step's on that node. findLostChange and failureOutcomes (step.ts) use it to tell a
- * rebuild from a decision.
+ * The origin of `x` (see the head of flow.ts). It exists so a step can tell a node a row decided from one the engine
+ * only rebuilt around new children: findLostChange and failureOutcomes (step.ts) compare origins. Two instances of one
+ * origin differ only in their nested states.
  */
 export function originOf(x: StateInstance): StateInstance {
   return rebuiltFrom.get(x) ?? x;
@@ -356,14 +356,40 @@ export function findLostAnswer(x: StateInstance | undefined, d: Decided): Decide
 }
 
 /**
+ * `x`, an instance a row built from `built`, with what it shares with `built` taken from `cur`. `cur` is `built` as a
+ * step committed it, with the answers below it and the outcomes folded into them in place. Runs no user code.
+ * - When `x` is `built` itself, the result is `cur`.
+ * - A child the row kept as it was (`...s`) comes as it stands in `cur`.
+ * - A node the row built anew stays, with the same rule applied below it.
+ * - Where `cur` holds no node at a position of `x`, `x`'s own child stays. The failed step of an abort may have
+ *   dropped it (failedStepFace in plan.ts).
+ */
+export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
+  if (x === built) {
+    return cur;
+  }
+  const subs: Array<[Position, StateInstance]> = [];
+  for (const position of childPositions(x)) {
+    const child = valueAt(x, position) as StateInstance;
+    const builtChild = valueAt(built, position);
+    const curChild = valueAt(cur, position);
+    const adopted = builtChild === undefined || curChild === undefined ? child : adopt(child, builtChild, curChild);
+    if (adopted !== child) {
+      subs.push([position, adopted]);
+    }
+  }
+  return subs.length > 0 ? rebuild(x, subs) : x;
+}
+
+/**
  * The path of the first node at or below `before` that the step changed and that `x` would decide again; null when
- * there is none. `before` is the node at `path` before the step, and `cur` that node as the step left it. `x` is
- * another state's answer to an outcome with data, built from `before`.
+ * there is none. It finds what {@link adopt}, above, cannot keep, so findAnswerError (step.ts) refuses it before
+ * answerOutcome adopts `x`. `before` is the node at `path` before the step, and `cur` that node as the step left it.
+ * `x` is another state's answer to an outcome with data, built from `before`.
  * - A node the step left as it was (`cur` is `before`) loses nothing.
  * - A node the step removed, or gave an instance of another origin, the step decided: an answer there decides it twice.
  * - Below a node the step only rebuilt, a child that `x` keeps as `before` holds it loses nothing: adopt brings in the
- *   step's version (answerOutcome in step.ts). A child that `x` replaced or dropped goes through these rules again at
- *   its own path.
+ *   step's version. A child that `x` replaced or dropped goes through these rules again at its own path.
  *
  * For example, the step folds a new level into `panel.knob`, and rebuilds `panel` around it. Another state's row
  * answers `{ ...panel, title }` from the panel before the step: it keeps the old knob, so nothing is lost. Had it
@@ -395,7 +421,8 @@ export function findLostChange(
 /**
  * Whether each instance asked about is in a transitional variant or holds a node in one, at any depth. An instance is
  * frozen and holds the same nested states for life, so the answer never changes. A WeakMap, so it holds no instance
- * alive.
+ * alive. findTransitional asks only about an instance it finds unchanged, so an instance is recorded only when a later
+ * dispatch finds it unchanged. Recording every new instance measured slower.
  */
 const transitionalWithin = new WeakMap<StateInstance, boolean>();
 
@@ -417,19 +444,16 @@ function holdsTransitional(x: StateInstance): boolean {
  * - Where `next` is `prev` itself, the walk goes below it only when it holds a transitional node (see
  *   {@link holdsTransitional}). A committed snapshot can hold one: an aborted transition's temp state, or a temp state
  *   kept because the step after it threw.
- * - Fast path: transitionalWithin records an instance only when a later dispatch finds it unchanged. Recording every
- *   new instance measured slower.
- * - With `keptNodesAreAdopted`, the walk never goes below an instance `next` keeps from `prev`. findAnswerError in
- *   step.ts sets it: there `next` is another state's answer to an outcome, and adopt puts the step's own version in
- *   place of what it kept.
+ * - With `skipKeptNodes`, the walk never goes below an instance `next` keeps from `prev`.
  */
 export function findTransitional(
   prev: StateInstance | undefined,
   next: StateInstance,
   path: Path,
-  keptNodesAreAdopted = false,
+  skipKeptNodes = false,
 ): Path | null {
-  if (prev === next && (keptNodesAreAdopted || !holdsTransitional(next))) {
+  // Fast path: an unchanged node is not walked unless holdsTransitional finds a transitional node in it.
+  if (prev === next && (skipKeptNodes || !holdsTransitional(next))) {
     return null;
   }
   if (next[VARIANT][IS_TRANSITIONAL]) {
@@ -440,7 +464,7 @@ export function findTransitional(
       valueAt(prev, position),
       valueAt(next, position) as StateInstance,
       below(path, position),
-      keptNodesAreAdopted,
+      skipKeptNodes,
     );
     if (found !== null) {
       return found;
@@ -508,32 +532,6 @@ export function findTransitionalIn(from: FlowSnapshot, to: FlowSnapshot): Path |
     }
   }
   return null;
-}
-
-/**
- * `x`, an instance a row built from `built`, with what it shares with `built` taken from `cur`. `cur` is `built` as a
- * step committed it, with the answers below it and the outcomes folded into them in place. Runs no user code.
- * - When `x` is `built` itself, the result is `cur`.
- * - A child the row kept as it was (`...s`) comes as it stands in `cur`.
- * - A node the row built anew stays, with the same rule applied below it.
- * - Where `cur` holds no node at a position of `x`, `x`'s own child stays. The failed step of an abort may have
- *   dropped it (failedStepFace in plan.ts).
- */
-export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
-  if (x === built) {
-    return cur;
-  }
-  const subs: Array<[Position, StateInstance]> = [];
-  for (const position of childPositions(x)) {
-    const child = valueAt(x, position) as StateInstance;
-    const builtChild = valueAt(built, position);
-    const curChild = valueAt(cur, position);
-    const adopted = builtChild === undefined || curChild === undefined ? child : adopt(child, builtChild, curChild);
-    if (adopted !== child) {
-      subs.push([position, adopted]);
-    }
-  }
-  return subs.length > 0 ? rebuild(x, subs) : x;
 }
 
 /**

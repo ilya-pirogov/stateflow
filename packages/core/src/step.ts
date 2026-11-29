@@ -54,7 +54,7 @@ import {
   fold,
   type OutcomeToFold,
   type OutcomeWithData,
-  reduceOutcome,
+  reduceOutcomeInStep,
   reducerContext,
   sameProps,
 } from "./reducers";
@@ -552,10 +552,10 @@ export function answerOutcomes(
 }
 
 /**
- * `to` with the other states' answers to `outcome` (see reduceOutcome) composed in, as a signal's answers compose into
- * its face (see face). Each answer stands at its node and holds the answers below it. What it keeps of its node's
- * instance before the step is taken from `to`, so a change the step made below the node lands in it (see adopt).
- * The rows ran on `stepStart`.
+ * `to` with the other states' answers to `outcome` (see reduceOutcomeInStep) composed in, as a signal's answers
+ * compose into its face (see face). Each answer stands at its node and holds the answers below it. What it keeps of
+ * its node's instance before the step is taken from `to`, so a change the step made below the node lands in it (see
+ * adopt). The rows ran on `stepStart`.
  *
  * @returns `to` itself when no state took the outcome. The rows' refusal, or an Error when the answers break a rule
  *   (see {@link findConflict} and {@link findAnswerError}), so that none of them composes.
@@ -567,8 +567,7 @@ function answerOutcome(
   outcome: OutcomeWithData,
   declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
-  const notABackgroundAnswer = null;
-  const reduction = reduceOutcome(meta.states, stepStart, outcome, notABackgroundAnswer, meta.reducers, meta.byValue);
+  const reduction = reduceOutcomeInStep(meta.states, stepStart, outcome, meta.reducers, meta.byValue);
   if (reduction instanceof Result) {
     return reduction;
   }
@@ -635,9 +634,10 @@ function findAnswerError(
         ),
       );
     }
-    // A node left in a transitional variant, which commits only as a temp state.
-    const keptNodesAreAdopted = true;
-    const left = findTransitional(before, next, node.path, keptNodesAreAdopted);
+    // A node left in a transitional variant, which commits only as a temp state. What the answer keeps of `before` is
+    // not looked at: adopt puts the step's own version there.
+    const skipKeptNodes = true;
+    const left = findTransitional(before, next, node.path, skipKeptNodes);
     if (left !== null) {
       return Verdict.error(
         new StateFlowError(

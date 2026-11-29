@@ -31,7 +31,7 @@ import {
 } from "./outcomes";
 import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
-import { reduceOutcome } from "./reducers";
+import { reduceBackgroundAnswer } from "./reducers";
 import { mergeResults, type Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
@@ -314,7 +314,7 @@ async function sendAnswer(
  * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch.
  * - The taps are told it (see newRun in run.ts).
  * - Its step runs on the committed snapshot. The row of the run's variant decides it at the run's node, and other
- *   states' rows of its name take it (see reduceOutcome in reducers.ts).
+ *   states' rows of its name take it (see reduceBackgroundAnswer in reducers.ts).
  * - Unlike a signal, it is not refused when a declared handler has nothing set (see checkHandlersSet in
  *   stand-ins.ts), since it only finishes what a send started.
  * - The background runs its step starts join no done(): only the runs a send's steps start do.
@@ -334,7 +334,14 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
   // Its step takes the answer now, so the run is over: a step that leaves the variant has nothing to abort.
   meta.backgroundRuns.delete(key);
   const taken = { call: backgroundRun.call, name: outcome.name, data: outcome.data };
-  const reduction = reduceOutcome(meta.states, committed, taken, String(run.signal), meta.reducers, meta.byValue);
+  const reduction = reduceBackgroundAnswer(
+    meta.states,
+    committed,
+    taken,
+    String(run.signal),
+    meta.reducers,
+    meta.byValue,
+  );
   return runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED));
 }
 

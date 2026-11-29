@@ -108,8 +108,13 @@ const MERGE_ORDER: readonly ResultKind[] = [ResultKind.Ignored, ResultKind.OK, R
 /**
  * A verdict on a signal or on a handler's work.
  *
- * Each subclass freezes its results, which guards the public shape only. The engine sets the private context fields
- * after construction (the with* methods, and #verdictWith on the copies it makes).
+ * Each subclass freezes its results, which guards the public shape only. Besides what the constructor takes, the
+ * engine sets these private fields after construction:
+ * - #outcomes by withOutcomes;
+ * - #timestamps by withTimestamps;
+ * - #signal, #handler and #state by withSignal, withHandlerName and withStateUpdating;
+ * - #expectedKinds by expect, on a result that still waits;
+ * - #data, #outcomeName, #signal, #handler and #state by #verdictWith, on the copies it makes.
  */
 export abstract class Result {
   readonly kind: ResultKind;
@@ -128,8 +133,10 @@ export abstract class Result {
   // otherwise. Not readonly: #verdictWith sets it on the copies it makes.
   #outcomeName: string | undefined;
 
-  // What done() waits for. Set only on the result of a send whose end is still to come, or the fold of a background
-  // handler's answer that its steps started.
+  // What done() waits for. Set only on the result of a send whose end is still to come, or whose steps started
+  // background handlers. A result waits when it is InTransition or when this field is set (see expect):
+  // - a declared transition (StateResult.transition) is InTransition with nothing here;
+  // - a send that waits for background handlers only keeps its own kind (see awaiting).
   readonly #pending: Promise<Result> | null;
 
   // The records of the outcomes of the declared handlers a send ran (see outcomes).
