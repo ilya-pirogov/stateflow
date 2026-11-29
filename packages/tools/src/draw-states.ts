@@ -401,8 +401,8 @@ function staysInPlace(rowCode: RowCode, callsOkOrTransition: boolean, buildsOwn:
  * - a row not read, drawn to a state `<state>?`: `%% not read, drawn to <state>?: <state>.<variant> <row>`. It is a
  *   row whose function the program does not give, whose return type is any or unknown, or that another definition of
  *   its state's name also has: the diagram knows a row by its state's name;
- * - each call its reading could not follow, once, which may build what was not seen:
- *   `%% not followed in <state>.<variant> <row>: <file>:<line> <callee>`.
+ * - each call or name its reading could not follow, once, which may build what was not seen:
+ *   `%% not followed in <state>.<variant> <row>: <file>:<line> <callee or name>`.
  */
 function drawRow(source: Source, drawing: Drawing, state: string, variant: string, group: Group, row: string): void {
   const variantId = `${state}.${variant}`;

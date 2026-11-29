@@ -930,6 +930,107 @@ export function setup(sm: StateManager) {
     ]);
   });
 
+  it("does not read through a let named as a value, and lists where it is named as not followed", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => {
+    let later = () => answer.seen();
+    return Promise.resolve().then(later);
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        kind: "unanswered",
+        handler: "door.open.sense",
+        outcome: "seen",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "then(later)")} later`],
+      },
+    ]);
+  });
+
+  it("does not read through a parameter with a default named as a value, and lists where it is named as not followed", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+
+function settle(answer: SenseAnswers, finish = (a: SenseAnswers) => a.seen()) {
+  return Promise.resolve(answer).then(finish);
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => settle(answer));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        kind: "unanswered",
+        handler: "door.open.sense",
+        outcome: "seen",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "then(finish)")} finish`],
+      },
+    ]);
+  });
+
+  it("does not read through a destructured name with a default named as a value, and lists where it is named as not followed", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type Finish = (a: SenseAnswers) => ReturnType<SenseAnswers["seen"]>;
+
+function settle(answer: SenseAnswers, { finish = (a) => a.seen() }: { finish?: Finish } = {}) {
+  return Promise.resolve(answer).then(finish);
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => settle(answer));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        kind: "unanswered",
+        handler: "door.open.sense",
+        outcome: "seen",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "then(finish)")} finish`],
+      },
+    ]);
+  });
+
+  it("lists no let, parameter or destructured name that holds no function, wherever it is named", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+
+function wait(answer: SenseAnswers, delayMs = 10) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => {
+    let tries = 0;
+    for (let i = 0; i < 3; i++) {
+      tries += 1;
+    }
+    let pending: Array<() => void> = [];
+    [pending] = [[]];
+    const { step = 1 }: { step?: number } = {};
+    await wait(answer);
+    console.log(tries, pending, step);
+    return undefined as never;
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        kind: "unanswered",
+        handler: "door.open.sense",
+        outcome: "seen",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
   it("stops at two names that lead to each other, and lists the call as not followed", () => {
     // Two modules, since TypeScript refuses a const read before its declaration within one.
     const first = `${imports}import { second } from "./second";

@@ -32,8 +32,9 @@ interface Walk extends Program {
   /** The values the walked code names without calling them, walked after the calls, each with the calls that led to
    * the name. */
   readonly namedLater: Array<{ value: ts.Node; through: readonly ts.CallExpression[] }>;
-  /** What the walk could not follow to a body in the own sources. */
-  readonly unfollowed: ts.Node[];
+  /** What the walk could not follow to a body in the own sources, each once: a called `let` is listed both as the
+   * call's callee (walkCallee) and as a name (noteNamed). */
+  readonly unfollowed: Set<ts.Node>;
 }
 
 /** `node` without the parentheses and casts around it, `(settle as Decide)`: they change its type, not its value. */
@@ -162,7 +163,7 @@ function walkBody(walk: Walk, body: ts.Node, through: readonly ts.CallExpression
 function walkCallee(walk: Walk, site: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, withoutCasts(site));
   if (!leadsToSomething(target)) {
-    walk.unfollowed.push(site);
+    walk.unfollowed.add(site);
     return;
   }
   if (!isOwn(walk, target.node)) {
@@ -170,7 +171,7 @@ function walkCallee(walk: Walk, site: ts.Node, through: readonly ts.CallExpressi
   }
   const body = bodyOf(target.node);
   if (body === undefined) {
-    walk.unfollowed.push(site);
+    walk.unfollowed.add(site);
   } else {
     walkBody(walk, body, through);
   }
@@ -218,19 +219,40 @@ function isReadableAsWritten(node: ts.Node): boolean {
  * Queues what `name` leads to, once, to be walked after the calls: a target the walk reads as written
  * (isReadableAsWritten) in the own sources outside the engine (isOwn). Not when `name` reaches only an own member
  * (reachesOnlyOwnMember): the walk follows that member by its own name. Unlike walkCallee, it adds no call to
- * `through` and lists nothing.
+ * `through`.
+ *
+ * What it does not read as written, yet has an initializer, is a `let`, a parameter or a destructured name (targetOf).
+ * Nothing reads what such a name is initialized with: a `let`'s value is deferred until named (isDeferredUntilNamed),
+ * and a parameter's default is never read. So `name` is listed, as walkCallee lists a call of one, when its type is
+ * a function's. One with no initializer holds only what the code assigns or hands to it, read where that is written.
+ *
+ *     let later = () => answer.seen();
+ *     later = () => answer.done();                       // not listed: an assignment's left side uses no value
+ *     Promise.resolve().then(later);                     // `later` is listed
+ *     let tries = 0;
+ *     tries += 1;                                        // not listed: a number runs no code
  */
 function noteNamed(walk: Walk, name: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, name);
-  if (
-    leadsToSomething(target) &&
-    isReadableAsWritten(target.node) &&
-    isOwn(walk, target.node) &&
-    !reachesOnlyOwnMember(walk, name) &&
-    !walk.queuedValues.has(target.node)
+  if (!leadsToSomething(target) || !isOwn(walk, target.node) || reachesOnlyOwnMember(walk, name)) {
+    return;
+  }
+  const isAssignedTo =
+    ts.isBinaryExpression(name.parent) &&
+    name.parent.left === name &&
+    name.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+  if (isReadableAsWritten(target.node)) {
+    if (!walk.queuedValues.has(target.node)) {
+      walk.queuedValues.add(target.node);
+      walk.namedLater.push({ value: target.node, through });
+    }
+  } else if (
+    ts.hasOnlyExpressionInitializer(target.node) &&
+    target.node.initializer !== undefined &&
+    walk.checker.getTypeAtLocation(name).getCallSignatures().length > 0 &&
+    !isAssignedTo
   ) {
-    walk.queuedValues.add(target.node);
-    walk.namedLater.push({ value: target.node, through });
+    walk.unfollowed.add(name);
   }
 }
 
@@ -253,7 +275,8 @@ function walkValue(walk: Walk, value: ts.Node, through: readonly ts.CallExpressi
  * Whether `node`, a function or a name, is deferred until its binding is named: it stands in the value of a class or
  * of a variable that declares one name, with no call and no other function between. The walked code reaches it by the
  * binding's name: a member it calls by name is walked as the callee, and a name it uses whole queues the value
- * (noteNamed). A `let`'s value is never queued: its name leads to its declaration (isReadableAsWritten).
+ * (noteNamed). A `let`'s value is never queued: its name leads to its declaration (isReadableAsWritten), and the
+ * name is listed as not followed (noteNamed).
  *
  *     const rules = { refuse: () => answer.jammed() };   // the arrow is deferred: not walked here
  *     return rules.refuse();                             // `rules.refuse` is called: the arrow is walked now
@@ -304,12 +327,13 @@ function visit(walk: Walk, node: ts.Node, through: readonly ts.CallExpression[])
  * walked code calls or names, each body once. What a name holds is walked when the walked code uses the name: by a
  * call, or by handing it on, returning, storing, spreading, destructuring or constructing it. `stopAt` gets every call
  * in the walked bodies, with the calls that led to its body, outermost first. A call it returns true for is the
- * caller's own and is not followed. Returns what it could not follow to a body in the own sources: `start`, or a
- * call's callee.
+ * caller's own and is not followed. Returns what it could not follow to a body in the own sources, each once: `start`,
+ * a call's callee, or a name it names as a value.
  *
  * Limits:
  * - a call is returned when its callee is a field, a method of an interface, an overloaded function, `make()()`,
- *   `fn.bind(this)`, or a `let`, a parameter or a destructured name (see targetOf);
+ *   `fn.bind(this)`, or a `let`, a parameter or a destructured name (see targetOf), and so is such a name of a
+ *   function's type with an initializer that the walked code names as a value (see noteNamed);
  * - a parameter's default is not read;
  * - a class's field initializers count where the class is written;
  * - no flow is read, so a branch never taken counts.
@@ -322,7 +346,7 @@ export function walkCalls(program: Program, engineFolder: string, start: ts.Node
     walkedBodies: new Set(),
     queuedValues: new Set(),
     namedLater: [],
-    unfollowed: [],
+    unfollowed: new Set(),
   };
   walkCallee(walk, start, []);
   // A function both named and called is read in the role of its call. A for-of over an array also visits what is
@@ -330,5 +354,5 @@ export function walkCalls(program: Program, engineFolder: string, start: ts.Node
   for (const { value, through } of walk.namedLater) {
     walkValue(walk, value, through);
   }
-  return walk.unfollowed;
+  return [...walk.unfollowed];
 }

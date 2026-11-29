@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { bell, door, gate, hatch, lamp, lift, shutter, valve } from "./draw-states-door";
+import { bell, door, gate, hatch, lamp, lever, lift, shutter, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -187,6 +187,17 @@ describe("drawStates", () => {
     shutter.rolling --> shutter.up: roll
     shutter.down --> shutter.rolling: roll
     shutter.rolling --> shutter.down: roll (failed end)
+  }
+`);
+  });
+
+  it("lists no let as not followed that holds no function", () => {
+    expect(drawStates([lever], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state lever {
+    state "off" as lever.off
+    state "on" as lever.on
+    [*] --> lever.off
+    lever.off --> lever.on: flip
   }
 `);
   });

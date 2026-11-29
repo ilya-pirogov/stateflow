@@ -2265,7 +2265,7 @@ code calls or names. An outcome counts as answered when a walked body calls one 
 `unanswered`: one an implementation does not answer names its `addHandler` call in `registered`; one of a handler no
 `addHandler` call registers has `registered` empty, so a product on dummies is reported for each handler it has not
 written yet. Each registration is checked on its own, so two implementations of one handler are each reported.
-`unfollowed` lists the calls in the walked bodies that reach no function body in the sources, which may answer what was
+`unfollowed` lists the calls and names in the walked bodies that reach no function body in the sources, which may answer what was
 not seen.
 
 The walk follows a name by one rule: what a name holds is walked when the walked code names it, wherever it is
@@ -2284,8 +2284,10 @@ names written there. So:
 - parentheses and casts change a value's type, not the value: a callee or a value written under them,
   `(settle as Decide)(x)` or `const decide = settle as Decide`, is read without them;
 - a `let`, a parameter and a destructured name may hold another value than their initializer, so no name reads
-  through one: a call through one is listed in `unfollowed`, and what a `let` is initialized with counts only through
-  a member's own name (`spare.jam()`);
+  through one: a call through one is listed in `unfollowed`, and so is one of a function's type with an initializer
+  named as a value (`.then(later)` after `let later = () => answer.seen()`), since nothing reads that initializer;
+  without one it holds only what is assigned or handed to it, which counts where it is written; what a `let` is
+  initialized with counts only through a member's own name (`spare.jam()`);
 - a name in a type (`: Spare`, `typeof refuse`) is no use.
 
 A call whose callee names a field, a method of an interface, an overloaded function, `make()()` or `fn.bind(this)` is

@@ -13,7 +13,7 @@
  * one row's return type is any. The bell rings into a variant its row chooses at run time, hums by a choice of a
  * factory and a helper, and its tune may return props typed as an intersection. The shutter rolls up by a transition
  * whose next a function written in the row builds, which the row names before it calls it, and that row also writes a
- * function that nothing calls.
+ * function that nothing calls. The lever flips on by a row that counts in a `let`.
  */
 import {
   defineFact,
@@ -232,6 +232,25 @@ defineFlow(shutter.down, {
         shutter.rolling(s),
         shutter.down(s),
       );
+    },
+  },
+});
+
+const leverSignals = { flip: defineSignal("flip") };
+
+export const lever = defineState<{ flips: number }>()
+  .name("lever")
+  .signals(leverSignals)
+  .variant("off", { initial: true })
+  .variant("on")
+  .build();
+
+defineFlow(lever.off, {
+  signals: {
+    flip: (l) => {
+      let flips = l.flips;
+      flips += 1;
+      return lever.on({ flips });
     },
   },
 });
