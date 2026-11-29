@@ -96,6 +96,10 @@
  * - tap: an observer a tool adds for every flow of the page (addFlowTap in taps.ts).
  * - stand-in: what replaceHandlers runs in place of every declared handler of a target.
  * - commit delegate: what an outcome leaves for its step's commit (DelegatingOutcome.onCommit in outcomes.ts).
+ * - to carry, to sweep: a step carries the DisposableBoxes held by the snapshots it prepared, by the states before it
+ *   once it commits, and by the outcomes with data its handlers answered. When the step commits or throws, it sweeps
+ *   them: each box the committed states do not hold is disposed (disposeCarried in disposal.ts). A refused step
+ *   sweeps nothing: the failed step after it sweeps what the refused step carried.
  *
  * The path of a send under a lock. Each number is one function and its module; an indented number runs inside the one
  * above it.
