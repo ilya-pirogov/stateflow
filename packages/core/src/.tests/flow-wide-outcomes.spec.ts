@@ -1025,9 +1025,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
   describe("from an update handler", () => {
     const turn = defineSignal("turn");
 
-    /** A dial that turn updates, a new instance of its one variant, set, whose update handler twist answers turned. */
+    /** A dial that turn updates, a new instance of its one variant, set, whose update handler twist answers turned,
+     * which the dial's row writes into shown, a prop twist's builder does not read. */
     function defineDial() {
-      const dial = defineState<{ at: number }>()
+      const dial = defineState<{ at: number; shown: number }>()
         .name("dial")
         .signals({ turn })
         .variant("set", {
@@ -1038,8 +1039,8 @@ describe("an outcome with data reaches every state with a row of its name", () =
         })
         .build();
       defineFlow(dial.set, {
-        signals: { turn: (d) => ({ at: d.at + 1 }) },
-        outcomes: { turned: (d, { at }) => ({ ...d, at }) },
+        signals: { turn: (d) => ({ ...d, at: d.at + 1 }) },
+        outcomes: { turned: (d, { at }) => ({ ...d, shown: at }) },
       });
       return dial;
     }
@@ -1071,7 +1072,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
-      const target = { dial: { at: 0 }, lamp: { level: 0 } };
+      const target = { dial: { at: 0, shown: 0 }, lamp: { level: 0 } };
       const typed = target as unknown as { dial: InstanceOf<typeof dial>; lamp: InstanceOf<typeof lamp> };
       applyFlow(
         target,
@@ -1094,18 +1095,18 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(dispatch(target, turn()).kind).toBe(ResultKind.OK);
       await tick();
 
-      expect(String(typed.dial)).toBe("dial.set(at=10)");
+      expect(String(typed.dial)).toBe("dial.set(at=1 shown=10)");
       expect(String(typed.lamp)).toBe("lamp.on(level=10)");
       // The lamp's row ran on the snapshot the step started from, where the dial had not turned yet.
-      expect(read).toEqual(["lamp.off(level=0) sees dial.set(at=0)"]);
-      expect(calls).toEqual(["update dial.set 0 -> 1", "enter lamp.on at 10, dial dial.set(at=10)"]);
+      expect(read).toEqual(["lamp.off(level=0) sees dial.set(at=0 shown=0)"]);
+      expect(calls).toEqual(["update dial.set 0 -> 1", "enter lamp.on at 10, dial dial.set(at=1 shown=10)"]);
       expect(entries).toHaveLength(1);
       expect(entries[0].handlerResults.map((line) => `${line.type} ${line.stateName} ${line.result}`)).toEqual([
         "update dial OK(turned)",
         "enter lamp OK(lampOn)",
       ]);
       expect(entries[0].stateChanges).toEqual([
-        { stateName: "dial", oldState: "dial.set(at=0)", newState: "dial.set(at=10)" },
+        { stateName: "dial", oldState: "dial.set(at=0 shown=0)", newState: "dial.set(at=1 shown=10)" },
         { stateName: "lamp", oldState: "lamp.off(level=0)", newState: "lamp.on(level=10)" },
       ]);
     });
@@ -1123,10 +1124,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
       defineFlow(gauge.idle, { signals: { turn: (g) => gauge.live(g) } });
       // The gauge's fold reads the dial through ctx, which reads the step's target as folded so far.
       defineFlow(gauge.live, {
-        outcomes: { read: (g, { value }, ctx) => ({ ...g, shown: `${value} at ${dial(ctx).at}` }) },
+        outcomes: { read: (g, { value }, ctx) => ({ ...g, shown: `${value} at ${dial(ctx).shown}` }) },
       });
       const entries: StateFlowLogEntry[] = [];
-      const target = { gauge: { shown: "" }, dial: { at: 0 } };
+      const target = { gauge: { shown: "" }, dial: { at: 0, shown: 0 } };
       // The gauge comes first in the flow's order; the phases, not that order, decide which outcome folds first.
       applyFlow(
         target,
@@ -1142,7 +1143,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(dispatch(target, turn()).kind).toBe(ResultKind.OK);
       await tick();
 
-      expect(String(typed.dial)).toBe("dial.set(at=10)");
+      expect(String(typed.dial)).toBe("dial.set(at=1 shown=10)");
       // The update phase runs before the enter phase, so the dial's outcome had folded when the gauge's folded.
       expect(typed.gauge.shown).toBe("needle at 10");
       expect(entries[0].handlerResults.map((line) => `${line.type} ${line.stateName} ${line.result}`)).toEqual([

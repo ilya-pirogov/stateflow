@@ -498,11 +498,12 @@ export interface FlowConfig {
    * When a reducer's answer counts as no change. "identity", the default: only the instance the reducer was given.
    * "value": also a next of that instance's variant with equal props, which then counts as that instance, so no
    * handler runs and nothing commits there. Props are equal when they have the same own enumerable keys and, under
-   * each, equal values: the same value (===), Boxes that wrap the same value, FrozenSets of one size whose elements
-   * the other has, FrozenMaps of one size whose keys the other has with equal values, and arrays and plain records
-   * whose elements are equal. Nothing else compares by value: a nested state and an Items only by ===. A temp and a
-   * failed compare by === in either mode, so a failed with equal props still takes FAILURE. "value" costs one walk of
-   * the props for each answer whose next is another instance of its node's variant.
+   * each, equal values: the same value by SameValueZero (=== except that NaN equals NaN), Boxes that wrap the same
+   * value, FrozenSets of one size whose elements the other has, FrozenMaps of one size whose keys the other has with
+   * equal values, and arrays and plain records whose elements are equal. Nothing else compares by value: a nested state
+   * and an Items only by ===. A temp and a failed compare by === in either mode, so a failed with equal props still
+   * takes FAILURE. "value" costs one walk of the props for each answer whose next is another instance of its node's
+   * variant.
    */
   equalAnswers?: "identity" | "value";
   /**
@@ -1616,6 +1617,10 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
   );
 }
 
+// A step is synchronous, so handlers whose folds keep changing each other's arguments would run rounds forever and
+// hang the page; a step not settled after this many rounds is refused (SF104). No known step needs more than a few.
+const MAX_STEP_ROUNDS = 100;
+
 /**
  * Runs a prepared step: its exit, update and enter handlers and the calls its reducers asked for (see
  * StateResult.call), the fold of the outcomes with data the update and enter handlers answered into the nodes whose
@@ -1632,10 +1637,12 @@ function askedCalls(reduction: Reduction): AskedHandlerCall[] {
  * them when it does not commit. In a temp step, `starting` are the transitions its dispatch declared (see
  * {@link afterCommit}).
  *
- * When other states took a result, a further round runs the handlers of the nodes their answers change, on the target
- * with the results folded in, and folds the outcomes with data those handlers answer, which other states may take in
- * turn; the step commits once a round leaves nothing more to take. A round answers only nodes that no earlier round,
- * and no reducer of the step, changed, so the rounds end.
+ * A fold is a change as another state's answer is: when a round folded an outcome or another state took one, a further
+ * round runs the handlers of the nodes they changed, an update handler when its arguments differ from those it saw
+ * (see {@link runMoment}), and folds what those handlers answer, which other states may take in turn; the step commits
+ * once a round folds nothing and no state answers. Handlers whose outcomes keep changing each other's arguments would
+ * never let it commit, so after {@link MAX_STEP_ROUNDS} rounds the step is refused with SF104; a failed step stops its
+ * rounds there and commits.
  *
  * A moment's refusal or a fold's or an answer's failure stops the step: nothing after it runs, nothing commits, the
  * entry gets the changes the round attempted, and the step returns what it carried, which the failed step after it
@@ -1681,24 +1688,18 @@ function runStep(
   const outcomesWithData: OutcomeWithData[] = [...givenOutcomesWithData];
   const planned: FlowSnapshot[] = [...givenPlanned, step.to];
 
-  // The instance each node entered or updated in an earlier round, which its handlers saw there, before the round's
-  // fold; a later round may rebuild such a node again, and its update handlers then compare with what they saw, not
-  // with where the step began.
-  const seen = new Map<string, StateInstance>();
-  const lastSeen = (call: HandlerCall) => seen.get(call.name) ?? (instanceAt(step.from, call.path) as StateInstance);
-
   meta.inStep = true;
   try {
     let refusal: Result | null = null;
     let failures: OutcomeToFold[] = failure === null ? [] : failureOutcomes(step, failure);
     let round = step;
     let to: FlowSnapshot;
-    for (;;) {
+    for (let rounds = 1; ; rounds++) {
+      const recorded = run.outcomes.length;
       const ran = runRound(
         run,
         step.from,
         round,
-        lastSeen,
         failures,
         floor,
         starting.map((t) => t.declared),
@@ -1706,8 +1707,25 @@ function runStep(
         delegates,
       );
       outcomesWithData.push(...ran.outcomesWithData);
-      if (ran.failure !== null) {
-        refusal = refusal === null ? ran.failure : refusal.merge(ran.failure);
+
+      // Settled: the round folded nothing and no other state answered, so it left what its handlers saw. A fold always
+      // gives its node a new instance, even of equal props, so a step settles in the round after its last fold, where
+      // no handler's arguments changed and no handler ran.
+      const settled = ran.answered === round.to;
+      const outOfRounds = !settled && rounds === MAX_STEP_ROUNDS;
+      let failed = ran.failure;
+      if (outOfRounds) {
+        const last = run.outcomes.slice(recorded).map(({ handler, path }) => `${handler} on ${path}`);
+        const unsettled = Verdict.error(
+          new StateFlowError(
+            "SF104",
+            `the step did not settle within ${MAX_STEP_ROUNDS} rounds; its last round ran ${last.join(", ")}`,
+          ),
+        );
+        failed = failed === null ? unsettled : failed.merge(unsettled);
+      }
+      if (failed !== null) {
+        refusal = refusal === null ? failed : refusal.merge(failed);
         if (!floor) {
           logChanges(collector, prepareStep(meta, step.from, round.to).changes);
 
@@ -1716,14 +1734,16 @@ function runStep(
           return { committed: null, refusal, outcomesWithData, planned };
         }
       }
-      if (ran.answered === ran.folded) {
-        to = ran.folded;
+      // Out of rounds, only a failed step gets here: any other was refused above.
+      if (settled || outOfRounds) {
+        to = ran.answered;
         break;
       }
-      for (const call of [...round.update, ...round.enter]) {
-        seen.set(call.name, call.instance);
-      }
-      round = prepareStep(meta, ran.folded, ran.answered);
+      // The next round runs the handlers of what this one changed after its handlers ran: its folds and the other
+      // states' answers. A row's fold must return an instance of its node's variant holding the same nested states, so
+      // it rebuilds that node and the nodes above it and adds update calls only, on each of them; an answer may also
+      // exit and enter.
+      round = prepareStep(meta, round.to, ran.answered);
       planned.push(round.to);
       failures = [];
     }
@@ -1843,50 +1863,48 @@ export function disposeCarried(
 }
 
 /**
- * Runs one round of a step that started from `from`: the exit, update and enter handlers of `round` and the calls its
- * reducers asked for, which only the first step of a dispatch or an accepted abort has, in its first round (see
+ * Runs one round of a step that started from `stepFrom`: the exit, update and enter handlers of `round` and the calls
+ * its reducers asked for, which only the first step of a dispatch or an accepted abort has, in its first round (see
  * askedCalls; prepareStep, which builds every later round and the failed step, asks for none), the fold of `failures`
  * and of the outcomes with data the update and enter handlers answer into `round.to`, in the order of their calls, and
- * the other states' answers to those outcomes (see {@link answerOutcomes}); `lastSeen` gives the instance an update
- * call's node had when its handlers last saw it (see runMoment), `declared` are the transitions whose temps the step commits,
- * none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit delegates, which the
- * handlers' results add to.
+ * the other states' answers to those outcomes, which run on `stepFrom` (see {@link answerOutcomes}). Its update
+ * handlers compare their arguments with those built on `round.from`, the snapshot the round before ran its handlers on
+ * (see runMoment). `declared` are the transitions whose temps the step commits, none in any other step, `signal` the
+ * step's AbortSignal, and `delegates` the step's commit delegates, which the handlers' results add to.
  *
  * @returns The round's failure: outside a floor step, the first moment's refusal, which stops the round, or the fold's
  *   or an answer's; in a floor step, the merge of all of them; null when none failed. Also the target with the outcomes
- *   folded in, and that target with the answers composed in, the same snapshot when no other state took an outcome; and
- *   the outcomes with data the round's handlers answered.
+ *   folded in and the answers composed in, `round.to` itself when nothing folded and no other state took an outcome;
+ *   and the outcomes with data the round's handlers answered.
  */
 function runRound(
   run: DispatchRun,
-  from: FlowSnapshot,
+  stepFrom: FlowSnapshot,
   round: Step,
-  lastSeen: (call: HandlerCall) => StateInstance,
   failures: readonly OutcomeToFold[],
   floor: boolean,
   declared: readonly DeclaredAnswer[],
   signal: AbortSignal,
   delegates: DelegateCall[],
-): { failure: Result | null; folded: FlowSnapshot; answered: FlowSnapshot; outcomesWithData: OutcomeWithData[] } {
+): { failure: Result | null; answered: FlowSnapshot; outcomesWithData: OutcomeWithData[] } {
   const outcomesWithData: OutcomeWithData[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter", "call"] as const) {
-    const refused = runMoment(run, kind, round[kind], lastSeen, round.to, outcomesWithData, signal, delegates);
+    const refused = runMoment(run, kind, round[kind], round.from, round.to, outcomesWithData, signal, delegates);
     if (refused !== null) {
       refusals.push(refused);
       if (!floor) {
-        return { failure: refused, folded: round.to, answered: round.to, outcomesWithData };
+        return { failure: refused, answered: round.to, outcomesWithData };
       }
     }
   }
   const folded = fold(round.to, [...failures, ...outcomesWithData], floor);
-  const answered = answerOutcomes(run.meta, from, folded, floor, declared);
+  const answered = answerOutcomes(run.meta, stepFrom, folded, floor, declared);
   if (answered.failure !== null) {
     refusals.push(answered.failure);
   }
   return {
     failure: refusals.length > 0 ? mergeResults(refusals) : null,
-    folded: folded.snapshot,
     answered: answered.snapshot,
     outcomesWithData,
   };
@@ -2028,8 +2046,7 @@ function answerOutcome(
     }
   }
   // Each answer's node stands in `to` as an instance of the origin it had before the step (findLostChange), so adopt
-  // has it to take the step's changes below from. With no answer, `to` itself, the same snapshot, which tells runStep
-  // that no further round is due.
+  // has it to take the step's changes below from. With no answer, `to` itself, the same snapshot.
   return reduction.answers.length === 0
     ? to
     : face(to, reduction.decided, (answer) =>
@@ -2066,9 +2083,9 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  * - What each gets: an update, enter or call handler gets `signal`, the step's AbortSignal, in its tools; an exit
  *   handler gets none.
  * - Which run: all of them; an update handler only when its arguments changed: when what its builder makes from the
- *   new instance and from `lastSeen(call)` differ (see {@link argsChanged}). Otherwise it is not called, logged or
- *   recorded. `lastSeen(call)` is the node's instance where the step started, or the one an earlier round entered or
- *   updated, which its handlers saw: in between, an earlier round's fold may have rebuilt the node, unseen.
+ *   new instance and from the node's instance in `seen` differ (see {@link argsChanged}). Otherwise it is not called,
+ *   logged or recorded. `seen` is the snapshot the round started from: where the step started, or what the round before
+ *   ran its handlers on, so it holds each node as its handlers last saw it, and what a fold changed since counts.
  * - What is collected: each handler's result is logged and its outcome recorded in `run.outcomes`; the outcomes with
  *   data go to `outcomesWithData` with their calls, and the commit delegates the outcomes carry, whatever their kind,
  *   to `delegates`, in the order of the calls.
@@ -2080,7 +2097,7 @@ function runMoment(
   run: DispatchRun,
   kind: "exit" | "update" | "enter" | "call",
   calls: ReadonlyArray<HandlerCall & { asked?: AskedCall }>,
-  lastSeen: (call: HandlerCall) => StateInstance,
+  seen: FlowSnapshot,
   snapshot: FlowSnapshot,
   outcomesWithData: OutcomeWithData[],
   signal: AbortSignal,
@@ -2107,7 +2124,10 @@ function runMoment(
       let result: Result;
       try {
         const args = asked?.args ?? argsOf(declared.spec, call.instance, call, snapshot);
-        if (declared.spec.on === "update" && !argsChanged(declared.spec, call, lastSeen(call), () => args)) {
+        if (
+          declared.spec.on === "update" &&
+          !argsChanged(declared.spec, call, instanceAt(seen, call.path) as StateInstance, () => args)
+        ) {
           continue;
         }
         answered = callDeclared(declared, args, stepSignal);

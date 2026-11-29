@@ -466,14 +466,15 @@ export function sameProps(a: object, b: object): boolean {
 }
 
 /**
- * Whether two values in props are equal for FlowConfig.equalAnswers "value": the same value (===); Boxes that wrap the
- * same value; FrozenSets of one size whose elements the other has; FrozenMaps of one size whose keys the other has,
- * with equal values; arrays of one length, and plain records, by {@link sameProps}. Anything else only by ===: a
- * nested state, whose variant is no own enumerable prop, so its props cannot tell two of its instances apart; an
- * Items; any other object.
+ * Whether two values in props are equal for FlowConfig.equalAnswers "value": the same value by SameValueZero (===
+ * except that NaN equals NaN, which Object.is adds; Object.is alone would tell 0 from -0); Boxes that wrap the same
+ * value, by === (see Box.equals), so two boxes of NaN differ; FrozenSets of one size whose elements the other has;
+ * FrozenMaps of one size whose keys the other has, with equal values; arrays of one length, and plain records, by
+ * {@link sameProps}. Anything else only by ===: a nested state, whose variant is no own enumerable prop, so its props
+ * cannot tell two of its instances apart; an Items; any other object.
  */
 function sameData(a: unknown, b: unknown): boolean {
-  if (a === b) {
+  if (a === b || Object.is(a, b)) {
     return true;
   }
   if (isBox(a)) {

@@ -231,17 +231,17 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
   instance before differ. The new instance is a row's, or the engine's rebuild of the node around a nested state that
   changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance
   before cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
-  `equalAnswers: "value"` compares props: a primitive by `===` (so `NaN` never is equal), a Box by the value it
-  wraps, a `FrozenSet` or a `FrozenMap` by its elements, an array or a plain record key by key, anything else only
-  when it is the same object (a nested state's instance, an `Items`, a `Map`, a `Set`, a class instance). So a fresh
-  object of equal values is no change.
+  `equalAnswers: "value"` compares props: a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`), a Box
+  by the value it wraps, a `FrozenSet` or a `FrozenMap` by its elements, an array or a plain record key by key,
+  anything else only when it is the same object (a nested state's instance, an `Items`, a `Map`, a `Set`, a class
+  instance). So a fresh object of equal values is no change.
 - A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
   one the code that changed the other state sends under the same lock.
-- An outcome's fold comes after its round's handlers ran. What it puts into a node or below it restarts the node's
-  running background handler when it changed its arguments, since the restart compares with the node where the step
-  started. An update handler compares with the instance its handlers last saw in the step, so the fold runs it only
-  when a later round of the same step updates the node; otherwise the next step starts from the folded node, and the
-  value reaches the handler with another change of its arguments.
+- An outcome's fold is a change as a row's answer is: what it puts into a node or below it runs, in a further round
+  of the same step, every update handler of that node and the nodes above it whose arguments it changed, the handler
+  that answered included when its own builder reads what its row wrote, and restarts a running background handler
+  whose arguments it changed. The step commits once a round folds nothing and no other state answers; one still not
+  settled after 100 rounds is refused with SF104 (a failed step commits with that error).
 - An ok outcome with data of an **enter**, **update** or **transition** handler folds through the variant's row of
   its name (see [Outcome rows](#outcome-rows)), and every other state with a row of that name takes it in the same
   step. A rejected one refuses the step: the failed step's `FAILURE` gets its name and its data (see [Failed](#failed)).
@@ -615,11 +615,11 @@ depth (SF014).
 **Equal answers.** With `equalAnswers: "value"`, a next of the given instance's variant whose props equal its props
 counts as that instance: no handler runs and nothing commits there, and events, subscribers and the log see no
 change. Props are equal when they have the same own enumerable keys and equal values under each. Two values are equal
-when they are `===` (so `NaN` never is), and otherwise only as follows:
+when they are the same by SameValueZero (`===`, except that `NaN` equals `NaN`), and otherwise only as follows:
 
 | Both values are | Equal when |
 |---|---|
-| `Box`es | they wrap the same value (`Box.equals`) |
+| `Box`es | they wrap the same value by `===` (`Box.equals`), so two boxes of `NaN` differ |
 | `FrozenSet`s | each has every element of the other, by the set's own lookup |
 | `FrozenMap`s | each has every key of the other, with equal values |
 | arrays | they have one length and equal elements at each position, a hole equal only to a hole |
@@ -2001,6 +2001,8 @@ It is thrown, or carried by an Error result, for:
   drops (an Error result);
 - a step whose outcomes, as they fold in and other states take them, leave one `DisposableBox` in two places or place
   one the engine disposed already, and a transition's end whose target does so (an Error result);
+- a step whose handlers' outcomes keep changing their arguments, still not settled after 100 rounds (SF104, an Error
+  result; a failed step commits with it);
 - any call on a target that was never applied, and on a disposed one any call except `disposeFlow`, `settled`, `lock()`
   and a lock's send (see [disposeFlow](#dispose-flow));
 - a nested state inside data instead of directly in a prop;

@@ -151,6 +151,42 @@ describe("update handlers run when their arguments changed", () => {
       expect(ranged).toEqual([{ range: { min: 0, max: 2 }, marks: [0, 2] }]);
     });
 
+    it("NaN equals NaN: arguments that hold NaN, at the top or inside a record, run nothing on an update that leaves them NaN", () => {
+      const meter = defineState<{ hits: number; tries: number; text: string }>()
+        .name("meter")
+        .signals({ label })
+        .variant("x", {
+          initial: true,
+          handlers: {
+            top: { on: "update", args: (m) => ({ ratio: m.hits / m.tries }), outcomes: { rated: ok() } },
+            inside: {
+              on: "update",
+              args: (m) => ({ rate: { ratio: m.hits / m.tries } }),
+              outcomes: { ratedInside: ok() },
+            },
+          },
+        })
+        .build();
+      defineFlow(meter.x, { signals: { label: (m, { text }) => ({ ...m, text }) } });
+      const target = { meter: { hits: 0, tries: 0, text: "" } };
+      const rated: unknown[] = [];
+      apply(target, [meter], (sm) => {
+        sm.addHandler(meter.x.handlers.top, (args, { answer }) => {
+          rated.push(args);
+          return answer.rated();
+        });
+        sm.addHandler(meter.x.handlers.inside, (args, { answer }) => {
+          rated.push(args);
+          return answer.ratedInside();
+        });
+      });
+
+      dispatch(target, label({ text: "a" }));
+
+      expect(target.meter.text).toBe("a");
+      expect(rated).toEqual([]);
+    });
+
     it("a key the arguments gain or lose is a change, though its value is undefined on both sides", () => {
       const pick = defineSignal<{ side: "left" | "right" }>("pick");
       const fader = defineState<{ side: "left" | "right"; value: number | undefined }>()
@@ -439,6 +475,274 @@ describe("update handlers run when their arguments changed", () => {
 
       expect(target.panel.tally.count).toBe(1);
       expect(followed).toEqual([{ level: 3 }]);
+    });
+  });
+
+  describe("an outcome's fold", () => {
+    const nudge = defineSignal<{ level: number }>("nudge");
+
+    /** A knob whose update handler apply, with the arguments `applyArgs` builds, answers applied with its level, which
+     * the knob's row writes into shown; its update handler show gets shown. */
+    function defineKnob(applyArgs: (k: { level: number; shown: number }) => { level: number }) {
+      const knob = defineState<{ level: number; shown: number }>()
+        .name("knob")
+        .signals({ nudge })
+        .variant("x", {
+          initial: true,
+          handlers: {
+            apply: { on: "update", args: applyArgs, outcomes: { applied: ok<{ level: number }>() } },
+            show: { on: "update", args: (k) => ({ shown: k.shown }), outcomes: { showed: ok() } },
+          },
+        })
+        .build();
+      defineFlow(knob.x, {
+        signals: { nudge: (k, { level }) => ({ ...k, level }) },
+        outcomes: { applied: (k, { level }) => ({ ...k, shown: level }) },
+      });
+      return knob;
+    }
+
+    it("a fold below a node runs the node's update handler that reads it, once for each value folded, with the new arguments, in the step that folded it", () => {
+      const knob = defineKnob((k) => ({ level: k.level }));
+      const panel = defineState<{ main: InstanceOf<typeof knob> }>()
+        .name("panel")
+        .holds({ main: knob })
+        .variant("x", {
+          initial: true,
+          handlers: {
+            follow: { on: "update", args: (p) => ({ shown: p.main.shown }), outcomes: { followed: ok() } },
+          },
+        })
+        .build();
+      const target = { panel: { main: knob.x({ level: 0, shown: 0 }) } };
+      const followed: unknown[] = [];
+      apply(target, [panel], (sm) => {
+        sm.addHandler(knob.x.handlers.apply, ({ level }, { answer }) => answer.applied({ level }));
+        sm.addHandler(knob.x.handlers.show, (_args, { answer }) => answer.showed());
+        sm.addHandler(panel.x.handlers.follow, (args, { answer }) => {
+          followed.push(args);
+          return answer.followed();
+        });
+      });
+
+      const first = dispatch(target, nudge({ level: 3 }));
+      dispatch(target, nudge({ level: 4 }));
+
+      expect(target.panel.main.shown).toBe(4);
+      expect(followed).toEqual([{ shown: 3 }, { shown: 4 }]);
+      expect(first.outcomes.map(({ handler, path }) => `${handler} on ${path}`)).toEqual([
+        "knob.x.apply on panel.main",
+        "panel.x.follow on panel",
+        "knob.x.show on panel.main",
+      ]);
+    });
+
+    it("a fold runs the node's other update handler that reads it, and not the handler that answered when its own arguments do not read it", () => {
+      const knob = defineKnob((k) => ({ level: k.level }));
+      const target = { knob: { level: 0, shown: 0 } };
+      const calls: string[] = [];
+      apply(target, [knob], (sm) => {
+        sm.addHandler(knob.x.handlers.apply, ({ level }, { answer }) => {
+          calls.push(`apply ${level}`);
+          return answer.applied({ level });
+        });
+        sm.addHandler(knob.x.handlers.show, ({ shown }, { answer }) => {
+          calls.push(`show ${shown}`);
+          return answer.showed();
+        });
+      });
+
+      dispatch(target, nudge({ level: 3 }));
+
+      expect(calls).toEqual(["apply 3", "show 3"]);
+    });
+
+    it("the handler that answered runs once more when its own arguments read what its row wrote, and the step settles in the round after, where its arguments no longer change", () => {
+      const knob = defineKnob((k) => ({ level: k.level, shown: k.shown }));
+      const target = { knob: { level: 0, shown: 0 } };
+      const applied: unknown[] = [];
+      apply(target, [knob], (sm) => {
+        sm.addHandler(knob.x.handlers.apply, (args, { answer }) => {
+          applied.push(args);
+          return answer.applied({ level: args.level });
+        });
+        sm.addHandler(knob.x.handlers.show, (_args, { answer }) => answer.showed());
+      });
+
+      expect(dispatch(target, nudge({ level: 3 })).kind).toBe(ResultKind.OK);
+
+      expect(applied).toEqual([
+        { level: 3, shown: 0 },
+        { level: 3, shown: 3 },
+      ]);
+      expect(target.knob.shown).toBe(3);
+    });
+
+    it("when another state takes the outcome of a handler that runs once more, the second answer would decide that state twice: the step is refused with SF030 and nothing commits", () => {
+      const knob = defineKnob((k) => ({ level: k.level, shown: k.shown }));
+      const tally = defineState<{ count: number }>().name("tally").variant("x", { initial: true }).build();
+      defineFlow(tally.x, { outcomes: { applied: (t) => ({ count: t.count + 1 }) } });
+      const target = { knob: { level: 0, shown: 0 }, tally: { count: 0 } };
+      const applied: unknown[] = [];
+      apply(target, [knob, tally], (sm) => {
+        sm.addHandler(knob.x.handlers.apply, (args, { answer }) => {
+          applied.push(args);
+          return answer.applied({ level: args.level });
+        });
+        sm.addHandler(knob.x.handlers.show, (_args, { answer }) => answer.showed());
+      });
+      const before = { ...target };
+
+      const result = dispatch(target, nudge({ level: 3 }));
+
+      expect(result.code).toBe("SF030");
+      expect(applied).toEqual([
+        { level: 3, shown: 0 },
+        { level: 3, shown: 3 },
+      ]);
+      expect(target.knob).toBe(before.knob);
+      expect(target.tally).toBe(before.tally);
+    });
+
+    it("an enter handler's fold runs the node's update handler that reads it, in the entering step", () => {
+      const push = defineSignal("push");
+      const lamp = defineState<{ watts: number }>()
+        .name("lamp")
+        .signals({ push })
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: {
+            arrive: { on: "enter", args: () => ({}), outcomes: { arrived: ok<{ watts: number }>() } },
+            show: { on: "update", args: (l) => ({ watts: l.watts }), outcomes: { showed: ok() } },
+          },
+        })
+        .build();
+      defineFlow(lamp.off, { signals: { push: (l) => lamp.on(l) } });
+      defineFlow(lamp.on, { outcomes: { arrived: (l, { watts }) => ({ ...l, watts }) } });
+      const target = { lamp: { watts: 0 } };
+      const showed: unknown[] = [];
+      apply(target, [lamp], (sm) => {
+        sm.addHandler(lamp.on.handlers.arrive, (_args, { answer }) => answer.arrived({ watts: 5 }));
+        sm.addHandler(lamp.on.handlers.show, (args, { answer }) => {
+          showed.push(args);
+          return answer.showed();
+        });
+      });
+
+      const result = dispatch(target, push());
+
+      expect(showed).toEqual([{ watts: 5 }]);
+      expect(result.outcomes.map(({ handler }) => handler)).toEqual(["lamp.on.arrive", "lamp.on.show"]);
+    });
+
+    it("in a failed step, the update handler above a node whose FAILURE row wrote what its builder reads runs", () => {
+      const push = defineSignal("push");
+      const lamp = defineState<{ why: string }>()
+        .name("lamp")
+        .signals({ push })
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        })
+        .variant("broken")
+        .build();
+      defineFlow(lamp.off, { signals: { push: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
+      defineFlow(lamp.broken, { outcomes: { [FAILURE]: (l, { reason }) => ({ ...l, why: reason ?? "" }) } });
+      const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
+        .name("panel")
+        .holds({ lamp })
+        .variant("x", {
+          initial: true,
+          handlers: { follow: { on: "update", args: (p) => ({ why: p.lamp.why }), outcomes: { followed: ok() } } },
+        })
+        .build();
+      const target = { panel: { lamp: lamp.off({ why: "" }) } };
+      const followed: unknown[] = [];
+      apply(target, [panel], (sm) => {
+        sm.addHandler(lamp.on.handlers.arrive, (_args, { answer }) => answer.noPower());
+        sm.addHandler(panel.x.handlers.follow, (args, { answer }) => {
+          followed.push(args);
+          return answer.followed();
+        });
+      });
+
+      expect(String(dispatch(target, push()))).toBe("Rejected: no power");
+
+      expect(String(target.panel.lamp)).toBe("lamp.broken(why='no power')");
+      expect(followed).toEqual([{ why: "no power" }]);
+    });
+
+    describe("a step whose folds keep changing its handlers' arguments", () => {
+      const set = defineSignal<{ a: number }>("set");
+      const fall = defineSignal("fall");
+
+      /** A pair whose update handlers left and right each read a and b and answer what their rows write: left into b,
+       * right into a, each one more than it read, so every round changes both handlers' arguments again. In y, an
+       * enter handler refuses, so fall's step fails into an x whose a changed. */
+      function definePair() {
+        const pair = defineState<{ a: number; b: number }>()
+          .name("pair")
+          .signals({ set, fall })
+          .variant("x", {
+            initial: true,
+            handlers: {
+              left: { on: "update", args: (p) => ({ a: p.a, b: p.b }), outcomes: { movedB: ok<{ to: number }>() } },
+              right: { on: "update", args: (p) => ({ a: p.a, b: p.b }), outcomes: { movedA: ok<{ to: number }>() } },
+            },
+          })
+          .variant("y", {
+            handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { refused: rejected("no") } } },
+          })
+          .build();
+        defineFlow(pair.x, {
+          signals: {
+            set: (p, { a }) => ({ ...p, a }),
+            fall: (p) => StateResult.ok(pair.y(p), pair.x({ ...p, a: p.a + 1 })),
+          },
+          outcomes: { movedB: (p, { to }) => ({ ...p, b: to }), movedA: (p, { to }) => ({ ...p, a: to }) },
+        });
+        const target = { pair: { a: 0, b: 0 } };
+        const calls = { count: 0 };
+        apply(target, [pair], (sm) => {
+          sm.addHandler(pair.x.handlers.left, ({ a }, { answer }) => {
+            calls.count++;
+            return answer.movedB({ to: a + 1 });
+          });
+          sm.addHandler(pair.x.handlers.right, ({ b }, { answer }) => {
+            calls.count++;
+            return answer.movedA({ to: b + 1 });
+          });
+          sm.addHandler(pair.y.handlers.arrive, (_args, { answer }) => answer.refused());
+        });
+        return { target, calls };
+      }
+
+      it("is refused after 100 rounds with an error that names the handlers of the last round and their node, and nothing commits", () => {
+        const { target, calls } = definePair();
+        const before = target.pair;
+
+        const result = dispatch(target, set({ a: 1 }));
+
+        // Both handlers ran in each of the 100 rounds.
+        expect(calls.count).toBe(200);
+        expect(result.kind).toBe(ResultKind.Error);
+        expect(result.code).toBe("SF104");
+        expect(result.error?.message).toContain("pair.x.left on pair, pair.x.right on pair");
+        expect(target.pair).toBe(before);
+      });
+
+      it("in a failed step, which commits whatever happens, its rounds stop after 100: it commits and keeps the error", () => {
+        const { target, calls } = definePair();
+        const before = target.pair;
+
+        const result = dispatch(target, fall());
+
+        expect(calls.count).toBe(200);
+        expect(result.kind).toBe(ResultKind.Error);
+        expect(result.code).toBe("SF104");
+        expect(String(target.pair)).toMatch(/^pair\.x\(/);
+        expect(target.pair).not.toBe(before);
+      });
     });
   });
 

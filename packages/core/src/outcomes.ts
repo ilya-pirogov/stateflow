@@ -271,18 +271,18 @@ export interface CallSpec {
  * throws.
  *
  * An update handler runs, and a running background handler starts again, when its arguments changed. They are
- * compared by value, as `equalAnswers: "value"` compares props: the same keys, and under each a value that is the same
- * by === (so NaN never is), a Box that wraps the same value, a FrozenSet or a FrozenMap with the same elements, or an
- * array or a plain record equal in the same way; anything else only if it is the same object: a nested state's
- * instance, an Items, a Map, a Set or a class instance. So a fresh object of equal values is no change. A value of
- * another state reaches the node through its props: a row of the node takes it, for the same signal or for one the
- * code that changed the other state sends under the same lock.
+ * compared by value, as `equalAnswers: "value"` compares props: the same keys, and under each the same value by
+ * SameValueZero (=== except that NaN equals NaN), a Box that wraps the same value, a FrozenSet or a FrozenMap with the
+ * same elements, or an array or a plain record equal in the same way; anything else only if it is the same object: a
+ * nested state's instance, an Items, a Map, a Set or a class instance. So a fresh object of equal values is no change.
+ * A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
+ * one the code that changed the other state sends under the same lock.
  *
- * An outcome's fold comes after its round's handlers ran. A running background handler compares the committed instance
- * with the one where the step started, so a fold that changed its arguments starts it again. An update handler
- * compares with the instance its handlers last saw in the step: what a fold put into its node or below it runs the
- * handler only when a later round of the same step updates the node; otherwise the next step starts from the folded
- * node, so that value reaches the handler only with another change of its arguments.
+ * An outcome's fold is a change like a row's answer, whatever moment answered the outcome. What it puts into a node or
+ * below it runs, in a further round of the same step, the update handlers there and above whose arguments it changed,
+ * the handler that answered included when its builder reads what its row wrote; and it starts a running background
+ * handler again. A step whose rounds keep changing arguments is refused after 100 rounds (SF104); a failed step commits
+ * with that error.
  */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | EnterSpec<TProps, TDefs>

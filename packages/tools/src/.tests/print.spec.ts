@@ -185,9 +185,9 @@ describe("printStates", () => {
     expect(noted({ a: Box.of({}) })).toBe(noted({ a: Box.of({}) }));
     expect(noted({ a: () => 1 })).toBe(noted({ a: () => 2 }));
     expect(noted({ a: Number.NaN })).toBe(noted({ a: Number.NaN }));
-    // The engine holds NaN props and NaN map values different, and NaN set elements and map keys equal.
-    expect(heldEqual(() => ({ a: Number.NaN }))).toBe(false);
-    expect(heldEqual(() => ({ a: new FrozenMap([["k", Number.NaN]]) }))).toBe(false);
+    // The engine holds NaN equal to NaN as a prop, a map value, a set element and a map key, as the print does.
+    expect(heldEqual(() => ({ a: Number.NaN }))).toBe(true);
+    expect(heldEqual(() => ({ a: new FrozenMap([["k", Number.NaN]]) }))).toBe(true);
     expect(heldEqual(() => ({ a: new FrozenSet([Number.NaN]) }))).toBe(true);
     expect(heldEqual(() => ({ a: new FrozenMap([[Number.NaN, 1]]) }))).toBe(true);
   });

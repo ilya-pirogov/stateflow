@@ -48,9 +48,13 @@ reports and the nested states a state may hold are declared in the state file to
   what its builder makes from the new instance differs by value from what it makes from the instance before (as
   `equalAnswers: "value"` compares props), or the builder throws on the instance before, which cannot show the two are
   the same. The new instance is a row's or the engine's rebuild of the node around a nested state that changed, so a
-  change below the node that its builder reads runs the handler in the step that makes it. What an outcome's fold puts
-  into the node or below it restarts a background handler, but runs an update handler only when a later round of the
-  same step updates the node; otherwise it reaches the handler with another change of its arguments.
+  change below the node that its builder reads runs the handler in the step that makes it.
+- An outcome's fold is a change like a row's answer: what an enter, update or failed step's fold puts into a node or
+  below it runs, in a further round of the same step, the update handlers there and above whose arguments it changed,
+  the answering handler's own included when its builder reads what its row wrote, as a background handler's answer
+  always did. A step whose rounds still change arguments after 100 rounds is refused with SF104; a failed step commits
+  with that error.
+- `equalAnswers: "value"` holds `NaN` equal to `NaN`, where 2.0 compared by `===`; so do a handler's arguments.
 - The builder of an update or a background handler is `args(instance, { key })`: it gets the node's key in its
   parent's `Items` in place of a row's `ctx`, so it reads no other state and no parent. A value of another state
   reaches it through the node's props, by a row of the node for the same signal or for one sent under the same lock.

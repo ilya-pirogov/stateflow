@@ -239,9 +239,8 @@ handler has no implementation, naming each one missing.
   row's `ctx`, so its arguments change only where the node or a state it holds does, and the step that changes them
   runs the update handler, or starts the background one again. A value of another state comes into the node's props
   by a row: of the same signal, or of one the code that changed that state sends under the same lock. What an
-  outcome's fold puts into the node or below it restarts a running background handler whose arguments it changed,
-  but runs an update handler only when a later round of the same step updates the node; otherwise the value reaches
-  it with another change of its arguments.
+  outcome's fold puts into the node or below it is a change too: in the same step it runs the update handlers whose
+  arguments it changed, the answering handler's included, and restarts a running background handler.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
   node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its variant's row of its name decides, as a signal's row does.

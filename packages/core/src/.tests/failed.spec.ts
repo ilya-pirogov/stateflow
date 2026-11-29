@@ -918,7 +918,12 @@ describe("failed", () => {
 
       dispatch(target, push());
 
-      expect(calls.at(-1)).toBe("update door.closed(n=5) from door.closed(n=0)");
+      // FAILURE's fold gives the door a new instance of closed. The arguments of its update handler change are the
+      // instance itself (doorHandlers), so a further round runs it again.
+      expect(calls.slice(-2)).toEqual([
+        "update door.closed(n=5) from door.closed(n=0)",
+        "update door.closed(n=5 reason=stuck) from door.closed(n=0)",
+      ]);
       expect(String(target.door)).toBe("door.closed(n=5 reason=stuck)");
     });
 

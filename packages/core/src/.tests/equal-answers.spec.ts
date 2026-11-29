@@ -155,10 +155,10 @@ describe("FlowConfig.equalAnswers", () => {
       equal: false,
     },
     {
-      kind: "primitives, NaN, which === never equals",
+      kind: "primitives, NaN, which equals NaN",
       initial: { n: Number.NaN },
       rebuild: (st) => ({ ...st }),
-      equal: false,
+      equal: true,
     },
     { kind: "keys, one fewer", initial: { n: 1, m: 2 }, rebuild: () => ({ n: 1 }), equal: false },
     { kind: "keys, as many, another one", initial: { a: undefined }, rebuild: () => ({ b: undefined }), equal: false },
@@ -477,7 +477,9 @@ describe("FlowConfig.equalAnswers", () => {
     );
 
     expect(dispatch(t, go()).kind).toBe(ResultKind.Rejected);
-    expect(calls).toEqual(["enter on", "update off"]);
+    // FAILURE's fold gives the lamp a new instance of off. The arguments of its update handler change are the instance
+    // itself (onEveryInstance), so a further round runs it again.
+    expect(calls).toEqual(["enter on", "update off", "update off"]);
     expect(String(t.lamp)).toBe("lamp.off(reason=unpowered)");
 
     refuse = false;

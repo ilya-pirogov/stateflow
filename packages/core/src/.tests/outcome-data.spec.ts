@@ -461,11 +461,7 @@ describe("outcomes with data", () => {
         .variant("idle", { initial: true })
         .variant("active", {
           handlers: {
-            track: {
-              on: "update",
-              args: (d) => ({ url: d.url, seen: d.seen }),
-              outcomes: { noted: ok<{ note: string }>() },
-            },
+            track: { on: "update", args: (d) => ({ url: d.url }), outcomes: { noted: ok<{ note: string }>() } },
           },
         })
         .variant("failed")
@@ -488,9 +484,11 @@ describe("outcomes with data", () => {
         target,
         [driver],
         (sm) => {
-          // The builder sees only the new instance; the target still holds the old one until the step commits.
-          sm.addHandler(driver.active.handlers.track, ({ url, seen: notes }, { answer }) => {
-            seen.push(`update ${typed.driver.url} -> ${url}, seen [${notes.join(" ")}]`);
+          // The handler reads the notes from the target, which holds the instance before the step until it commits.
+          // track's builder reads only the url: one that read the notes, which noted appends to, would change with
+          // every fold, so the step would never settle (the next case).
+          sm.addHandler(driver.active.handlers.track, ({ url }, { answer }) => {
+            seen.push(`update ${typed.driver.url} -> ${url}, seen [${typed.driver.seen.join(" ")}]`);
             return answer.noted({ note: url });
           });
         },
@@ -517,6 +515,43 @@ describe("outcomes with data", () => {
         },
       ]);
       expect(entries[1].finalStates).toEqual({ driver: "driver.active(url=u! manifest=N seen=u!)" });
+    });
+
+    it("an update handler whose builder reads the list its row appends to runs again on every fold, so its step is refused after 100 rounds (SF104) and nothing commits", () => {
+      const driver = defineState<DriverProps>()
+        .name("driver")
+        .signals({ load, stop })
+        .variant("idle", { initial: true })
+        .variant("active", {
+          handlers: {
+            track: {
+              on: "update",
+              args: (d) => ({ url: d.url, seen: d.seen }),
+              outcomes: { noted: ok<{ note: string }>() },
+            },
+          },
+        })
+        .variant("failed")
+        .build();
+      defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
+      defineFlow(driver.active, {
+        signals: { load: (s) => ({ ...s, url: `${s.url}!` }) },
+        outcomes: { noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }) },
+      });
+      let calls = 0;
+      const target = { driver: { url: "", manifest: null, seen: [] } };
+      applyFlow(target, [driver], (sm) => {
+        sm.addHandler(driver.active.handlers.track, ({ url }, { answer }) => {
+          calls++;
+          return answer.noted({ note: url });
+        });
+      });
+      dispatch(target, load());
+      const before = target.driver;
+
+      expect(dispatch(target, load()).code).toBe("SF104");
+      expect(calls).toBe(100);
+      expect(target.driver).toBe(before);
     });
 
     it("a transition handler's outcome with data folds before the transition's end step: the end's enter and commit handlers and the events see it", async () => {

@@ -25,7 +25,7 @@
 
 **Numbers**: per print, from 0: a boxed or referenced value takes the next number when first met while writing, and keeps it. Writing order: keys in the order they are written (by key where **Keys** says so, else the object's own), arrays and Items in order, Map and Set entries in insertion order before sorting, a key before its value. A box of either kind and a direct reference to one value share a number; values are one by SameValueZero.
 
-**Not told apart**: where the engine compares by identity (a Set element, a Map key, a raw Set or Map, a nested state or Items under `equalAnswers: "value"`), the print compares by content. Across two prints, a box or a reference is told apart only by where its number repeats: `Box.of(x)` and `Box.of(y)` in one place print alike, as do two functions that are no variants. NaN prints alike wherever it stands, while the engine holds two NaN props or two NaN map values different (`===`) and two NaN set elements or map keys equal (looked up by SameValueZero).
+**Not told apart**: where the engine compares by identity (a Set element, a Map key, a raw Set or Map, a nested state or Items under `equalAnswers: "value"`), the print compares by content. Across two prints, a box or a reference is told apart only by where its number repeats: `Box.of(x)` and `Box.of(y)` in one place print alike, as do two functions that are no variants. NaN prints alike wherever it stands, as the engine holds NaN equal to NaN wherever it compares by value; a box compares what it wraps by `===` (see **Limits**).
 
 **Limits**:
 - Two states whose data differs only in an object's key order print differently, although no engine comparison tells them apart: a reducer that reads the keys does.
