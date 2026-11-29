@@ -267,7 +267,7 @@ interface HandlerRef<Id extends string = string> {
 }
 
 type Answers<R extends HandlerRef> = {
-  // one factory per declared outcome but a timedOut: answer.loaded({ manifest }), answer.noManifest()
+  // one factory per declared outcome except a timedOut: answer.loaded({ manifest }), answer.noManifest()
 };
 ```
 
@@ -1043,8 +1043,8 @@ object. A commit handler is not told, since it runs after the commit and changes
 whose answer comes to `dispatched`.
 
 `ended` is told once for every log entry a step writes, a muted one's too, once the step and its commit handlers ran:
-inside the dispatch, but for a transition's end and an accepted abort's step, when the work settles or the wait ends.
-`step.result` is what the dispatch returns, but for a temp step, which gets a pending result of the same ends; on a
+inside the dispatch, except for a transition's end and an accepted abort's step, when the work settles or the wait ends.
+`step.result` is what the dispatch returns, except for a temp step, which gets a pending result of the same ends; on a
 transition's end it is what `done()` resolves to. `step.events` are the events the step decided as a delivery point;
 a release decides its own and tells no tap. Every `dispatched` whose dispatch returns is followed by exactly one
 `ended` with the same signal object, a refused step and a refused abort included; a transition's end adds one more,
@@ -1993,7 +1993,7 @@ It is thrown, or carried by an Error result, for:
   drops (an Error result);
 - a step whose outcomes, as they fold in and other states take them, leave one `DisposableBox` in two places or place
   one the engine disposed already, and a transition's end whose target does so (an Error result);
-- any call on a target that was never applied, and on a disposed one any call but `disposeFlow`, `settled`, `lock()`
+- any call on a target that was never applied, and on a disposed one any call except `disposeFlow`, `settled`, `lock()`
   and a lock's send (see [disposeFlow](#dispose-flow));
 - a nested state inside data instead of directly in a prop;
 - two definitions of one flow declaring outcomes of one name (SF014, `applyFlow`).
@@ -2187,7 +2187,7 @@ that `samples` has no sample for; `undefined` is the sample of one that carries 
 
 Each step builds a new object from the states it starts from, on a `TestClock` of its own, and checks, naming the
 first that fails: "settles" (every action ended and `settled()` resolved, unless a call the walk answers is open),
-"throws only a refusal" (an action threw nothing but `expect()`'s refusal), "no engine Error", "a repeated or stale
+"throws only a refusal" (an action threw nothing except `expect()`'s refusal), "no engine Error", "a repeated or stale
 fact changes nothing", then each invariant by its name. A throw outside the actions fails as "nothing throws outside
 the action". `failure.path` is the moves from the first state; breadth first, a shortest one. `walkPath(subject, path)`
 runs that path alone and fails alike. Limits: time and timers do not carry from a step to the next; a boxed value is
@@ -2234,7 +2234,7 @@ function checkOutcomes(options: { readonly tsconfig: string }): Array<
 >
 ```
 
-Lists, for each implementation an `addHandler` call registers, every outcome its handler declares, but a `timedOut`,
+Lists, for each implementation an `addHandler` call registers, every outcome its handler declares, except a `timedOut`,
 that the implementation does not answer; two implementations of one handler are each reported. It builds the TypeScript
 program of the files `tsconfig` names, test files left out, takes each implementation given as the second argument of an
 `addHandler` call, reads the handler from the type of the first, and walks the implementation's body and the body of
@@ -2269,7 +2269,7 @@ its type:
 A row it cannot read is drawn to a state `<state>?` and listed after the diagram, and each call it could not follow is
 listed once. Its limits: a helper called in two roles in one row is drawn in its first; a function written inside a
 row's code and called by name inside a transition's argument is drawn twice; an entry into another state carries no
-role but the failed end, so a nested node whose parent's row declares its transition shows its entries and not the way
+role except the failed end, so a nested node whose parent's row declares its transition shows its entries and not the way
 from its temporary variant to its end.
 
 ### flowReport and reportChanges
@@ -2306,7 +2306,7 @@ function coverageGate(report: { level: number; missing: string[] }, level: numbe
 
 Measures, until the scope ends, what the tests reach of `states` and the definitions their `.holds()` declare: each
 variant, each signal and fact row, each end of a transitional variant (final, failed, timeout, abort), each refusal
-of a handler moment but commit and background, and each phase of a collection (entered, changed, left). `report()`
+of a handler moment except commit and background, and each phase of a collection (entered, changed, left). `report()`
 gives the share reached and the items reached and missing; `coverageGate` throws when the level is below `level`,
 listing the missing items.
 

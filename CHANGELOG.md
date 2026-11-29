@@ -93,7 +93,7 @@ reports and the nested states a state may hold are declared in the state file to
   moving the clock.
 - Tools: `flowReport` lists per variant a line for each row, each declared handler with its moment and each of its
   outcomes with its kind, and per definition its events and what its props hold; the `result` lines go. Coverage
-  measures the definitions that `.holds()` declares too, and counts a refusal item for each moment but commit and
+  measures the definitions that `.holds()` declares too, and counts a refusal item for each moment except commit and
   background at which a variant declares a handler, and an item for each fact a variant has a row for. The list of
   effects reads `addHandler` registrations, and the rule `unnamed-handler` goes: a declared handler is named by its
   declaration.

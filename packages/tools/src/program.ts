@@ -29,7 +29,7 @@ function refuse(diagnostics: readonly ts.Diagnostic[]): void {
 type Program = { checker: ts.TypeChecker; sources: Set<ts.SourceFile> };
 
 /**
- * The program of the files `tsconfig` names, test files left out, and its own sources: its files but declaration
+ * The program of the files `tsconfig` names, test files left out, and its own sources: its files except declaration
  * files and those of packages (found through node_modules). Throws when the program does not compile.
  */
 export function compile(tsconfig: string): Program {

@@ -1,3 +1,4 @@
+/** The words world, stand-in, telling, held call and at rest are defined at the top of index.ts. */
 import {
   addFlowTap,
   DisposableBox,
@@ -16,8 +17,8 @@ import {
 } from "@state-flow/core";
 import { advanceUntil, type Build, TestClock } from "./clock";
 import { heldVariants } from "./coverage";
-import { type Factories, type HeldCall, hasStandIn, nothingFor, onFirstDispatch } from "./dummies";
 import { printStates, statesOf } from "./print";
+import { type Factories, type HeldCall, hasStandIn, nothingFor, onFirstDispatch } from "./stand-ins";
 
 /** The states a new object starts from, by state name, as FlowConfig.start takes them. */
 type WalkStart = Record<string, StateInstance>;
@@ -104,19 +105,21 @@ type Answer = { answers: string; outcome: ListedOutcome };
 type Move<T> = WalkAction<T> | Answer;
 
 /**
- * A state reached, by the path that reaches it, with the moves from it by name. A step starts a new object, and no
- * background handler runs for the states an object starts from, so `start` and `since` say how a step reaches this
- * state again before it takes its next move:
- * - at rest, no call open: `start` is this state's own states and `since` is empty;
- * - while a background call is open: `start` is the states of the last state at rest on the path, and `since` the
- *   moves taken after it, this state's included, which leave the same calls open again.
- * `key` tells it apart from other states (see walk's order).
+ * A state reached, by the path that reaches it, with the moves from it by name. `key` tells it apart from other states
+ * (see judge).
+ *
+ * A background call the walk holds open (see holdOn) cannot be copied to a new object, so it is replayed: a step starts
+ * a new object, and no background handler runs for the states an object starts from, so `restStates` and
+ * `replayMoves` say how a step reaches this state again before it takes its next move:
+ * - at rest, no call open: `restStates` is this state's own states and `replayMoves` is empty;
+ * - while a background call is open: `restStates` is the states of the last state at rest on the path, and
+ *   `replayMoves` the moves taken after it, this state's included, which leave the same calls open again.
  */
 interface Reached<T> {
   key: string;
   path: string[];
-  start: WalkStart;
-  since: Array<[string, Move<T>]>;
+  restStates: WalkStart;
+  replayMoves: Array<[string, Move<T>]>;
   moves: Array<[string, Move<T>]>;
 }
 
@@ -240,8 +243,8 @@ function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcom
 
 /**
  * The facts the walk tells `object`: each one that a variant of its nodes has a row for, nested ones' included, once,
- * as a fact action with its sample's payload (see inertPayload), so told twice and checked as walk's doc says of a
- * fact. A factory made here gives the fact its name, by which its rows are found.
+ * as a fact action with its sample's payload (see inertPayload), so told twice (see begin) and checked as judge
+ * checks a fact. A factory made here gives the fact its name, by which its rows are found.
  */
 function factMoves<T extends object>(
   object: T,
@@ -314,8 +317,8 @@ async function answerHeld(
   await advanceUntil(clock, () => call.signal.aborted);
 }
 
-/** An action under way in a step: its name, whether it ended, whether it threw nothing but a refusal, and, for a fact,
- * whether its last telling committed. */
+/** An action under way in a step: its name, whether it ended, whether it threw nothing except a refusal, and, for a
+ * fact, whether its last telling committed. */
 interface Begun {
   name: string;
   ended: boolean;
@@ -370,20 +373,22 @@ interface Observed<T> {
   /** The calls still open: one that ended unanswered, its node gone from the variant or its timedOut answered, has its
    * signal aborted. */
   open: WalkCall[];
-  /** Whether a step of the object ended in an Error of the engine's or a row's own (see walk's "no engine Error"). */
+  /** Whether a step of the object ended in an Error of the engine's or a row's own (see judge's "no engine Error"). */
   failed: boolean;
 }
 
 /**
- * Runs a step: a new object started from `start`, the moves `since` taken on it in order, the clock advanced after
- * each. What it sets up to stand in and to listen stays in `scope` until the step is judged: an invariant runs the
- * object's own code, which may send, and the object's handlers must still be stood in for then.
+ * Runs a step: a new object started from `restStates`, each DisposableBox in them holding a stand-in of its value
+ * (see inertStates), on a TestClock of its own, the moves `replayMoves` taken on it in order, the clock advanced
+ * `subject.stepTime` ms after each. What it sets up to stand in and to listen stays in `scope` until the step is
+ * judged: an invariant runs the object's own code, which may send, and the object's handlers must still be stood in
+ * for then.
  */
 async function run<T extends object>(
   subject: WalkSubject<T>,
   listed: Listed,
-  start: WalkStart,
-  since: Array<[string, Move<T>]>,
+  restStates: WalkStart,
+  replayMoves: Array<[string, Move<T>]>,
   scope: DisposableStack,
 ): Promise<Observed<T>> {
   const clock = new TestClock();
@@ -419,11 +424,11 @@ async function run<T extends object>(
   {
     using building = new DisposableStack();
     onFirstDispatch(building, (target) => scope.use(holdOn(target, listed, held)));
-    object = subject.build({ start: inertStates(start), timers: clock });
+    object = subject.build({ start: inertStates(restStates), timers: clock });
   }
   scope.use(holdOn(object, listed, held));
   const begun: Begun[] = [];
-  for (const [name, move] of since) {
+  for (const [name, move] of replayMoves) {
     if ("answers" in move) {
       await answerHeld(move, held, clock, subject.samples);
     } else {
@@ -435,24 +440,35 @@ async function run<T extends object>(
   return { object, begun, open, failed: failed.has(object) };
 }
 
-/** Judges what a step that reached `path` saw, in the order of walk's checks: the state reached, or the failure. */
+/**
+ * Judges what a step that reached `path` saw: the state reached, or the first check that failed, the checks in the
+ * order below, each by its name. A throw anywhere in the step fails the check "nothing throws outside the action"
+ * (see step).
+ */
 function judge<T extends object>(
   subject: WalkSubject<T>,
   listed: Listed,
   { object, begun, open, failed }: Observed<T>,
-  start: WalkStart,
-  since: Array<[string, Move<T>]>,
+  restStates: WalkStart,
+  replayMoves: Array<[string, Move<T>]>,
   path: string[],
 ): Reached<T> | WalkFailure {
+  // Every action ended and `settled()` resolved, unless a background call the walk answers is open, for which an
+  // action may wait. A call the dummies leave open keeps its transition pending and fails here, unless its timeout
+  // falls within `stepTime`.
   if (open.length === 0 && !begun.every(({ ended }) => ended)) {
     return { check: "settles", path };
   }
+  // No action threw anything except expect()'s refusal (SF066).
   if (!begun.every(({ threwOnlyRefusals }) => threwOnlyRefusals)) {
     return { check: "throws only a refusal", path };
   }
+  // No step of the object, one made while it was built included, ended in an Error of the engine's or a row's own: a
+  // dummy's Error is the world's answer, and a TransitionAborted the timeout of a silent world.
   if (failed) {
     return { check: "no engine Error", path };
   }
+  // The last telling of each fact committed nothing (FlowTapStep.changes).
   if (begun.some(({ lastTellingCommitted }) => lastTellingCommitted)) {
     return { check: "a repeated or stale fact changes nothing", path };
   }
@@ -464,11 +480,18 @@ function judge<T extends object>(
   const waits = open.length > 0;
   const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
   return {
-    // At rest no call is open and every action ended (see "settles"), so the print alone tells the state apart.
+    // States at rest are told apart by their canonical print (docs/canonical-print.md): at rest no call is open and
+    // every action ended (see "settles"). A state where a call is open also by the calls open and the names of the
+    // actions still running.
     key: JSON.stringify([printStates(object), open.map(({ handler, path: node }) => `${handler} at ${node}`), running]),
     path,
-    start: waits ? start : statesOf(object),
-    since: waits ? since : [],
+    restStates: waits ? restStates : statesOf(object),
+    replayMoves: waits ? replayMoves : [],
+    // The moves from the state, in this order: the subject's actions, in the order of Object.keys; each fact that a
+    // variant of its states has a row for, nested states' included, once, named by the fact's name and told with its
+    // sample, except a fact an action is named after; and, while a background handler's call is open, each outcome of
+    // it that its own variant or another state has a row for, named "<handler id>:<outcome> at <node path>", a
+    // timedOut taken by moving the clock to it.
     moves: [
       ...Object.entries(subject.actions),
       ...factMoves(object, listed, subject.samples),
@@ -478,21 +501,28 @@ function judge<T extends object>(
 }
 
 /**
- * One step: a new object started from `start`, the moves `since` taken on it (see run), and the checks walk's doc
- * names (see judge). Returns the state reached or the failure; a throw outside the actions is the failure "nothing
- * throws outside the action".
+ * One step: a new object started from `restStates`, the moves `replayMoves` taken on it (see run), and the checks of
+ * judge. Returns the state reached or the failure.
  */
 async function step<T extends object>(
   subject: WalkSubject<T>,
   listed: Listed,
-  start: WalkStart,
-  since: Array<[string, Move<T>]>,
+  restStates: WalkStart,
+  replayMoves: Array<[string, Move<T>]>,
   path: string[],
 ): Promise<Reached<T> | WalkFailure> {
   try {
     using scope = new DisposableStack();
-    return judge(subject, listed, await run(subject, listed, start, since, scope), start, since, path);
+    return judge(
+      subject,
+      listed,
+      await run(subject, listed, restStates, replayMoves, scope),
+      restStates,
+      replayMoves,
+      path,
+    );
   } catch {
+    // The builder, a fact's function, a timer's callback, an invariant or the print threw.
     return { check: "nothing throws outside the action", path };
   }
 }
@@ -504,7 +534,7 @@ function stepFrom<T extends object>(
   from: Reached<T>,
   move: [string, Move<T>],
 ): Promise<Reached<T> | WalkFailure> {
-  return step(subject, listed, from.start, [...from.since, move], [...from.path, move[0]]);
+  return step(subject, listed, from.restStates, [...from.replayMoves, move], [...from.path, move[0]]);
 }
 
 /** The generator mulberry32: each call returns the next draw, an unsigned 32-bit integer. */
@@ -521,40 +551,16 @@ function mulberry32(seed: number): () => number {
 /**
  * Walks `subject` with every declared handler of its objects standing in (see replaceHandlers): breadth first to
  * `options.depth` moves, then `options.runs` random runs of `options.runLength` moves each from the first state; it
- * stops at the first failure. Before the first step it throws an Error naming each fact and each background outcome it
- * moves by that `subject.samples` has no sample for, even when the build gives the object dummies that answer no call
- * with them.
- *
- * The moves from a state, in this order: the subject's actions; each fact that a variant of its states has a row for,
- * nested states' included, once, named by the fact's name and told with its sample, except a fact an action is named
- * after; and, while a background handler's call is open, each outcome of it that its own variant or another state has
- * a row for, named "<handler id>:<outcome> at <node path>", a timedOut taken by moving the clock to it. Every other
- * declared handler does nothing (noOutcome), unless the build gives the object dummies, which answer as the subject
- * scripts them. A fact is told twice, or once when it is stale. Each step builds a new object from the states it starts
- * from, on a TestClock of its own, each DisposableBox in them holding a stand-in of its value, takes its moves in
- * order, moves the clock `subject.stepTime` ms after each, and then checks, naming the first that fails:
- * - "settles": every action ended and `settled()` resolved, unless a background call the walk answers is open, for
- *   which an action may wait; a call the dummies leave open keeps its transition pending and fails here, unless its
- *   timeout falls within `stepTime`;
- * - "throws only a refusal": no action threw anything but expect()'s refusal (SF066);
- * - "no engine Error": no step of the object, one made while it was built included, ended in an Error of the engine's
- *   or a row's own; a dummy's Error is the world's answer, and a TransitionAborted the timeout of a silent world;
- * - "a repeated or stale fact changes nothing": the last telling of each fact committed nothing (FlowTapStep.changes);
- * - each invariant, by its name, in the order of their keys;
- * - "nothing throws outside the action": the builder, a fact's function, a timer's callback, an invariant or the print
- *   threw.
+ * stops at the first failure. Every declared handler that no move answers does nothing (noOutcome), unless the build
+ * gives the object dummies, which answer as the subject scripts them. Each step is checked as judge says. Before the
+ * first step it throws an Error naming each fact and each background outcome it moves by that `subject.samples` has no
+ * sample for, even when the build gives the object dummies that answer no call with them.
  *
  * The report: `seed` as the generator took it, ToUint32(seed); `states` the states seen; `steps` the steps taken (the
  * first state's, those of facts that did not apply, and one that failed, included); `depth` the longest path of a step;
  * `fixedPoint` whether breadth first reached every state there is before its bound; `failure` the first failure, null
  * when none: breadth first, its path is a shortest one; in a random run, the path the run took.
  * `walkPath(subject, failure.path)` runs that path alone and fails alike.
- *
- * Order, so a seed repeats a walk: states at rest are told apart by their canonical print (docs/canonical-print.md); a
- * state where a call is open also by the calls open and the names of the actions still running. Actions and
- * invariants go in the order of Object.keys. Breadth first expands states in the order they were first reached, each by
- * every move from it in order. A random run draws from mulberry32 (above), seeded once per walk, run 0 first; each turn
- * takes move number `draw mod n` of the n moves from where it stands, and a state with no moves ends the run.
  *
  * Not seen. Time and timers do not carry from a step to the next. The walk forks states, not the world: a boxed value
  * is one value for every object started from a state that holds it, so an action that changes such a value itself
@@ -597,7 +603,9 @@ export async function walk<T extends object>(
     return report;
   }
   const queue = [first.reached];
-  // A for-of over an array also visits the elements pushed while it runs: the queue grows as it is expanded.
+  // Breadth first expands states in the order they were first reached, each by every move from it in order, so a seed
+  // repeats a walk. A for-of over an array also visits the elements pushed while it runs: the queue grows as it is
+  // expanded.
   for (const from of queue) {
     if (from.path.length >= options.depth) {
       continue;
@@ -615,6 +623,8 @@ export async function walk<T extends object>(
   // Breadth first queues states in the order of their paths' lengths, so the last one queued is the farthest; the
   // queue holds the first state at least.
   report.fixedPoint = (queue.at(-1) as Reached<T>).path.length < options.depth;
+  // A random run draws from mulberry32, seeded once per walk, run 0 first; each turn takes move number `draw mod n` of
+  // the n moves from where it stands, and a state with no moves ends the run.
   const draw = mulberry32(seed);
   for (let run = 0; run < options.runs; run++) {
     let at = first.reached;

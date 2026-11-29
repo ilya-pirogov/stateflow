@@ -28,15 +28,25 @@ interface OutcomeFinding {
 type UnreadRegistration = Pick<OutcomeFinding, "registered" | "unfollowed">;
 
 /**
- * Lists every declared outcome that no walked body answers, but a `timedOut`, which the engine answers. It builds a
+ * Whether `signature` is an answer factory's. A factory is told by where its signature is declared, inside the engine's
+ * type named `Answers`, not by what it returns: a function typed to return an outcome may only throw.
+ */
+function isAnswerFactory(signature: ts.Signature): boolean {
+  return (
+    signature.declaration !== undefined &&
+    ts.findAncestor(signature.declaration, ts.isTypeAliasDeclaration)?.name.text === "Answers"
+  );
+}
+
+/**
+ * Lists every declared outcome that no walked body answers, except a `timedOut`, which the engine answers. It builds a
  * TypeScript program of the files `tsconfig` names, test files left out, and throws when that program does not
- * compile. In the program's own sources (its files but declaration files and those of packages, found through
+ * compile. In the program's own sources (its files except declaration files and those of packages, found through
  * node_modules) it takes each implementation given as the second argument of an `addHandler` call, reads the handler
  * from the type of the first argument, and walks the implementation as walkCalls does, within its limits. An outcome
  * counts as answered when a walked body calls one of that handler's answer factories, `answer.gotStream(...)`, or hands
- * the factory to a call, `.catch(answer.lost)`. A factory is told by where its signature is declared, the engine's
- * `Answers` type, not by what it returns: a function typed to return an outcome may only throw. Each registration is
- * checked on its own, so two implementations of one handler are each reported.
+ * the factory to a call, `.catch(answer.lost)` (see isAnswerFactory). Each registration is checked on its own, so two
+ * implementations of one handler are each reported.
  */
 export function checkOutcomes(options: { readonly tsconfig: string }): Array<OutcomeFinding | UnreadRegistration> {
   const program = compile(options.tsconfig);
@@ -48,23 +58,41 @@ export function checkOutcomes(options: { readonly tsconfig: string }): Array<Out
 
   /** The outcome that `site` makes when it is an answer factory; undefined for anything else. */
   function made(site: ts.Expression): ts.Type | undefined {
-    const signature = checker.getTypeAtLocation(site).getCallSignatures()[0];
-    const factory =
-      signature?.declaration !== undefined &&
-      ts.findAncestor(signature.declaration, ts.isTypeAliasDeclaration)?.name.text === "Answers";
-    return factory ? checker.getReturnTypeOfSignature(signature) : undefined;
+    const [signature] = checker.getTypeAtLocation(site).getCallSignatures();
+    return signature !== undefined && isAnswerFactory(signature)
+      ? checker.getReturnTypeOfSignature(signature)
+      : undefined;
+  }
+
+  /**
+   * Whether `outcome`, a property of a declaration's `outcomes`, is a `timedOut`: the engine answers one itself, at its
+   * deadline, so no implementation answers it. It is told by its `timeoutMs`, which the engine's timedOut declares.
+   */
+  function isTimedOut(outcome: ts.Symbol): boolean {
+    return checker.getPropertyOfType(checker.getTypeOfSymbol(outcome), "timeoutMs") !== undefined;
+  }
+
+  /**
+   * The id and the declaration of the one handler a ref of the type `ref` names; undefined for a ref that names no one
+   * handler. A declared handler's ref is a HandlerRef<id, declaration>, the engine's type; its declaration sits under a
+   * key only the engine names, so both are read from the type's arguments. Only a ref of one handler has a string
+   * literal for its id.
+   */
+  function handlerOf(ref: ts.Type): { id: ts.StringLiteralType; declaration: ts.Type } | undefined {
+    // getTypeArguments reads only a TypeReference, which a generic helper's type parameter `R` is not.
+    const isReference =
+      (ref.flags & ts.TypeFlags.Object) !== 0 && ((ref as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0;
+    const [id, declaration] = isReference ? checker.getTypeArguments(ref as ts.TypeReference) : [];
+    return id?.isStringLiteral() ? { id, declaration } : undefined;
   }
 
   /** The findings of `call`, `addHandler(<ref>, <implementation>)`, for the handler whose ref has the type `ref`. */
   function check(call: ts.CallExpression, ref: ts.Type): Array<OutcomeFinding | UnreadRegistration> {
-    // A declared handler's ref is a HandlerRef<id, declaration>; the declaration sits under a key only the engine
-    // names, so both are read from the type's arguments. Only a ref of one handler has a string literal for its id.
-    const isReference =
-      (ref.flags & ts.TypeFlags.Object) !== 0 && ((ref as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0;
-    const [id, declaration] = isReference ? checker.getTypeArguments(ref as ts.TypeReference) : [];
-    if (!id?.isStringLiteral()) {
+    const handler = handlerOf(ref);
+    if (handler === undefined) {
       return [{ registered: placeOf(call), unfollowed: [`${placeOf(call)} ${call.expression.getText()}`] }];
     }
+    const { id, declaration } = handler;
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
     const sites = walkCalls(program, engineFolderOf(program, call), call.arguments[1], (node) => {
@@ -81,12 +109,13 @@ export function checkOutcomes(options: { readonly tsconfig: string }): Array<Out
     const unfollowed = [...new Set(sites.map((site) => `${placeOf(site)} ${site.getText()}`))];
     return checker
       .getPropertiesOfType(outcomes)
-      .filter((outcome) => checker.getPropertyOfType(checker.getTypeOfSymbol(outcome), "timeoutMs") === undefined)
+      .filter((outcome) => !isTimedOut(outcome))
       .filter((outcome) => !found.has(outcome.name))
       .map((outcome) => ({ handler: id.value, outcome: outcome.name, registered: placeOf(call), unfollowed }));
   }
 
-  /** Whether `method`, a declaration a call resolves to, is StateManager.addHandler, however the call is written. */
+  /** Whether `method`, a declaration a call resolves to, is StateManager.addHandler, however the call is written: told
+   * by the engine's names of the interface and the method. */
   function registers(method: ts.Declaration): boolean {
     return (
       ts.isMethodSignature(method) &&

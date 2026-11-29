@@ -1,3 +1,4 @@
+/** The words stand-in, held call and at rest are defined at the top of index.ts. */
 import {
   Box,
   type DispatchFn,
@@ -18,8 +19,8 @@ import {
   sync,
 } from "@state-flow/core";
 import { advanceUntil, type Build, TestClock } from "./clock";
-import { answersLater, type Factories, type HeldCall, onFirstDispatch } from "./dummies";
 import { type Call, type Recorded, recordSessions, type Step } from "./recorder";
+import { answersLater, type Factories, type HeldCall, onFirstDispatch } from "./stand-ins";
 
 /**
  * What stands for a boxed value or a referenced one: a class, so the print writes it as a reference again. Its dispose
@@ -212,7 +213,7 @@ function namesOf(definitions: Parameters<typeof listStates>[0]): (name: string) 
  * The value `print`, one canonical print (docs/canonical-print.md; printStates and printValue write it), holds, as a
  * flow takes it: a state rebuilt by its variant in `definitions` (the definitions the flow is applied with, and those
  * their `.holds()` declare), an Items as its definition's, a variant as the one named, and each boxed or referenced
- * value a new stand-in, one per number, in a box of the kind written. Plain JSON is a print of itself, but for a key
+ * value a new stand-in, one per number, in a box of the kind written. Plain JSON is a print of itself, except for a key
  * that starts with "$", which the print writes with one more and this reads back with one less.
  * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has
  */
@@ -337,7 +338,7 @@ function answerFromRecord(
         ? (answer[outcome.outcome] as (data: unknown) => unknown)(outcome.data)
         : unanswered(outcome);
     };
-    return on === "transition" ? sent.then(given) : given();
+    return answersLater(on) ? sent.then(given) : given();
   });
 }
 /**

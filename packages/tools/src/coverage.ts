@@ -54,11 +54,12 @@ function phaseOf(from: string, to: string): string {
  * - `end <state>.<variant> final|failed|timeout|abort`, each transitional variant: a node left it in the end of its
  *   transition at its next, at its failed end, at its failed end by the timeout, or in an accepted abort; a step
  *   with no transition mark is no end;
- * - `refusal <state>.<variant> <kind>`, each kind but commit and background with a handler on that variant, on a target
- *   the tap told of: such a handler gave Rejected (a rejected outcome too), or an Error that is no TransitionAborted; a
- *   declared handler that declares no rejected outcome reaches it only by a throw. A TransitionAborted is the reason a
- *   signal aborted with (an accepted abort, the timeout, a failed end, disposeFlow), and a work that gives it back
- *   refused nothing; one that refuses for a reason of its own counts, even when it answers an abort or answers late;
+ * - `refusal <state>.<variant> <kind>`, each kind except commit and background with a handler on that variant, on a
+ *   target the tap told of: such a handler gave Rejected (a rejected outcome too), or an Error that is no
+ *   TransitionAborted; a declared handler that declares no rejected outcome reaches it only by a throw. A
+ *   TransitionAborted is the reason a signal aborted with (an accepted abort, the timeout, a failed end, disposeFlow),
+ *   and a work that gives it back refused nothing; one that refuses for a reason of its own counts, even when it
+ *   answers an abort or answers late;
  * - `phase <collection>[] entered|changed|left`, each collection of items of a definition measured, named by its path
  *   with the keys left out: an item entered it, changed variant in it, or left it.
  * Refusals appear when their target is dispatched to and phases when a collection's item first commits a change (an

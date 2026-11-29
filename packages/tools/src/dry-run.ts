@@ -9,8 +9,8 @@ import {
   sync,
 } from "@state-flow/core";
 import { type Build, TestClock } from "./clock";
-import { doNothingOn, onFirstDispatch } from "./dummies";
 import { printValue, statesOf } from "./print";
+import { doNothingOn, onFirstDispatch } from "./stand-ins";
 import { inertStates } from "./walk";
 
 /**
