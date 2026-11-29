@@ -353,6 +353,100 @@ describe("transitions declared in one dispatch", () => {
       expect(String(target.media)).toBe("media.live(producer=producer.active(id=cam))");
     });
 
+    it("an end inside the send does not change which other transitions have work, whether it is the parent's or the child's end", async () => {
+      // The child has no work and ends inside the send; the parent's work starts.
+      const workFreeProducer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active")
+        .variant("failed")
+        .build();
+      defineFlow(workFreeProducer.idle, {
+        signals: {
+          start: (p) =>
+            StateResult.transition(
+              workFreeProducer.active(p),
+              workFreeProducer.creating(p),
+              workFreeProducer.failed(p),
+            ),
+        },
+      });
+      const workingMedia = defineState<{ producer: InstanceOf<typeof workFreeProducer> }>()
+        .name("media")
+        .holds({ producer: workFreeProducer })
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("joining", { transitional: true })
+        .variant("live", { async: true, handlers: { work: joinWork } })
+        .build();
+      defineFlow(workingMedia.idle, {
+        signals: {
+          start: (m) => StateResult.transition(workingMedia.live(m), workingMedia.joining(m), workingMedia.idle(m)),
+        },
+      });
+      const childEnds = { media: { producer: workFreeProducer.idle({ id: "cam" }) } };
+      let joins = 0;
+      applyFlow(childEnds, [workingMedia], (sm) => {
+        sm.addHandler(workingMedia.live.handlers.work, async (args, tools) => {
+          joins += 1;
+          return settling(10, "joined")(args, tools);
+        });
+      });
+
+      // The parent has no work and ends inside the send; the child's work starts.
+      const workingProducer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active", { async: true, handlers: { work: createWork } })
+        .variant("failed")
+        .build();
+      defineFlow(workingProducer.idle, {
+        signals: {
+          start: (p) =>
+            StateResult.transition(workingProducer.active(p), workingProducer.creating(p), workingProducer.failed(p)),
+        },
+      });
+      const workFreeMedia = defineState<{ producer: InstanceOf<typeof workingProducer> }>()
+        .name("media")
+        .holds({ producer: workingProducer })
+        .signals({ start })
+        .variant("idle", { initial: true })
+        .variant("joining", { transitional: true })
+        // Asynchronous, but with no transition handler: still no work.
+        .variant("live", { async: true })
+        .build();
+      defineFlow(workFreeMedia.idle, {
+        signals: {
+          start: (m) => StateResult.transition(workFreeMedia.live(m), workFreeMedia.joining(m), workFreeMedia.idle(m)),
+        },
+      });
+      const parentEnds = { media: { producer: workingProducer.idle({ id: "cam" }) } };
+      let creates = 0;
+      applyFlow(parentEnds, [workFreeMedia], (sm) => {
+        sm.addHandler(workingProducer.active.handlers.work, async (args, tools) => {
+          creates += 1;
+          return settling(10, "created")(args, tools);
+        });
+      });
+
+      const childFirst = dispatch(childEnds, start());
+      const parentFirst = dispatch(parentEnds, start());
+
+      expect(String(childEnds.media)).toBe("media.joining(producer=producer.active(id=cam))");
+      expect(String(parentEnds.media)).toBe("media.live(producer=producer.creating(id=cam))");
+      expect([joins, creates]).toEqual([1, 1]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await childFirst.done()).kind).toBe(ResultKind.OK);
+      expect((await parentFirst.done()).kind).toBe(ResultKind.OK);
+      expect(String(childEnds.media)).toBe("media.live(producer=producer.active(id=cam))");
+      expect(String(parentEnds.media)).toBe("media.live(producer=producer.active(id=cam))");
+      expect([joins, creates]).toEqual([1, 1]);
+    });
+
     it("an end step whose other states' answers would replace the node of a transition still pending is refused, and its transition goes to its failed (SF031); the pending one ends at its own end", async () => {
       const job = defineState<{ n: number }>()
         .name("job")

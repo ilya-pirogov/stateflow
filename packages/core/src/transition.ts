@@ -13,17 +13,11 @@
  * - the temp step: the dispatch's first step, which commits muting. The node holds it while the work runs.
  * - work: the transition handlers of the asynchronous variants the end enters. They run at once and share one signal.
  * - the end step: it commits muted once the work succeeded (see reachNext).
- * - the failed end: it commits broken when the work fails or outlasts its timeout (see failEnd).
+ * - the failed end: it commits broken when the work fails or outlasts its timeout (see failEnd). A temp step a handler
+ *   refuses commits broken too, through the failed step (see runTempStep).
  * - deadline: the moment the transition's timeoutMs runs out, counted from the start of its work.
- *
- * Two other steps commit a failed state. A step a handler refuses commits each answer's failed state, transition or
- * not (see failPath in step.ts). An accepted abort whose own step a handler refuses commits the aborted transition's
- * failed state only where that step would leave the node in its temp state (see failedStepFace in plan.ts). Two aborts
- * of `audio` while it is `muting`, each refused by an enter handler of the variant it answers:
- * - `broken` commits: the abort's row answers `audio.unmuted(a)`, with no failed state. Its failed step would keep
- *   `muting`, which commits only as a temp state.
- * - `broken` does not commit: the abort's row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`, whose failed
- *   state is `idle`. Its failed step commits `idle`.
+ * A transition ends in endTransition, in endAborted after an accepted abort, or in disposeFlow (flow.ts).
+ * When an accepted abort commits the failed state: see completeAbort in abort.ts.
  */
 import { disposeCarried } from "./disposal";
 import { declaredFor, transitionResult } from "./handlers";
@@ -83,16 +77,16 @@ export type Transition = {
   /** Aborts the signal its work's handlers share, with a TransitionAborted: on an accepted abort, the timeout, a
    * failure, or disposeFlow. */
   controller: AbortController;
-  /** The timer of the deadline. Every other end clears it. Set when the work starts. */
+  /** The timer of the deadline, which calls onDeadline. Every other end clears it. Set when the work starts. */
   timer: unknown;
-  /** What the deadline does: it ends the transition (see onTimeout). An accepted abort points it at the abort's wait
-   * instead (see moveDeadlineToWait). Set when the work starts. */
-  onDeadline: () => void;
+  /** The end of the wait of an accepted abort that waits for this work (see moveDeadlineToWait). Null while no abort
+   * waits. */
+  endAbortWait: (() => void) | null;
   /** The transition handlers called as its work, in the order of the end's enter calls. */
   works: WorkCall[];
   /** Settles when every work has settled. Set when the work starts. */
   settled: Promise<unknown>;
-  /** Whether an accepted abort's entry has logged the works (see completeAbort in abort.ts). */
+  /** Whether an accepted abort's entry has logged the works (see endAborted). */
   worksLoggedByAbort: boolean;
   startTime: number;
   /** Resolves with the end's outcome. The pending result of its dispatch waits on it, with those of the other
@@ -104,12 +98,47 @@ export type Transition = {
 };
 
 /**
+ * Where a transition stands once it started (see stageOf):
+ * - working: its work runs.
+ * - abortWaits: an accepted abort waits for its work (see abortTransition in abort.ts).
+ * - ended: its end ran, or disposeFlow (flow.ts) ended it.
+ * - endedByAbort: an accepted abort ended it, and the abort's entry logged its works (see endAborted).
+ */
+type Stage = "working" | "abortWaits" | "ended" | "endedByAbort";
+
+/** Where `t` stands, read from the facts that record it: its flag worksLoggedByAbort, `meta.pending` and
+ * `meta.aborting`. An ended transition is no longer pending, and the flag tells the one an abort ended. */
+function stageOf(t: Transition): Stage {
+  const { meta } = t.run;
+  if (t.worksLoggedByAbort) {
+    return "endedByAbort";
+  }
+  if (!meta.pending.includes(t)) {
+    return "ended";
+  }
+  return meta.aborting?.transitions.includes(t) === true ? "abortWaits" : "working";
+}
+
+/**
  * Why a transition ends (see endTransition):
  * - succeeded: every work settled OK or Ignored.
  * - refused: a work refused or failed. `refusal` is its result.
  * - timeout: the deadline passed before every work settled.
  */
 type EndCause = { kind: "succeeded" } | { kind: "refused"; refusal: Result } | { kind: "timeout" };
+
+/**
+ * How a transition that did not succeed fails (see failureOf):
+ * - `refusal`: the refusal its failed end takes.
+ * - `reason`: the TransitionAborted its work's records carry and its signal aborts with.
+ * - `failureKind`: the kind of FAILURE's data. It is timeout at the deadline, and null when the data takes the
+ *   refusal's kind.
+ */
+type Failure = { refusal: Result; reason: TransitionAborted; failureKind: "timeout" | null };
+
+/** What an end did (see endTransition): its outcome, and the TransitionAborted the work's signal aborts with once the
+ * end is done, null when the next state committed. */
+type Ended = { outcome: Result; abortWith: TransitionAborted | null };
 
 /**
  * Runs `plan`, what a dispatch's reducers decided on `committed`:
@@ -149,6 +178,8 @@ function startTransition(run: DispatchRun, plan: Plan): Result {
   }
   const endedInSend: Result[] = [];
   const working: Transition[] = [];
+  // An end replaces only its declaring node and keeps what stands below it (see endFace in plan.ts). So an end that
+  // runs here does not change whether another transition has work.
   for (const t of transitions) {
     if (plannedEnd(t).planned.length > 0) {
       working.push(t);
@@ -209,7 +240,7 @@ function newTransition(run: DispatchRun, declared: DeclaredAnswer): Transition {
     declared,
     controller: new AbortController(),
     timer: undefined,
-    onDeadline: () => {},
+    endAbortWait: null,
     works: [],
     settled: Promise.resolve(),
     worksLoggedByAbort: false,
@@ -243,6 +274,8 @@ function runTempStep(
     const stepped = runStep(run, plan.first, { kind: "temp", starting: transitions });
     if (stepped.to === null) {
       const nexts = transitions.map(({ declared }) => endFace(plan.first.to, declared, declared.next));
+      // failPath commits each answer's failed state, where it has one, over what committed before the dispatch. In an
+      // abort's dispatch it also commits an aborted transition's failed state where its node would stay transitional.
       outcome = failPath(run, plan, { ...stepped, snapshotsToSweep: [...stepped.snapshotsToSweep, ...nexts] });
       return outcome;
     }
@@ -277,8 +310,7 @@ function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly Planned
     disposeCarried(meta, [endTo], workResults(t.works), prepareSnapshot(target, meta)),
   );
 
-  t.onDeadline = () => onTimeout(t);
-  t.timer = meta.timers.setTimeout(() => t.onDeadline(), timeoutMs);
+  t.timer = meta.timers.setTimeout(() => onDeadline(t), timeoutMs);
   const settled: Array<Promise<Result>> = [];
   meta.inStep = true;
   try {
@@ -315,47 +347,57 @@ function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly Planned
 }
 
 /**
- * From now on the deadline of `t` ends the returned wait instead of `t` (see abortTransition in abort.ts). The wait
- * keeps the transition's timer: the flow's timers (FlowConfig.timers) cannot tell how much of a timeout is left.
+ * From now on the deadline of `t` ends the returned wait instead of `t` (see onDeadline, and abortTransition in
+ * abort.ts). The wait keeps the transition's timer: the flow's timers (FlowConfig.timers) cannot tell how much of a
+ * timeout is left.
  */
 export function moveDeadlineToWait(t: Transition): Promise<void> {
   return new Promise((resolve) => {
-    t.onDeadline = resolve;
+    t.endAbortWait = resolve;
   });
 }
 
 /**
- * Takes `result`, what `work` of `t` settled to. What becomes of the result depends on when it settles:
- * - After the signal aborted: it never commits, so its DisposableBoxes are disposed. The cases below still apply.
- * - After an accepted abort's entry logged the works: it is reported on the console, since no entry will show it.
- * - After `t` ended (the timeout, a failure, disposeFlow): it is dropped.
- * - While an accepted abort waits for the works: it is left for the abort's entry.
- * - While `t` is pending: a Rejected or an Error ends `t` at once, at its failed state, whatever its other works give.
- *   Once every work settled OK or Ignored, the end reaches the next state (see endTransition).
- *
- * The other transitions of the dispatch go on, each to its own end. After an end, drainQueue (queue.ts) runs. Then,
- * when the end commits none of the work's results, the signal aborts as failed.
+ * Takes `result`, what `work` of `t` settled to. After the signal aborted, it never commits, so its DisposableBoxes are
+ * disposed. Then it goes by where `t` stands (see stageOf):
+ * - endedByAbort: it is reported on the console, since no entry will show it.
+ * - ended (the timeout, a failure, disposeFlow): it is dropped.
+ * - abortWaits: it is left for the abort's entry.
+ * - working: it may end `t` (see endWhenDecided).
  */
 function onWorkSettled(t: Transition, work: WorkCall, result: Result): void {
   const { target, meta } = t.run;
   taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, "transition", work.call, result));
 
-  const signalAborted = t.controller.signal.aborted;
-  // Not a return: the guards below still say whether the result is reported.
-  if (signalAborted) {
+  // The signal aborted: whatever the stage, this result never commits, so its boxes are disposed.
+  if (t.controller.signal.aborted) {
     disposeCarried(meta, [], workResults([work]), prepareSnapshot(target, meta));
   }
-  if (t.worksLoggedByAbort) {
-    console.error(
-      `[SF/${meta.name}] transition handler ${work.ref.id} on ${work.call.name}: dropped after abort: ${String(result)}`,
-    );
-    return;
+  switch (stageOf(t)) {
+    case "endedByAbort":
+      console.error(
+        `[SF/${meta.name}] transition handler ${work.ref.id} on ${work.call.name}: dropped after abort: ${String(result)}`,
+      );
+      return;
+    case "ended":
+    case "abortWaits":
+      return;
+    case "working":
+      endWhenDecided(t, work, result);
+      return;
   }
-  const ended = !meta.pending.includes(t);
-  const abortWaits = meta.aborting?.transitions.includes(t) === true;
-  if (ended || abortWaits) {
-    return;
-  }
+}
+
+/**
+ * Ends `t`, whose work runs, when `result` of `work` decides its end:
+ * - A Rejected or an Error ends `t` at once, at its failed state, whatever its other works give.
+ * - Once every work settled OK or Ignored, the end reaches the next state (see endTransition).
+ *
+ * The other transitions of the dispatch go on, each to its own end. After an end, drainQueue (queue.ts) runs. Then,
+ * when the end commits none of the work's results, the signal aborts as failed.
+ */
+function endWhenDecided(t: Transition, work: WorkCall, result: Result): void {
+  const { meta } = t.run;
   const workRefused = result.in(ResultKind.Rejected, ResultKind.Error);
   const allSettled = t.works.every((other) => other.result !== null);
   if (workRefused || allSettled) {
@@ -385,10 +427,23 @@ function transitionFailed(refusal: Result): TransitionAborted {
 }
 
 /**
+ * What the deadline of `t` does when its timer fires. Every other end clears the timer, so `t` has not ended:
+ * - An accepted abort waits for the work: that wait ends (see moveDeadlineToWait).
+ * - Otherwise `t` ends at its timeout (see onTimeout).
+ */
+function onDeadline(t: Transition): void {
+  if (stageOf(t) === "abortWaits") {
+    // abortTransition (abort.ts) moves the deadline to the wait before any user code runs, so the field is set.
+    (t.endAbortWait as () => void)();
+  } else {
+    onTimeout(t);
+  }
+}
+
+/**
  * Ends `t` at its deadline: the failed end commits the failed state, with an Error whose error is a TransitionAborted
  * of kind timeout. Then drainQueue (queue.ts) runs, and the work's signal aborts with that same reason, so its
- * listeners find the failed end committed. Runs only while `t` is pending and no abort waits for it:
- * every other end clears the timer, and an accepted abort moves the deadline to its wait (see moveDeadlineToWait).
+ * listeners find the failed end committed. Runs only while no abort waits for the work (see onDeadline).
  */
 function onTimeout(t: Transition): void {
   const { abortWith } = endTransition(t, { kind: "timeout" });
@@ -397,69 +452,23 @@ function onTimeout(t: Transition): void {
 }
 
 /**
- * Ends `t` for `cause`, in an entry of its own written by its own run (see endRun), marked final or failed:
- * - succeeded: the end step to the next state runs (see reachNext). When it does not commit, the failed end follows.
- * - refused or timeout: the failed end runs at once (see failEnd).
- * - The end is prepared from the snapshot committed last: another transition of the dispatch may have ended since `t`
- *   started.
+ * Ends `t` for `cause`, in an entry of its own written by its own run (see endRun), marked final or failed. The end
+ * itself runs in reachEnd.
  * - `t` is no longer pending from here on, and resolves with the outcome.
- * - It never throws, since after an asynchronous end no caller is on the stack (see the catch below).
- *
- * @returns The outcome, and `abortWith`: the TransitionAborted the work's signal aborts with once the end is done, of
- *   kind timeout or failed; null when the next state committed.
+ * - It never throws: a throw while the end step or the failed end logs its changes is the outcome, as an Error (see
+ *   reachNext and failEnd). So `t` resolves whatever its end does.
  */
-function endTransition(t: Transition, cause: EndCause): { outcome: Result; abortWith: TransitionAborted | null } {
-  // What the cause gives the end: the refusal the failed end takes, the reason the work's records carry, and the kind
-  // of FAILURE's data when it is not the refusal's. All are null when the work succeeded.
-  let refusal: Result | null = null;
-  let reason: TransitionAborted | null = null;
-  let failureKind: "timeout" | null = null;
-  switch (cause.kind) {
-    case "succeeded":
-      break;
-    case "refused":
-      refusal = cause.refusal;
-      reason = transitionFailed(cause.refusal);
-      break;
-    case "timeout": {
-      const { node, next, transition } = t.declared;
-      const late = `${pathName(node.path)} did not reach ${String(next[VARIANT])} within ${transition.timeoutMs} ms`;
-      reason = new TransitionAborted("timeout", "SF035", late);
-      refusal = Verdict.error(reason);
-      failureKind = "timeout";
-      break;
-    }
-  }
-  const run = endRun(t, reason);
+function endTransition(t: Transition, cause: EndCause): Ended {
+  const failure = failureOf(t, cause);
+  const run = endRun(t, failure?.reason ?? null);
   const { target, meta } = run;
   meta.pending.splice(meta.pending.indexOf(t), 1);
   run.collector.setTransition("final");
-  const unsettled = `unsettled at ${failureKind ?? "failure"}`;
+  const unsettled = `unsettled at ${failure?.failureKind ?? "failure"}`;
   for (const work of t.works) {
     run.collector.logHandler(work.call.name, "transition", work.ref.id, work.result ?? unsettled);
   }
-  let outcome: Result;
-  // The signal aborts with `reason`, or as failed when the end step to the next state does not commit below.
-  let abortWith = reason;
-  try {
-    const from = prepareSnapshot(target, meta);
-    if (refusal !== null) {
-      outcome = failEnd(run, t, from, refusedCarryingNothing(refusal), failureKind);
-    } else {
-      const notReached = reachNext(run, t, prepareStep(meta, from, endFace(from, t.declared, t.declared.next)));
-      if (notReached === null) {
-        outcome = Verdict.ok();
-      } else {
-        // The next state did not commit, so the work's results never will.
-        abortWith = transitionFailed(notReached.refusal);
-        outcome = failEnd(run, t, from, notReached, null);
-      }
-    }
-  } catch (err) {
-    // A state's `.stringRepr()` that throws while the failed end logs its changes stops its commit. So the declaring
-    // node keeps the temp state the temp step committed, even when its variant is transitional.
-    outcome = Verdict.error(err);
-  }
+  const { outcome, abortWith } = reachEnd(run, t, failure);
   if (t.works.length > 0) {
     // A work settles after the send that started it returned.
     run.collector.markAsync(t.startTime);
@@ -467,6 +476,43 @@ function endTransition(t: Transition, cause: EndCause): { outcome: Result; abort
   const result = finish(run, prepareSnapshot(target, meta), outcome);
   t.resolve(result);
   return { outcome: result, abortWith };
+}
+
+/** The failure `cause` gives the end of `t`; null when the work succeeded. */
+function failureOf(t: Transition, cause: EndCause): Failure | null {
+  switch (cause.kind) {
+    case "succeeded":
+      return null;
+    case "refused":
+      return { refusal: cause.refusal, reason: transitionFailed(cause.refusal), failureKind: null };
+    case "timeout": {
+      const { node, next, transition } = t.declared;
+      const late = `${pathName(node.path)} did not reach ${String(next[VARIANT])} within ${transition.timeoutMs} ms`;
+      const reason = new TransitionAborted("timeout", "SF035", late);
+      return { refusal: Verdict.error(reason), reason, failureKind: "timeout" };
+    }
+  }
+}
+
+/**
+ * Runs the end of `t` in `run`, from the snapshot committed last, since another transition of the dispatch may have
+ * ended since `t` started. It says what the work's signal aborts with:
+ * - With `failure`, the failed end runs (see failEnd), and the signal aborts with its reason.
+ * - Otherwise the end step to the next state runs (see reachNext), and the signal does not abort.
+ * - When that step does not commit, the failed end follows, and the signal aborts as failed.
+ */
+function reachEnd(run: DispatchRun, t: Transition, failure: Failure | null): Ended {
+  const from = prepareSnapshot(run.target, run.meta);
+  if (failure !== null) {
+    const outcome = failEnd(run, t, from, refusedCarryingNothing(failure.refusal), failure.failureKind);
+    return { outcome, abortWith: failure.reason };
+  }
+  const notReached = reachNext(run, t, prepareStep(run.meta, from, endFace(from, t.declared, t.declared.next)));
+  if (notReached === null) {
+    return { outcome: Verdict.ok(), abortWith: null };
+  }
+  // The next state did not commit, so the work's results never will.
+  return { outcome: failEnd(run, t, from, notReached, null), abortWith: transitionFailed(notReached.refusal) };
 }
 
 /**
@@ -513,6 +559,7 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
   const stopsAtFailure = true;
   // The end step commits no temp state, so it starts no transition.
   const noTransitionStarts: readonly DeclaredAnswer[] = [];
+  // answerOutcomes commits nothing: it composes the other states' answers to the outcomes into the fold.
   const answered = answerOutcomes(
     run.meta,
     end.from,
@@ -595,7 +642,8 @@ function workResults(works: readonly WorkCall[]): OutcomeWithData[] {
  * committed last, to the failed state its reducer declared. So a transitional temp state never stays. The other
  * answers of the dispatch committed in the temp step and keep their next states. The failed end is a failed step after
  * `refused` (see runFailedStep in step.ts). `failureKind`, the kind of FAILURE's data, is timeout when the deadline
- * ended the transition, and null when the data takes the refusal's kind.
+ * ended the transition, and null when the data takes the refusal's kind. A throw while it logs its changes is its
+ * outcome, as an Error.
  */
 function failEnd(
   run: DispatchRun,
@@ -606,10 +654,45 @@ function failEnd(
 ): Result {
   run.collector.setTransition("failed");
   const { declared } = t;
-  return runFailedStep(
-    run,
-    prepareStep(run.meta, from, endFace(from, declared, declared.failed)),
-    refused,
-    failureKind,
+  try {
+    // runFailedStep commits the declaring node's failed state, with FAILURE folded in (failureOutcomes in step.ts).
+    return runFailedStep(
+      run,
+      prepareStep(run.meta, from, endFace(from, declared, declared.failed)),
+      refused,
+      failureKind,
+    );
+  } catch (err) {
+    // A state's `.stringRepr()` that throws while the failed end logs its changes stops its commit. So the declaring
+    // node keeps the temp state the temp step committed, even when its variant is transitional.
+    return Verdict.error(err);
+  }
+}
+
+/**
+ * Ends `t`, which the accepted abort of `abortRun` aborted with `reason`, once the abort's wait ended (see completeAbort
+ * in abort.ts):
+ * - `t` is no longer pending, and resolves Rejected "aborted by <signal>". Its handlers' records carry `reason` (see
+ *   workRecords).
+ * - The abort's entry lists every work of `t` as dropped.
+ * - A result that settles later goes to the console (see onWorkSettled).
+ * The abort aborted the signal before its wait, and the wait cleared the timer (see abortTransition in abort.ts).
+ */
+export function endAborted(t: Transition, abortRun: DispatchRun, reason: TransitionAborted): void {
+  const { meta, signal, collector } = abortRun;
+  meta.pending.splice(meta.pending.indexOf(t), 1);
+  t.resolve(
+    Verdict.rejected("SF040", `aborted by ${signal[Symbol.toStringTag]}`)
+      .withSignal(t.run.signal)
+      .withOutcomes(workRecords(t.works, reason)),
   );
+  for (const work of t.works) {
+    collector.logHandler(
+      work.call.name,
+      "transition",
+      work.ref.id,
+      `dropped after abort: ${work.result ?? "unsettled"}`,
+    );
+  }
+  t.worksLoggedByAbort = true;
 }

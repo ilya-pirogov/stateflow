@@ -43,9 +43,9 @@ const RELEASE: Signal = Object.freeze({
  * Tells the declared events of what committed since the last delivery point (see `.events()` of the state builder):
  * `changes` is the node diff from `meta.statesAtLastDelivery`, the states at that point, to `after`, the committed
  * ones. For each state, in the flow's order, it tells the events of every node that differs, in pre-order (see
- * tellNode), or, for a top-level state that did not change, its own events on its instance; nothing when nothing
- * changed. `after` then becomes `meta.statesAtLastDelivery`. Returns what it decided, for the delivery point's log
- * entry.
+ * tellNode), or, for a top-level state that did not change, its own events (see unchangedTopLevel); nothing when
+ * nothing changed. `after` then becomes `meta.statesAtLastDelivery`. Returns what it decided, for the delivery point's
+ * log entry.
  */
 function tellEvents(
   meta: StateFlowMeta,
@@ -62,15 +62,21 @@ function tellEvents(
   for (const def of meta.states) {
     const state = getName(def);
     const tree = changes.filter((change) => change.path.state === state);
-    // A top-level state that did not change runs its events all the same, its instance as both sides, since one may
-    // read the states that did.
-    const nodes =
-      tree.length > 0 ? tree : [{ path: topLevel(state), stateName: state, old: after[state], next: after[state] }];
+    const nodes = tree.length > 0 ? tree : [unchangedTopLevel(state, after)];
     for (const node of nodes) {
       decided.push(...tellNode(meta, node, read));
     }
   }
   return decided;
+}
+
+/**
+ * `state`, a top-level state that did not change, as a change from its instance in `after` to the same instance. A
+ * top-level state's builders run at every delivery point that found anything changed: they read the other top-level
+ * states through `ctx.read`, so a change of another state may concern them.
+ */
+function unchangedTopLevel(state: string, after: FlowSnapshot): StateChange {
+  return { path: topLevel(state), stateName: state, old: after[state], next: after[state] };
 }
 
 /**
@@ -81,7 +87,7 @@ function tellEvents(
  */
 function tellNode(
   meta: StateFlowMeta,
-  { path, stateName, old, next }: StateChange,
+  { path, stateName: nodeName, old, next }: StateChange,
   read: EventContext["read"],
 ): StateFlowLogEntry["events"] {
   const last = path.positions[path.positions.length - 1];
@@ -95,12 +101,12 @@ function tellNode(
     try {
       const payload = build(old, next, ctx);
       if (payload !== undefined) {
-        decided.push({ event: event.id, stateName });
-        deliverEvent(meta, event, payload, { path: stateName, key: ctx.key });
+        decided.push({ event: event.id, stateName: nodeName });
+        deliverEvent(meta, event, payload, { path: nodeName, key: ctx.key });
       }
     } catch (err) {
-      decided.push({ event: event.id, stateName, error: String(Verdict.error(err)) });
-      console.error(`[SF/${meta.name}] the builder of ${event.id} on ${stateName} threw:`, err);
+      decided.push({ event: event.id, stateName: nodeName, error: String(Verdict.error(err)) });
+      console.error(`[SF/${meta.name}] the builder of ${event.id} on ${nodeName} threw:`, err);
     }
   }
   return decided;

@@ -276,8 +276,11 @@ function takeAnswer(target: object, meta: StateFlowMeta, backgroundRun: Backgrou
  *   (see lock).
  *
  * In the first two, a pending transition queues the answer as it queues a send (see queueBehindTransition in queue.ts).
+ *
  * A holder of a later lock of the same target that awaits done() of the send that started a background handler waits
- * forever: the handler's answer waits for that holder's release.
+ * forever: the handler's answer waits for that holder's release. Nothing guards it: the engine cannot tell a holder
+ * that will release from one that waits on this answer.
+ *
  * Being async, it rejects with what the dispatch throws.
  */
 async function sendAnswer(

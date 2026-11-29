@@ -197,7 +197,7 @@ function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
  * What a refused step carried besides its refusal, which the failed step after it takes over (see runFailedStep): the
  * outcomes with data its handlers answered, and the snapshots it planned. They are kept only so the failed step
  * disposes their DisposableBoxes with its own. Both are empty where no step ran, or where the step threw and disposed
- * them itself. runStep returns it; reachNext and endTransition in transition.ts build it for a transition's failed end.
+ * them itself. runStep returns it; reachNext and reachEnd in transition.ts build it for a transition's failed end.
  */
 export type Refused = {
   refusal: Result;

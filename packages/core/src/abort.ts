@@ -16,7 +16,7 @@ import { Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
-import { moveDeadlineToWait, runPlan, type Transition, workRecords } from "./transition";
+import { endAborted, moveDeadlineToWait, runPlan, type Transition } from "./transition";
 import { adopt, face, instanceAt, type Path, pathName, within } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
@@ -102,6 +102,7 @@ export function abortTransition(
     return Promise.race([t.settled, deadline, t.promise]).then(() => {
       // When the work won, the timer would otherwise keep the event loop or a simulated clock busy until the deadline.
       meta.timers.clearTimeout(t.timer);
+      t.endAbortWait = null;
     });
   });
   // 2. Each aborted work's signal aborts, and its listeners run inside abort().
@@ -142,12 +143,21 @@ function pathsOf(transitions: readonly Transition[]): string {
 
 /**
  * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed:
- * - Each of `aborted` ends Rejected "aborted by <signal>". Its handlers' records carry `reason` (see workRecords in
- *   transition.ts).
- * - The abort's entry lists every work of theirs as dropped.
+ * - Each of `aborted` ends Rejected "aborted by <signal>", and the abort's entry lists its works as dropped (see
+ *   endAborted in transition.ts).
  * - The abort's own dispatch runs its plan, put on what committed during the wait (see adoptReduction). A transition
  *   the abort left pending may have ended meanwhile.
  * - When disposeFlow ran during the wait, no step runs.
+ *
+ * When a handler refuses the abort's own step, the failed step commits an aborted transition's failed state only where
+ * that step would leave the node in its temp state. failedStepFace (plan.ts) plans that face, and failPath (step.ts)
+ * commits it. Take `audio`, with the variants unmuted, muting (transitional), muted, broken and idle. It is aborted
+ * while `muting`, and its transition's failed state is `broken`. An enter handler of the variant the abort answers
+ * refuses the abort's step:
+ * - `broken` commits: the abort's row answers `audio.unmuted(a)`, with no failed state. Its failed step would keep
+ *   `muting`, which commits only as a temp state.
+ * - `broken` does not commit: the abort's row answers `StateResult.ok(audio.unmuted(a), audio.idle(a))`, whose failed
+ *   state is `idle`. Its failed step commits `idle`.
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
@@ -168,21 +178,7 @@ function completeAbort(
     );
   }
   for (const t of aborted) {
-    meta.pending.splice(meta.pending.indexOf(t), 1);
-    t.resolve(
-      Verdict.rejected("SF040", `aborted by ${signal[Symbol.toStringTag]}`)
-        .withSignal(t.run.signal)
-        .withOutcomes(workRecords(t.works, reason)),
-    );
-    for (const work of t.works) {
-      run.collector.logHandler(
-        work.call.name,
-        "transition",
-        work.ref.id,
-        `dropped after abort: ${work.result ?? "unsettled"}`,
-      );
-    }
-    t.worksLoggedByAbort = true;
+    endAborted(t, run, reason);
   }
   run.works = aborted.flatMap((t) => t.works);
   const committed = prepareSnapshot(target, meta);
