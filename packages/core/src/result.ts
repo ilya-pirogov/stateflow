@@ -847,7 +847,7 @@ export class ResultCollector {
    */
   readonly dispatchOrder = ++dispatchCounter;
   /** The entry as written so far; finish completes it. The engine reads its transition mark and its events when it
-   * tells the taps a step ended (see FlowTap.ended in flow.ts). */
+   * tells the taps a step ended (see FlowTap.ended in taps.ts). */
   readonly entry: StateFlowLogEntry;
 
   /** Starts an entry of flow `flowName` for `signal`; it takes the next `dispatchOrder`. */

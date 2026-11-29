@@ -89,7 +89,7 @@ export function declaredFor(
       const implementation: Untyped | undefined =
         standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref, { on, path })(args, tools);
       // Nothing is set only when a stand-in was disposed while a transition's end or a background handler's answer was
-      // still to come: the target's next send refuses the handler (see checkHandlersSet in flow.ts).
+      // still to come: the target's next send refuses the handler (see checkHandlersSet in handlers-set.ts).
       return implementation === undefined ? [] : [{ ref, spec, implementation }];
     });
 }

@@ -4,26 +4,9 @@ export { Box, BoxOptions, DisposableBox, isBox } from "./box";
 export { definitionOf, FrozenMap, FrozenSet, Items } from "./collections";
 export { listen } from "./events";
 
-export {
-  addFlowTap,
-  applyFlow,
-  DispatchFn,
-  DispatchOptions,
-  dispatch,
-  disposeFlow,
-  FlowChange,
-  FlowConfig,
-  FlowSubscriber,
-  FlowTap,
-  FlowTapStep,
-  listHandlers,
-  lock,
-  replaceHandlers,
-  settled,
-  subscribeFlow,
-  sync,
-} from "./flow";
+export { applyFlow, dispatch, disposeFlow, lock, settled, subscribeFlow, sync } from "./flow";
 export { Implementation, StateManager } from "./handlers";
+export { listHandlers, replaceHandlers } from "./handlers-set";
 export {
   addGlobalLogHandler,
   consoleLogHandler,
@@ -32,6 +15,7 @@ export {
   setConsoleLogSilenced,
   setGlobalDispatchContextProvider,
 } from "./logger";
+export { DispatchFn, DispatchOptions, FlowChange, FlowConfig, FlowSubscriber } from "./meta";
 export {
   Answers,
   HandlerRef,
@@ -73,6 +57,7 @@ export {
 // FAILURE keys a failure's row; the others key members of exported types. Exported so that a consumer's declarations
 // can name them.
 export { FAILURE, PARSER, SIGNALS, STRING_REPR, VARIANT } from "./symbols";
+export { addFlowTap, FlowTap, FlowTapStep } from "./taps";
 export { declaredTree } from "./tree";
 export { Infer, StateFlowError, serializeDebug, TransitionAborted } from "./utils";
 

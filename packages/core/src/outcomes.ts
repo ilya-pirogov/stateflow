@@ -11,7 +11,7 @@
  * - snapshot: a target's top-level instances by state name, frozen (FlowSnapshot in state.ts).
  * - node: one place in the tree of a target's states, a top-level state or a nested state its props hold (tree.ts).
  * - step: one change of a target's states from one snapshot to the next, whose handlers run before it commits; it
- *   commits whole or not at all (runStep in flow.ts).
+ *   commits whole or not at all (runStep in step.ts).
  * - row: what defineFlow gives a variant for one signal, fact or outcome, a function that decides what the node
  *   becomes; a signal's row is also called its reducer (defineFlow in state.ts, the rows' types in rows.ts).
  * - fold: an outcome taken into the state by a row: inside the step that called its handler (fold in reducers.ts), or,

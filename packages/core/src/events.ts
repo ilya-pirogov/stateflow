@@ -1,12 +1,14 @@
 /**
  * The declared events (see `.events()` of the state builder), decided at a delivery point (a lock's release, a commit
- * made while no lock is held or being taken, a temp step), the release's log entry, listeners and listen. flow.ts calls
- * tellCommit from afterCommit and tellRelease from lock; both call back prepareStep (for a node diff), tellRelease also
- * prepareSnapshot and finishEntry; listen calls back stateMeta. None runs while modules load.
+ * made while no lock is held or being taken, a temp step), the release's log entry, and the listeners. step.ts calls
+ * tellCommit after a commit and flow.ts tellRelease at a lock's release; both diff the states with prepareStep
+ * (plan.ts), and a release writes its entry with finishEntry (run.ts).
  */
-import { finishEntry, prepareSnapshot, prepareStep, type StateFlowMeta, stateMeta } from "./flow";
 import type { StateFlowLogEntry } from "./logger";
+import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
+import { prepareStep } from "./plan";
 import { ResultCollector, Verdict } from "./result";
+import { finishEntry } from "./run";
 import type { Signal } from "./signal";
 import {
   type AnyDefinition,

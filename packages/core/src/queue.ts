@@ -1,0 +1,38 @@
+/**
+ * The queue behind a pending declared transition: a send made meanwhile waits there (queueBehindTransition) and runs
+ * once no transition is pending (drainQueue). flow.ts and background.ts queue; transition.ts and abort.ts drain at an
+ * end.
+ */
+import type { StateFlowMeta } from "./meta";
+import { type Result, Verdict } from "./result";
+import type { Signal } from "./signal";
+import { deferred } from "./utils";
+
+/** Queues `signal` behind the pending transitions: `dispatch` runs it after the last end, in order (see drainQueue);
+ * `signal` names the pending result and the Error a throw of `dispatch` settles it with. */
+export function queueBehindTransition(meta: StateFlowMeta, signal: Signal, dispatch: () => Result): Result {
+  const { promise, resolve } = deferred<Result>();
+  meta.queue.push({ signal, dispatch, settle: resolve });
+  return Verdict.pending(promise).withSignal(signal);
+}
+
+/**
+ * Runs the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
+ * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch
+ * throws settles with the Error and the loop goes on.
+ */
+export function drainQueue(meta: StateFlowMeta): void {
+  while (meta.pending.length === 0) {
+    const queued = meta.queue.shift();
+    if (queued == null) {
+      return;
+    }
+    try {
+      // done() is the result itself, or the end of a transition the send declared, and the folds of the background runs
+      // its steps started.
+      queued.settle(queued.dispatch().done());
+    } catch (err) {
+      queued.settle(Verdict.error(err).withSignal(queued.signal));
+    }
+  }
+}

@@ -23,7 +23,7 @@ import {
   subscribeFlow,
 } from "..";
 
-/** FlowConfig.equalAnswers; its JSDoc in src/flow.ts states the comparison rules. */
+/** FlowConfig.equalAnswers; its JSDoc in src/meta.ts states the comparison rules. */
 describe("FlowConfig.equalAnswers", () => {
   const go = defineSignal("go");
 

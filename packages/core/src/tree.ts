@@ -225,7 +225,7 @@ const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 /**
  * The instance a reducer (or the target's initial props) built, of which `x` is `x` itself or an engine rebuild
  * that only swapped nested states. Two instances of one origin differ only in their nested states, so a rebuild is
- * no decision of the step's on that node: findLostChange, and failureOutcomes in flow.ts, tell the two apart by it.
+ * no decision of the step's on that node: findLostChange, and failureOutcomes in step.ts, tell the two apart by it.
  */
 export function originOf(x: StateInstance): StateInstance {
   return rebuiltFrom.get(x) ?? x;

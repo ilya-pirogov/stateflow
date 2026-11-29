@@ -108,7 +108,7 @@ export function startCoverage(states: Parameters<typeof listStates>[0]) {
         reached.add(`variant ${variant}`);
         reached.add(`${group} ${variant} ${message}`);
       }
-      // The tap is never told of a commit or a background handler (core src/flow.ts FlowTap.handled).
+      // The tap is never told of a commit or a background handler (core src/taps.ts FlowTap.handled).
       for (const { variant, kind } of listHandlers(target)) {
         if (kind !== "commit" && kind !== "background" && exists.has(`variant ${variant}`)) {
           exists.add(`refusal ${variant} ${kind}`);

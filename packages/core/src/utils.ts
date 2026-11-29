@@ -116,6 +116,16 @@ export function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
 }
 
+/** A promise and the function that resolves it. */
+export function deferred<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
+  // The executor runs synchronously, so `resolve` is replaced before this function returns.
+  let resolve: (value: T | PromiseLike<T>) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 function getClassName(val: object): string {
   const proto = Object.getPrototypeOf(val);
   if (proto?.constructor?.name != null) {

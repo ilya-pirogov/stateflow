@@ -1,29 +1,14 @@
 /**
  * The background handlers (`on: "background"`), which run without the lock: their runs, the timeout of an outcome with
- * timeoutMs, and an answer's step. flow.ts calls the three *BackgroundRuns from afterCommit, awaitBackgroundRuns and
- * endBackgroundRun; an answer comes back through lock, newRun, queueBehindTransition, prepareDispatch, runPlan and
- * finish, a run through the handler helpers the steps share. None runs while modules load.
+ * timeoutMs, and an answer's step. step.ts starts, restarts and ends runs after a commit; flow.ts and abort.ts wait for
+ * them in a send's done(), and flow.ts ends them at disposeFlow. A run's answer is a step: it goes through lock and
+ * runPlan in flow.ts, so this module, step.ts, transition.ts, abort.ts and flow.ts import each other. None of them runs
+ * anything while modules load.
  */
-import {
-  argsChanged,
-  callDeclared,
-  type DispatchRun,
-  deferred,
-  disposeCarried,
-  errorRecord,
-  finish,
-  lock,
-  newRun,
-  nodeArgs,
-  prepareDispatch,
-  prepareSnapshot,
-  queueBehindTransition,
-  recordOf,
-  runPlan,
-  type StateFlowMeta,
-  type Step,
-} from "./flow";
+import { disposeCarried } from "./disposal";
+import { lock, runPlan } from "./flow";
 import { type Declared, declaredFor } from "./handlers";
+import { type DispatchRun, prepareSnapshot, type StateFlowMeta, type Step } from "./meta";
 import {
   type BackgroundSpec,
   checkedOutcome,
@@ -34,13 +19,17 @@ import {
   type OutcomeRecord,
   type TimedOutSpec,
 } from "./outcomes";
+import { prepareDispatch } from "./plan";
+import { queueBehindTransition } from "./queue";
 import { reduceOutcome } from "./reducers";
 import { mergeResults, type Result, ResultKind, Verdict } from "./result";
+import { finish, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
+import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./step";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
 import { type HandlerCall, instanceAt } from "./tree";
-import { TransitionAborted } from "./utils";
+import { deferred, TransitionAborted } from "./utils";
 
 /**
  * A background run: a declared handler `on: "background"` running on a node (see `handlers` in the options of a
@@ -250,7 +239,7 @@ function answerBackgroundRun(
 ): void {
   const message = answerMessage(backgroundRun, outcome);
   foldAnswer(target, meta, backgroundRun, message)
-    // A string form that throws while the step's changes are logged throws out of its dispatch (see runOk in flow.ts).
+    // A string form that throws while the step's changes are logged throws out of its dispatch (see runOk in step.ts).
     .catch((error: unknown) => Verdict.error(error).withSignal(message))
     .then((result) => {
       disposeAnswer(target, meta, backgroundRun, outcome);
@@ -302,11 +291,11 @@ async function foldAnswer(
  * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch: the
  * taps are told it (see newRun), and its step runs on the committed snapshot: the row of the run's variant decides it
  * at the run's node, and other states' rows of its name take it (see {@link reduceOutcome}). Unlike a signal, it is
- * not refused when a declared handler has nothing set (see checkHandlersSet in flow.ts), since it only finishes what a
- * send started. The background runs that step starts join no done(): only the runs a send's steps start do. An answer
- * whose run ended while it waited for its turn, so that it is no longer its node's run, is Ignored: unlike one that
- * arrives after its run ended (see onBackgroundRunAnswered), it was sent already, so its turn has an entry, as every
- * queued send's has.
+ * not refused when a declared handler has nothing set (see checkHandlersSet in handlers-set.ts), since it only
+ * finishes what a send started. The background runs that step starts join no done(): only the runs a send's steps
+ * start do. An answer whose run ended while it waited for its turn, so that it is no longer its node's run, is
+ * Ignored: unlike one that arrives after its run ended (see onBackgroundRunAnswered), it was sent already, so its turn
+ * has an entry, as every queued send's has.
  */
 function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMessage, lockId: symbol | null): Result {
   const { backgroundRun, outcome } = message[ANSWER];
