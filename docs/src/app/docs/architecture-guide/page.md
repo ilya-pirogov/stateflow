@@ -257,7 +257,7 @@ defineFlow(session.active, {
 });
 ```
 
-On `close`, the exits run children first and later siblings first: the producers, the last added first, then the session. Then the transport, kept in `closed` as a new instance, gets its update, and the session enters `idle`: updates and enters run after every exit, parents first. A node that changes only because a child changed gets no call of its own, so `pauseProducer` runs the producer's handlers and none of the session's.
+On `close`, the exits run children first and later siblings first: the producers, the last added first, then the session. Then the transport, kept in `closed` as a new instance, gets its update, and the session enters `idle`: updates and enters run after every exit, parents first. A node that changes only because a child changed is rebuilt around it, which is an update of that node: its update handler runs when its builder makes other arguments from the new instance. So `pauseProducer` runs no handler of the session: it declares no update handler, and one it declared would run only when its builder read what the pause changes.
 
 ## The Row Decides, the Handler Applies
 

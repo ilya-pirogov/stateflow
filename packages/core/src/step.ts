@@ -165,8 +165,8 @@ export function runFailedStep(
   // data is copied and frozen as a signal's payload is, so props that keep it do not freeze the handler's object.
   const data: FailureData = Object.freeze({
     kind: cause ?? (refusal.kind === ResultKind.Rejected ? "rejected" : "error"),
-    // A refusal is a Rejected, which holds a message, or an Error, which holds an error; a Result gives null for what
-    // it does not hold, and `?? undefined` turns a null error into an absent field.
+    // A refusal is a Rejected, which holds a message, or an Error, which holds an error. A Result gives null for what
+    // it does not hold, and `?? undefined` turns a null error into undefined: `error` is always a key.
     reason: refusal.message ?? refusal.error?.message,
     error: refusal.error ?? undefined,
     ...(refusal.outcomeName === undefined ? {} : { outcome: refusal.outcomeName }),
@@ -676,7 +676,8 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 
 /**
  * Runs every handler of one moment of a round on `prepared`: for each call in its order, its variant's declared
- * handlers of the moment in the order it declares them (see {@link declaredFor}).
+ * handlers of the moment in the order it declares them (see {@link declaredFor}). The contract of each moment is at its
+ * type (EnterSpec to CallSpec in outcomes.ts).
  * - Each result is logged, and its outcome recorded in `run.outcomes`.
  * - The outcomes with data go to `outcomesWithData`, in the order of the calls.
  * - The commit delegates the outcomes carry, whatever their kind, go to `delegates`, in the order of the calls.

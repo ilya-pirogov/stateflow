@@ -180,6 +180,28 @@ describe("nested states declared", () => {
     expect(target.team.lead).toBeUndefined();
   });
 
+  it("building an instance reads each prop's own data and never calls a getter the parser defines, as the tree reads it", () => {
+    const member = defineMember();
+    type Member = InstanceOf<typeof member>;
+    let reads = 0;
+    const team = defineState<{ members: Items<typeof member, number>; readonly first: Member | undefined }>()
+      .name("team")
+      .holds({ members: member })
+      .variant("on", { initial: true })
+      .parser((p) => ({
+        members: (p as { members: Items<typeof member, number> }).members,
+        get first(): Member | undefined {
+          reads++;
+          return this.members.get(1);
+        },
+      }))
+      .build();
+
+    team.on({ members: member.items<number>().with(1, member.waiting({ id: 1 })), first: undefined });
+
+    expect(reads).toBe(0);
+  });
+
   it("the nodes of a declaring state come in the order of its props, not of its declaration", async () => {
     const member = defineMember();
     type Member = InstanceOf<typeof member>;

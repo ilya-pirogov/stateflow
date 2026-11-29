@@ -6,6 +6,7 @@ export { listen } from "./events";
 
 export { applyFlow, dispatch, disposeFlow, lock, settled, subscribeFlow, sync } from "./flow";
 export { Implementation, StateManager } from "./handlers";
+export { listStates } from "./list-states";
 export { ResultCollector } from "./log-entry";
 export {
   addGlobalLogHandler,
@@ -47,7 +48,6 @@ export {
   isIn,
   isState,
   isVariant,
-  listStates,
   ReducerReturn,
   StateDefinition,
   StateInstance,

@@ -237,8 +237,8 @@ handler has no implementation, naming each one missing.
   object of equal values is no change.
 - **An update or a background handler reads its node alone.** Its builder gets the instance and `{ key }`, not a
   row's `ctx`, so its arguments change only where the node or a state it holds does, and the step that changes them
-  runs the update handler, or starts the background one again. A value of another state comes into the node's props
-  by a row: of the same signal, or of one the code that changed that state sends under the same lock. What an
+  runs the update handler, or starts a running background one again. A value of another state comes into the node's
+  props by a row: of the same signal, or of one the code that changed that state sends under the same lock. What an
   outcome's fold puts into the node or below it is a change too: in the same step it runs the update handlers whose
   arguments it changed, the answering handler's included, and restarts a running background handler.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the

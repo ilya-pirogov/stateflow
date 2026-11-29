@@ -371,8 +371,9 @@ Rules of nested states:
   looked at.
 - The parent decides its children. After a step the engine compares the old and the new tree position by position
   (props, then keys): the same variant with a new instance is an update, another variant an exit and an enter, a new
-  position an enter, and a gone one an exit of it and of everything below it. The same instance runs nothing, and a
-  node that changed only because a nested state in it changed gets no call.
+  position an enter, and a gone one an exit of it and of everything below it. The same instance runs nothing. A node
+  that changed only because a nested state in it changed is rebuilt around it, which is an update: its update handler
+  runs when its builder makes other arguments from the new instance, and is skipped when they are equal.
 - Exits run children first and later siblings first; updates and enters run parents first. The top-level states take
   their turns in the flow's order.
 - The nested states of an initial instance enter no variant, as the initial instance enters none.
@@ -1326,7 +1327,7 @@ where `FailureData` is `{ kind, reason?, error?, outcome?, data? }`:
 
 | `kind` | The failure | `reason` | `error` |
 |---|---|---|---|
-| `rejected` | the refusal of the step, of a transition's work or of its end step was a rejected outcome | the outcome's reason | absent |
+| `rejected` | the refusal of the step, of a transition's work or of its end step was a rejected outcome | the outcome's reason | `undefined` |
 | `error` | that refusal was an Error: a handler threw or answered what no factory made, or an outcome did not fold | the error's message | the Error; an `AggregateError` when two merged |
 | `timeout` | the work outlasted `timeoutMs` | `<path> did not reach <variant> within <ms> ms [SF035] <fix>` | the `TransitionAborted` of kind `timeout` |
 | `aborted` | an accepted abort's own step was refused, and the step into failed ends the transition it aborted in that transition's failed | the refusal's | the refusal's |
@@ -1728,6 +1729,7 @@ A `Box` holds a live resource that cannot be frozen, such as a `MediaStream`, a 
 `DisposableBox` also lets the engine dispose it. `FrozenSet` and `FrozenMap` are the immutable collections for
 data props, and nested states go in [Items](#nested-states). An unfrozen instance of a class in a prop, a plain `Set`
 or `Map` included, makes the factory throw; an `Error`, a `RegExp`, a URL or an event is frozen in place instead.
+A getter the parser defines is not called when the instance is built, so what it returns is neither frozen nor checked.
 
 ### Box
 
