@@ -72,12 +72,12 @@ export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Unt
  * implementation its setup registered. One with neither does not run.
  */
 export function declaredFor(
-  sources: { readonly implementations: Implementations; readonly standIn: StandIn | null },
+  sources: { readonly implementations: Implementations; readonly handlersReplacedBy: StandIn | null },
   variant: StateVariant,
   on: Moment,
   path: string,
 ): Declared[] {
-  const { standIn } = sources;
+  const standIn = sources.handlersReplacedBy;
   return Object.entries(variant[HANDLERS] as HandlerSpecs)
     .filter(([, spec]) => spec.on === on)
     .flatMap(([name, spec]) => {

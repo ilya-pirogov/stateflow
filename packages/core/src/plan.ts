@@ -1,17 +1,32 @@
 /**
  * What a dispatch decides, prepared without touching the world: the plan of its reducers' answers and its checks
  * (prepareDispatch), the step between two snapshots (prepareStep), and the faces of a failed step and of a declared
- * transition's end. Nothing here runs a handler or commits: flow.ts, background.ts and abort.ts plan a dispatch with
- * it, and step.ts and transition.ts prepare and check their steps with it.
+ * transition's end. Nothing here runs a handler or commits. flow.ts, background.ts and abort.ts plan a dispatch with
+ * it; step.ts and transition.ts prepare and check their steps with it.
  *
- * The four snapshots a dispatch is planned with, for a signal whose reducer answers `audio` with muted, temp muting and
- * failed broken, while `video`'s reducer does not answer (a Plan keeps the first; its first step goes to the third):
+ * The words it takes from other modules:
+ * - an answer (reducers.ts): what one reducer decided for its node, with the node's instance before the signal.
+ * - an answer's next state (transition.ts): what its node holds once the dispatch has gone well.
+ * - an answer's temp state (transition.ts): what a declaring node holds while its transition's work runs.
+ * - an answer's failed state (transition.ts): what its node holds when a handler refused the step or the work failed.
+ * - a declaring node (transition.ts): a node whose reducer answered with a declared transition.
+ * - a transitional variant (state.ts): one a node holds only as the temp state of a declared transition.
+ * - an asynchronous variant (state.ts): one a node enters only as the next state of a declared transition.
+ * - a face (tree.ts): the committed snapshot with one side of every answer put in, such as every next state.
+ * - to compose (tree.ts): to build one node of a face, with the answers below it put in at their positions.
+ * - to adopt (tree.ts): to put an answer onto its node as a step has changed that node since its reducer ran.
+ * - the failed step (step.ts, runFailedStep): the step that commits the failed states after a refusal.
+ *
+ * The four snapshots a dispatch is planned with, for a signal whose reducer answers `audio` with the next state muted,
+ * the temp state muting and the failed state broken, while `video`'s reducer does not answer:
  * - committed: the states as they stand before the signal, `{ audio: unmuted, video: playing }`.
- * - nextFace: every answer at its next, `{ audio: muted, video: playing }`.
- * - tempFace: every declaring node at its temp and every other answer at its next, `{ audio: muting, video: playing }`;
- *   the nextFace itself when no answer declares a transition.
- * - failedFace: every answer at its failed, or as it was when it names none, `{ audio: broken, video: playing }`: what
- *   the failed step commits when a handler refuses the first step (see failPath in step.ts).
+ * - nextFace: every answer at its next state, `{ audio: muted, video: playing }`.
+ * - tempFace: every declaring node at its temp state and every other answer at its next state,
+ *   `{ audio: muting, video: playing }`. It is the nextFace itself when no answer declares a transition.
+ * - failedFace: every answer at its failed state, or as it was when it names none, `{ audio: broken, video: playing }`.
+ *   The failed step commits it when a handler refuses the first step (see failPath in step.ts). failedFaceOf builds it.
+ *
+ * A Plan keeps the committed snapshot; its first step goes to the tempFace.
  */
 import { madeDisposableBoxes } from "./box";
 import { disposedValues } from "./disposal";
@@ -52,9 +67,9 @@ import { StateFlowError } from "./utils";
  */
 export type Step = {
   from: FlowSnapshot;
-  /** The snapshot the step prepared, frozen, which its handlers' arguments are built from. It commits with the
-   * outcomes with data its update and enter handlers answer folded in, and the other states' answers to them (see
-   * runStep in step.ts). */
+  /** The snapshot the step prepared, frozen. Its handlers' arguments are built from it. It commits with the outcomes
+   * with data of its update and enter handlers folded in, and with the other states' answers to them (see runStep in
+   * step.ts). */
   to: FlowSnapshot;
   exit: HandlerCall[];
   update: HandlerCall[];
@@ -68,20 +83,24 @@ export type Step = {
 /** A call a reducer asked for (see StateResult.call): the node it runs on, and the handler with its arguments. */
 type AskedHandlerCall = HandlerCall & { asked: AskedCall };
 
-/** What the reducers of a dispatch decided, prepared without touching the world: the `committed` snapshot they ran on,
- * their reduction, and the first step, to the tempFace. prepareDispatch builds it, and completeAbort (abort.ts) again
- * on what committed during an abort's wait. */
+/** What the reducers of a dispatch decided, prepared without touching the world: the `committed` snapshot they ran
+ * on, their reduction, and the first step, to the tempFace. prepareDispatch builds it; completeAbort (abort.ts) builds
+ * it again on what committed during an abort's wait. */
 export type Plan = { committed: FlowSnapshot; reduction: Reduction; first: Step };
 
 /**
- * Plans what `reduction`, the reducers' answers to a signal on `committed` (see reduce in reducers.ts), decided: the
- * first step, to the tempFace, with the calls the reducers asked for. `aborted` are the transitions an abort's dispatch
- * aborts, none for any other dispatch (see answeredBy in abort.ts).
+ * Plans what `reduction` decided: the first step, to the tempFace, with the calls the reducers asked for. `reduction`
+ * holds the reducers' answers to a signal on `committed` (see reduce in reducers.ts). `aborted` are the transitions an
+ * abort's dispatch aborts (see answeredBy in abort.ts); NOTHING_ABORTED (run.ts) for any other dispatch.
  *
- * @returns The reducers' refusal or Ignored; an Error when the answers break a rule of the plan, checked in this order
- *   so that nothing commits: two answers decide one node (see {@link findConflict}), a node is left in a transitional
- *   variant (the checks below), a step enters an asynchronous variant or breaks a DisposableBox rule (see
- *   {@link findStepError}); otherwise the plan.
+ * @returns The reducers' refusal or Ignored; otherwise an Error for the first rule the answers break, so that nothing
+ *   commits, checked in this order:
+ *   - two answers decide one node (SF023, see {@link findConflict});
+ *   - a node is left in a transitional variant (SF021), or a failed state would leave one in it (SF022);
+ *   - a step of the plan enters an asynchronous variant (SF024, SF025, see {@link findAsynchronousEntryError});
+ *   - a face of the plan breaks a DisposableBox rule (SF026 to SF028, see {@link findPlanBoxError}).
+ *
+ *   Otherwise the plan.
  */
 export function prepareDispatch(
   meta: StateFlowMeta,
@@ -102,11 +121,9 @@ export function prepareDispatch(
       ? nextFace
       : face(committed, reduction.decided, (answer) => answer.transition?.temp ?? answer.next);
   const first = { ...prepareStep(meta, committed, tempFace), call: askedCalls(reduction) };
-  // A transitional variant commits only as the temp of a declared transition, so no node may stay in one at any depth
-  // of the nextFace, once the transitions an abort leaves pending have reached their next, as their ends will put it.
-  // An abort's dispatch runs on a snapshot that holds their temps, and its reducers must leave those of the transitions
-  // it aborts. The tempFace needs no check of its own: outside the declaring nodes' subtrees it holds the variants the
-  // nextFace holds, and inside them a temp may hold transitional variants.
+  // No node may stay in a transitional variant once every transition this dispatch leaves pending has reached its
+  // next state; an abort's answers must leave the temp states of the transitions it aborts. The tempFace needs no
+  // check: outside the declaring nodes it holds what the nextFace holds, and a temp state may hold transitional ones.
   const atNexts = reachedNext(nextFace, keptBy(meta, aborted));
   const left = findTransitionalIn(committed, atNexts);
   if (left !== null) {
@@ -118,15 +135,13 @@ export function prepareDispatch(
       ),
     );
   }
-  // Nor may one stand in a failed as it composes with the failed of the answers below it: each one's failed, or its
-  // node before the signal when it declares none.
+  // Nor may a node stay in one in a failed state, as the failed step composes it.
   for (const answer of reduction.answers) {
     const failed = answer.failed;
     if (failed === undefined) {
       continue;
     }
-    const composed = compose(answer.node, (b) => (b === answer ? failed : (b.failed ?? b.before)), answer.before);
-    const found = findTransitional(answer.before, composed, answer.node.path);
+    const found = findTransitional(answer.before, failedWithAnswersBelow(answer), answer.node.path);
     if (found !== null) {
       return Verdict.error(
         new StateFlowError(
@@ -136,7 +151,41 @@ export function prepareDispatch(
       );
     }
   }
-  return findStepError(meta, reduction, first, aborted) ?? { committed, reduction, first };
+
+  // The faces of the failed states, built once for both rules below. With no failed state named, the failedFace holds
+  // the committed instances and is not built.
+  const failedFace = reduction.answers.some((answer) => answer.failed !== undefined)
+    ? failedFaceOf(committed, reduction)
+    : null;
+  // A failed end starts from the temp step's commit, which is not made yet. The tempFace stands in for it: a fold there
+  // keeps every variant and nested state (SF061, SF063), and no other state's answer touches a node an end rebuilds
+  // (SF031).
+  const failedEnds = reduction.declared.map((declared) => ({
+    declared,
+    face: endFace(tempFace, declared, declared.failed),
+  }));
+  return (
+    findAsynchronousEntryError(first, failedFace, failedEnds) ??
+    findPlanBoxError(meta, first, failedFace, failedEnds, aborted) ?? { committed, reduction, first }
+  );
+}
+
+/** A declared transition with the face of its failed end, planned from the tempFace (see prepareDispatch). */
+type FailedEnd = { declared: DeclaredAnswer; face: FlowSnapshot };
+
+/** Where the failedFace puts `answer`: at its failed state, or as it was when it names none. */
+function atFailedState(answer: Answer): StateInstance {
+  return answer.failed ?? answer.before;
+}
+
+/** The failedFace of `reduction`'s answers on `committed` (see the module's header). */
+export function failedFaceOf(committed: FlowSnapshot, reduction: Reduction): FlowSnapshot {
+  return face(committed, reduction.decided, atFailedState);
+}
+
+/** The failed state of `answer`, which names one, with each answer below its node placed as the failedFace places it. */
+function failedWithAnswersBelow(answer: Answer): StateInstance {
+  return compose(answer.node, atFailedState, answer.before);
 }
 
 /** The transitions pending on `meta`'s target that a dispatch aborting `aborted` leaves pending: every other one. */
@@ -145,8 +194,9 @@ function keptBy(meta: StateFlowMeta, aborted: readonly Transition[]): Transition
 }
 
 /**
- * Whether `answer` replaces or removes the node at `path`, its own node or one below it: its next, its temp or its
- * failed holds there another instance than its node before the signal held, the one its reducer saw.
+ * Whether `answer` replaces or removes the node at `path`, its own node or one below it. It does when its next state,
+ * its temp state or its failed state holds there another instance than its node held before the signal, which is the
+ * instance its reducer saw.
  */
 export function replaces(answer: Answer, path: Path): boolean {
   if (!within(path, answer.node.path)) {
@@ -159,7 +209,8 @@ export function replaces(answer: Answer, path: Path): boolean {
   );
 }
 
-/** `snapshot` with the node of each transition of `kept` at its next, as its end puts it there (see endFace). */
+/** `snapshot` with the node of each transition of `kept` at its next state, as its end puts it there (see
+ * endFace). */
 function reachedNext(snapshot: FlowSnapshot, kept: readonly Transition[]): FlowSnapshot {
   return kept.reduce((reached, t) => endFace(reached, t.declared, t.declared.next), snapshot);
 }
@@ -167,7 +218,7 @@ function reachedNext(snapshot: FlowSnapshot, kept: readonly Transition[]): FlowS
 /**
  * The plan's conflict check: an Error when a reducer's answer replaced or removed a node below it whose own reducer
  * answered too, so two reducers would decide one state; null when there is none. An answer's next, temp and failed
- * must each hold every answered node below it (see {@link findLostAnswer}).
+ * states must each hold every answered node below it (see {@link findLostAnswer}).
  */
 export function findConflict(reduction: Reduction): Result | null {
   for (const answer of reduction.answers) {
@@ -187,25 +238,23 @@ export function findConflict(reduction: Reduction): Result | null {
 }
 
 /**
- * The plan's step checks: an Error when a step of the plan enters an asynchronous variant, or a face it may commit
- * breaks one of the DisposableBox rules (see {@link findBoxError}); null when none does.
+ * The rule on entering an asynchronous variant: only the end of a declared transition into it enters one, since its
+ * work is that variant's transition handlers. The variant's mark decides, whatever handlers are set. Every other step
+ * of the plan is synchronous, so none of them may enter one:
+ * - `first`, to the tempFace (SF024);
+ * - the failed step after a refused `first`, to `failedFace`, null when no answer names a failed state (SF025);
+ * - each declared transition's failed end, from the tempFace (SF025).
  *
- * No step may make a node enter an asynchronous variant except the end of a declared transition into it, whose work is
- * that variant's transition handlers. The variant's mark decides, whatever handlers are set. Every other step is
- * synchronous, so none of these may enter one:
- * - `first`: to the tempFace (the nextFace without a transition);
- * - the failed step after a refused `first`, which runs when an answer declared a failed: to the failedFace, where
- *   each answer holds its failed, or else its instance before the signal, as one without failed stays;
- * - each declared transition's failed end, from the tempFace to its failed.
+ * An aborted transition that an abort's failed step ends at its failed state (see failedStepFace) has no step here:
+ * the failedFace's step checks what that end keeps of it, and the plan that declared the transition checked its failed
+ * end.
  *
- * The DisposableBox rules check the faces the plan may commit, the failed step's as failPath in step.ts builds it
- * (see {@link failedStepFace}); `aborted` are the transitions an abort's dispatch aborts.
+ * @returns An Error for the first of them that enters one; null when none does.
  */
-function findStepError(
-  meta: StateFlowMeta,
-  reduction: Reduction,
+function findAsynchronousEntryError(
   first: Step,
-  aborted: readonly Transition[],
+  failedFace: FlowSnapshot | null,
+  failedEnds: readonly FailedEnd[],
 ): Result | null {
   const entered = findAsynchronousEntryIn(first.from, first.to);
   if (entered !== null) {
@@ -214,42 +263,16 @@ function findStepError(
     );
   }
 
-  const { declared } = reduction;
-
-  // Each failed step's start and the face it goes to, with its name in an Error. Without a failed declared, the failed
-  // face holds the committed instances, which it does not enter anew, so it is not built.
-  const followed: Array<[FlowSnapshot, FlowSnapshot, string]> = [];
-
-  // For the DisposableBox checks: the faces the plan may commit before the declared transitions' ends, and the faces
-  // of those ends, two per transition, each with its name in an Error.
-  const faces: Array<[FlowSnapshot, string]> = [[first.to, declared.length === 0 ? "in next" : "in temp"]];
-  const ends: Array<[FlowSnapshot, string]> = [];
-
-  if (reduction.answers.some((answer) => answer.failed !== undefined)) {
-    const failedFace = face(first.from, reduction.decided, (answer) => answer.failed ?? answer.before);
-    followed.push([first.from, failedFace, "in the failed step"]);
-
-    // An abort's failed step also ends the transitions it aborts in their failed, where the failedFace would leave
-    // their temps (see failPath in step.ts), so that is the face it may commit.
-    faces.push([failedStepFace(meta, first.from, failedFace, aborted).face, "in the failed step"]);
+  const steps: Array<{ from: FlowSnapshot; to: FlowSnapshot; where: string }> = [];
+  if (failedFace !== null) {
+    steps.push({ from: first.from, to: failedFace, where: "in the failed step" });
+  }
+  for (const failedEnd of failedEnds) {
+    steps.push({ from: first.to, to: failedEnd.face, where: "at the failed end of the transition" });
   }
 
-  // The ends and the failed ends start from the committed temp, which is not made yet, so their faces are planned here
-  // from the tempFace, each end alone. For the entry rule that is exact: a fold changes no variant, another state's
-  // answer to an outcome with data commits in the temp step only where both ends keep the node (see endsHold in
-  // step.ts), and an end changes only its own declaring node.
-  const temp = first.to;
-  for (const answer of declared) {
-    const failedEnd = endFace(temp, answer, answer.failed);
-    followed.push([temp, failedEnd, "at the failed end of the transition"]);
-    ends.push(
-      [endFace(temp, answer, answer.next), "at the end of the transition"],
-      [failedEnd, "at the failed end of the transition"],
-    );
-  }
-
-  for (const [from, failed, where] of followed) {
-    const asynchronous = findAsynchronousEntryIn(from, failed);
+  for (const { from, to, where } of steps) {
+    const asynchronous = findAsynchronousEntryIn(from, to);
     if (asynchronous !== null) {
       return Verdict.error(
         new StateFlowError(
@@ -259,39 +282,56 @@ function findStepError(
       );
     }
   }
-
-  // Skipped while no DisposableBox was made: no face can hold one then.
-  return madeDisposableBoxes === 0 ? null : findBoxError(first, faces, ends);
+  return null;
 }
 
 /**
- * The plan's DisposableBox checks (see DisposableBox): an Error when a face of `faces`, those the plan may commit
- * before a declared transition's ends, or of `ends`, the faces of those ends, breaks a rule of one face (see
- * {@link findFaceBoxError}); or when an end holds a box that the committed states (`first.from`) hold and the temp
- * (`first.to`) does not, since the temp's commit disposes it. Each face comes with its name in an Error. Null when none
- * does.
+ * The DisposableBox rules (see DisposableBox) on every face the plan may commit:
+ * - the first step's face and the failed step's, as failPath in step.ts builds it from `failedFace` (see
+ *   {@link failedStepFace});
+ * - each declared transition's end and failed end, planned from the tempFace.
+ *
+ * @returns An Error for the first face that breaks a rule of one face (see {@link findFaceBoxError}), or for an end
+ *   that holds a box the temp step drops from the committed states, since that commit disposes it (SF026); null when
+ *   none does.
  */
-function findBoxError(
+function findPlanBoxError(
+  meta: StateFlowMeta,
   first: Step,
-  faces: ReadonlyArray<[FlowSnapshot, string]>,
-  ends: ReadonlyArray<[FlowSnapshot, string]>,
+  failedFace: FlowSnapshot | null,
+  failedEnds: readonly FailedEnd[],
+  aborted: readonly Transition[],
 ): Result | null {
-  for (const [face, where] of [...faces, ...ends]) {
+  // Fast path: while no DisposableBox was made, no face can hold one, so no further face is built.
+  if (madeDisposableBoxes === 0) {
+    return null;
+  }
+
+  const faces: Array<{ face: FlowSnapshot; where: string }> = [
+    { face: first.to, where: failedEnds.length === 0 ? "in next" : "in temp" },
+  ];
+  if (failedFace !== null) {
+    faces.push({ face: failedStepFace(meta, first.from, failedFace, aborted).face, where: "in the failed step" });
+  }
+  const ends = failedEnds.flatMap(({ declared, face: failedEnd }) => [
+    { face: endFace(first.to, declared, declared.next), where: "at the end of the transition" },
+    { face: failedEnd, where: "at the failed end of the transition" },
+  ]);
+
+  for (const { face, where } of [...faces, ...ends]) {
     const found = findFaceBoxError(face, where);
     if (found !== null) {
       return found;
     }
   }
 
-  // Only a declared transition has ends. Its temp commits before them and disposes what it drops of the committed
-  // states, so neither end may hold that again.
+  // Fast path: with no declared transition there are no ends, so the committed and temp places are not collected.
   if (ends.length === 0) {
     return null;
   }
-
   const temp = new Set(placesIn(first.to).map((place) => place.box.deref()));
   const committed = new Map(placesIn(first.from).map((place) => [place.box.deref(), place]));
-  for (const [end, where] of ends) {
+  for (const { face: end, where } of ends) {
     for (const place of placesIn(end)) {
       const value = place.box.deref();
       const was = committed.get(value);
@@ -309,11 +349,15 @@ function findBoxError(
 }
 
 /**
- * The DisposableBox rules of one face (see DisposableBox): an Error, which names the places and has `where` name the
- * face, when `face` holds one box in two places or a box the engine disposed already; null when it holds neither. Two
- * boxes are one by Box.equals, so the places are keyed by the boxed value.
+ * The DisposableBox rules of one face (see DisposableBox): an Error when `face` holds one box in two places (SF027) or
+ * a box the engine disposed already (SF028); null when it holds neither. The Error names the places, and `where` names
+ * the face. Two boxes are one by Box.equals, so the places are keyed by the boxed value.
  */
 export function findFaceBoxError(face: FlowSnapshot, where: string): Result | null {
+  // Fast path: while no DisposableBox was made, no face can hold one.
+  if (madeDisposableBoxes === 0) {
+    return null;
+  }
   const seen = new Map<unknown, Place>();
   for (const place of placesIn(face)) {
     const value = place.box.deref();
@@ -352,40 +396,40 @@ export function entering({ path, entered }: AsynchronousEntry): string {
 }
 
 /**
- * The face the failed step of a dispatch on `committed` commits: `failedFace`, with each transition of `aborted`, those
- * an abort's dispatch aborts, that it would leave in a transitional variant at its failed; and `endsAborted`, whether
- * there was one, which makes the step's FAILURE cause "aborted". `failedFace` itself for any other dispatch.
+ * The face the failed step of a dispatch on `committed` commits, and whether it ended an aborted transition:
+ * - `face`: `failedFace`, with each transition of `aborted` at its failed state where `failedFace` would leave its node
+ *   in a transitional variant. `aborted` are the transitions an abort's dispatch aborts, so for any other dispatch it
+ *   is `failedFace` itself.
+ * - `movedAbortedToFailed`: whether it moved an aborted transition to its failed state. failPath (step.ts) then gives
+ *   the failed step's FAILURE the kind "aborted".
  */
 export function failedStepFace(
   meta: StateFlowMeta,
   committed: FlowSnapshot,
   failedFace: FlowSnapshot,
   aborted: readonly Transition[],
-): { face: FlowSnapshot; endsAborted: boolean } {
-  // An abort's dispatch runs on a snapshot that holds the temps of the transitions it aborts. A node without failed
-  // keeps its temp, and a transitional variant commits only as a temp, so such a transition ends in its failed here.
-  // The transitions the abort leaves pending keep their temps, so each aborted node is looked at once those have
-  // reached their next. Placed on this face, that failed enters no asynchronous variant: what it shares with its temp
-  // comes from this face, which this dispatch's plan checked, and its own plan checked the rest against that temp,
-  // which `committed` holds as it committed (a fold changes no variant, and another state's answer in that temp step
-  // stands only where the failed keeps the node, see endsHold in step.ts).
+): { face: FlowSnapshot; movedAbortedToFailed: boolean } {
+  // An aborted node whose abort answer names no failed state keeps its temp state in the failedFace, and a
+  // transitional variant commits only as a temp state (abort.spec.ts, "whose failed face keeps the transitional
+  // temp"). Each is looked at once the transitions the abort leaves pending have reached their next states, as for
+  // SF021 (see prepareDispatch).
   const atNexts = reachedNext(failedFace, keptBy(meta, aborted));
   let stepFace = failedFace;
-  let endsAborted = false;
+  let movedAbortedToFailed = false;
   for (const { declared } of aborted) {
     const { path } = declared.node;
     if (findTransitional(instanceAt(committed, path), instanceAt(atNexts, path) as StateInstance, path) !== null) {
       stepFace = endFace(stepFace, declared, declared.failed);
-      endsAborted = true;
+      movedAbortedToFailed = true;
     }
   }
-  return { face: stepFace, endsAborted };
+  return { face: stepFace, movedAbortedToFailed };
 }
 
 /**
- * The step from `from` to `to`, a frozen snapshot, prepared without touching the world: each state's tree is
- * diffed node by node (see {@link diffNode}). Inside each tree, exits run children first and later siblings
- * first, and updates and enters parents first; the states take their turns in the flow's order.
+ * The step from `from` to `to`, a frozen snapshot, prepared without touching the world: each state's tree is diffed
+ * node by node (see {@link diffNode}). Inside each tree, exits run children first and later siblings first, and
+ * updates and enters run parents first. The states take their turns in the flow's order.
  */
 export function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot): Step {
   const exit: HandlerCall[] = [];
@@ -403,8 +447,8 @@ export function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSna
 }
 
 /**
- * The calls the answers of `reduction` ask for (see StateResult.call), in the order the reducers answered, each on its
- * node as its reducer saw it: the call moment of the first step of their signal.
+ * The calls the answers of `reduction` ask for (see StateResult.call), in the order the reducers answered: the call
+ * moment of the first step of their signal. Each runs on its node as its reducer saw it.
  */
 export function askedCalls(reduction: Reduction): AskedHandlerCall[] {
   // `key` is read only by argument builders, which a call has none of.
@@ -414,10 +458,10 @@ export function askedCalls(reduction: Reduction): AskedHandlerCall[] {
 }
 
 /**
- * `end`, an answer of `declared`'s reducer (its next, or a failed), as the end puts it at the declaring node of `from`
- * (see {@link adopt}): the reducer built `end` beside temp, from the same instance, and temp stands in `from` as it
- * committed, with the answers below it and the outcomes with data folded into them, and the ends of the transitions
- * below it that ended since.
+ * `end`, the next state or a failed state that `declared`'s reducer answered, as the end puts it at the declaring node
+ * of `from` (see {@link adopt}). The reducer built `end` beside the temp state, from the same instance. `from` holds
+ * the temp state as it committed, with what changed in it since: the answers below it, the outcomes folded into it,
+ * and the ends of the transitions below it.
  */
 function adoptAt(from: FlowSnapshot, declared: DeclaredAnswer, end: StateInstance): StateInstance {
   // `from` holds the declaring node: it committed it, or it is an abort's failedFace that holds the transitional

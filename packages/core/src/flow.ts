@@ -1,28 +1,36 @@
 /**
- * The public entry, what an application calls. Target, snapshot, node, step, row and fold are defined in outcomes.ts.
+ * The public entry, what an application calls.
+ *
+ * The words it takes from other modules:
+ * - target, snapshot, node, step, row and fold (outcomes.ts).
+ * - a run (run.ts): one dispatch with its log entry.
+ * - a tap (taps.ts): a tool's observer of every flow of the page.
+ * - a pending transition (transition.ts): a declared transition whose work runs between its temp step and its end.
+ * - an answer's next, temp and failed states, and a declaring node (transition.ts).
+ * - the snapshots a plan is made of: committed, nextFace, tempFace and failedFace (plan.ts).
+ * - a face and to adopt (tree.ts).
+ * - a step's rounds (step.ts).
+ * - a background run (background.ts): the run of a handler that answers without the lock.
+ * - a delivery point of events (events.ts).
  *
  * The path of a send, in the order things happen:
- * - lock (flow.ts) takes the lock; its send runs dispatchNow (flow.ts), or abortTransition (abort.ts) for an abort.
- * - While a transition is pending, queueBehindTransition (queue.ts) keeps the send until drainQueue runs it.
- * - newRun (run.ts) opens the run and its log entry and tells the taps (taps.ts) the signal.
+ * - lock (flow.ts) takes the lock, which gives one caller at a time the target's sends. Its send runs dispatchNow
+ *   (flow.ts), or abortTransition (abort.ts) for an abort of a pending transition.
+ * - queueBehindTransition (queue.ts) keeps a send made while a transition is pending until drainQueue runs it.
+ * - newRun (run.ts) opens the run and tells the taps the signal.
  * - checkHandlersSet (stand-ins.ts) throws (SF103) at the first send while a declared handler has nothing set.
- * - reduce (reducers.ts) runs the reducers; prepareDispatch (plan.ts) plans their answers, each step's diff
- *   (prepareStep) and the checks.
- * - runPlan (transition.ts) runs the plan, for a send, an abort and a background answer alike: runOk (step.ts) for a
- *   step, startTransition (transition.ts) for transitions.
+ * - reduce (reducers.ts) runs the reducers. prepareDispatch (plan.ts) plans their answers: the plan, its first step's
+ *   diff (prepareStep), and the checks.
+ * - runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's answer alike: runOk
+ *   (step.ts) for a step, startTransition (transition.ts) for transitions.
  * - runStep (step.ts) runs the handlers in rounds, folds their outcomes, commits, hands the changes to the subscribers
  *   (applyState), and calls afterCommit.
- * - afterCommit (step.ts) then tells the events (events.ts), runs the commit handlers and disposes what dropped
- *   (disposal.ts), and starts and ends the background runs (background.ts).
- * - failPath (step.ts) runs the failed step when a handler refused the step.
+ * - afterCommit (step.ts) tells the events (events.ts), runs the commit handlers, disposes the DisposableBoxes the
+ *   states dropped (disposal.ts), and starts and ends the background runs (background.ts).
+ * - failPath (step.ts) runs the failed step, which commits the failed states, when a handler refused the step.
  * - startWork (transition.ts) runs a transition's work; endTransition (transition.ts) ends it in a step.
  * - finish (run.ts) ends each step's log entry and tells the taps the step ended.
- * - The lock's release (flow.ts) waits for the transitions, calls tellRelease (events.ts), hands the lock on.
- *
- * The words the comments build on, each explained with an example where it is implemented: next, temp, failed and
- * declaring node in transition.ts; the snapshots a plan is made of (committed, nextFace, tempFace, failedFace) in
- * plan.ts; face and adopt in tree.ts; fold in reducers.ts; the failed step in step.ts (runFailedStep); a delivery point
- * of events in events.ts.
+ * - The lock's release (flow.ts) waits for the transitions, calls tellRelease (events.ts), and hands the lock on.
  *
  * @example ```ts
  * const audio = defineState<{ volume: number }>()
@@ -76,6 +84,7 @@ import {
   type FlowConfig,
   type FlowSubscriber,
   managementStateMap,
+  metaEvenIfDisposed,
   prepareSnapshot,
   type StateFlowMeta,
   stateMeta,
@@ -86,7 +95,7 @@ import { queueBehindTransition } from "./queue";
 import { isInReducer } from "./reducer-scope";
 import { reduce } from "./reducers";
 import { type Result, Verdict } from "./result";
-import { newRun } from "./run";
+import { NOTHING_ABORTED, newRun } from "./run";
 import type { Signal } from "./signal";
 import { checkHandlersSet } from "./stand-ins";
 import {
@@ -112,13 +121,20 @@ import { StateFlowError, TransitionAborted } from "./utils";
  * @param states - Array of state definitions that define the possible states and transitions
  * @param initializer - Callback that registers the implementations of the handlers the states declare (see
  *   StateManager)
- * @param config - The flow's log handlers, its timers, when a reducer's answer counts as no change, and the states it
- *   starts from (see {@link FlowConfig})
- * @throws StateFlowError if state definitions are invalid or state objects are not found on target, or an initial
- *   instance holds a nested state in a transitional variant, which commits only as the temp of a declared transition,
- *   or, unless it was given (see FlowConfig.start), in an asynchronous variant, which a node enters only as the next of
- *   one; or two definitions declare outcomes of one name: the definitions of the initial instances and those their
- *   `.holds()` declare, at any depth, since every state with a row of that name takes such an outcome
+ * @param config - The flow's options (see {@link FlowConfig}):
+ *   - `logHandlers`: where its log entries go;
+ *   - `timers`: what its timers go through;
+ *   - `equalAnswers`: when a reducer's answer counts as no change;
+ *   - `start`: the states it starts from.
+ * @throws StateFlowError
+ *   - SF009: an element of `states` is no state definition.
+ *   - SF010: the target holds no props under a state's name.
+ *   - SF011: an initial instance, or a nested state it holds, is in a transitional variant, which commits only as the
+ *     temp state of a declared transition.
+ *   - SF012: an initial instance that FlowConfig.start did not give, or a nested state it holds, is in an asynchronous
+ *     variant, which a node enters only as the next state of a declared transition.
+ *   - SF014: two definitions declare outcomes of one name. They are the definitions of the initial instances and those
+ *     their `.holds()` declare, at any depth, since every state with a row of that name takes such an outcome.
  *
  * @example
  * ```ts
@@ -186,8 +202,8 @@ export function applyFlow<TStates extends Array<object>>(
     timers: config.timers ?? globalThis,
     byValue: config.equalAnswers === "value",
     implementations,
-    standIn: null,
-    checked: false,
+    handlersReplacedBy: null,
+    handlersVerifiedSet: false,
     backgroundRuns: new Map(),
     logHandlers,
     states: states as StateDefinition[],
@@ -200,8 +216,8 @@ export function applyFlow<TStates extends Array<object>>(
     lockQueue: [],
     logGroup: null,
     flowSubscribers: new Set(),
-    deliveries: 0,
-    toldStates: {},
+    deliveriesWaiting: 0,
+    statesAtLastDelivery: {},
     listeners: new Map(),
     name: flowName,
     disposed: false,
@@ -209,14 +225,14 @@ export function applyFlow<TStates extends Array<object>>(
 
   const meta = stateMeta(target);
   // The initial states are read through the meta, so only once it is registered.
-  meta.toldStates = prepareSnapshot(target, meta);
+  meta.statesAtLastDelivery = prepareSnapshot(target, meta);
   initializer(stateManager(implementations));
 }
 
 /**
- * Adds to `declaring` the names of the outcomes their handlers declare in the definition of `x` and in those its
- * `.holds()` declare, at any depth (see declaredTree), each with its definition. Every state with a row of an outcome's
- * name takes an outcome of that name, so one definition of a flow declares it, on one variant or several.
+ * Adds to `declaring` the names of the outcomes declared by the handlers of `x`'s definition and of the definitions
+ * its `.holds()` declare, at any depth (see declaredTree), each with its definition. Every state with a row of an
+ * outcome's name takes an outcome of that name, so one definition of a flow declares it, on one variant or several.
  *
  * @throws StateFlowError when `declaring` gives a name to another definition already
  */
@@ -242,22 +258,29 @@ function claimOutcomeNames(x: StateInstance, declaring: Map<string, AnyDefinitio
 /**
  * Dispatches a signal to trigger state transitions in the target object, without a lock.
  *
- * It throws under a held lock or a pending transition (see the guards below), so it serves synchronous teardown,
- * bootstrap before any lock, and the abort of a pending transition that another caller's lock holds (`{ abort: true }`,
- * which skips the lock). Every other caller takes a lock, `await using send = await lock(target)`, so its signals queue
- * behind a transition in flight instead of throwing.
+ * It throws under a held lock or a pending transition, so it serves three callers:
+ * - synchronous teardown;
+ * - bootstrap before any lock;
+ * - the abort of a pending transition that another caller's lock holds (`{ abort: true }`, which skips the lock).
+ *
+ * Every other caller takes a lock, `await using send = await lock(target)`, so its signals queue behind a transition
+ * in flight instead of throwing.
  *
  * @param target - Object containing the states to be updated
  * @param signal - Signal object that triggers state transitions
  * @param options - `abort`: abort the pending transitions this signal's rows answer for (see DispatchOptions);
  *   `mute`: write no log entry
- * @returns Result object indicating success, failure, or transition status; while a declared transition
- *   runs, a pending result whose `done()` resolves to the end it reached
- * @throws StateFlowError inside a reducer or inside this target's own dispatch, under a held lock, or
- *   while a transition is pending (unless `abort` is set); and when the target is no flow, or its flow is disposed.
- *   The target's first dispatch or send, an abort with nothing pending included, throws when a handler its flow
- *   declares has nothing set for it (see listHandlers in stand-ins.ts), naming each; so does the first after
- *   replaceHandlers' dispose
+ * @returns Result object indicating success, failure, or transition status. While a declared transition runs, a
+ *   pending result whose `done()` resolves to the end it reached.
+ * @throws StateFlowError
+ *   - SF015: inside a reducer.
+ *   - SF016: inside this target's own dispatch.
+ *   - SF007: the target is no flow. SF008: its flow is disposed.
+ *   - SF018: under a held lock, unless `abort` is set.
+ *   - SF019: while a transition is pending, unless `abort` is set.
+ *   - SF103: at the target's first dispatch or send, an abort with nothing pending included, when a handler its flow
+ *     declares has nothing set for it (see listHandlers in stand-ins.ts), naming each. So does the first after
+ *     replaceHandlers' dispose.
  *
  * @example
  * ```ts
@@ -312,11 +335,16 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  * Acquires an exclusive lock on the target for dispatching multiple signals. Use with `await using` for automatic
  * cleanup: the release waits for the pending declared transitions, then hands the lock to the next caller.
  *
- * While a declared transition is pending, `send` queues each signal and returns a pending result, reduced in order once
- * none is pending; `send(signal, { abort: true })` aborts pending transitions instead (see {@link DispatchOptions}).
- * Once disposeFlow ran, every send answers Rejected "<name> is disposed", with no log entry and nothing dispatched,
- * whatever its lock, and lock() resolves at once, even while a lock taken before is held: a caller needs no catch, and
- * one that expects OK throws. The release of a lock taken before the dispose still flushes its label's entries.
+ * While a declared transition is pending, `send` queues each signal and returns a pending result. The queued signals
+ * are reduced in order once none is pending. `send(signal, { abort: true })` aborts pending transitions instead (see
+ * {@link DispatchOptions}).
+ *
+ * Once disposeFlow ran:
+ * - every send answers Rejected "<name> is disposed", with no log entry and nothing dispatched, whatever its lock;
+ * - lock() resolves at once, even while a lock taken before is held.
+ *
+ * So a caller needs no catch, and one that expects OK throws. The release of a lock taken before the dispose still
+ * flushes its label's entries.
  *
  * @param target - Object containing the states to lock
  * @param label - Optional short label: every entry logged inside the lock is buffered and flushed on release under one
@@ -333,9 +361,8 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  * ```
  */
 export async function lock(target: object, label?: string): Promise<DispatchFn> {
-  // stateMeta throws for a disposed flow, which lock() answers with the sender below: it is called only for a target
-  // never applied.
-  const meta = managementStateMap.get(target) ?? stateMeta(target);
+  // A disposed flow is answered with the sender below.
+  const meta = metaEvenIfDisposed(target);
   const id = Symbol("lock");
 
   // Captured SYNCHRONOUSLY at call time — an async function body runs in the caller's stack
@@ -462,9 +489,9 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
 
 /**
  * Reduces `signal` from the committed snapshot and runs what its reducers decided, as a send of the lock `lockId`, null
- * for a bare dispatch. Does not check the lock, a pending transition or re-entry: its callers do. Throws SF103 unless
- * every declared handler is set (see checkHandlersSet in stand-ins.ts). When the steps started background runs, the
- * result's done() waits for them too (see {@link awaitBackgroundRuns}).
+ * for a bare dispatch. It does not check the lock, a pending transition or re-entry: its callers do. It throws SF103
+ * unless every declared handler is set (see checkHandlersSet in stand-ins.ts). When the steps started background runs,
+ * the result's done() waits for them too (see {@link awaitBackgroundRuns}).
  */
 function dispatchNow(
   target: object,
@@ -475,14 +502,14 @@ function dispatchNow(
 ): Result {
   // The taps are told the dispatch first, so a tool that stands in for the handlers of each target it is told of
   // does so before the check.
-  const run = newRun(target, meta, signal, options, null, lockId);
+  const run = newRun(target, meta, signal, options, lockId);
   const committed = prepareSnapshot(target, meta);
-  if (!meta.checked) {
+  if (!meta.handlersVerifiedSet) {
     checkHandlersSet(target, meta);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
   return awaitBackgroundRuns(
-    runPlan(run, committed, prepareDispatch(meta, committed, reduction, [])),
+    runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED)),
     run.backgroundRuns,
   );
 }
@@ -511,14 +538,16 @@ export async function sync(target: object): Promise<void> {
 
 /**
  * Waits until the flow has nothing left to deliver: every delivery set on the flow's timers has run (the payloads of
- * events and the changes of subscribers), and so has every delivery that a commit they made in turn set. The locks they
- * ask for are served before it resolves: lock() claims its place in the lock's queue synchronously, inside the call, so
- * once the deliveries ran, a lock that settled takes queues behind every lock they asked for, and settled releases it
- * at once. That lock, like every lock, also waits for a pending declared transition to end (see sync), so settled waits
- * for it too. A lock that a delivery asks for only after an await of its own may come later and is not waited for. On a
- * disposed flow it waits for the deliveries set before disposeFlow and takes no lock, since a disposed flow hands none.
- * With nothing to deliver, the lock free and no transition pending, it resolves without waiting for a timer. Awaited by
- * a caller that holds the target's lock, it never resolves, since its own lock() waits for that one.
+ * events and the changes of subscribers), and so has every delivery that a commit they made in turn set.
+ * - The locks the deliveries ask for are served before it resolves. lock() claims its place in the lock's queue
+ *   synchronously, inside the call, so the lock settled takes once the deliveries ran queues behind every lock they
+ *   asked for, and settled releases it at once.
+ * - That lock, like every lock, waits for a pending declared transition to end (see sync), so settled waits for it too.
+ * - A lock that a delivery asks for only after an await of its own may come later and is not waited for.
+ * - On a disposed flow it waits for the deliveries set before disposeFlow and takes no lock, since a disposed flow
+ *   hands none.
+ * - With nothing to deliver, the lock free and no transition pending, it resolves without waiting for a timer.
+ * - Awaited by a caller that holds the target's lock, it never resolves, since its own lock() waits for that one.
  *
  * @param target - Object initialized with {@link applyFlow}, its flow disposed or not
  * @returns Promise that resolves once no delivery is left, the locks asked for before were served, and a pending
@@ -533,12 +562,12 @@ export async function sync(target: object): Promise<void> {
  * ```
  */
 export async function settled(target: object): Promise<void> {
-  // stateMeta refuses a disposed flow, which settled waits on too: it is called only for a target never applied.
-  const meta = managementStateMap.get(target) ?? stateMeta(target);
+  // settled waits on a disposed flow too.
+  const meta = metaEvenIfDisposed(target);
 
   do {
     // Each turn of the flow's timers runs deliveries, and one that commits sets more, so the count is read again.
-    while (meta.deliveries > 0) {
+    while (meta.deliveriesWaiting > 0) {
       await new Promise<void>((resolve) => meta.timers.setTimeout(resolve, 0));
     }
 
@@ -554,17 +583,18 @@ export async function settled(target: object): Promise<void> {
     if (meta.disposed) {
       throw disposedError(meta);
     }
-  } while (meta.deliveries > 0);
+  } while (meta.deliveriesWaiting > 0);
 }
 
 /**
  * Subscribes to committed state changes of a flow, observation-only.
  *
- * A `subscribeFlow` subscriber cannot influence the flow at all: it receives a plain FlowChange value (meta.ts), with
- * the real, frozen `prev`/`next` state instances, and has no handle to dispatch or mutate flow state. It runs strictly
- * AFTER the state has committed, each change on its own turn of the flow's timers (see {@link FlowConfig}), so nothing
- * it does can reorder or block the dispatch. A throwing subscriber is isolated — it never affects the dispatch or other
- * subscribers.
+ * A subscriber cannot influence the flow:
+ * - It receives a plain FlowChange value (meta.ts), with the real, frozen `prev` and `next` state instances, and has no
+ *   handle to dispatch or to change the flow's states.
+ * - It runs after the state has committed, each change on its own turn of the flow's timers (see {@link FlowConfig}),
+ *   so nothing it does can reorder or block the dispatch.
+ * - Its throw never affects the dispatch or the other subscribers.
  *
  * One FlowChange is delivered per node that changed in a commit: each top-level state that changed, and each
  * nested node inside it that changed, at any depth, with its path, in pre-order. With no subscribers registered,
@@ -595,19 +625,26 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
 
 /**
  * Tears a flow down: removes its handlers, its events' listeners and its state properties, then disposes every
- * DisposableBox the final states hold (see DisposableBox). A pending declared transition ends with no further commit:
- * its `done()` resolves to an Error, in which each of its declared transition handlers gives a record of kind error
- * carrying a TransitionAborted of kind disposed, "flow disposed"; so do the `done()` of an abort waiting for its work,
- * at once, and every send queued behind it. Its work's signal aborts last, with that TransitionAborted, once the
- * teardown is done, and the DisposableBoxes of its next as planned and of the work's results are disposed then, or as
- * those results settle (see startWork in transition.ts). No exit handler runs; the signal is the work's only notice to
- * release what it holds. Every background run (see BackgroundSpec) is aborted the same way, after it: the done() of the
- * send that started it gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes. From
- * then on every send answers Rejected "<name> is disposed", whatever its lock, one taken before included, and every
- * lock() still waiting, or called afterwards, resolves to such a sender (see lock). Every other call on the target
- * afterwards throws a StateFlowError "<name> is disposed", except settled (below) and disposeFlow: a second call does
- * nothing, so a listener of the work's signal may dispose its own target. The deliveries set before it still run: an
- * event's and a subscriber's arrive (see settled).
+ * DisposableBox the final states hold (see DisposableBox).
+ *
+ * A pending declared transition ends with no further commit:
+ * - Its `done()` resolves to an Error. Each of its declared transition handlers gives a record of kind error in it,
+ *   carrying a TransitionAborted of kind disposed, "flow disposed".
+ * - So do the `done()` of an abort waiting for its work, at once, and every send queued behind it.
+ * - Its work's signal aborts last, with that TransitionAborted, once the teardown is done. The DisposableBoxes of its
+ *   next state as planned and of the work's results are disposed then, or as those results settle (see startWork in
+ *   transition.ts).
+ * - No exit handler runs: the signal is the work's only notice to release what it holds.
+ *
+ * Every background run (see BackgroundSpec) is aborted the same way, after it. The done() of the send that started it
+ * gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes.
+ *
+ * Afterwards:
+ * - every send answers Rejected "<name> is disposed", whatever its lock, one taken before included;
+ * - every lock() still waiting, or called afterwards, resolves to such a sender (see lock);
+ * - a second disposeFlow does nothing, so a listener of the work's signal may dispose its own target;
+ * - settled waits for the deliveries set before, which still run: an event's and a subscriber's arrive;
+ * - every other call on the target throws a StateFlowError "<name> is disposed".
  *
  * @param target - Object initialized with {@link applyFlow}
  * @throws StateFlowError inside a reducer, or inside this target's own dispatch (a handler of its step);
@@ -617,10 +654,10 @@ export function disposeFlow(target: object): void {
   if (isInReducer()) {
     throw new StateFlowError("SF042", "Cannot dispose a flow from inside a reducer");
   }
-  if (managementStateMap.get(target)?.disposed) {
+  const meta = metaEvenIfDisposed(target);
+  if (meta.disposed) {
     return;
   }
-  const meta = stateMeta(target);
   if (meta.inStep) {
     throw new StateFlowError("SF043", `Cannot dispose ${meta.name} from inside its own dispatch`);
   }
@@ -651,7 +688,7 @@ export function disposeFlow(target: object): void {
     waiter.resolve();
   }
   meta.implementations.clear();
-  meta.standIn = null;
+  meta.handlersReplacedBy = null;
   meta.reducers.clear();
   meta.listeners.clear();
   const final = prepareSnapshot(target, meta);

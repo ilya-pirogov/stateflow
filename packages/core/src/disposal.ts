@@ -9,7 +9,7 @@ import type { FlowSnapshot } from "./state";
 import { addPlaces, type Place, placesIn, topLevel } from "./tree";
 
 /** The values of the DisposableBoxes the engine disposed, each once (see disposeCarried); a WeakSet, so it holds none
- * of them alive. A plan that places one again is refused (see findBoxError in plan.ts). */
+ * of them alive. A plan that places one again is refused (see findFaceBoxError in plan.ts). */
 export const disposedValues = new WeakSet<object>();
 
 /**

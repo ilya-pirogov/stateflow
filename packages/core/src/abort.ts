@@ -9,7 +9,7 @@ import { askedCalls, type Plan, prepareDispatch, prepareStep, replaces } from ".
 import { drainQueue } from "./queue";
 import { type Answer, type Decided, type DeclaredAnswer, type Reduction, reduce } from "./reducers";
 import { Result, ResultKind, Verdict } from "./result";
-import { type DispatchRun, finish, newRun } from "./run";
+import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
 import { runPlan, type Transition, workRecords } from "./transition";
@@ -33,7 +33,7 @@ export function abortTransition(
   options: DispatchOptions,
   lockId: symbol | null,
 ): Result {
-  const run = newRun(target, meta, signal, options, [], lockId);
+  const run: DispatchRun = { ...newRun(target, meta, signal, options, lockId), abort: true };
   const committed = prepareSnapshot(target, meta);
   const name = signal[Symbol.toStringTag];
   if (meta.aborting !== null) {
@@ -44,7 +44,7 @@ export function abortTransition(
     );
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  const aborted = reduction instanceof Result ? [] : answeredBy(reduction, meta.pending);
+  const aborted = reduction instanceof Result ? NOTHING_ABORTED : answeredBy(reduction, meta.pending);
   const plan = prepareDispatch(meta, committed, reduction, aborted);
   if (plan instanceof Result) {
     let refusal: Result;

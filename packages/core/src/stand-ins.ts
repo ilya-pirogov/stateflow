@@ -39,7 +39,7 @@ export function listHandlers(target: object) {
 
 /** What runs for the declared handler `ref`, as listHandlers names it. */
 function whatRunsFor(meta: StateFlowMeta, ref: HandlerRef): "stand-in" | "implementation" | null {
-  if (meta.standIn !== null) {
+  if (meta.handlersReplacedBy !== null) {
     return "stand-in";
   }
   return meta.implementations.has(ref) ? "implementation" : null;
@@ -47,7 +47,7 @@ function whatRunsFor(meta: StateFlowMeta, ref: HandlerRef): "stand-in" | "implem
 
 /**
  * Throws when a handler the flow of `target` declares has nothing set for it (see listHandlers), naming each; otherwise
- * marks the flow checked, so later sends skip the check until a stand-in's dispose clears the mark (see
+ * marks every handler verified set, so later sends skip the check until a stand-in's dispose clears the mark (see
  * replaceHandlers). The check waits for a send, not applyFlow, so a test can build a product as production builds it
  * and replace its handlers before anything runs.
  */
@@ -60,7 +60,7 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
       `${meta.name}: no implementation is set for ${names}; register each with addHandler, or replace the handlers with replaceHandlers`,
     );
   }
-  meta.checked = true;
+  meta.handlersVerifiedSet = true;
 }
 
 /**
@@ -80,12 +80,12 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
  */
 export function replaceHandlers(target: object, standIn: StandIn): Disposable {
   const meta = stateMeta(target);
-  meta.standIn = standIn;
+  meta.handlersReplacedBy = standIn;
   return {
     [Symbol.dispose]: () => {
-      if (meta.standIn === standIn) {
-        meta.standIn = null;
-        meta.checked = false;
+      if (meta.handlersReplacedBy === standIn) {
+        meta.handlersReplacedBy = null;
+        meta.handlersVerifiedSet = false;
       }
     },
   };

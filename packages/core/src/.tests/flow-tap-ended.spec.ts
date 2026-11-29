@@ -454,6 +454,50 @@ describe("FlowTap.ended", () => {
     `);
   });
 
+  it("an accepted abort whose answer declares a transition: its temp step and that transition's end are both marked abort", async () => {
+    const again = defineSignal("again");
+    const retried = defineState<{ n: number }>()
+      .name("job")
+      .signals({ start, again })
+      .variant("off", { initial: true })
+      .variant("busy")
+      .variant("ready", {
+        async: true,
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+      })
+      .variant("retrying")
+      .variant("done", { async: true })
+      .variant("failed")
+      .build();
+    defineFlow(retried.off, {
+      signals: { start: (s) => StateResult.transition(retried.ready(s), retried.busy(s), retried.failed(s)) },
+    });
+    // The abort's answer declares a transition into done, which has no work, so its end comes inside the abort's send.
+    defineFlow(retried.busy, {
+      signals: { again: (s) => StateResult.transition(retried.done(s), retried.retrying(s), retried.failed(s)) },
+    });
+    const target = { job: { n: 0 } };
+    applyFlow(target, [retried], (sm) =>
+      sm.addHandler(
+        retried.ready.handlers.work,
+        (_args, { signal }) =>
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+      ),
+    );
+    const steps = endedSteps(target);
+
+    dispatch(target, start());
+    await dispatch(target, again(), { abort: true }).done();
+
+    expect(steps.map((step) => [String(step.signal), step.abort, step.transition])).toEqual([
+      ["start{}", false, "temp"],
+      ["again{}", true, "temp"],
+      ["again{}", true, "final"],
+    ]);
+  });
+
   it("a queued send: dispatched and ended at its turn, after the end of the transition it waited for", async () => {
     const { work, settle } = deferredWork();
     const target = makeWorked(work);

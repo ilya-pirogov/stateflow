@@ -1,7 +1,7 @@
 /**
- * A dispatch's run from its start to its log entry: newRun opens it and tells the taps its signal, finish ends its
- * entry and tells the taps the step ended, and finishEntry delivers an entry to the log handlers. Every path of a send
- * starts and ends here.
+ * A dispatch's run from its start to its log entry. newRun opens it and tells the taps its signal; finish ends its
+ * entry and tells the taps the step ended; finishEntry delivers an entry to the log handlers. Every path of a send
+ * starts and ends here. A tap (taps.ts) is a tool's observer of every flow of the page.
  */
 import type { BackgroundRun } from "./background";
 import { withGlobalLogHandlers } from "./logger";
@@ -26,9 +26,12 @@ export type DispatchRun = {
   mute: boolean;
   /** The entry its steps write. */
   collector: ResultCollector;
-  /** The transitions it aborts (see answeredBy in abort.ts): set on an abort's dispatch, empty for a refused one, and
-   * kept by the ends of the transitions that dispatch declares; null on any other. */
-  aborted: readonly Transition[] | null;
+  /** Whether it was sent as an abort of a pending transition, accepted or refused (see FlowTapStep.abort). The ends
+   * of the transitions that dispatch declares keep it. */
+  abort: boolean;
+  /** The transitions it aborts once the abort is accepted (see answeredBy in abort.ts). The ends of the transitions
+   * that dispatch declares keep them. Empty on any other run. */
+  aborted: readonly Transition[];
   /** The works of the transition whose end, or whose drop by an accepted abort, this run's entry writes; absent on
    * any other run. finish tells the taps those still unsettled. */
   works?: readonly WorkCall[];
@@ -47,35 +50,42 @@ export type DispatchRun = {
   outcomes: OutcomeRecord[];
 };
 
-/** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry; `aborted` is set on an
- * abort's. */
+/** No transitions: what a dispatch that is not an abort aborts, and what an abort that ends none aborts. */
+export const NOTHING_ABORTED: readonly Transition[] = [];
+
+/** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry. It aborts nothing until
+ * abortTransition (abort.ts) sets what it aborts. */
 export function newRun(
   target: object,
   meta: StateFlowMeta,
   signal: Signal,
   options: DispatchOptions,
-  aborted: readonly Transition[] | null,
   lockId: symbol | null,
 ): DispatchRun {
   // Production never registers a tap, so a dispatch must not pay a call and a closure for one: each place that tells
   // the taps checks the set's size first.
-  taps.size > 0 && tellTaps(meta, (tap) => tap.dispatched(target, signal));
+  if (taps.size > 0) {
+    tellTaps(meta, (tap) => tap.dispatched(target, signal));
+  }
   return {
     target,
     meta,
     signal,
     mute: options.mute === true,
     collector: new ResultCollector(meta.name, signal),
-    aborted,
+    abort: false,
+    aborted: NOTHING_ABORTED,
     lockId,
     backgroundRuns: [],
     outcomes: [],
   };
 }
 
-/** Tags `result` with the run's signal and the records of the outcomes its declared handlers answered, finishes the
- * run's entry with it and `snapshot`, its final states, tells the taps the step ended (see FlowTap.ended), and returns
- * it. Every entry, a muted one too, ends here. */
+/**
+ * Tags `result` with the run's signal and the records of the outcomes its declared handlers answered, and returns it.
+ * Before that, it finishes the run's entry with it and `snapshot`, its final states, and tells the taps the step
+ * ended (see FlowTap.ended). Every entry, a muted one too, ends here.
+ */
 export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Result {
   const tagged = result.withSignal(run.signal).withOutcomes(run.outcomes);
   finishEntry(run.meta, run.collector, snapshot, tagged, run.mute);
@@ -85,7 +95,7 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
     // later microtask (see startWork in transition.ts), and everything from there to here runs in one synchronous call.
     const step: FlowTapStep = {
       signal: run.signal,
-      abort: run.aborted !== null,
+      abort: run.abort,
       result: tagged,
       transition: entry.transition,
       pending: run.meta.pending.length > 0,
@@ -99,8 +109,8 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
 }
 
 /**
- * Finishes `collector`'s entry with `result` and delivers it: buffered under a labeled lock (its dispose
- * flushes the group), otherwise after the finish resolves. A muted dispatch writes none.
+ * Finishes `collector`'s entry with `result` and delivers it: buffered under a labeled lock, whose release flushes the
+ * group, otherwise once the finish resolves. A muted dispatch writes none.
  */
 export function finishEntry(
   meta: StateFlowMeta,
@@ -123,6 +133,10 @@ export function finishEntry(
           handler(entry);
         });
       })
+      // The dispatch has returned, so no caller can take an error here, and the log only observes. A state's
+      // `.stringRepr()` that throws while the entry is finished drops the entry, as a labeled lock's release drops it
+      // (see lock in flow.ts). A log handler's throw skips the handlers after it. Neither reaches the page as an
+      // unhandled rejection.
       .catch(() => {});
   }
 }

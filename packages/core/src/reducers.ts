@@ -519,7 +519,7 @@ export type OutcomeWithData = OutcomeToFold & { name: string };
  * Folds `outcomes` into `snapshot`, the snapshot the step prepared, in their order: each one's row gets the node as
  * folded so far, and what it returns takes the node's place. A failure is the step's failure (see {@link foldOne}): it
  * stops the fold with `stopsAtFailure`, and without it, in a failed step, which commits whatever happens, skips that
- * outcome and is kept.
+ * outcome and is kept. When nothing folded, the snapshot it returns is `snapshot` itself.
  *
  * @returns The snapshot as folded, frozen; the failure, or without `stopsAtFailure` the merge of every failure, null
  *   when none failed; and `taken`, the outcomes that folded, in their order.

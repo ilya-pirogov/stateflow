@@ -15,8 +15,8 @@ import type { EventRef, FlowSnapshot, StateDefinition, StateInstance } from "./s
 import type { Transition } from "./transition";
 import { StateFlowError } from "./utils";
 
-/** Every applied target's meta. stateMeta reads it and throws for a disposed flow; lock, settled and disposeFlow read
- * it directly where a disposed flow must not throw. */
+/** Every applied target's meta. stateMeta reads it and throws for a disposed flow; metaEvenIfDisposed reads it for
+ * the calls that answer a disposed flow themselves. */
 export const managementStateMap = new WeakMap<object, StateFlowMeta>();
 
 /** What the engine keeps for a target its flow is applied to: the flow's states and reducers, the handlers, the lock
@@ -30,10 +30,10 @@ export type StateFlowMeta = {
   /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
-  standIn: StandIn | null;
-  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts); a stand-in's dispose
+  handlersReplacedBy: StandIn | null;
+  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts). A stand-in's dispose
    * clears it. */
-  checked: boolean;
+  handlersVerifiedSet: boolean;
   /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
    * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
    * ends unanswered. */
@@ -57,9 +57,9 @@ export type StateFlowMeta = {
    * transitions (see sync in flow.ts), and a release hands it straight to the next waiter. Null only while no lock is
    * held or being taken. */
   lockHolder: symbol | null;
-  /** FIFO waiters. Each carries its OWN lock id so dispose() can hand ownership
-   * over directly (set lockHolder = next.id) with no null-gap window. disposeFlow resolves every waiter and hands
-   * nothing over: lock() finds the flow disposed (see lock in flow.ts). */
+  /** The lock() calls waiting for the lock, first in first out. Each carries its own lock id, so a release hands the
+   * lock over directly (lockHolder = next.id) and lockHolder is never null in between. disposeFlow resolves every
+   * waiter and hands nothing over: lock() then finds the flow disposed (see lock in flow.ts). */
   lockQueue: Array<{ id: symbol; resolve: () => void }>;
   states: Array<StateDefinition>;
   /** The signal reducers of each state's tree, by state name, kept from one dispatch to the next (see reduce in
@@ -68,22 +68,21 @@ export type StateFlowMeta = {
   reducers: Map<string, TreeReducers>;
   name: string;
   logHandlers: StateFlowLogHandler[];
-  /** Active labeled-lock log group. While set, each dispatched entry is buffered here instead of
-   * being emitted immediately, then flushed together (under one console group) when the lock
-   * releases. Null when no labeled lock is held. `context` is the dispatch-context provider's
-   * snapshot captured at `lock()` CALL time (null without a provider — the default).
-   * See `lock(target, label)` and `emitGrouped`. */
+  /** The log group of the labeled lock that holds the target, null when none does. While set, each entry is
+   * buffered here and flushed with the others under one console group when the lock is released (see
+   * `lock(target, label)` and `emitGrouped`). `context` is what the dispatch-context provider gave when lock() was
+   * called, null without a provider (the default). */
   logGroup: { label: string; pending: Array<Promise<StateFlowLogEntry>>; context: string | null } | null;
-  /** Observation-only per-flow subscribers (see `subscribeFlow`). Each committed change of a node, top-level or
-   * nested, is delivered to every subscriber as a `FlowChange`, post-commit, on its own turn of `timers`. Empty by
-   * default so a flow with no subscribers pays nothing. */
+  /** The flow's subscribers (see `subscribeFlow`), which only observe. Each committed change of a node, top-level or
+   * nested, is delivered to every subscriber as a `FlowChange` after the commit, on its own turn of `timers`. A flow
+   * with no subscribers pays nothing. */
   flowSubscribers: Set<FlowSubscriber>;
-  /** The deliveries set on `timers` that have not run yet: the changes of subscribers, and the payloads of declared
+  /** How many deliveries set on `timers` have not run yet: the changes of subscribers, and the payloads of declared
    * events. Each one takes itself off as it starts; settled waits until none is left. */
-  deliveries: number;
-  /** The committed states at the last delivery point of declared events, the initial ones first, which the next one
-   * compares the committed states with (see tellEvents in events.ts). */
-  toldStates: FlowSnapshot;
+  deliveriesWaiting: number;
+  /** The committed states at the last delivery point of declared events, the initial ones at first. The next delivery
+   * point compares the committed states with them (see tellEvents in events.ts). */
+  statesAtLastDelivery: FlowSnapshot;
   /** The listeners of each declared event (see listen in events.ts). */
   listeners: Map<EventRef, Set<Listener>>;
   /** Set by disposeFlow: from then on every call on the target throws (see stateMeta), except disposeFlow itself,
@@ -131,40 +130,51 @@ export interface FlowConfig {
   logHandlers?: StateFlowLogHandler[];
   /**
    * What every timer of the flow goes through: a declared transition's timeout, an accepted abort's wait for the work,
-   * the deliveries of events and subscribers, and settled's wait for them. Absent means the global setTimeout and
-   * clearTimeout, looked up at each call, so fake timers installed after applyFlow still apply. The engine calls them
-   * as methods of this object: for the global functions, pass `globalThis` or functions bound to it, since browsers
-   * throw when they are called on another object. A callback must run after setTimeout returns, and clearTimeout must
-   * ignore a handle whose timer already ran or was cleared. Neither may throw: a throw stops the engine where it called
-   * them, which can leave a transition with no end, no entry and no tap told. A simulation passes its own to control
-   * time without faking globals.
+   * the deliveries of events and subscribers, and settled's wait for them. A simulation passes its own to control time
+   * without faking globals.
+   * - Absent means the global setTimeout and clearTimeout, looked up at each call, so fake timers installed after
+   *   applyFlow still apply.
+   * - The engine calls them as methods of this object. For the global functions, pass `globalThis` or functions bound
+   *   to it, since browsers throw when they are called on another object.
+   * - A callback must run after setTimeout returns.
+   * - clearTimeout must ignore a handle whose timer already ran or was cleared.
+   * - Neither may throw. A throw stops the engine where it called them, which can leave a transition with no end, no
+   *   entry and no tap told.
    */
   timers?: {
     setTimeout(callback: () => void, ms: number): unknown;
     clearTimeout(handle: unknown): void;
   };
   /**
-   * When a reducer's answer counts as no change. "identity", the default: only the instance the reducer was given.
-   * "value": also a next of that instance's variant with equal props, which then counts as that instance, so no
-   * handler runs and nothing commits there. Props are equal when they have the same own enumerable keys and, under
-   * each, equal values: the same value by SameValueZero (=== except that NaN equals NaN), Boxes that wrap the same
-   * value, FrozenSets of one size whose elements the other has, FrozenMaps of one size whose keys the other has with
-   * equal values, and arrays and plain records whose elements are equal. Nothing else compares by value: a nested state
-   * and an Items only by ===. A temp and a failed compare by === in either mode, so a failed with equal props still
-   * takes FAILURE. "value" costs one walk of the props for each answer whose next is another instance of its node's
-   * variant.
+   * When a reducer's answer counts as no change:
+   * - "identity", the default: only the instance the reducer was given.
+   * - "value": also a next state of that instance's variant with equal props. It then counts as that instance, so no
+   *   handler runs and nothing commits there. It costs one walk of the props for each answer whose next state is
+   *   another instance of its node's variant.
+   *
+   * Props are equal when they have the same own enumerable keys and equal values under each:
+   * - the same value by SameValueZero (=== except that NaN equals NaN);
+   * - Boxes that wrap the same value;
+   * - FrozenSets of one size whose elements the other has;
+   * - FrozenMaps of one size whose keys the other has with equal values;
+   * - arrays and plain records whose elements are equal.
+   *
+   * Nothing else compares by value: a nested state and an Items compare only by ===. A temp state and a failed state
+   * compare by === in either mode, so a failed state with equal props still takes FAILURE.
    */
   equalAnswers?: "identity" | "value";
   /**
-   * States to start from, for tests and tools that begin in the middle of a session: under a state's name, an instance
-   * taken as that state's committed one in place of the initial variant built from the target's props (the target still
-   * needs props under that name; a state not named starts from them as usual). Nothing runs for the start: no handler,
-   * no log entry, and no variant is entered, so the instance may be in an asynchronous one. Events compare the first
-   * commit with it. No transition is pending, so a variant marked transitional is refused, as in an initial instance,
-   * and a temp without that mark is an ordinary state. The other checks an initial instance gets (outcome names) run on
-   * it too. Nothing else is checked: a name that matches no state is ignored, and an instance of another definition is
-   * taken as it is. Its DisposableBoxes follow the rules of DisposableBox: a box given to two flows is disposed by the
-   * first to drop it.
+   * States to start from, for tests and tools that begin in the middle of a session. Under a state's name, an instance
+   * taken as that state's committed one in place of the initial variant built from the target's props. The target
+   * still needs props under that name; a state not named starts from them as usual.
+   * - Nothing runs for the start: no handler, no log entry, and no variant is entered, so the instance may be in an
+   *   asynchronous one. Events compare the first commit with it.
+   * - No transition is pending, so a variant marked transitional is refused, as in an initial instance. A temp state
+   *   without that mark is an ordinary state.
+   * - The other checks an initial instance gets (outcome names) run on it too. Nothing else is checked: a name that
+   *   matches no state is ignored, and an instance of another definition is taken as it is.
+   * - Its DisposableBoxes follow the rules of DisposableBox: a box given to two flows is disposed by the first to drop
+   *   it.
    */
   // `any`, as in StateResult.ok: an instance typed by its state's props is not assignable to the bare StateInstance.
   start?: Readonly<Partial<Record<string, StateInstance<any, any, any, any>>>>;
@@ -172,15 +182,20 @@ export interface FlowConfig {
 
 /** Options of dispatch (flow.ts) and of a lock's `send`. */
 export interface DispatchOptions {
-  /** Abort the target's pending declared transitions with this signal. Every reducer the signal reaches runs on the
-   * committed snapshot, which holds each transition's temp. The abort ends the transition of each pending node its
-   * reducers answer at or inside, the deepest one where pending nodes nest, and of each pending node an answer replaces
-   * or removes. It is accepted when its reducers commit something, end a transition and leave no node of those they
-   * end in a transitional variant: the signal of each ended transition's work aborts, the engine waits for that work
-   * no longer than what is left of its timeout, and the abort's own step commits; each ended transition's result is
-   * Rejected "aborted by <signal>". The others go on meanwhile and end on their own. Otherwise the abort's result is
-   * Rejected or Error and every transition continues; so is a second abort during the first. With nothing pending,
-   * the signal is dispatched as usual (a bare `dispatch` under a held lock returns Rejected instead of throwing). */
+  /**
+   * Abort the target's pending declared transitions with this signal. Every reducer the signal reaches runs on the
+   * committed snapshot, which holds each transition's temp state.
+   * - Which: the transition of each pending node its reducers answer at or inside (the deepest one where pending
+   *   nodes nest), and of each pending node an answer replaces or removes.
+   * - Accepted when its reducers commit something, end a transition, and leave no node of those they end in a
+   *   transitional variant. The signal of each ended transition's work aborts, the engine waits for that work no
+   *   longer than what is left of its timeout, and the abort's own step commits. Each ended transition's result is
+   *   Rejected "aborted by <signal>". The other transitions go on meanwhile and end on their own.
+   * - Refused otherwise: the abort's result is Rejected or Error, and every transition continues. A second abort
+   *   during the first is refused too.
+   * - With nothing pending, the signal is dispatched as usual. A bare `dispatch` under a held lock then returns
+   *   Rejected instead of throwing.
+   */
   abort?: boolean;
   /** Write no log entry for this dispatch (none of a transition it declares). */
   mute?: boolean;
@@ -213,6 +228,17 @@ export function stateMeta(target: object): StateFlowMeta {
     throw disposedError(meta);
   }
   return meta;
+}
+
+/**
+ * The flow applyFlow set up on `target`, disposed or not: for lock, settled and disposeFlow, which answer a disposed
+ * flow themselves.
+ *
+ * @throws StateFlowError (SF007) when `target` was never applied
+ */
+export function metaEvenIfDisposed(target: object): StateFlowMeta {
+  // stateMeta also throws for a disposed flow; it runs here only for a target never applied, to throw SF007.
+  return managementStateMap.get(target) ?? stateMeta(target);
 }
 
 /** What a call on a disposed flow throws. */

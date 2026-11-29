@@ -24,7 +24,7 @@ import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
 import { reduceOutcome } from "./reducers";
 import { mergeResults, type Result, ResultKind, Verdict } from "./result";
-import { type DispatchRun, finish, newRun } from "./run";
+import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
 import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./step";
@@ -302,7 +302,7 @@ async function foldAnswer(
  */
 function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMessage, lockId: symbol | null): Result {
   const { backgroundRun, outcome } = message[ANSWER];
-  const run = newRun(target, meta, message, {}, null, lockId);
+  const run = newRun(target, meta, message, {}, lockId);
   const committed = prepareSnapshot(target, meta);
   const key = backgroundRunKey(backgroundRun.call, backgroundRun.ref);
   if (meta.backgroundRuns.get(key) !== backgroundRun) {
@@ -313,7 +313,7 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
   meta.backgroundRuns.delete(key);
   const taken = { call: backgroundRun.call, name: outcome.name, data: outcome.data };
   const reduction = reduceOutcome(meta.states, committed, taken, String(run.signal), meta.reducers, meta.byValue);
-  return runPlan(run, committed, prepareDispatch(meta, committed, reduction, []));
+  return runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED));
 }
 
 /**

@@ -27,10 +27,9 @@ import {
  * goes there, and an answer without one stays as it was. When no answer has a failed, nothing commits. Otherwise
  * the failed step runs, the diff from the snapshot the reducers ran on: it exits every node it leaves, so it exits
  * again a node the refused step exited when it leaves the same instance, gives a node it holds as the same instance no
- * call, also one the refused step exited, folds the FAILURE result, the refusal's reason, into every node it enters or
- * updates whose variant has a row for it, and is a floor: its handlers' refusals do not stop its commit and become
- * an Error of the result. Every definition with rows is made inside its test, because defineFlow binds once per
- * variant.
+ * call, also one the refused step exited, and folds the FAILURE result, the refusal's reason, into every node it enters
+ * or updates whose variant has a row for it. Its handlers' refusals do not stop its commit, and they become an Error
+ * of the result. Every definition with rows is made inside its test, because defineFlow binds once per variant.
  */
 describe("failed", () => {
   const push = defineSignal("push");
@@ -1061,7 +1060,7 @@ describe("failed", () => {
       const result = dispatch(target, push());
 
       expect(String(target.door)).toBe("door.jammed(n=0 note=noted)");
-      // The floor's Error outranks the refused step's Rejected.
+      // The failed step's Error outranks the refused step's Rejected.
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe("reducer broke");
     });
@@ -1673,7 +1672,7 @@ describe("failed", () => {
     });
   });
 
-  describe("the floor", () => {
+  describe("the failed step's refusals do not stop its commit", () => {
     it("failed's handlers refuse: failed commits anyway, every phase and the commit handlers run, and the result is an Error", () => {
       const door = defineState<DoorProps>()
         .name("door")
@@ -1754,12 +1753,12 @@ describe("failed", () => {
         "enter door.jammed(n=0)",
         "commit door.jammed(n=0)",
       ]);
-      // The floor's refusals merge to the update's Error, which outranks the refused step's Rejected.
+      // The failed step's refusals merge to the update's Error, which outranks the refused step's Rejected.
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe("bell broke");
     });
 
-    it("a floor refusal that is only Rejected is an Error with its message", () => {
+    it("a refusal in the failed step that is only Rejected is an Error with its message", () => {
       const door = defineDoor();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const target = makeDoor(door, [], {

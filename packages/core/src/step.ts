@@ -1,12 +1,36 @@
 /**
  * The step, the unit that commits: its rounds of handlers, the fold of their outcomes and the other states' answers to
- * them, the commit and its delivery to the subscribers, what follows it, the ok path (runOk) and the failed step
- * (runFailedStep). transition.ts runs every step through here; background.ts and transition.ts build handler arguments
- * and records with its helpers (argsOf to errorRecord). After a commit, a step tells events.ts and starts and ends
- * background runs.
+ * them, the commit and its delivery to the subscribers, and what follows a commit. runOk runs the step of a dispatch
+ * that declares no transition; failPath and runFailedStep run the failed step. transition.ts runs every other step
+ * through runStep. background.ts and transition.ts build handler arguments and records with its helpers (argsOf to
+ * errorRecord). After a commit, a step tells events.ts and starts and ends background runs.
+ *
+ * The words it takes from other modules:
+ * - a run (run.ts): one dispatch, from its reducers to its last commit, with the log entry it writes.
+ * - a plan (plan.ts): what a dispatch's reducers decided, with its first step.
+ * - an answer's next, temp and failed states, and a declaring node (transition.ts).
+ * - a face (tree.ts): a snapshot with one side of every answer put in. The failedFace (plan.ts) has every answer at
+ *   its failed state, or as it was when it names none.
+ * - to adopt (tree.ts): to put an answer onto its node as a step has changed that node since its reducer ran.
+ * - an origin (tree.ts, originOf): the instance a reducer built. The engine's rebuild of a node around changed nested
+ *   states keeps its origin.
+ * - to fold (reducers.ts): to take an outcome with data into its node by its variant's row.
+ * - a commit delegate (outcomes.ts, DelegatingOutcome.onCommit): a function an outcome carries, run once its step
+ *   committed.
+ * - the step guard (meta.ts, StateFlowMeta.inStep): set while a step runs, it refuses a dispatch to the target (SF016)
+ *   and its dispose (SF043).
+ *
+ * A step runs in rounds. A round runs the handlers of what changed and folds their outcomes, and the other states
+ * answer those outcomes. The next round runs the handlers of what the folds and the answers changed. The step settles
+ * in the round that changes nothing. It works with three snapshots:
+ * - stepStart: what the step started from. The other states' rows that answer an outcome run on it, and the commit is
+ *   the diff from it.
+ * - lastRoundSeen: what the round before ran its handlers on; stepStart in the first round. An update handler runs
+ *   only when its arguments changed since then.
+ * - prepared: what this round prepared, frozen. Its handlers' arguments are built from it, and its outcomes fold into
+ *   it.
  */
 import { endLeftBackgroundRuns, restartChangedBackgroundRuns, startEnteredBackgroundRuns } from "./background";
-import { madeDisposableBoxes } from "./box";
 import { disposeCarried } from "./disposal";
 import { tellCommit } from "./events";
 import { type Declared, declaredFor, stepResult } from "./handlers";
@@ -26,6 +50,7 @@ import {
 } from "./outcomes";
 import {
   entering,
+  failedFaceOf,
   failedStepFace,
   findConflict,
   findFaceBoxError,
@@ -78,8 +103,8 @@ import {
 import { isThenable, StateFlowError } from "./utils";
 
 /**
- * Runs a dispatch whose reducers declared no transition: its first step commits next, and when a handler refuses it
- * the failed path follows in the same entry (see {@link failPath}). Returns the dispatch's result.
+ * Runs a dispatch whose reducers declared no transition: its first step commits the next states. When a handler
+ * refuses that step, the failed step follows in the same entry (see {@link failPath}). Returns the dispatch's result.
  */
 export function runOk(run: DispatchRun, plan: Plan): Result {
   let outcome: Result = Verdict.ok();
@@ -89,44 +114,48 @@ export function runOk(run: DispatchRun, plan: Plan): Result {
       outcome = failPath(run, plan, stepped);
     }
   } catch (err) {
-    // A string form that throws while a step's changes are logged stops the step before its commit (see
-    // logChanges). The throw goes on to the caller; the entry still records it.
+    // The step logs its changes by printing each instance with its state's `.stringRepr()` function. One that throws
+    // stops the step before its commit (see logChanges). The throw goes on to the caller; the entry still records it.
     outcome = Verdict.error(err);
     throw err;
   } finally {
-    // The states the target has: next, the failed step's, or, refused without failed, those it had.
+    // The states the target has: the next states, the failed step's, or, refused with no failed state, those it had.
     finish(run, prepareSnapshot(run.target, run.meta), outcome);
   }
   return outcome;
 }
 
 /**
- * The failed path of `refused`, a refused ok or temp step, written to its entry: every answer goes to the failed its
- * reducer declared, and one without failed stays as it was. The failed step is the diff from the snapshot the reducers
- * ran on to the failedFace (see plan.ts), and takes over what the refused step carried (see {@link runFailedStep}). In
- * a transition's dispatch, its entry is marked failed when that step commits.
+ * Runs the failed step after `refused`, a refused first or temp step, in the same entry:
+ * - Every answer goes to the failed state its reducer declared. An answer with no failed state stays as it was.
+ * - The failed step is the diff from the snapshot the reducers ran on to the failedFace (see plan.ts).
+ * - In an abort's dispatch, it also ends at its failed state each aborted transition that the failedFace would leave in
+ *   a transitional variant (see failedStepFace in plan.ts).
+ * - It takes over what the refused step carried (see {@link runFailedStep}).
+ * - In a transition's dispatch, the entry is marked failed when the failed step changes something.
  */
 export function failPath(run: DispatchRun, plan: Plan, refused: Refused): Result {
-  const failedFace = face(plan.committed, plan.reduction.decided, (answer) => answer.failed ?? answer.before);
-  const { face: failed, endsAborted } = failedStepFace(run.meta, plan.committed, failedFace, run.aborted ?? []);
+  const failedFace = failedFaceOf(plan.committed, plan.reduction);
+  const { face: failed, movedAbortedToFailed } = failedStepFace(run.meta, plan.committed, failedFace, run.aborted);
   const step = prepareStep(run.meta, plan.committed, failed);
   if (plan.reduction.declared.length > 0 && step.changes.length > 0) {
     run.collector.setTransition("failed");
   }
-  return runFailedStep(run, step, refused, endsAborted ? "aborted" : null);
+  // An abort's failed step that ended an aborted transition at its failed state gives FAILURE the kind "aborted".
+  return runFailedStep(run, step, refused, movedAbortedToFailed ? "aborted" : null);
 }
 
 /**
- * Runs `step` as the failed step after `refused`: the step before it, which did not commit, or what ended the
- * transition. What a failed step does unlike every other step:
- * - it never stops at a refusal: every moment runs, every outcome that folds folds, and its refusals merge;
- * - it commits whatever its handlers answer, also when its rounds do not settle (see MAX_STEP_ROUNDS);
- * - its first fold starts with FAILURE (see {@link failureOutcomes}), whose data takes its kind from `cause` when the
- *   timeout or an accepted abort ended a transition, and from the refusal otherwise;
- * - it takes over what the refused step carried, whose DisposableBoxes its committed states do not hold are disposed
- *   with its own; when it changes nothing, nothing commits and they are disposed at once.
+ * Runs `step` as the failed step after `refused`. `refused` is the step before it, which did not commit, or what ended
+ * the transition. A failed step differs from every other step:
+ * - It never stops at a refusal. Every moment runs, every outcome folds unless its row fails, and its refusals merge.
+ * - It commits whatever its handlers answer, also when its rounds do not settle (see MAX_STEP_ROUNDS).
+ * - Its first fold starts with FAILURE (see {@link failureOutcomes}). FAILURE's data takes its kind from `cause` when
+ *   the timeout or an accepted abort ended a transition, and from the refusal otherwise.
+ * - It takes over what the refused step carried, and disposes the DisposableBoxes in it that its committed states do
+ *   not hold, with its own. When it changes nothing, nothing commits and they are disposed at once.
  *
- * @returns The merge of the refusal with the failed step's own refusal as an Error.
+ * @returns The merge of the refusal with the failed step's own refusal, as an Error.
  */
 export function runFailedStep(
   run: DispatchRun,
@@ -162,10 +191,11 @@ export function runFailedStep(
 }
 
 /**
- * FAILURE, with `data`, as an outcome to fold for each node the failed step `step` enters or gives an instance of
- * another origin, whose variant has a row for it, in the order the step makes those calls, updates before enters.
- * Every such node lies inside a failed that a reducer declared. `step.update` also holds the nodes the engine only
- * rebuilt around a failed below them: they keep their origin (see originOf), so they take no FAILURE.
+ * FAILURE, with `data`, as an outcome to fold for each node whose variant has a row for it and that the failed step
+ * `step` enters or gives an instance of another origin. An origin is the instance a reducer built (see originOf in
+ * tree.ts). The outcomes come in the order of the step's calls, updates before enters. Every such node lies inside a
+ * failed state that a reducer declared. `step.update` also holds the nodes the engine only rebuilt around a failed
+ * state below them. They keep their origin, so they take no FAILURE.
  */
 function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
   const replaced = step.update.filter(
@@ -178,9 +208,9 @@ function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
 
 /**
  * What a refused step carried besides its refusal, which the failed step after it takes over (see runFailedStep): the
- * outcomes with data its handlers answered and the snapshots it planned, whose DisposableBoxes the failed step disposes
- * with its own; none where no step ran, or where the step threw and disposed them itself. runStep returns it, and
- * reachNext and endTransition in transition.ts build it for a transition's failed end.
+ * outcomes with data its handlers answered, and the snapshots it planned. The failed step disposes their
+ * DisposableBoxes with its own. Both are empty where no step ran, or where the step threw and disposed them itself.
+ * runStep returns it; reachNext and endTransition in transition.ts build it for a transition's failed end.
  */
 export type Refused = {
   refusal: Result;
@@ -192,17 +222,17 @@ export type Refused = {
 type StepOutcome = { to: FlowSnapshot; refusal: Result | null } | ({ to: null } & Refused);
 
 /** A commit delegate (see DelegatingOutcome.onCommit), with the exit, update, enter or transition call and the name of
- * the handler whose result carried it, which the log entry of its throw names. */
+ * the handler whose result carried it. The log entry of its throw names them. */
 type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
 
 /**
  * Which step runStep runs, as its caller says, with what that caller hands it besides the step:
- * - first: the first step of a dispatch that declares no transition (see runOk);
- * - temp: a declared transition's temp step, with `starting`, the transitions its dispatch declared, pending from its
- *   commit on (see runTempStep in transition.ts);
- * - end: a declared transition's end step, with the commit delegates its work's results carry, which run before the
- *   step's own, and what the work carried: its outcomes with data and the end's face as planned (see reachNext in
- *   transition.ts);
+ * - first: the first step of a dispatch that declares no transition (see runOk).
+ * - temp: a declared transition's temp step, with `starting`, the transitions its dispatch declared. They are pending
+ *   from its commit on (see runTempStep in transition.ts).
+ * - end: a declared transition's end step, with what its work carried: the commit delegates of the work's results,
+ *   which run before the step's own, its outcomes with data, and the end's face as planned (see reachNext in
+ *   transition.ts).
  * - failed: a failed step, with its FAILURE data and what the refused step carried (see {@link runFailedStep}).
  */
 type StepCaller =
@@ -222,46 +252,49 @@ type StepCaller =
     };
 
 // A step is synchronous, so handlers whose folds keep changing each other's arguments would run rounds forever and
-// hang the page; a step not settled after this many rounds is refused (SF104). No known step needs more than a few.
+// hang the page. A step not settled after this many rounds fails (SF104). No known step needs more than a few.
 const MAX_STEP_ROUNDS = 100;
 
 /**
- * Runs `step` in rounds until it settles, commits what they leave, and runs what follows a commit (see afterCommit).
- * A round runs the handlers of what changed, exits, updates, enters, then calls, in the order prepareStep gives the
- * nodes, and folds their outcomes (see runRound); the next one runs the handlers of what those folds and the other
- * states' answers changed; the step settles in the round that changes nothing. `caller` says which step it is, and
- * what it carries besides its own (see StepCaller).
+ * Runs `step` in rounds until it settles (see the module's header), commits what they leave, and runs what follows a
+ * commit (see afterCommit). A round runs exits, updates, enters, then calls, in the order prepareStep gives the nodes
+ * (see runRound). `caller` says which step it is, and what it carries besides its own (see StepCaller).
  *
- * The handlers see the instances as prepared; the commit, the delegates, the commit handlers and the subscribers see
+ * The handlers see the instances as prepared. The commit, the delegates, the commit handlers and the subscribers see
  * them folded.
  *
- * The step's AbortSignal, which its enter, update and call handlers get, aborts when the step does not commit, whatever
- * kept it from committing, and never once it committed; its listeners run inside the step. Nothing undoes what a
- * handler did, so on the abort it releases what it made in that call; a DisposableBox its outcome carries the engine
- * disposes instead, unless the states committed after hold it. A handler may see one instance twice in one dispatch:
- * in a refused step and again in the failed step after it, in a transition's refused end and again in its failed end,
- * and in a further round after its own outcome's fold changed its arguments. So what it does at once must bear a
- * second call; a release that must happen once waits for the commit in a commit delegate
- * (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state holds.
+ * The step's AbortSignal goes to its enter, update and call handlers:
+ * - It aborts when the step does not commit, whatever kept it from committing, and never once it committed.
+ * - Its listeners run inside the step.
+ * - Nothing undoes what a handler did, so on the abort a handler releases what it made in that call. A DisposableBox
+ *   its outcome carries the engine disposes instead, unless the states committed after hold it.
+ *
+ * A handler may see one instance twice in one dispatch: in a refused step and again in the failed step after it; in
+ * a transition's refused end and again in its failed end; and in a further round after its own outcome's fold changed
+ * its arguments. So what it does at once must bear a second call. A release that must happen once waits for the
+ * commit in a commit delegate (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state
+ * holds.
  *
  * @returns What it committed, with the failed step's refusal; or, refused, nothing committed and what it carried.
- * @throws What a string form throws while its changes are logged (see logChanges), before the commit; the
- *   DisposableBoxes it carried that the committed states do not hold are disposed first.
+ * @throws What a state's `.stringRepr()` function throws while the step logs its changes (see logChanges), before the
+ *   commit. The DisposableBoxes it carried that the committed states do not hold are disposed first.
  */
 export function runStep(run: DispatchRun, step: Step, caller: StepCaller): StepOutcome {
   const { target, meta, collector } = run;
   const controller = new AbortController();
+  const stepStart = step.from;
   const starting = caller.kind === "temp" ? caller.starting : [];
   const carries = caller.kind === "end" || caller.kind === "failed";
   const stopsAtFailure = caller.kind !== "failed";
 
   // The end's, then those the outcomes of every round carry, in the order of their calls (see
-  // DelegatingOutcome.onCommit); a step that does not commit drops them all unrun.
+  // DelegatingOutcome.onCommit). A step that does not commit drops them all unrun.
   const delegates: DelegateCall[] = caller.kind === "end" ? [...caller.delegates] : [];
 
-  // What the step carries, whose DisposableBoxes are disposed when the committed states after it do not hold them: the
-  // outcomes with data, those given, then those of every round; and the snapshots, those given, the one the step
-  // prepared, then that of every further round, which holds what the round before folded and answered.
+  // What the step carries. Their DisposableBoxes are disposed when the committed states after it do not hold them:
+  // - the outcomes with data: those given, then those of every round;
+  // - the snapshots: those given, the one the step prepared, then that of every further round, which holds what the
+  //   round before folded and answered.
   const outcomesWithData: OutcomeWithData[] = carries ? [...caller.outcomesWithData] : [];
   const planned: FlowSnapshot[] = [...(carries ? caller.planned : []), step.to];
 
@@ -270,27 +303,29 @@ export function runStep(run: DispatchRun, step: Step, caller: StepCaller): StepO
     let refusal: Result | null = null;
     let failuresToFold: OutcomeToFold[] = caller.kind === "failed" ? failureOutcomes(step, caller.failure) : [];
     let round = step;
-    let to: FlowSnapshot;
+    let toCommit: FlowSnapshot;
     for (let rounds = 1; ; rounds++) {
+      const prepared = round.to;
       const recorded = run.outcomes.length;
-      const ran = runRound(
-        run,
-        step.from,
+      const ran = runRound(run, {
+        stepStart,
         round,
         failuresToFold,
         stopsAtFailure,
-        starting.map((t) => t.declared),
-        controller.signal,
+        declared: starting.map((t) => t.declared),
+        signal: controller.signal,
         delegates,
-      );
+      });
       outcomesWithData.push(...ran.outcomesWithData);
 
-      // Settled: the round folded nothing and no other state answered, so it left what its handlers saw. A fold always
-      // gives its node a new instance, even of equal props, so a step settles in the round after its last fold, where
-      // no handler's arguments changed and no handler ran.
-      const settled = ran.answered === round.to;
-      const outOfRounds = !settled && rounds === MAX_STEP_ROUNDS;
-      let failed = ran.failure;
+      // fold and answerOutcomes return the snapshot they were given when nothing folded and no other state answered.
+      // A fold always gives its node a new instance, even of equal props, so a step settles in the round after its
+      // last fold, where no handler's arguments changed and no handler ran.
+      const nothingChanged = ran.answered === prepared;
+      // A step whose rounds do not settle fails: an ordinary step is refused like any failure, and a failed step
+      // commits what its last round left.
+      const outOfRounds = !nothingChanged && rounds === MAX_STEP_ROUNDS;
+      let failure = ran.failure;
       if (outOfRounds) {
         const last = run.outcomes.slice(recorded).map(({ handler, path }) => `${handler} on ${path}`);
         const unsettled = Verdict.error(
@@ -299,45 +334,38 @@ export function runStep(run: DispatchRun, step: Step, caller: StepCaller): StepO
             `the step did not settle within ${MAX_STEP_ROUNDS} rounds; its last round ran ${last.join(", ")}`,
           ),
         );
-        failed = failed === null ? unsettled : failed.merge(unsettled);
+        failure = failure === null ? unsettled : failure.merge(unsettled);
       }
-      if (failed !== null) {
-        refusal = refusal === null ? failed : refusal.merge(failed);
-        if (stopsAtFailure) {
-          // Refused: nothing after the failure runs and nothing commits; the entry gets the changes the round
-          // attempted, and the step returns what it carried, which the failed step after it takes over.
-          logChanges(collector, prepareStep(meta, step.from, round.to).changes);
 
-          // Inside the step guard, so a listener can no more dispatch to or dispose the target than a handler can.
-          controller.abort();
-          return { to: null, refusal, outcomesWithData, planned };
+      if (failure !== null) {
+        refusal = refusal === null ? failure : refusal.merge(failure);
+        if (stopsAtFailure) {
+          return refuseStep(run, controller, stepStart, prepared, { refusal, outcomesWithData, planned });
         }
       }
-      // Out of rounds, only a failed step gets here: any other was refused above.
-      const lastRound = settled || outOfRounds;
-      if (lastRound) {
-        to = ran.answered;
+
+      if (nothingChanged || outOfRounds) {
+        toCommit = ran.answered;
         break;
       }
-      // The next round runs the handlers of what this one changed after its handlers ran: its folds and the other
-      // states' answers. A row's fold must return an instance of its node's variant holding the same nested states, so
-      // it rebuilds that node and the nodes above it and adds update calls only, on each of them; an answer may also
-      // exit and enter.
-      round = prepareStep(meta, round.to, ran.answered);
+      // The next round runs the handlers of what this round's folds and the other states' answers changed. A row's
+      // fold keeps its node's variant and nested states, so it rebuilds that node and the nodes above it, which get
+      // update calls only. An answer may also exit and enter.
+      round = prepareStep(meta, prepared, ran.answered);
       planned.push(round.to);
       failuresToFold = [];
     }
-    // Every node the step changed, with what commits there, undefined where a position empties, and the enter calls,
-    // whose commit handlers run: the diff from where the step started to what its rounds left.
-    const done = prepareStep(meta, step.from, to);
+    // The diff from stepStart to what the rounds left: every node the step changed, with what commits there (undefined
+    // where a position empties), and the enter calls, whose commit handlers run.
+    const done = prepareStep(meta, stepStart, toCommit);
     logChanges(collector, done.changes);
     applyState(target, meta, done.changes, collector);
     run.changes = done.changes;
     afterCommit(run, done, starting, delegates, planned, outcomesWithData);
-    return { to, refusal };
+    return { to: toCommit, refusal };
   } catch (err) {
     controller.abort();
-    disposeCarried(meta, planned, outcomesWithData, step.from);
+    disposeCarried(meta, planned, outcomesWithData, stepStart);
     throw err;
   } finally {
     meta.inStep = false;
@@ -345,10 +373,34 @@ export function runStep(run: DispatchRun, step: Step, caller: StepCaller): StepO
 }
 
 /**
- * What a step does once it committed `done`: the commit delegates `delegates` in the order of the calls whose outcomes
- * carried them, then the commit handlers of the entered nodes in the order of the enter calls; `planned` and
- * `outcomesWithData` are what runStep collected for it. `starting`, the transitions a temp step's dispatch declared,
- * are pending first, so a commit handler that calls sync() or lock() waits for their ends.
+ * Refuses an ordinary step that failed in a round: nothing after the failure runs and nothing commits.
+ * - The entry gets the changes the round attempted, from `stepStart` to `attempted`.
+ * - The step's AbortSignal aborts, inside the step guard, so a listener of the signal can no more dispatch to or
+ *   dispose the target than a handler can.
+ *
+ * @returns The refused step's outcome: `refused`, what it carried, which the failed step after it takes over.
+ */
+function refuseStep(
+  run: DispatchRun,
+  controller: AbortController,
+  stepStart: FlowSnapshot,
+  attempted: FlowSnapshot,
+  refused: Refused,
+): StepOutcome {
+  logChanges(run.collector, prepareStep(run.meta, stepStart, attempted).changes);
+  controller.abort();
+  return { to: null, ...refused };
+}
+
+/**
+ * What a step does once it committed `done`:
+ * - `starting`, the transitions a temp step's dispatch declared, become pending first, so a commit handler that calls
+ *   sync() or lock() waits for their ends;
+ * - the events are told (see tellCommit in events.ts);
+ * - the commit delegates run, in the order of the calls whose outcomes carried them;
+ * - the commit handlers of the entered nodes run, in the order of the enter calls;
+ * - what the step carried, `planned` and `outcomesWithData`, is disposed where the committed states do not hold it;
+ * - the background runs end, restart and start (see background.ts).
  */
 function afterCommit(
   run: DispatchRun,
@@ -384,41 +436,54 @@ function afterCommit(
   startEnteredBackgroundRuns(run, done);
 }
 
+/** What runStep hands runRound for one round (see the step's three snapshots in the module's header). */
+type RoundInput = {
+  stepStart: FlowSnapshot;
+  /** The round's calls, prepared from lastRoundSeen (`round.from`) to prepared (`round.to`). */
+  round: Step;
+  /** FAILURE for the nodes of a failed step, in its first round; empty in every other round. */
+  failuresToFold: readonly OutcomeToFold[];
+  /** False in a failed step only: it runs on past every failure. */
+  stopsAtFailure: boolean;
+  /** The transitions whose temp states the step commits; none in any other step. */
+  declared: readonly DeclaredAnswer[];
+  signal: AbortSignal;
+  /** The step's commit delegates, which the handlers' results add to. */
+  delegates: DelegateCall[];
+};
+
 /**
- * Runs one round of a step that started from `stepFrom`: the exit, update and enter handlers of `round` and the calls
- * its reducers asked for (see runMoment), the fold of `failuresToFold` and of the outcomes with data the update and
- * enter handlers answer into `round.to`, in the order of their calls (see fold in reducers.ts), and the other states'
- * answers to those outcomes (see {@link answerOutcomes}). `declared` are the transitions whose temps the step commits,
- * none in any other step, `signal` the step's AbortSignal, and `delegates` the step's commit delegates, which the
- * handlers' results add to.
+ * Runs one round of a step:
+ * - the exit, update and enter handlers of `round` and the calls its reducers asked for (see runMoment);
+ * - the fold of `failuresToFold` and of the outcomes with data that the update and enter handlers answer, into
+ *   prepared, in the order of their calls (see fold in reducers.ts);
+ * - the other states' answers to those outcomes (see {@link answerOutcomes}).
  *
- * @returns The round's failure, null when none failed: the first moment's refusal, which stops the round, or the
- *   fold's or an answer's; without `stopsAtFailure`, the merge of all of them. Also the snapshot with the outcomes
- *   folded and the answers composed in, `round.to` itself when nothing changed; and the round's outcomes with data.
+ * @returns
+ *   - `failure`: null when none failed. Otherwise the first moment's refusal, which stops the round, or the fold's or
+ *     an answer's. Without `stopsAtFailure`, the merge of all of them.
+ *   - `answered`: prepared with the outcomes folded and the answers composed in. Prepared itself when nothing changed,
+ *     and when a moment's refusal stopped the round.
+ *   - `outcomesWithData`: the round's outcomes with data.
  */
 function runRound(
   run: DispatchRun,
-  stepFrom: FlowSnapshot,
-  round: Step,
-  failuresToFold: readonly OutcomeToFold[],
-  stopsAtFailure: boolean,
-  declared: readonly DeclaredAnswer[],
-  signal: AbortSignal,
-  delegates: DelegateCall[],
+  { stepStart, round, failuresToFold, stopsAtFailure, declared, signal, delegates }: RoundInput,
 ): { failure: Result | null; answered: FlowSnapshot; outcomesWithData: OutcomeWithData[] } {
+  const { from: lastRoundSeen, to: prepared } = round;
   const outcomesWithData: OutcomeWithData[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter", "call"] as const) {
-    const refused = runMoment(run, kind, round[kind], round.from, round.to, outcomesWithData, signal, delegates);
+    const refused = runMoment(run, kind, round[kind], lastRoundSeen, prepared, outcomesWithData, signal, delegates);
     if (refused !== null) {
       refusals.push(refused);
       if (stopsAtFailure) {
-        return { failure: refused, answered: round.to, outcomesWithData };
+        return { failure: refused, answered: prepared, outcomesWithData };
       }
     }
   }
-  const folded = fold(round.to, [...failuresToFold, ...outcomesWithData], stopsAtFailure);
-  const answered = answerOutcomes(run.meta, stepFrom, folded, stopsAtFailure, declared);
+  const folded = fold(prepared, [...failuresToFold, ...outcomesWithData], stopsAtFailure);
+  const answered = answerOutcomes(run.meta, stepStart, folded, stopsAtFailure, declared);
   if (answered.failure !== null) {
     refusals.push(answered.failure);
   }
@@ -430,19 +495,20 @@ function runRound(
 }
 
 /**
- * Takes each outcome with data among `folded.taken`, the outcomes folded into the snapshot a step prepared, as a fact
- * of the flow: the other states' answers to it, which run on `from`, the snapshot the step started from, compose into
- * `folded.snapshot` on top of the answers to the outcomes before it (see {@link answerOutcome}). FAILURE is no outcome:
- * only the failed step's own nodes take it. `declared` are the transitions whose temps the step commits, none in any
- * other step.
+ * Lets the other states answer each outcome with data among `folded.taken`, the outcomes folded into the snapshot a
+ * step prepared. Their rows run on `stepStart`. Their answers compose into `folded.snapshot`, on top of the answers to
+ * the outcomes before it (see {@link answerOutcome}). FAILURE is no outcome: only the failed step's own nodes take it.
+ * `declared` are the transitions whose temp states the step commits; none in any other step.
+ * When no other state answered, it returns `folded.snapshot` itself.
  *
- * @returns The snapshot with the answers composed in, frozen, and the failure, null when none failed: the fold's, or
- *   the first outcome whose answers refuse or break a rule, or a DisposableBox rule the composed snapshot breaks (see
- *   {@link findFaceBoxError}); without `stopsAtFailure`, the merge of every failure, with the failed answers left out.
+ * @returns The snapshot with the answers composed in, frozen, and the failure, null when none failed. The failure is
+ *   the fold's, or that of the first outcome whose answers refuse or break a rule, or a DisposableBox rule the composed
+ *   snapshot breaks (see {@link findFaceBoxError}). Without `stopsAtFailure` it is the merge of every failure, and the
+ *   failed answers are left out.
  */
 export function answerOutcomes(
   meta: StateFlowMeta,
-  from: FlowSnapshot,
+  stepStart: FlowSnapshot,
   folded: ReturnType<typeof fold>,
   stopsAtFailure: boolean,
   declared: readonly DeclaredAnswer[],
@@ -455,7 +521,7 @@ export function answerOutcomes(
   let answered = folded.snapshot;
   const failures = folded.failure === null ? [] : [folded.failure];
   for (const outcome of folded.taken.filter((taken): taken is OutcomeWithData => typeof taken.name === "string")) {
-    const composed = answerOutcome(meta, from, answered, outcome, declared);
+    const composed = answerOutcome(meta, stepStart, answered, outcome, declared);
     if (composed instanceof Result) {
       failures.push(composed);
       if (stopsAtFailure) {
@@ -466,11 +532,13 @@ export function answerOutcomes(
     }
   }
 
-  // Not checked where an answer failed, which stops the step anyway, nor where nothing folded: the snapshot is then
-  // the one the step prepared, which the plan checked, or at a transition's end reachNext checks. A failed step commits
-  // whatever happens, so it is not checked either; nor while no DisposableBox was made: no face can hold one then.
+  // Checked only where it can matter:
+  // - not in a failed step, which commits whatever happens;
+  // - not where an answer failed, which stops the step anyway;
+  // - not where nothing folded: the snapshot is then the one the step prepared, which the plan checked, or which
+  //   reachNext checks at a transition's end.
   const boxed =
-    !stopsAtFailure || failures.length > 0 || folded.taken.length === 0 || madeDisposableBoxes === 0
+    !stopsAtFailure || failures.length > 0 || folded.taken.length === 0
       ? null
       : findFaceBoxError(answered, "when the outcomes fold");
   if (boxed !== null) {
@@ -480,21 +548,22 @@ export function answerOutcomes(
 }
 
 /**
- * `to` with the answers of the other states to `outcome` (see reduceOutcome) composed in, as a signal's answers compose
- * into its face (see face): each at its node, holding the answers below it, with what it keeps of its node's instance
- * before the step taken from `to`, so a change the step made below the node lands in it (see adopt). `to` itself when
- * no state took the outcome. The reducers ran on `from`, the snapshot the step started from. Returns the reducers'
- * refusal, or an Error when the answers break a rule (see {@link findConflict} and {@link findAnswerError}), so none
- * of them composes.
+ * `to` with the other states' answers to `outcome` (see reduceOutcome) composed in, as a signal's answers compose into
+ * its face (see face). Each answer stands at its node and holds the answers below it. What it keeps of its node's
+ * instance before the step is taken from `to`, so a change the step made below the node lands in it (see adopt).
+ * The rows ran on `stepStart`.
+ *
+ * @returns `to` itself when no state took the outcome. The rows' refusal, or an Error when the answers break a rule
+ *   (see {@link findConflict} and {@link findAnswerError}), so that none of them composes.
  */
 function answerOutcome(
   meta: StateFlowMeta,
-  from: FlowSnapshot,
+  stepStart: FlowSnapshot,
   to: FlowSnapshot,
   outcome: OutcomeWithData,
   declared: readonly DeclaredAnswer[],
 ): FlowSnapshot | Result {
-  const reduction = reduceOutcome(meta.states, from, outcome, null, meta.reducers, meta.byValue);
+  const reduction = reduceOutcome(meta.states, stepStart, outcome, null, meta.reducers, meta.byValue);
   if (reduction instanceof Result) {
     return reduction;
   }
@@ -503,7 +572,7 @@ function answerOutcome(
     return broken;
   }
   // Each answer's node stands in `to` as an instance of the origin it had before the step (findLostChange), so adopt
-  // has it to take the step's changes below from. With no answer, `to` itself, the same snapshot.
+  // has it to take the step's changes below from.
   return reduction.answers.length === 0
     ? to
     : face(to, reduction.decided, (answer) =>
@@ -512,9 +581,10 @@ function answerOutcome(
 }
 
 /**
- * The rules another state's answers to `outcome` must keep, so that no state is decided twice in one step: an Error for
- * the first answer that breaks one, checked in this order; null when none does. `to` is the snapshot as the step left
- * it so far, `declared` the transitions whose temps the step commits.
+ * The rules another state's answers to `outcome` must keep, so that no state is decided twice in one step. `to` is the
+ * snapshot as the step left it so far; `declared` are the transitions whose temp states the step commits.
+ *
+ * @returns An Error for the first answer that breaks a rule, checked in the order below; null when none does.
  */
 function findAnswerError(
   meta: StateFlowMeta,
@@ -536,11 +606,10 @@ function findAnswerError(
         ),
       );
     }
-    // In a temp step: a node at or below a declaring node that its next or failed builds anew, so that transition's
-    // end decides it.
-    const declaring = declared.find((d) => !endsHold(d, node.path, before));
-    // In any step: the node of a transition still pending, which its own end decides; this also holds at the end of
-    // another transition.
+    // In a temp step: a node that an end of a declared transition rebuilds, which that end decides.
+    const declaring = declared.find((d) => endRebuilds(d, node.path, before));
+    // In any step, the end of another transition included: the node of a transition still pending, which its own end
+    // decides.
     const pending = meta.pending.find((t) => replaces(answer, t.declared.node.path))?.declared;
     const decides = declaring ?? pending;
     if (decides !== undefined) {
@@ -561,7 +630,7 @@ function findAnswerError(
         ),
       );
     }
-    // A node left in a transitional variant, which commits only as a temp.
+    // A node left in a transitional variant, which commits only as a temp state.
     const left = findTransitional(before, next, node.path, true);
     if (left !== null) {
       return Verdict.error(
@@ -571,7 +640,7 @@ function findAnswerError(
         ),
       );
     }
-    // An asynchronous variant entered, which only a declared transition's next enters.
+    // An asynchronous variant entered, which only a declared transition's next state enters.
     const entered = findAsynchronousEntry(before, next, node.path);
     if (entered !== null) {
       return Verdict.error(
@@ -586,22 +655,23 @@ function findAnswerError(
 }
 
 /**
- * Whether the ends of `declared`, its next and its failed, keep `before`, the instance of the node at `path` before the
- * temp step, as the temp does, when `path` is the declaring node or below it; true for a node elsewhere. The end puts
- * what the temp step committed in the place of what the ends keep (see adoptAt in plan.ts), so another state's answer
- * there commits at the end too; a node an end builds anew is that end's decision, as for the answers of the
- * transition's own signal.
+ * Whether an end of `declared`, its next state or its failed state, holds another instance at `path` than `before`,
+ * the node there before the temp step. Such an end rebuilds the node and decides it. For example, `audio` declares
+ * the temp state muting and the next state muted, which holds a new `audio.knob`: a row of `audio.knob` may not answer
+ * in the temp step.
  */
-function endsHold(declared: DeclaredAnswer, path: Path, before: StateInstance): boolean {
+function endRebuilds(declared: DeclaredAnswer, path: Path, before: StateInstance): boolean {
+  if (!within(path, declared.node.path)) {
+    return false;
+  }
   const below = path.positions.slice(declared.node.path.positions.length);
-  return (
-    !within(path, declared.node.path) || [declared.next, declared.failed].every((end) => heldAt(end, below) === before)
-  );
+  return [declared.next, declared.failed].some((end) => heldAt(end, below) !== before);
 }
 
 /**
  * Adds a step's changes to its entry: as the step prepared them when it committed nothing, or as it committed them,
- * with the outcomes with data folded in, so the entry matches its finalStates.
+ * with the outcomes folded in, so the entry matches its finalStates. Each instance is printed with its state's
+ * `.stringRepr()` function, whose throw goes to the caller.
  */
 function logChanges(collector: ResultCollector, changes: StateChange[]): void {
   for (const change of changes) {
@@ -610,21 +680,22 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 }
 
 /**
- * Runs every handler of one moment of a step on `snapshot`, the snapshot the round prepared: for each call in its
- * order, its variant's declared handlers of the moment in the order it declares them (see {@link declaredFor}). Each
- * result is logged and its outcome recorded in `run.outcomes`; the outcomes with data go to `outcomesWithData` and the
- * commit delegates the outcomes carry, whatever their kind, to `delegates`, in the order of the calls.
+ * Runs every handler of one moment of a round on `prepared`: for each call in its order, its variant's declared
+ * handlers of the moment in the order it declares them (see {@link declaredFor}).
+ * - Each result is logged, and its outcome recorded in `run.outcomes`.
+ * - The outcomes with data go to `outcomesWithData`, in the order of the calls.
+ * - The commit delegates the outcomes carry, whatever their kind, go to `delegates`, in the order of the calls.
  *
- * @returns The merge of the failures among the results, in their order (a Rejected, or an Error, which a throw
- *   becomes; see Result.merge), which refuses the step; null when none failed. The moment's other handlers run anyway,
- *   and an Ignored refuses nothing.
+ * @returns The merge of the failures among the results, in their order, which refuses the step; null when none failed.
+ *   A failure is a Rejected, or an Error, which a throw becomes (see Result.merge). The moment's other handlers run
+ *   anyway, and an Ignored refuses nothing.
  */
 function runMoment(
   run: DispatchRun,
   kind: "exit" | "update" | "enter" | "call",
   calls: ReadonlyArray<HandlerCall & { asked?: AskedCall }>,
-  seen: FlowSnapshot,
-  snapshot: FlowSnapshot,
+  lastRoundSeen: FlowSnapshot,
+  prepared: FlowSnapshot,
   outcomesWithData: OutcomeWithData[],
   signal: AbortSignal,
   delegates: DelegateCall[],
@@ -649,13 +720,12 @@ function runMoment(
       let answered: unknown;
       let result: Result;
       try {
-        const args = asked?.args ?? argsOf(declared.spec, call.instance, call, snapshot);
-        // An update handler runs only when its arguments changed since `seen`, the snapshot its handlers last ran on:
-        // where the step started, or what the round before ran on, so what a fold changed since counts. Otherwise it is
-        // not called, logged or recorded.
+        const args = asked?.args ?? argsOf(declared.spec, call.instance, call, prepared);
+        // An update handler runs only when its arguments changed since lastRoundSeen, so what a fold changed counts.
+        // Otherwise it is not called, logged or recorded.
         if (
           declared.spec.on === "update" &&
-          !argsChanged(declared.spec, call, instanceAt(seen, call.path) as StateInstance, () => args)
+          !argsChanged(declared.spec, call, instanceAt(lastRoundSeen, call.path) as StateInstance, () => args)
         ) {
           continue;
         }
@@ -686,9 +756,9 @@ function runMoment(
 
 /**
  * The arguments the builder of `spec`, a handler that runs in a step, makes from `instance`, an instance of the node of
- * `call`, and a reducer's ctx on `snapshot` (the node's parent there, its key), in reducer scope, so the builder reads
- * the instance and the snapshot and nothing else, as a reducer does; an update handler's from the node alone (see
- * nodeArgs). A throw goes to the caller.
+ * `call`, and from a reducer's ctx on `snapshot`: the node's parent there, and its key. The builder runs in reducer
+ * scope, so it reads the instance and the snapshot and nothing else, as a reducer does. An update handler's builder
+ * gets the node alone (see nodeArgs). A throw goes to the caller.
  */
 export function argsOf(spec: HandlerSpec, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
   if (spec.on === "update") {
@@ -703,9 +773,9 @@ export function argsOf(spec: HandlerSpec, instance: StateInstance, call: Handler
 }
 
 /**
- * The arguments the builder of `spec`, an update or a background handler, makes from `instance`, an instance of the
- * node of `call`, and the node's key, in reducer scope: from the node alone, so they change only where the node does
- * (see UpdateSpec). A throw goes to the caller.
+ * The arguments the builder of `spec`, an update or a background handler, makes in reducer scope from `instance`, an
+ * instance of the node of `call`, and the node's key. They come from the node alone, so they change only where the
+ * node does (see UpdateSpec). A throw goes to the caller.
  */
 export function nodeArgs(spec: UpdateSpec | BackgroundSpec, instance: StateInstance, call: HandlerCall): object {
   return runInReducer(() => spec.args(instance, { key: call.key }));
@@ -713,9 +783,10 @@ export function nodeArgs(spec: UpdateSpec | BackgroundSpec, instance: StateInsta
 
 /**
  * Whether the builder of `spec`, an update or a background handler, makes other arguments from `before`, the node of
- * `call` as its handlers last saw it, than `after` builds from its new instance, compared by value (see sameProps).
- * `after` runs inside the check, so a throw from either side cannot show they are the same and counts as a change: the
- * handler then runs, or starts, on the new instance, where a throw is its Error.
+ * `call` as its handlers last saw it, than `after` gives for its new instance, compared by value (see sameProps).
+ * A throw from either side counts as a change: the handler then runs, or starts, on the new instance, where the throw
+ * is its Error. `after` is a function for restartChangedBackgroundRuns (background.ts), which builds the new arguments
+ * inside this check; runMoment built them already.
  */
 export function argsChanged(
   spec: UpdateSpec | BackgroundSpec,
@@ -731,8 +802,8 @@ export function argsChanged(
 }
 
 /**
- * Calls the implementation of `declared` with `args` (see {@link argsOf}), the answer factories of its outcomes and
- * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned; a throw goes to
+ * Calls the implementation of `declared` with `args` (see {@link argsOf}), the answer factories of its outcomes, and
+ * `signal`, which an exit and a commit handler do not get. Returns what the implementation returned. A throw goes to
  * the caller.
  */
 export function callDeclared(
@@ -744,9 +815,13 @@ export function callDeclared(
   return implementation(args, signal === undefined ? { answer } : { answer, signal });
 }
 
-/** The record of `answered`, the outcome the declared handler `ref` answered on the node of `call`, which its step took
- * as `result`, in a list of none or one: one of kind error when `result` is an Error (the handler or its builder threw,
- * or its answer was refused), none for {@link noOutcome}, which names no outcome, and otherwise one of the outcome. */
+/**
+ * The records of `answered`, the outcome the declared handler `ref` answered on the node of `call`, which its step took
+ * as `result`:
+ * - one of kind error when `result` is an Error: the handler or its builder threw, or its answer was refused;
+ * - none for {@link noOutcome}, which names no outcome;
+ * - otherwise one of the outcome.
+ */
 export function stepRecords(
   ref: HandlerRef,
   call: HandlerCall,
@@ -775,11 +850,11 @@ export function errorRecord(ref: HandlerRef, call: HandlerCall, error: unknown):
 }
 
 /**
- * Runs the commit handlers of the entered nodes, `calls`, the enter calls of the diff to `snapshot`, the committed one,
- * so each holds the node as committed: in the order its variant declares them, with the arguments their builders make
- * there (see argsOf), each logged as the outcome it answered, which is logged only: the send's result records no commit
- * handler's. None can throw out of here: in a declared transition's temp step they run after the transition is pending,
- * where a throw would leave it with no end.
+ * Runs the commit handlers of the entered nodes. `calls` are the enter calls of the diff to `snapshot`, the committed
+ * snapshot, so each holds its node as committed. Each node's handlers run in the order its variant declares them, with
+ * the arguments their builders make there (see argsOf). The outcome each answers is logged only: the send's result
+ * records no commit handler's. None can throw out of here: in a declared transition's temp step they run after the
+ * transition is pending, where a throw would leave it with no end.
  */
 function runCommitHandlers(
   meta: StateFlowMeta,
@@ -815,10 +890,10 @@ function runCommitHandlers(
 }
 
 /**
- * Commits a step's `changes`, each with what committed at its node (top-level states and nested nodes, in pre-order,
- * the states in the flow's order): sets every top-level state among them on the target, then hands each to the
- * subscribers. Nothing told can break the commit: every state is set before any subscriber runs, and a subscriber's
- * throw is caught where it is called (see emitFlowChanges).
+ * Commits a step's `changes`, each with what committed at its node: top-level states and nested nodes, in pre-order,
+ * the states in the flow's order. It sets every top-level state among them on the target, then hands each change to
+ * the subscribers. Nothing told can break the commit: every state is set before any subscriber runs, and a
+ * subscriber's throw is caught where it is called (see emitFlowChanges).
  */
 function applyState(target: object, meta: StateFlowMeta, changes: StateChange[], rc: ResultCollector): void {
   for (const { path, next } of changes) {
@@ -865,17 +940,17 @@ function buildFlowChange(
 
 /**
  * Delivers each change to every current subscriber on its own turn of the flow's timers, after the commit.
- * Subscribers are observation-only: a subscriber's throw is reported with console.error and affects neither the
- * dispatch nor the other subscribers, and delivery is re-checked against the live set so a subscriber disposed after
- * scheduling stops receiving.
+ * Subscribers only observe: a subscriber's throw is reported with console.error and affects neither the dispatch nor
+ * the other subscribers. Each delivery checks the live set again, so a subscriber disposed after scheduling stops
+ * receiving.
  */
 function emitFlowChanges(meta: StateFlowMeta, changes: FlowChange[]): void {
   const subscribers = [...meta.flowSubscribers];
   for (const change of changes) {
     for (const subscriber of subscribers) {
-      meta.deliveries += 1;
+      meta.deliveriesWaiting += 1;
       meta.timers.setTimeout(() => {
-        meta.deliveries -= 1;
+        meta.deliveriesWaiting -= 1;
 
         if (!meta.flowSubscribers.has(subscriber)) {
           return;

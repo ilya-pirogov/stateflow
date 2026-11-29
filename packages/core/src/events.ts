@@ -38,21 +38,22 @@ const RELEASE: Signal = Object.freeze({
 
 /**
  * Tells the declared events of what committed since the last delivery point (see `.events()` of the state builder):
- * `changes` is the node diff from `meta.toldStates`, the states at that point, to `after`, the committed ones. For each
- * state, in the flow's order, it tells the events of every node that differs, in pre-order (see tellNode), or, for a
- * top-level state that did not change, its own events on its instance; nothing when nothing changed. `after` then
- * becomes `meta.toldStates`. Returns what it decided, for the delivery point's log entry.
+ * `changes` is the node diff from `meta.statesAtLastDelivery`, the states at that point, to `after`, the committed
+ * ones. For each state, in the flow's order, it tells the events of every node that differs, in pre-order (see
+ * tellNode), or, for a top-level state that did not change, its own events on its instance; nothing when nothing
+ * changed. `after` then becomes `meta.statesAtLastDelivery`. Returns what it decided, for the delivery point's log
+ * entry.
  */
 function tellEvents(
   meta: StateFlowMeta,
   after: FlowSnapshot,
   changes: readonly StateChange[],
 ): StateFlowLogEntry["events"] {
-  const before = meta.toldStates;
+  const before = meta.statesAtLastDelivery;
   if (changes.length === 0) {
     return [];
   }
-  meta.toldStates = after;
+  meta.statesAtLastDelivery = after;
   const read = (name: string) => ({ before: before[name], after: after[name] });
   const decided: StateFlowLogEntry["events"] = [];
   for (const def of meta.states) {
@@ -108,9 +109,9 @@ function tellNode(
  */
 function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at: EventPlace): void {
   for (const listener of meta.listeners.get(event) ?? []) {
-    meta.deliveries += 1;
+    meta.deliveriesWaiting += 1;
     meta.timers.setTimeout(() => {
-      meta.deliveries -= 1;
+      meta.deliveriesWaiting -= 1;
 
       // Its disposer and disposeFlow take it off.
       if (!meta.listeners.get(event)?.has(listener)) {
@@ -145,7 +146,7 @@ export function tellCommit(
     // once or at its lock's release; diffing them again costs about 3 % of "sync reducer dispatch" in state.bench.ts.
     return tellEvents(meta, committed, changes);
   }
-  return tempStep ? tellEvents(meta, committed, prepareStep(meta, meta.toldStates, committed).changes) : [];
+  return tempStep ? tellEvents(meta, committed, prepareStep(meta, meta.statesAtLastDelivery, committed).changes) : [];
 }
 
 /** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,
@@ -153,11 +154,11 @@ export function tellCommit(
 export function tellRelease(target: object, meta: StateFlowMeta): void {
   const after = prepareSnapshot(target, meta);
   // Only the node diff of the steps the lock committed is read: nothing runs.
-  const decided = tellEvents(meta, after, prepareStep(meta, meta.toldStates, after).changes);
+  const decided = tellEvents(meta, after, prepareStep(meta, meta.statesAtLastDelivery, after).changes);
   if (decided.length > 0) {
     const collector = new ResultCollector(meta.name, RELEASE);
     collector.logEvents(decided);
-    finishEntry(meta, collector, meta.toldStates, Verdict.ok(), false);
+    finishEntry(meta, collector, meta.statesAtLastDelivery, Verdict.ok(), false);
   }
 }
 

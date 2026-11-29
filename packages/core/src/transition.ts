@@ -13,7 +13,6 @@
  *   commits it only where its own answers would leave the node in its temp (see failedStepFace in plan.ts), and a step
  *   a handler refuses commits each answer's failed, transition or not (see failPath in step.ts).
  */
-import { madeDisposableBoxes } from "./box";
 import { disposeCarried } from "./disposal";
 import { declaredFor, transitionResult } from "./handlers";
 import { prepareSnapshot } from "./meta";
@@ -429,16 +428,17 @@ function endTransition(
  * The run whose entry `t`'s end writes. Its own: the entry, the works, and the records of its declared transition
  * handlers as the transition ends with `reason`, the TransitionAborted its work's signal aborts with, null when it does
  * not abort (see {@link workRecords}); nothing committed yet. Shared with the dispatch's run: where it goes, its lock,
- * the transitions it aborts, and its background runs, so the runs this end starts join the done() of the send that
- * declared the transition, even after that send returned (see awaitBackgroundRuns in background.ts).
+ * whether it is an abort and what it aborts, and its background runs, so the runs this end starts join the done() of
+ * the send that declared the transition, even after that send returned (see awaitBackgroundRuns in background.ts).
  */
 function endRun(t: Transition, reason: TransitionAborted | null): DispatchRun {
-  const { target, meta, signal, mute, aborted, lockId, backgroundRuns } = t.run;
+  const { target, meta, signal, mute, abort, aborted, lockId, backgroundRuns } = t.run;
   return {
     target,
     meta,
     signal,
     mute,
+    abort,
     aborted,
     lockId,
     backgroundRuns,
@@ -473,9 +473,7 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
 
   // The end puts next on the temp as it committed, which the plan saw only as planned: what the temp step folded or
   // answered may leave next holding a box the temp's commit disposed, or one box twice, also when nothing folds here.
-  const failure =
-    answered.failure ??
-    (madeDisposableBoxes === 0 ? null : findFaceBoxError(answered.snapshot, "at the end of the transition"));
+  const failure = answered.failure ?? findFaceBoxError(answered.snapshot, "at the end of the transition");
   if (failure !== null) {
     return { refusal: failure, outcomesWithData: [], planned: [] };
   }
