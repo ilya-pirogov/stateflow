@@ -14,7 +14,8 @@ import {
   checkedOutcome,
   type HandlerRef,
   type HandlerSpecs,
-  noOutcome,
+  isNoOutcome,
+  type noOutcome,
   type Outcome,
   type OutcomeRecord,
   type TimedOutSpec,
@@ -150,12 +151,13 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
   run.backgroundRuns.push(backgroundRun);
   // Both callers take `declared` from declaredFor's background handlers.
   const spec = declared.spec as BackgroundSpec;
-  let answered: Promise<Outcome>;
+  let answered: Promise<Outcome | typeof noOutcome>;
   try {
     const args = nodeArgs(spec, call.instance, call);
-    // A background handler may answer at once (see Implementation); its answer is a step of its own either way.
+    // A background handler may answer at once (see Implementation); its answer is a step of its own either way. A
+    // stand-in's noOutcome skips the check, and onBackgroundRunAnswered ends the run on it with no step.
     answered = Promise.resolve(callDeclared(declared, args, backgroundRun.controller.signal)).then((value) =>
-      checkedOutcome(value, ref.id),
+      isNoOutcome(value) ? value : checkedOutcome(value, ref.id),
     );
   } catch (error) {
     onBackgroundRunFailed(meta, backgroundRun, error);
@@ -186,15 +188,17 @@ function onBackgroundRunAnswered(
   target: object,
   meta: StateFlowMeta,
   backgroundRun: BackgroundRun,
-  outcome: Outcome,
+  outcome: Outcome | typeof noOutcome,
 ): void {
   if (backgroundRun.controller.signal.aborted) {
-    disposeAnswer(target, meta, backgroundRun, outcome);
+    // noOutcome carries nothing to dispose.
+    if (!isNoOutcome(outcome)) {
+      disposeAnswer(target, meta, backgroundRun, outcome);
+    }
     return;
   }
   meta.timers.clearTimeout(backgroundRun.timer);
-  // noOutcome is typed apart from every outcome, so no implementation can return it; hence the cast.
-  if ((outcome as unknown) === noOutcome) {
+  if (isNoOutcome(outcome)) {
     meta.backgroundRuns.delete(backgroundRunKey(backgroundRun.call, backgroundRun.ref));
     backgroundRun.finished.resolve({ records: [], result: null });
     return;

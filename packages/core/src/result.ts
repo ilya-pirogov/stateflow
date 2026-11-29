@@ -675,6 +675,11 @@ export class HandlerResult extends Result {
     );
   }
 
+  /** @internal The HandlerResult of a stand-in's noOutcome: OK, with no outcome, no data and no commit delegates. */
+  static none(): HandlerResult {
+    return new HandlerResult(ResultKind.OK, "", null, [], undefined, undefined);
+  }
+
   /** @internal The row name and data of an ok outcome with data, read by the engine; null for any other. */
   get named(): NamedData | null {
     return this.#named;
@@ -685,8 +690,8 @@ export class HandlerResult extends Result {
     return this.#delegates;
   }
 
-  /** `Rejected(trackEnded): <reason>`, so its handler result in a log entry names the outcome; noOutcome, which names
-   * none, as any result. */
+  /** `Rejected(trackEnded): <reason>`, so its handler result in a log entry names the outcome; one that names none
+   * (see none) as any result. */
   [Symbol.toPrimitive](): string {
     const name = this.outcomeName;
     return name === undefined

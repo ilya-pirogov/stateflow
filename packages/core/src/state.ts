@@ -1,34 +1,12 @@
 /**
- * Contains tools for defining states
+ * Defining states: defineState builds a state's definition, whose variants make its instances, and defineFlow gives
+ * each variant its rows.
  *
  * @example ```ts
- *
- * const audio = defineState<{volume: number}>()
- *   .name("audio")
- *   .signals(signals)
- *   .variant("unmuted", { initial: true })
- *   .variant("muted")
- *   .variant("forbidden")
- *   .stringRepr(s => `vol=${s.volume}`)
- *   .build();
- *
- * defineFlow(audio.unmuted, {
- *   signals: {
- *     mute: (s) => audio.muted(s),
- *     volume: (s, args) => audio.unmuted({ volume: args.volume }),
- *   },
- * });
- *
+ * const audio = defineState<{ volume: number }>().name("audio").signals({ mute, unmute })
+ *   .variant("unmuted", { initial: true }).variant("muted").build();
+ * defineFlow(audio.unmuted, { signals: { mute: (s) => audio.muted(s) } });
  * defineFlow(audio.muted, { signals: { unmute: (s) => audio.unmuted(s) } });
- *
- * defineFlow(audio.forbidden, {
- *   signals: {
- *     unmute: (s) => StateResult.rejected("not allowed"),
- *     mute: (s) => StateResult.rejected("not allowed"),
- *     userInteraction: (s) => s.volume > 0 ? audio.unmuted(s) : audio.muted(s),
- *   },
- * });
- *
  * ```
  */
 
@@ -93,22 +71,18 @@ type StringRepr<TProps, TVariants extends PropertyKey, TSignals> = (
 export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
 
 /**
- * The data of the FAILURE result: what led to the failed step. `kind` says how the failure came about:
- * - `rejected`: the refusal of the step, of a transition's work or of its end step was a Rejected, which a handler
- *   returned; `reason` is its message, and there is no `error`. When a declared handler answered it, `outcome` is the
- *   name of that outcome.
- * - `error`: that refusal was an Error: a handler threw, or an outcome did not fold; `reason` is the error's message,
- *   and `error` the Error, an AggregateError when two Errors merged.
- * - `timeout`: a transition's work outlasted its timeoutMs; `error` is the TransitionAborted of kind timeout, which is
- *   also the reason of the transition's signal, and `reason` its message.
- * - `aborted`: an accepted abort's own step was refused, and the failed step ends the transition it aborted in that
- *   transition's failed; `reason` and `error` are the refusal's, as for `rejected` and `error`.
+ * What led to a failed step, as a row keyed FAILURE gets it: one record for every kind, which the failed step builds
+ * from the refusal (runFailedStep in step.ts). Which fields hold what, by `kind`:
  *
- * `data` is a frozen shallow copy of a rejected outcome's data, when the refusal is one that carries data: of kind
- * `rejected`, or `aborted` when the abort's step was refused that way. The failed end checks nothing in it: what it
- * holds deeper is the handler's own object, which the refusal neither copies nor freezes. Of two refusals that merged,
- * the earlier Rejected's, and its `outcome`; none when an Error won. The keys `outcome` and `data` are absent, not
- * undefined, when there is none, so the object's keys are then kind, reason and error.
+ * | kind | the failure | reason | error | outcome, data |
+ * |---|---|---|---|---|
+ * | rejected | the refusal of the step, or of a transition's work or end step, was a Rejected | its message, if any | undefined | the name of the rejected outcome that refused and its data |
+ * | error | that refusal was an Error: a handler threw, or an outcome did not fold | the error's message | the Error; an AggregateError when two merged | none |
+ * | timeout | a transition's work outlasted its timeoutMs | the error's message | the TransitionAborted of kind timeout | none |
+ * | aborted | an accepted abort's own step was refused; the failed step ends the aborted transition in its failed | as for rejected or error, by the refusal | as for rejected or error | as for rejected |
+ *
+ * `outcome` and `data` are keys the object does not have, not keys set to undefined, when there is none. `data` is a
+ * frozen shallow copy; deeper, it is the handler's own object. Of two refusals that merged, the earlier Rejected's.
  */
 export type FailureData = {
   kind: "rejected" | "error" | "timeout" | "aborted";
@@ -200,23 +174,31 @@ type IsAsync<TAsync extends string, TVariant> = string extends TAsync
     : false;
 
 /**
- * Represents a state type. Contains all possible
- * state values as a hashmap
+ * A state's definition: a function that returns the state's instance in a snapshot, whose members are its variants by
+ * name. Its type parameters, which StateVariant, StateInstance and the state builder share:
+ *
+ * | parameter | of a definition | of a variant | default |
+ * |---|---|---|---|
+ * | TProps | the props every instance holds | the same | any; unknown for an instance |
+ * | TVariants | the names of its variants; "" in the builder until the first `.variant()` | the same | string |
+ * | TSignals | its signals by name (`.signals()`) | the same | unknown |
+ * | TName | its name; "" in the builder until `.name()` | the same | "" for a definition; string for a variant and an instance, so a variant's handler ids are any `<state>.<variant>.<name>` |
+ * | TVariant | | the variant's own name | string |
+ * | TAsync | the names of the variants declared `{ async: true }`, never in the builder until one is; the wide string leaves them unknown, so each variant's is boolean (see IsAsync) | whether this variant is one | string; boolean |
+ * | TDefs | the flow's definitions by state name, which its rows read siblings by (`defineState<Props, Defs>()`) | the same | any |
+ * | THandlers | the declared handlers of each variant, by variant name | the variant's, by handler name | NoHandlers |
+ * | TFacts | its facts by name (`.facts()`) | the same | unknown |
+ * | TEvents | the builders of its events by name (`.events()`) | | Record<never, never> |
  */
 export type StateDefinition<
   TProps = any,
   TVariants extends PropertyKey = string,
   TSignals = unknown,
   TName extends string = "",
-  // The names of the variants declared with { async: true }.
   TAsync extends string = string,
-  // The flow's definitions by state name, which the reducers read siblings by (defineState<Props, Defs>()).
   TDefs = any,
-  // The declared handlers of each variant, by variant name.
   THandlers = NoHandlers,
-  // The facts the state takes, by name (see .facts()).
   TFacts = unknown,
-  // The builders of the state's declared events, by name (see .events()).
   TEvents = Record<never, never>,
 > = {
   /** This state's instance in a snapshot, or in the snapshot a reducer's ctx carries: `power(ctx)`. */
@@ -260,25 +242,16 @@ export type StateDefinition<
   >;
 };
 
-/**
- * Represents one of possible value for the state
- * Can be constructed by calling it as a function
- */
+/** One variant of a state: a function from props to an instance of it. Its type parameters: see StateDefinition. */
 export type StateVariant<
   TProps = any,
   TVariants extends PropertyKey = string,
   TSignals = unknown,
-  // `string`, not "", by default: the ids of the handler refs below are then any "<state>.<variant>.<name>", which
-  // every variant's are.
   TName extends string = string,
   TVariant extends string = string,
-  // true for a variant declared with { async: true }, false for any other; `boolean` for a variant of any kind.
   TAsync extends boolean = boolean,
-  // The flow's definitions by state name, which the reducers read siblings by (defineState<Props, Defs>()).
   TDefs = any,
-  // The handlers the variant declares, by name.
   THandlers extends HandlerSpecs = NoHandlers,
-  // The facts its state takes, by name.
   TFacts = unknown,
 > = {
   readonly [Symbol.toStringTag]: string;
@@ -305,15 +278,14 @@ export type StateVariant<
 };
 
 /**
- * Represents an instance of specific state.
- * Contains all required props. The state's name, `TName`, is part of the type, through the variant, so instances of
- * two states with the same props are not of one type.
+ * An instance of a state: its props, frozen, and its variant. The state's name, `TName`, is part of the type, through
+ * the variant, so instances of two states with the same props are not of one type. Its type parameters: see
+ * StateDefinition.
  */
 export type StateInstance<
   TProps = unknown,
   TVariants extends PropertyKey = string,
   TSignals = unknown,
-  // `string`, as for StateVariant: the variant below then has an id that any concrete variant's overlaps.
   TName extends string = string,
 > = {
   readonly [Symbol.toStringTag]: string;
@@ -438,27 +410,35 @@ interface VariantOptions<TAsync extends boolean, THandlers> {
   /** The variant applyFlow starts the state in; one per state. */
   initial?: boolean;
   /**
-   * A variant the engine commits only as the temp of a declared transition, at the top level or nested: a reducer's
-   * answer that would leave a node in it is an Error, so the node leaves it when the transition ends, to next, to
-   * failed, or by an abort reducer; only a string form that throws while the failed end is logged stops that commit
-   * and leaves it there. Its reducers are the abort reducers of the transitions that pass through it. Its entry is
-   * synchronous. Not with `initial`.
+   * A variant a node holds only between a declared transition's temp step and its end: it is that transition's temp,
+   * and its rows are the abort rows of the transitions that pass through it. A row's answer that would leave a node
+   * in it otherwise is an Error. Not with `initial` or `async`.
    */
   transitional?: boolean;
   /**
    * A variant whose entry waits for the world: a node enters it only as the next of a declared transition, whose
-   * work is the variant's transition handlers. An ok answer, a temp or a failed that enters it, and an initial
-   * snapshot that holds it, are Errors. Only an asynchronous variant takes transition handlers. Not with `initial`
-   * or `transitional`.
+   * work is its transition handlers, which only such a variant declares. Any other entry into it is an Error: an ok
+   * answer, a temp or a failed, an initial snapshot. Not with `initial` or `transitional`.
    */
   async?: TAsync;
   /**
-   * The handlers the variant declares, by name, each `{ on, args, outcomes }`: when it runs, how its arguments are
-   * built, and what it may answer. HandlerSpec says what each moment does. The engine calls the implementation
-   * registered for a handler (see StateManager.addHandler).
+   * The handlers the variant declares, by name, each `{ on, args, outcomes }`: when it runs (see each member of
+   * HandlerSpec), how its arguments are built, and what it may answer; StateManager.addHandler registers each one's
+   * implementation.
    */
   handlers?: THandlers;
 }
+
+/**
+ * The handlers `.variant()` takes, `H`, inferred from the object given, intersected with the same handlers typed by
+ * the state: each a HandlerSpec of `TProps` and `TDefs`, and off an asynchronous variant one whose `on` is no
+ * "transition". Inference leaves out a function whose parameters are untyped, so `H` alone would type each `args`
+ * builder's parameters by nothing; the intersection types them by the state.
+ */
+type StateTypedHandlers<H, TProps, TDefs, TIsAsync extends boolean> = H & {
+  readonly [K in keyof H]: HandlerSpec<TProps, TDefs> &
+    ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<Moment, "transition"> });
+};
 
 /** The definition's own members, which no variant can be named: the definition is a function, which has a name, a
  * length, a caller and arguments, and it carries its `items` and its declared `events`. */
@@ -473,20 +453,17 @@ type VariantSpec<TVariants> = {
   handlers: HandlerSpecs;
 };
 
+/** Builds a state's definition (see defineState); each method returns the builder. Its type parameters, those of the
+ * definition it builds: see StateDefinition. */
 class StateBuilder<
   TProps,
   TVariants extends PropertyKey,
   TSignals,
   TName extends string,
-  // The names of the variants added with { async: true }.
   TAsync extends string,
-  // The flow's definitions by state name, which the reducers read siblings by (see defineState).
   TDefs = any,
-  // The declared handlers of each variant, by variant name.
   THandlers = NoHandlers,
-  // The facts the state takes, by name.
   TFacts = unknown,
-  // The builders of the state's declared events, by name.
   TEvents = Record<never, never>,
 > {
   #signals?: TSignals;
@@ -589,16 +566,7 @@ class StateBuilder<
   >(
     // One of the definition's own members does not compile here; a name typed as a string build() refuses.
     variant: TVariant extends (typeof MEMBER_NAMES)[number] ? never : TVariant,
-    // The mapped type types each handler's `args` by the state while TVariantHandlers is inferred from the object
-    // given: inference leaves out a function whose parameters are untyped, so TVariantHandlers alone would type it by
-    // nothing. Off an asynchronous variant it also leaves "transition" out of `on`.
-    options: VariantOptions<
-      TIsAsync,
-      TVariantHandlers & {
-        readonly [K in keyof TVariantHandlers]: HandlerSpec<TProps, TDefs> &
-          ([TIsAsync] extends [true] ? unknown : { readonly on: Exclude<Moment, "transition"> });
-      }
-    > = {},
+    options: VariantOptions<TIsAsync, StateTypedHandlers<TVariantHandlers, TProps, TDefs, TIsAsync>> = {},
   ): StateBuilder<
     TProps,
     TVariants | TVariant,
@@ -672,15 +640,11 @@ class StateBuilder<
   }
 
   /**
-   * The state's events, each a builder by name; `state.events.<name>` is what `listen()` takes. The engine decides
-   * events at its delivery points: a commit made while no lock is held or being taken, at once after it; a declared
-   * transition's temp step, as its wait starts; and a lock's release, for every other commit made while the lock was
-   * held or being taken. Each compares the states of the last delivery point with the committed ones, so a temp step
-   * also tells what the lock's earlier sends committed, which its release then does not. An event runs for every
-   * node of the state that differs between the two, a nested state's once per such node, so Items tell one per item
-   * that changed, and a top-level state's at every point that found anything changed, which lets it read other states
-   * through `ctx.read`. A builder returns the payload, delivered to the event's listeners on a later turn of the flow's
-   * timers, or undefined for none.
+   * The state's events, each a builder by name; `state.events.<name>` is what `listen()` takes. At each delivery point
+   * (a lock's release, a commit made with no lock, a declared transition's temp step; see events.ts) a builder gets
+   * each node of the state that changed since the last one, as it was and as it is, and a top-level state also when
+   * only other states changed. What it returns is delivered to the event's listeners on a later turn of the flow's
+   * timers; undefined delivers nothing.
    */
   events<
     TArgEvents extends Readonly<Record<string, EventBuilder<StateInstance<TProps, TVariants, TSignals, TName>, TDefs>>>,
@@ -702,6 +666,11 @@ class StateBuilder<
     return self;
   }
 
+  /**
+   * The function every variant's factory gives its input to, which returns the instance's props as a plain object;
+   * by default a shallow copy. The props it returns are frozen in place (see defineState), so it copies whatever it
+   * keeps of an object the caller still owns.
+   */
   parser(func: (val: object) => TProps): this {
     this.#parser = func;
     return this;
@@ -862,26 +831,21 @@ function checkKeys(state: string, kind: "signal" | "fact", messages: unknown): v
  * Starts a state definition: `defineState<Props>().name("audio").signals(signals).variant("muted").build()`. A second
  * type argument names the flow's definitions by state name (`defineState<Props, PlayerStates>()`, a type-only import),
  * so the state's reducers read siblings by name through `ctx.read` with full types and import no other definition.
+ * An instance's props are frozen in place, deep except under a value that is frozen already, which is trusted as
+ * immutable: code that gives a variant an object its own caller still owns freezes that object, so it gives a copy.
  */
 export function defineState<TProps, TDefs = any>(): StateBuilder<TProps, "", unknown, "", never, TDefs> {
   return new StateBuilder<TProps, "", unknown, "", never, TDefs>();
 }
 
 /**
- * What the definitions `states` are made of, with those their `.holds()` declare at any depth, as plain data a report,
- * a table or a diagram is built from (JSON.stringify writes it as it is). Per definition, in pre-order from the
- * caller's order, each once: its name; the names of the signals and of the facts it takes; `holds`, the name of the
- * state each prop holds by its `.holds()` (empty when it declares none); its declared events, in the order of
- * `.events()`; and its variants. Per variant, in the order of the definition's own keys: its name; its marks as
- * `initial`, `transitional` and `async` (the options of `variant()`); its rows, by the groups of defineFlow, in the
- * order of the object given to it (none before defineFlow, and none mapped to undefined there): `signals`, `facts` and
- * `outcomeRows`, the names of the outcomes it has a row for, its own and other states' (FAILURE, a symbol, is not
- * listed); and `handlers`, its declared handlers, in the order of their object, each with its id
- * (`<state>.<variant>.<name>`), its moment and its outcomes' names and kinds, a timedOut's with its deadline as
- * `timeoutMs`. The definition's keys are its variants as the engine itself walks them: in the order of the variant()
- * calls, except that names that are integers come first, as JavaScript orders an object's keys.
- *
- * It does not list transitions, which exist only as what a reducer returns.
+ * The definitions `states`, with those their `.holds()` declare at any depth, each once in pre-order, as plain data a
+ * report or a diagram is built from: per definition its name, signals, facts, `holds` (prop to held state's name),
+ * events and variants; per variant its name, its `initial`, `transitional` and `async` marks, the names its rows take
+ * by defineFlow's groups (`signals`, `facts`, `outcomeRows`, which leaves FAILURE out), and its declared handlers,
+ * each with its id, its moment and its outcomes' names and kinds (a timedOut's with `timeoutMs`). Everything is listed
+ * in the order it was declared, variants as JavaScript orders an object's keys (integer names first). Transitions are
+ * not listed: they exist only as what a row returns.
  */
 export function listStates(states: readonly AnyDefinition[]) {
   return [...declaredTree(states)].map((def) => {
@@ -925,17 +889,15 @@ export function listStates(states: readonly AnyDefinition[]) {
 /** The names of an instance's variants, from its definition's type. */
 type VariantNamesOf<I> = I extends StateInstance<any, infer V, any, any> ? Exclude<V & string, ""> : never;
 
-// Type-only key, which no object holds at run time: it carries the names isIn checked (see isIn).
+// Type-only key, which no object holds at run time. isIn narrows to a type that carries the names it checked, so the
+// narrowed type always differs from the instance's own: were it the same, TypeScript would narrow a false answer to
+// undefined or never, where it should leave the type as it was.
 declare const CHECKED_BY_IS_IN: unique symbol;
 
 /**
- * Whether `instance` is in one of the named variants: `isIn(ctx.read("driver"), "registering")`; false for undefined,
- * so an event's builder reads `isIn(after, "failed") ? after.error : null` of a node that may hold no instance. The
- * names are typed by the instance's definition, so a reducer that read a sibling by name checks its variant with no
- * definition import. Where it answers true, the instance's type is narrowed to a defined one; where it answers false,
- * it stays as it was: the narrowed type carries the names checked, so it is never the type the instance has already,
- * and `if (!isIn(before, "failed"))` keeps `before` as it was typed rather than undefined, as `isIn(x, "a")` inside
- * `isIn(x, "a", "b")` keeps `x` rather than never.
+ * Whether `instance` is in one of the named variants, typed by its definition: `isIn(ctx.read("driver"),
+ * "registering")`; false for undefined, so an event's builder reads `isIn(after, "failed") ? after.error : null`.
+ * Where it answers true, `instance` is narrowed to a defined instance.
  */
 export function isIn<I extends StateInstance<any, any, any, any>, N extends VariantNamesOf<I>>(
   instance: I | undefined,
@@ -945,57 +907,15 @@ export function isIn<I extends StateInstance<any, any, any, any>, N extends Vari
 }
 
 /**
- * Defines the rows of a variant, once, as one object `{ signals, facts, outcomes }`. Under `signals`, for each signal
- * its state takes, a pure function from the instance the signal reaches to what it becomes (see {@link ReducerReturn});
- * under `facts`, the same for each fact its state takes (see `.facts()`), which decides a fact's step as a signal
- * reducer decides a signal's; under `outcomes`, the rows of outcomes. Each group is optional, except `outcomes` when
- * the variant must define a row there.
+ * Gives `variant` its rows, once, as one object of three optional groups. Under `signals` and `facts`, a row per
+ * signal or fact its state takes, which decides what the node becomes (see {@link ReducerReturn}). Under `outcomes`, a
+ * row per outcome name: a row of an outcome with data that the variant's enter, update or transition handler answers
+ * folds that data into the node, and each such outcome needs one (see FoldRow in rows.ts); a row of its background
+ * handler's outcome decides that outcome's step as a signal's row does; a row under a name the variant does not
+ * declare takes another state's outcome of that name; a row keyed FAILURE takes what led to a failed step (see
+ * {@link FailureData}). A row given as undefined is no row.
  *
- * The row of an outcome with data of an enter, update or transition handler (see HandlerSpec) folds the outcome's data
- * into the instance the handler entered or updated (see FoldRow in rows.ts), and every such outcome needs one. The row
- * of a background handler's outcome decides the outcome's step at the node whose handler answered, as a signal's
- * reducer decides, so it may move the node.
- *
- * An outcome is the whole flow's: a row under a name the variant does not declare takes another state's outcome of that
- * name (see OtherOutcomeRows in rows.ts). When a handler answers one, its node folds it first, by its own row; then, in
- * the same step, every node of another state whose variant has a row of that name answers on the snapshot the step
- * started from, and the answers commit with the step, as a signal's do: next only, a transition, a failed or a call
- * being an Error; the other nodes of the answering node's state do not take it. A refusal among them refuses the step,
- * and an Ignored answers nothing. With no row taking a background handler's outcome, its step is Ignored. applyFlow
- * throws when two definitions it sees declare outcomes of one name.
- *
- * Any variant may also take the FAILURE result, without declaring it, with a row keyed by that symbol. A refused step,
- * or the failure of a declared transition, takes nodes to the failed their reducers declared
- * (`StateResult.ok(next, failed)`, `StateResult.transition(next, temp, failed)`); every node that failed step enters or
- * updates, a nested state inside a failed included, gets `{ kind, reason, error, outcome, data }` folded in through
- * that row, in the same fold as the outcomes the update and enter handlers answer and before them. `kind` is
- * `rejected`, `error`, `timeout` or `aborted` (see {@link FailureData}); `reason` is the failure's message for a
- * Rejected, its error's message for an Error; `outcome` and `data` are the name and the data of the rejected outcome
- * that refused, if one did. A variant without that row folds nothing, and a node the failed step keeps as the same
- * instance gets nothing.
- *
- * @param variant - State variant to define rows for
- * @param rows - The rows, by group
- * @throws StateFlowError if rows are already defined for the state variant
- *
- * @example
- * ```ts
- * defineFlow(microphone.live, {
- *   signals: { close: (m) => microphone.off(m) },
- *   facts: { trackEnded: (m) => microphone.failed({ ...m, error: "the track ended" }) },
- *   outcomes: { gotTrack: (m, { track }) => microphone.streaming({ ...m, track }) },
- * });
- * // the reason of a failure that took the microphone to failed
- * defineFlow(microphone.failed, {
- *   signals: { open: (m) => microphone.live(m) },
- *   outcomes: { [FAILURE]: (m, { reason }) => ({ ...m, error: reason ?? "" }) },
- * });
- * // another state that takes the microphone's gotTrack outcome, in the step it folds in, with its data's type written
- * // out
- * defineFlow(meter.idle, {
- *   outcomes: { gotTrack: (m, { track }: { track: Track }) => meter.measuring({ ...m, track }) },
- * });
- * ```
+ * @throws StateFlowError when the variant has its rows already
  */
 export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): void {
   if (Object.isFrozen(variant[SIGNAL_REDUCERS])) {

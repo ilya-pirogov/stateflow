@@ -155,8 +155,9 @@ export function reduce(
  * since the transition and the call belong to the signal reducers, and a node that takes an outcome stays as it was
  * when its step is refused, as a node whose reducer declared no failed.
  *
- * @returns The merged refusal (Rejected or Error); for an outcome no reducer answered, Ignored, as for a signal;
- *   otherwise the answers, none when no node took the outcome.
+ * @returns The merged refusal (Rejected or Error), which refuses the step; for an outcome no reducer answered,
+ *   Ignored, as for a signal; otherwise the answers, none when no node took the outcome. A row that answers Ignored
+ *   adds no answer.
  */
 export function reduceOutcome(
   states: readonly StateDefinition[],

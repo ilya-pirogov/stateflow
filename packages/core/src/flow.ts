@@ -601,7 +601,7 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
  * at once, and every send queued behind it. Its work's signal aborts last, with that TransitionAborted, once the
  * teardown is done, and the DisposableBoxes of its next as planned and of the work's results are disposed then, or as
  * those results settle (see startWork in transition.ts). No exit handler runs; the signal is the work's only notice to
- * release what it holds. Every background run (see HandlerSpec) is aborted the same way, after it: the done() of the
+ * release what it holds. Every background run (see BackgroundSpec) is aborted the same way, after it: the done() of the
  * send that started it gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes. From
  * then on every send answers Rejected "<name> is disposed", whatever its lock, one taken before included, and every
  * lock() still waiting, or called afterwards, resolves to such a sender (see lock). Every other call on the target

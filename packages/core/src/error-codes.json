@@ -141,7 +141,7 @@
   },
   "SF030": {
     "message": "<where> answered for <path>, which this step changes already; two answers would decide one state",
-    "cause": "A row of another state answered for a node the step changes already.",
+    "cause": "A row of another state answered for a node the step changes already. This also happens when an update handler whose arguments read what its own row writes runs again after its fold and another state takes its outcome: the second answer would decide that state again, so keep what the row writes out of the handler's arguments.",
     "fix": "Let one of the two decide that node: drop the row's change or the step's."
   },
   "SF031": {
@@ -476,7 +476,7 @@
   },
   "SF104": {
     "message": "the step did not settle within 100 rounds; its last round ran <each handler on its node>",
-    "cause": "The outcomes that a step's handlers answered kept changing what other handlers' builders read, or their own: each round's folds ran another round of handlers, and the step was still not settled after 100 rounds. Outside a failed step nothing commits; a failed step commits what its last round left, with this error.",
+    "cause": "The outcomes that a step's handlers answered kept changing what other handlers' builders read, or their own, as a row that changes on every answer what its handler's builder reads (a list it appends to, a counter) does: each round's folds ran another round of handlers, and the step was still not settled after 100 rounds. Outside a failed step nothing commits; a failed step commits what its last round left, with this error.",
     "fix": "Make the rows of those outcomes write values that settle, so a handler's next answer folds an equal value, or keep the value a row writes out of the builders that run on it."
   }
 }

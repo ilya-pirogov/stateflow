@@ -17,7 +17,14 @@ import { madeDisposableBoxes } from "./box";
 import { disposeCarried } from "./disposal";
 import { declaredFor, transitionResult } from "./handlers";
 import { prepareSnapshot } from "./meta";
-import { checkedOutcome, type HandlerRef, type Outcome, type OutcomeRecord } from "./outcomes";
+import {
+  checkedOutcome,
+  type HandlerRef,
+  isNoOutcome,
+  type noOutcome,
+  type Outcome,
+  type OutcomeRecord,
+} from "./outcomes";
 import { endFace, findFaceBoxError, type Plan, prepareStep, type Step } from "./plan";
 import { drainQueue } from "./queue";
 import { type DeclaredAnswer, fold, type OutcomeWithData } from "./reducers";
@@ -52,7 +59,7 @@ type PlannedWork = {
 
 /** A transition handler called as a transition's work (see startWork), the Result it settled to, null until it
  * settles, and the outcome it answered, which its record reports, null while it has answered none. */
-export type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | null };
+export type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | typeof noOutcome | null };
 
 /** A declared transition from its start to its end (see newTransition and startTransition). Each transition a dispatch
  * declares has its own: its work, its timer and its signal belong to it alone. */
@@ -255,6 +262,11 @@ function startWork(t: Transition, endTo: FlowSnapshot, planned: readonly Planned
       const result = transitionResult(
         work.invoke,
         (answered) => {
+          // A stand-in's noOutcome is a work that went OK and names no outcome.
+          if (isNoOutcome(answered)) {
+            work.answered = answered;
+            return HandlerResult.none();
+          }
           work.answered = checkedOutcome(answered, name);
           return HandlerResult.of(work.answered);
         },
@@ -498,7 +510,7 @@ export function workRecords(works: readonly WorkCall[], reason: TransitionAborte
     stepRecords(
       ref,
       call,
-      answered as Outcome,
+      answered as Outcome | typeof noOutcome,
       result === null || endsWhateverAnswered ? Verdict.error(reason) : result,
     ),
   );

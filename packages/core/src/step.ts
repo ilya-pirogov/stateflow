@@ -18,7 +18,8 @@ import {
   checkedOutcome,
   type HandlerRef,
   type HandlerSpec,
-  noOutcome,
+  isNoOutcome,
+  type noOutcome,
   type Outcome,
   type OutcomeRecord,
   type UpdateSpec,
@@ -226,12 +227,22 @@ const MAX_STEP_ROUNDS = 100;
 
 /**
  * Runs `step` in rounds until it settles, commits what they leave, and runs what follows a commit (see afterCommit).
- * A round runs the handlers of what changed and folds their outcomes (see runRound); the next one runs the handlers of
- * what those folds and the other states' answers changed; the step settles in the round that changes nothing. `caller`
- * says which step it is, and what it carries besides its own (see StepCaller).
+ * A round runs the handlers of what changed, exits, updates, enters, then calls, in the order prepareStep gives the
+ * nodes, and folds their outcomes (see runRound); the next one runs the handlers of what those folds and the other
+ * states' answers changed; the step settles in the round that changes nothing. `caller` says which step it is, and
+ * what it carries besides its own (see StepCaller).
  *
  * The handlers see the instances as prepared; the commit, the delegates, the commit handlers and the subscribers see
- * them folded. The handlers' AbortSignal aborts when the step does not commit, never once it committed.
+ * them folded.
+ *
+ * The step's AbortSignal, which its enter, update and call handlers get, aborts when the step does not commit, whatever
+ * kept it from committing, and never once it committed; its listeners run inside the step. Nothing undoes what a
+ * handler did, so on the abort it releases what it made in that call; a DisposableBox its outcome carries the engine
+ * disposes instead, unless the states committed after hold it. A handler may see one instance twice in one dispatch:
+ * in a refused step and again in the failed step after it, in a transition's refused end and again in its failed end,
+ * and in a further round after its own outcome's fold changed its arguments. So what it does at once must bear a
+ * second call; a release that must happen once waits for the commit in a commit delegate
+ * (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state holds.
  *
  * @returns What it committed, with the failed step's refusal; or, refused, nothing committed and what it carried.
  * @throws What a string form throws while its changes are logged (see logChanges), before the commit; the
@@ -334,9 +345,10 @@ export function runStep(run: DispatchRun, step: Step, caller: StepCaller): StepO
 }
 
 /**
- * What a step does once it committed `done`; `delegates`, `planned` and `outcomesWithData` are what runStep collected
- * for it. `starting`, the transitions a temp step's dispatch declared, are pending first, so a commit handler that calls
- * sync() or lock() waits for their ends.
+ * What a step does once it committed `done`: the commit delegates `delegates` in the order of the calls whose outcomes
+ * carried them, then the commit handlers of the entered nodes in the order of the enter calls; `planned` and
+ * `outcomesWithData` are what runStep collected for it. `starting`, the transitions a temp step's dispatch declared,
+ * are pending first, so a commit handler that calls sync() or lock() waits for their ends.
  */
 function afterCommit(
   run: DispatchRun,
@@ -655,7 +667,7 @@ function runMoment(
       }
       collector.logHandler(call.name, kind, name, result);
       taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, kind, call, result));
-      run.outcomes.push(...stepRecords(ref, call, answered as Outcome, result));
+      run.outcomes.push(...stepRecords(ref, call, answered as Outcome | typeof noOutcome, result));
       if (result instanceof HandlerResult) {
         if (result.named !== null) {
           outcomesWithData.push({ call, name: result.named.name, data: result.named.data });
@@ -693,7 +705,7 @@ export function argsOf(spec: HandlerSpec, instance: StateInstance, call: Handler
 /**
  * The arguments the builder of `spec`, an update or a background handler, makes from `instance`, an instance of the
  * node of `call`, and the node's key, in reducer scope: from the node alone, so they change only where the node does
- * (see HandlerSpec). A throw goes to the caller.
+ * (see UpdateSpec). A throw goes to the caller.
  */
 export function nodeArgs(spec: UpdateSpec | BackgroundSpec, instance: StateInstance, call: HandlerCall): object {
   return runInReducer(() => spec.args(instance, { key: call.key }));
@@ -735,12 +747,16 @@ export function callDeclared(
 /** The record of `answered`, the outcome the declared handler `ref` answered on the node of `call`, which its step took
  * as `result`, in a list of none or one: one of kind error when `result` is an Error (the handler or its builder threw,
  * or its answer was refused), none for {@link noOutcome}, which names no outcome, and otherwise one of the outcome. */
-export function stepRecords(ref: HandlerRef, call: HandlerCall, answered: Outcome, result: Result): OutcomeRecord[] {
+export function stepRecords(
+  ref: HandlerRef,
+  call: HandlerCall,
+  answered: Outcome | typeof noOutcome,
+  result: Result,
+): OutcomeRecord[] {
   if (result.kind === ResultKind.Error) {
     return [errorRecord(ref, call, result.error)];
   }
-  // noOutcome is typed apart from every outcome, so no implementation can return it; hence the cast.
-  return (answered as unknown) === noOutcome ? [] : [recordOf(ref, call, answered)];
+  return isNoOutcome(answered) ? [] : [recordOf(ref, call, answered)];
 }
 
 /** The record of the declared handler `ref` on the node of `call`, with its `kind`, `name`, `reason` and `data`, as a
@@ -784,7 +800,9 @@ function runCommitHandlers(
           Promise.resolve(returned).catch((reason: unknown) => {
             console.error(`[SF/${meta.name}] commit handler ${name} on ${String(variant)} rejected:`, reason);
           });
-        } else {
+        } else if (!isNoOutcome(returned)) {
+          // A stand-in's noOutcome skips this and keeps the plain OK `result` starts as, as a promise does: a commit
+          // handler's result is only logged, where that OK reads as HandlerResult.none() does.
           result = HandlerResult.of(checkedOutcome(returned, name));
         }
       } catch (err) {

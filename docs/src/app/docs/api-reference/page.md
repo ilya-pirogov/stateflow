@@ -241,7 +241,10 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
   of the same step, every update handler of that node and the nodes above it whose arguments it changed, the handler
   that answered included when its own builder reads what its row wrote, and restarts a running background handler
   whose arguments it changed. The step commits once a round folds nothing and no other state answers; one still not
-  settled after 100 rounds is refused with SF104 (a failed step commits with that error).
+  settled after 100 rounds, as when a row changes on every answer what its handler's builder reads (a list it appends
+  to, a counter), is refused with SF104 (a failed step commits with that error). When another state takes the outcome
+  of a handler whose builder reads what its own row writes, the handler's second answer would decide that state twice
+  and the step is refused (SF030): keep what the row writes out of the arguments.
 - An ok outcome with data of an **enter**, **update** or **transition** handler folds through the variant's row of
   its name (see [Outcome rows](#outcome-rows)), and every other state with a row of that name takes it in the same
   step. A rejected one refuses the step: the failed step's `FAILURE` gets its name and its data (see [Failed](#failed)).

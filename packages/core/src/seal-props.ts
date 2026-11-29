@@ -59,7 +59,7 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
   if (v === null || typeof v !== "object") {
     return; // primitive
   }
-  // A value that is ALREADY frozen — a Box (frozen in its own constructor), a FrozenSet/FrozenMap (ditto), a
+  // A value that is already frozen — a Box (frozen in its own constructor), a FrozenSet/FrozenMap (ditto), a
   // state instance or an Items, or a shared frozen default reused by-reference across many state constructions —
   // is trusted as immutable: no freeze and no refusal, only the walk that refuses a nested state inside it.
   if (Object.isFrozen(v)) {
@@ -70,7 +70,7 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
     return; // cycle guard
   }
   // Plain objects/arrays are the overwhelmingly common case for state props, so they are checked
-  // FIRST (Array.isArray before the pricier isPlainObject, which walks the prototype chain):
+  // first (Array.isArray before the pricier isPlainObject, which walks the prototype chain):
   // `isImmutableValueLike` below costs prototype look-ups that would otherwise run on every one of
   // them for nothing (the "large nested POD" case of state.bench.ts measures it).
   if (Array.isArray(v) || isPlainObject(v)) {
@@ -111,15 +111,11 @@ function checkHeld(variant: StateVariant, props: object, prop: string): void {
 }
 
 /**
- * Seals a freshly-parsed state instance's own enumerable prop VALUES, and in the same walk checks each prop that holds
- * a nested state against what `variant` declares it holds (see checkHeld). Called from `factory()`
- * AFTER the parser and BEFORE the top-level `Object.freeze(inst)`. Does NOT freeze `inst` itself.
- * A prop that holds a state instance or an Items directly holds nested states, built and sealed
- * already; anywhere deeper in a prop's data, frozen or not, one is refused.
- * INVARIANT (enforced by discipline, documented here): anything entering a flat prop must be
- * transitively OWNED by the state — the owning reducer must clone a by-reference caller object
- * (structuredClone / parse-through-schema) before it enters props, or this freeze will lock the
- * caller's live object.
+ * Freezes in place the data of each own enumerable prop of `inst`, which `variant`'s parser returned, deep except
+ * under a value that is frozen already, which it trusts as immutable; and checks each prop that holds a nested state
+ * against what `variant` declares it holds (see checkHeld). A prop that holds a state instance or an Items directly
+ * holds nested states, built and frozen already; one deeper in a prop's data, frozen or not, is refused. The factory
+ * calls it after the parser and freezes `inst` itself afterwards.
  */
 export function sealProps(variant: StateVariant, inst: object): void {
   const seen = new WeakSet<object>();

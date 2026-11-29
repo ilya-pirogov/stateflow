@@ -1,47 +1,24 @@
 /**
  * Declared handlers and their outcomes. A variant declares its handlers by name (see `handlers` in the options of a
- * variant): when each runs, how its arguments are built from the node's instance, and the outcomes it may answer, each
- * a kind with the type of the data it carries. Code names a declared handler by its {@link HandlerRef},
- * `state.variant.handlers.<name>`; applyFlow's setup registers its implementation by that ref (see
- * StateManager.addHandler), and the implementation answers through one factory per declared outcome (see
- * {@link Answers}).
+ * variant): when each runs, how its arguments are built, and the outcomes it may answer, each a kind with the type of
+ * the data it carries. Code names a declared handler by its {@link HandlerRef}, `state.variant.handlers.<name>`;
+ * applyFlow's setup registers its implementation by that ref (see StateManager.addHandler), and the implementation
+ * answers through one factory per declared outcome (see {@link Answers}); examples/microphone shows both sides. The
+ * words the comments here build on:
  *
- * The words the comments here build on:
- * - target: the object applyFlow set a flow up on, whose props hold the flow's top-level states (flow.ts).
- * - snapshot: a target's top-level instances by state name, frozen (FlowSnapshot in state.ts).
- * - node: one place in the tree of a target's states, a top-level state or a nested state its props hold (tree.ts).
- * - step: one change of a target's states from one snapshot to the next, whose handlers run before it commits; it
- *   commits whole or not at all (runStep in step.ts).
- * - row: what defineFlow gives a variant for one signal, fact or outcome, a function that decides what the node
- *   becomes; a signal's row is also called its reducer (defineFlow in state.ts, the rows' types in rows.ts).
- * - fold: an outcome taken into the state by a row: inside the step that called its handler (fold in reducers.ts), or,
- *   for a background handler's answer, as a step of its own (background.ts).
- * - moment: when a declared handler runs, its `on` (see {@link Moment}).
+ * | word | meaning |
+ * |---|---|
+ * | target | the object applyFlow set a flow up on, whose props hold the flow's top-level states (flow.ts) |
+ * | snapshot | a target's top-level instances by state name, frozen (FlowSnapshot in state.ts) |
+ * | node | one place in a target's tree of states: a top-level state, or a nested state its props hold (tree.ts) |
+ * | step | one change of a target's states from one snapshot to the next; its handlers run before it commits, and it commits whole or not at all (step.ts) |
+ * | row | what defineFlow gives a variant for one signal, fact or outcome, which decides what the node becomes; a signal's row is also called its reducer (rows.ts) |
+ * | fold | an outcome taken into its node by a row: inside the step that called its handler (reducers.ts), or, for a background handler's answer, as a step of its own (background.ts) |
+ * | moment | when a declared handler runs, its `on` (see {@link Moment}) |
  *
- * @example ```ts
- * const microphone = defineState<{ constraints: Constraints; stream: DisposableBox<Stream> | null }>()
- *   .name("microphone")
- *   .signals({ open, close })
- *   .variant("off", { initial: true })
- *   .variant("live", {
- *     handlers: {
- *       openStream: {
- *         on: "background",
- *         args: (mic) => ({ constraints: mic.constraints }),
- *         outcomes: {
- *           gotStream: ok<{ stream: DisposableBox<Stream> }>("the browser opened the stream"),
- *           refused: rejected<{ name: string }>("the browser refused"),
- *         },
- *       },
- *     },
- *   })
- *   .variant("failed")
- *   .build();
- *
- * sm.addHandler(microphone.live.handlers.openStream, async ({ constraints }, { answer, signal }) =>
- *   answer.gotStream({ stream: DisposableBox.of(await browser.open(constraints, signal)) }),
- * );
- * ```
+ * A handler's builder (`args`) runs in reducer scope, as a row does. Most builders get the node's instance and a
+ * reducer's ctx; the builder of an update or a background handler gets the node alone (see KeyContext). A call has no
+ * builder: the row that asks for it passes its arguments (see CallSpec).
  */
 import type { ReducerContext } from "./signal";
 import { checkTimeout, StateFlowError } from "./utils";
@@ -122,11 +99,16 @@ interface EnterSpec<TProps = any, TDefs = any> {
 }
 
 /**
- * An update handler. It runs before the commit of a step that gives a node another instance of the variant, whether a
- * row made it or the engine rebuilt the node around nested states that changed, on the new instance, and only when its
- * arguments changed: when what its builder makes from the new instance and from the instance before differ (see
- * HandlerSpec), or the builder throws on the instance before; a throw on the new instance is the handler's Error. Its
- * outcomes do what an enter handler's do (see {@link EnterSpec}).
+ * An update handler: its outcomes act as an enter handler's (see {@link EnterSpec}). It runs before the commit of a
+ * step that gives a node another instance of the variant, made by a row or rebuilt by the engine around changed
+ * nested states. It is skipped when its builder makes arguments from the new instance equal by value (as
+ * FlowConfig.equalAnswers "value" compares props) to those from the instance before. A builder's throw on the instance
+ * before counts as a change; on the new instance it is the handler's Error. A value of another state reaches it
+ * through the node's props, by a row. A fold is a change like a row's answer: a further round of the step runs the
+ * update handlers of its node and above whose arguments it changed, so a handler whose builder reads what its own row
+ * writes runs once more. When another state takes its outcome, that second answer is refused (SF030): keep what the
+ * row writes out of the arguments. A row that changes on every answer what the builder reads (a list it appends to,
+ * a counter) never settles, and its step is refused (SF104).
  */
 export interface UpdateSpec<TProps = any> {
   readonly on: "update";
@@ -174,27 +156,16 @@ interface TransitionSpec<TProps = any, TDefs = any> {
 }
 
 /**
- * A background handler, which runs while the target's lock is free. It starts once a step that enters the variant at a
- * node has committed, still inside that step, with the arguments its builder makes from the committed instance and an
- * AbortSignal of its own. One with no implementation does not start, and nothing starts for an initial or a start
- * instance, which no step entered. The node stays in the variant and takes signals meanwhile.
- *
- * A step that gives the node another instance of the variant, a row's or the engine's rebuild around changed nested
- * states, keeps the handler running while the builder makes the same arguments from the instance before and from the
- * committed one (compared as an update handler's are, see HandlerSpec); when they differ, or the builder throws, the
- * run is aborted, and the handler starts again with the new arguments when an implementation or a stand-in (see
- * replaceHandlers) is set for it; a new start records a throw on the new instance. It runs once per entry: once it
- * answered or threw, another instance of the variant does not start it again. A step that leaves the variant at the
- * node aborts the run, and so does disposeFlow: its signal aborts with a TransitionAborted of kind dropped or disposed,
- * and an answer after that is dropped.
- *
- * `outcomes` are what its implementation may answer, by name, and a `timedOut(ms)` that the engine answers when the
- * handler has not answered within `ms`; its signal then aborts, and the implementation's answer after that is dropped.
- * Otherwise its answer, at once or by a promise, is a step of its own once it settles, decided by the variant's row of
- * the outcome's name and by other states' rows of that name (see defineFlow), and the `done()` of the send whose step,
- * or whose transition's end, started the handler waits for it. A throw, or a rejected promise, is recorded as its
- * `error` and changes no state. The DisposableBoxes of an answer's data that no committed state holds afterwards are
- * disposed.
+ * A background handler, which runs while the target's lock is free and the node stays in the variant, taking signals.
+ * It starts, with an AbortSignal of its own, once a step that enters the variant at a node has committed (not for an
+ * initial or a start instance, which no step entered). Its answer, at once or by a promise, is a step of its own,
+ * decided by the rows of the outcome's name (see defineFlow), which the `done()` of the send that started it waits
+ * for. A throw of it or of its builder, or a rejection, is recorded as its `error` (see OutcomeRecord) and changes
+ * nothing. It runs once per entry, except that while it runs, a step giving the node another instance of the variant
+ * restarts it when its arguments changed, compared as an update handler's (see {@link UpdateSpec}). Leaving the
+ * variant, a restart, disposeFlow, and the engine answering its declared `timedOut(ms)` abort its signal, with a
+ * TransitionAborted whose kind says why; its answer after that is dropped. The DisposableBoxes of an answer that no
+ * committed state holds afterwards are disposed.
  */
 export interface BackgroundSpec<TProps = any> {
   readonly on: "background";
@@ -241,49 +212,7 @@ export interface CallSpec {
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec<OutcomeKind, undefined>>>>;
 }
 
-/**
- * A handler declared on a variant: when it runs (`on`, its {@link Moment}), how its arguments are built (`args`), and
- * what it may answer (`outcomes`). Each moment's contract is stated at its own type: {@link EnterSpec},
- * {@link UpdateSpec}, {@link ExitSpec}, {@link CallSpec}, {@link CommitSpec}, {@link TransitionSpec} and
- * {@link BackgroundSpec}; the options of a variant, StateManager, Implementation and defineFlow each add only their own
- * part. EnterSpec and TransitionSpec have one shape and differ only in when they run.
- *
- * `args` builds the arguments from the node's instance and a reducer's ctx, in reducer scope, so a builder reads the
- * instance and the snapshot and nothing else, as a reducer does, and a Box.deref there throws; a call's arguments are
- * passed by the row that asks for it instead (see {@link CallSpec}). The builder of an update or a background handler
- * gets only the node's key in place of the ctx (see {@link KeyContext}), so it reads the node alone, the states it
- * holds included.
- *
- * An enter, update, exit or call handler runs inside its step (see StateManager for the order). The step's AbortSignal,
- * which an enter, update or call handler gets, aborts when the step does not commit, whatever kept it from committing:
- * a handler refused or threw, an outcome did not fold, another state's answer to it failed, the outcomes broke a
- * DisposableBox rule, or a throw stopped the step before its commit. Nothing undoes what the handler did, so on the
- * abort it releases what it made in that call; a DisposableBox its outcome carries the engine disposes instead, unless
- * the states committed after hold it (see DisposableBox). Once the step commits, the signal never aborts. A handler
- * runs in every step that enters, updates or leaves its variant at its node, so one dispatch may call it twice for one
- * instance: in a refused step and again in the failed step after it, when that step enters, updates or leaves the same
- * instance at that node (see StateResult.ok), or in a declared transition's refused end and again in its failed end.
- * What it does at once must bear a second call; a release that must happen once waits for the commit in a commit
- * delegate (see DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state holds.
- *
- * Every handler's synchronous part runs inside a step, and so do the abort listeners of a step's signal and of a
- * background handler's signal that a step aborts: none may dispatch to or dispose its own target synchronously, which
- * throws.
- *
- * An update handler runs, and a running background handler starts again, when its arguments changed. They are
- * compared by value, as `equalAnswers: "value"` compares props: the same keys, and under each the same value by
- * SameValueZero (=== except that NaN equals NaN), a Box that wraps the same value, a FrozenSet or a FrozenMap with the
- * same elements, or an array or a plain record equal in the same way; anything else only if it is the same object: a
- * nested state's instance, an Items, a Map, a Set or a class instance. So a fresh object of equal values is no change.
- * A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
- * one the code that changed the other state sends under the same lock.
- *
- * An outcome's fold is a change like a row's answer, whatever moment answered the outcome. What it puts into a node or
- * below it runs, in a further round of the same step, the update handlers there and above whose arguments it changed,
- * the handler that answered included when its builder reads what its row wrote; and it starts a running background
- * handler again. A step whose rounds keep changing arguments is refused after 100 rounds (SF104); a failed step commits
- * with that error.
- */
+/** A handler a variant declares: one member per {@link Moment}, each stating when it runs and what its outcomes do. */
 export type HandlerSpec<TProps = any, TDefs = any> =
   | EnterSpec<TProps, TDefs>
   | UpdateSpec<TProps>
@@ -399,19 +328,15 @@ function outcome(fields: Outcome, delegates: ReadonlyArray<() => void>): Delegat
 }
 
 /**
- * @internal Checks that `returned`, what an implementation of the declared handler `id` answered, is an outcome an
- * answer factory of that handler made, or {@link noOutcome}, and returns it as one; any other value throws SF053. Every
- * outcome a factory makes carries its commit delegates, so that key tells it from any other value, and the id of its
- * handler; noOutcome names no handler, since a stand-in answers it for any.
+ * @internal `returned`, what an implementation of the declared handler `id` answered, as an outcome, when an answer
+ * factory of that handler made it; any other value throws SF053. Every outcome a factory makes carries its commit
+ * delegates, so that key tells it from any other value, and the id of its handler.
  */
 export function checkedOutcome(returned: unknown, id: string): Outcome {
   // Cast first: the check below narrows `returned` to an object with a symbol key, which TypeScript will not cast to
   // an Outcome.
   const answered = returned as Outcome;
-  if (
-    returned !== noOutcome &&
-    (typeof returned !== "object" || returned === null || !(DELEGATES in returned) || answered.handler !== id)
-  ) {
+  if (typeof returned !== "object" || returned === null || !(DELEGATES in returned) || answered.handler !== id) {
     throw new StateFlowError("SF053", `Handler '${id}' did not answer with one of its outcomes`);
   }
   return answered;
@@ -421,17 +346,16 @@ export function checkedOutcome(returned: unknown, id: string): Outcome {
 declare const NO_OUTCOME: unique symbol;
 
 /**
- * What a stand-in set through replaceHandlers answers to let its handler do nothing: an ok that names no outcome, so
- * the step goes on, nothing folds and no result records it. Its type is no handler's outcome, so no implementation
- * that addHandler takes can return it.
+ * What a stand-in set through replaceHandlers answers to let its handler do nothing: the step goes on, nothing folds
+ * and no result records an outcome. Its type is no handler's outcome, so no implementation that addHandler takes can
+ * return it; where the engine takes a handler's answer, it tells this one apart by identity.
  */
-export const noOutcome = Object.freeze({
-  kind: "ok",
-  // No name and no data, so HandlerResult.of makes a plain OK of it, and a step that takes it needs no case of its own.
-  // HandlerResult.of also reads every outcome's commit delegates (see delegatesOf), so it carries an empty list, as a
-  // factory's outcome with none does. checkedOutcome takes noOutcome by identity.
-  [DELEGATES]: [],
-}) as unknown as { readonly [NO_OUTCOME]: true };
+export const noOutcome = Object.freeze({}) as { readonly [NO_OUTCOME]: true };
+
+/** @internal Whether `answered` is {@link noOutcome}, by identity. */
+export function isNoOutcome(answered: unknown): answered is typeof noOutcome {
+  return answered === noOutcome;
+}
 
 /** @internal The commit delegates `answered`, an outcome an answer factory made, carries, in the order they run. */
 export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {

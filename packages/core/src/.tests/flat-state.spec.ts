@@ -20,6 +20,14 @@ describe("sealProps", () => {
     expect(Object.isFrozen(inst.list[0])).toBe(true);
   });
 
+  it("trusts a value that is frozen already and freezes nothing under it", () => {
+    const owned = { n: 1 };
+    const inst = build({ list: Object.freeze([owned]) });
+    expect(Object.isFrozen(inst.list[0])).toBe(false);
+    owned.n = 2;
+    expect(inst.list[0].n).toBe(2);
+  });
+
   it("accepts + freezes immutable-value-like props", () => {
     const err = new Error("boom");
     const inst = build({ error: err, re: /x/ });
