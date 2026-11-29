@@ -1,7 +1,7 @@
 /**
  * The builder of a log entry (StateFlowLogEntry in logger.ts).
  *
- * Its words: a run and a step (flow.ts); a declared transition's end (transition.ts); a delivery point (events.ts).
+ * Its words, defined at the top of index.ts: a run, a step, a declared transition's end, a delivery point.
  */
 import type { StateFlowLogEntry } from "./logger";
 import { MergedErrors, type Result, ResultKind } from "./result";

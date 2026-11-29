@@ -2,8 +2,8 @@
  * Defining states. defineState builds a state's definition, whose variants make its instances. defineFlow gives each
  * variant its rows.
  *
- * Its words: a node, a row, fold, to refuse and the world (outcomes.ts); a step, an answer's next, temp and failed
- * states (flow.ts); a declared transition and its work (transition.ts); a delivery point (events.ts).
+ * Its words, defined at the top of index.ts: a state, a variant, an instance, a node, a row, fold, to refuse, the
+ * world, a step, an answer's next, temp and failed states, a declared transition and its work, a delivery point.
  *
  * @example ```ts
  * const audio = defineState<{ volume: number }>().name("audio").signals({ mute, unmute })

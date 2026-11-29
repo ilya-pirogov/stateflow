@@ -4,8 +4,8 @@
  * nested states, how the rows' answers compose into a snapshot, and how two snapshots differ node by node. Nothing
  * here touches a target or calls a handler.
  *
- * Its words: a node and fold (outcomes.ts); an answer, its next, temp and failed states, a step, a face, to compose,
- * to adopt and an origin (flow.ts); a transitional and an asynchronous variant (VariantOptions in state.ts).
+ * Its words, defined at the top of index.ts: a node, a nested state, fold, an answer, its next, temp and failed
+ * states, a step, a face, to compose, to adopt, an origin, a transitional and an asynchronous variant.
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
@@ -233,7 +233,7 @@ export function placesIn(snapshot: FlowSnapshot): Place[] {
 const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
- * The origin of `x` (see the head of flow.ts). It exists so a step can tell a node a row decided from one the engine
+ * The origin of `x` (see the top of index.ts). It exists so a step can tell a node a row decided from one the engine
  * only rebuilt around new children: findLostChange and failureOutcomes (step.ts) compare origins. Two instances of one
  * origin differ only in their nested states.
  */
@@ -313,7 +313,7 @@ export function compose(d: Decided, pick: (answer: Answer) => StateInstance, hel
   return subs.length > 0 ? rebuild(base, subs) : base;
 }
 
-/** A face (see the head of flow.ts): the snapshot that one side of a dispatch's answers would commit. */
+/** A face (see the top of index.ts): the snapshot that one side of a dispatch's answers would commit. */
 export type Face = FlowSnapshot;
 
 /** The snapshot `committed` with every decided top-level state composed (see {@link compose}), frozen. */

@@ -10,8 +10,7 @@
  * - the rows by which a node and other states take an outcome a background handler answered, read as answers on the
  *   committed snapshot (see reduceBackgroundAnswer).
  *
- * Its words: a row and fold (outcomes.ts); an answer, a step and the failed step (flow.ts); a background handler
- * (BackgroundSpec in outcomes.ts).
+ * Its words, defined at the top of index.ts: a row, fold, an answer, a step, the failed step, a background handler.
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyString } from "./collections";

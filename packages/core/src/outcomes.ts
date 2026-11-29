@@ -6,25 +6,9 @@
  *   registers its implementation by that ref (see StateManager.addHandler).
  * - The implementation answers through one factory per declared outcome (see {@link Answers}).
  *
- * The words of a definition, which the comments of the engine build on, each with the module that holds it. The
- * engine's own words (an answer, a plan, a face, a step, a round and the others) are defined at the head of flow.ts.
- *
- * | word | meaning |
- * |---|---|
- * | target | the object applyFlow set a flow up on, whose props hold the flow's top-level states (flow.ts) |
- * | state | what defineState builds: a name, its props' type and its variants, such as `audio` (state.ts) |
- * | variant | one form a state's instance takes, such as `audio.muted`; it declares its handlers, and defineFlow gives it its rows (state.ts) |
- * | instance | a frozen value of one variant with its props, such as `audio.muted({ volume: 0.5 })` (state.ts) |
- * | signal | what the application asks a target for, through a lock's send or dispatch (signal.ts) |
- * | fact | what the world reports to a target, sent and reduced as a signal is (signal.ts) |
- * | outcome | what a declared handler answers: a kind (ok, ignored or rejected), a name, and the data it carries |
- * | snapshot | a target's top-level instances by state name, frozen (FlowSnapshot in state.ts) |
- * | node | one place in a target's tree of states: a top-level state, or a nested state its props hold (tree.ts) |
- * | refuse | to keep a step from committing: a row or a handler answers a Rejected or an Error (result.ts) |
- * | world | what the handlers talk to, such as the browser or a server; an outcome says what it answered |
- * | row | what defineFlow gives a variant for one signal, fact or outcome, which decides what the node becomes; a signal's row is also called its reducer (rows.ts) |
- * | fold | an outcome with data taken into the node whose handler answered it, by its variant's row of the outcome's name, inside that handler's step; the node keeps its variant (reducers.ts). A background handler's answer is no fold: its row decides a step of its own, as a signal's row does (background.ts) |
- * | moment | when a declared handler runs, its `on` (see {@link Moment}) |
+ * Its words, defined at the top of index.ts: a target, a state, a variant, an instance, a node, a snapshot, a row,
+ * a declared handler, a moment, an outcome, fold, to refuse, the world, a step, the failed step, a declared transition,
+ * its work, a background handler and run, a stand-in, a commit delegate.
  *
  * A handler's builder (`args`) runs in reducer scope (reducer-scope.ts), as a row does. There a dispatch (SF015), a
  * disposeFlow (SF042) and a Box's deref (SF001) throw.

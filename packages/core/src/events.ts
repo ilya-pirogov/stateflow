@@ -4,7 +4,7 @@
  * tellCommit after a commit and flow.ts tellRelease at a lock's release; both diff the states with prepareStep
  * (plan.ts), and a release writes its entry with finishEntry (run.ts).
  *
- * Its words: a step (flow.ts); the temp step (transition.ts).
+ * Its words, defined at the top of index.ts: a step, the temp step, the lock, a delivery point.
  */
 import { ResultCollector } from "./log-entry";
 import type { StateFlowLogEntry } from "./logger";

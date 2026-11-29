@@ -1,6 +1,7 @@
 /**
- * Signals and facts: what a caller sends to a flow's target, and what its reducers take. A signal is what the
- * application asks for, a fact what the world reports; the engine reduces both alike.
+ * Signals and facts: what a caller sends to a flow's target, and what its reducers take.
+ *
+ * Its words, defined at the top of index.ts: a signal, a fact, a row, the world.
  *
  * @example ```ts
  *   const signals = {

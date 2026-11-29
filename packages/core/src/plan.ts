@@ -4,8 +4,8 @@
  * transition's end. Nothing here runs a handler or commits. flow.ts, background.ts and abort.ts plan a dispatch with
  * it; step.ts and transition.ts prepare and check their steps with it.
  *
- * Its words: an answer, its next, temp and failed states, a declaring node, a plan, a face, to compose, to adopt, a
- * step and the failed step (flow.ts); a transitional and an asynchronous variant (VariantOptions in state.ts).
+ * Its words, defined at the top of index.ts: an answer, its next, temp and failed states, a declaring node, a plan, a
+ * face, to compose, to adopt, a step, the failed step, a transitional and an asynchronous variant.
  *
  * The four snapshots of a dispatch, for a signal whose row answers `audio` with the next state muted, the temp state
  * muting and the failed state broken, while `meter`'s row does not answer:

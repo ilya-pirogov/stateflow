@@ -8,8 +8,8 @@
  * - its row of FAILURE.
  * The types also say which rows are required.
  *
- * Its words: a row and fold (outcomes.ts); a step and the failed step (flow.ts); a background handler (BackgroundSpec
- * in outcomes.ts); FAILURE (symbols.ts).
+ * Its words, defined at the top of index.ts: a row, fold, a step, a background handler. FAILURE is in symbols.ts,
+ * BackgroundSpec in outcomes.ts.
  *
  * The examples below use the microphone of examples/microphone. Its variant live declares a background handler,
  * openStream (gotStream and gotFallbackStream with data, nothingAsked ignored, refused rejected with data), an update

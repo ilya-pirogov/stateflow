@@ -4,8 +4,8 @@
  * A background run's signal aborts with a transition's class, TransitionAborted (utils.ts): kind dropped, timeout, or
  * disposed (disposeFlow in flow.ts).
  *
- * Its words: a run and a step (flow.ts); the lock (lock in flow.ts, held by `meta.lockHolder`); the queue (queue.ts);
- * a row and noOutcome (outcomes.ts). A background run, defined below, is not a run.
+ * Its words, defined at the top of index.ts: a run, a step, a row, the lock, the queue, a background handler and a
+ * background run. noOutcome is in outcomes.ts.
  *
  * An answer is a step, so this module imports flow.ts and step.ts, and each of them imports this module. None of them
  * runs anything while modules load. What each takes from the other:
@@ -291,7 +291,7 @@ async function sendAnswer(
 ): Promise<Result> {
   const holder = meta.lockHolder;
   // With no lock held (`holder` null), no caller waits for the lock either: a release hands it straight to the next
-  // waiter (see lock in flow.ts).
+  // waiter (see releaseLock in flow.ts).
   if (holder === null || holder === backgroundRun.lockId) {
     const result =
       meta.pending.length === 0

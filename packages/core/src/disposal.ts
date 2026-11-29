@@ -2,8 +2,7 @@
  * The DisposableBoxes the engine disposes: those a step, a transition's work, a background handler's answer or
  * disposeFlow drops (disposeCarried), and the values disposed already, which a plan may not place again (plan.ts).
  *
- * Its words: a step and a plan (flow.ts); a transition's work (transition.ts); a background handler (BackgroundSpec in
- * outcomes.ts).
+ * Its words, defined at the top of index.ts: a step, a plan, a transition's work, a background handler.
  */
 import { DisposableBox, madeDisposableBoxes } from "./box";
 import type { StateFlowMeta } from "./meta";

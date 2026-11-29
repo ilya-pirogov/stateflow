@@ -1,7 +1,7 @@
 /**
  * The listing of a flow's definitions as plain data, which the tools build their reports and diagrams from.
  *
- * Its words: a row and a moment (outcomes.ts).
+ * Its words, defined at the top of index.ts: a row, a moment.
  */
 import type { HandlerRef, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import type { AnyDefinition } from "./state";

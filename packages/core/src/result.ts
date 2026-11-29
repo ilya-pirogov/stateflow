@@ -5,8 +5,8 @@
  * - Every result the engine makes is an internal Verdict: a merge, a refusal it finds, a timeout, an abort.
  * `send()` and `dispatch()` return a {@link Result}, the abstract base of all three.
  *
- * Its words: a row, fold and to refuse (outcomes.ts); a step and the failed step (flow.ts); a background handler
- * (BackgroundSpec) and a commit delegate (DelegatingOutcome.onCommit), both in outcomes.ts.
+ * Its words, defined at the top of index.ts: a row, fold, to refuse, a step, the failed step, a background handler, a
+ * commit delegate.
  *
  * @example ```ts
  *   // a row: the instance it commits, or a refusal

@@ -2,7 +2,7 @@
  * Sealing an instance's props: their data is frozen and the nested states they hold are checked, before the instance
  * is made (makeInstance in state.ts).
  *
- * Its words: a nested state (tree.ts, and `.holds()` of the state builder); an Items (collections.ts); a Box (box.ts).
+ * Its words, defined at the top of index.ts: an instance, a nested state. Items is in collections.ts, Box in box.ts.
  */
 import { definitionOf, FrozenMap, FrozenSet, type Items, isItems } from "./collections";
 import { isState, type StateInstance, type StateVariant } from "./state";

@@ -1,111 +1,13 @@
 /**
- * The public entry, what an application calls. Its header is the home of the engine's own words. The words of a
- * definition (target, state, variant, instance, signal, fact, outcome, snapshot, node, row, fold, moment, to refuse,
- * the world) are in the table at the head of outcomes.ts.
+ * The calls an application makes on a target. applyFlow sets a flow up on it. dispatch and a lock's send send it a
+ * signal. sync and settled wait for it. subscribeFlow observes its commits, and disposeFlow tears it down.
+ * - lock is in parts, in the order they run: lock takes the lock, sendUnderLock is its send, releaseLock releases it.
+ *   openLogGroup and emitLogGroup handle a labeled lock's log group: opened once the lock is held, emitted at the
+ *   release.
+ * - dispatchNow runs a send once its caller has checked that it may run now.
  *
- * The example every word below points into. A target holds `audio`, unmuted, and `meter`, idle. The variant
- * `audio.muted` declares an enter handler `muteTrack` whose outcome `silenced` carries `{ at }`; `audio.muted` and
- * `meter.idle` each have a row for `silenced`.
- * 1. `send(mute())` sends the signal `mute` to the target.
- * 2. audio's row for `mute` answers `audio.muted(a)`. meter's variant has no row for it.
- * 3. The step to `{ audio: muted, meter: idle }` runs its first round: `muteTrack` answers `silenced({ at: 12 })`.
- * 4. muted's row for `silenced` folds `{ at: 12 }` into audio: a new instance of muted that holds it.
- * 5. meter's row for `silenced` answers `meter.dimmed(m)`, which goes into the snapshot that 4 left.
- * 6. The second round runs the handlers of what 4 and 5 changed: audio's update handlers whose arguments changed, and
- *    meter's exit and enter handlers. None of them answers data, so nothing changes and the step settles.
- * 7. The step commits `{ audio: muted(at=12), meter: dimmed }`.
- * In its second form, audio's row answers a declared transition, `StateResult.transition(audio.muted(a),
- * audio.muting(a), audio.broken(a))`, where muted is asynchronous. The temp step commits muting at once. Then the work,
- * muted's transition handlers, runs, and the sends made meanwhile wait for its end. The end step commits muted when
- * the work succeeds, and the failed end commits broken when it fails (transition.ts).
- *
- * The engine's words:
- * - an answer: what one row decided for its node, with the node's instance the row ran on. audio's `audio.muted(a)` in
- *   2 is one, and so is meter's `meter.dimmed(m)` in 5.
- * - an answer's next state, temp state and failed state: where its node goes when all goes well (muted), where it waits
- *   while its transition's work runs (muting), and where it goes when a handler refuses the step or the work fails
- *   (broken).
- * - a declaring node: a node whose answer declares a transition, audio in the second form.
- * - a run: one dispatch, 1 to 7, with the log entry it writes. A transition's end has a run of its own (see
- *   DispatchRun in run.ts).
- * - a plan: the answers of 2, with the snapshot their rows ran on and the first step, 3 to 7 (Plan in plan.ts).
- * - a face: the snapshot one side of the answers would commit, the committed snapshot with that side of every answer
- *   put in. In the second form, a dispatch is planned with four snapshots, all but the first of them faces (see
- *   plan.ts): the committed `{ audio: unmuted, meter: idle }`, the nextFace `{ audio: muted, meter: idle }`, the
- *   tempFace `{ audio: muting, meter: idle }` and the failedFace `{ audio: broken, meter: idle }`.
- * - to compose: to put answers into a snapshot, each at its node, with the answers below it inside it, as 5 puts
- *   meter's (compose in tree.ts).
- * - to adopt: to put an answer onto its node as the step has changed that node since the row ran. Had a nested state
- *   of meter, its needle, answered `mute` in 2, meter's row in 5 would still run on meter as it was, and the adopted
- *   `meter.dimmed(m)` would hold the needle as 2 answered it (adopt in tree.ts).
- * - an origin: the instance a row built, or the one built from the target's initial props. The instance 4 gives audio
- *   is its own origin. The engine's rebuild of a node around a changed nested state keeps that node's origin (originOf
- *   in tree.ts).
- * - a step: one change of the target's states from one snapshot to the next, 3 to 7 (step.ts). Its handlers run before
- *   it commits, and it commits whole or not at all. The temp step, the end step and the failed end are steps; so is
- *   the failed step, which commits the failed states after a handler refused a step (failPath in step.ts).
- * - a round: one pass of a step's handlers, with the folds and the answers their outcomes bring: 3 to 5, then 6.
- * Its other words: a tap (taps.ts), a background run (background.ts), a delivery point of events (events.ts).
- *
- * The path of a send:
- * - lock (flow.ts) takes the target's lock. Its send, or a bare dispatch (flow.ts), runs dispatchNow (flow.ts); while
- *   a transition is pending the send queues instead (queueBehindTransition in queue.ts), or runs abortTransition
- *   (abort.ts) for an abort.
- * - dispatchNow opens the run (newRun in run.ts), which tells the taps the signal. Until that check has passed, it
- *   checks that every declared handler is set (checkHandlersSet in stand-ins.ts, SF103). It runs the reducers (reduce
- *   in reducers.ts) and plans their answers (prepareDispatch in plan.ts).
- * - runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's answer alike.
- * A dispatch whose answers declare no transition:
- * - runOk (step.ts) runs the first step through runStep (step.ts), which runs its handlers in rounds, folds their
- *   outcomes, commits, hands the changes to the subscribers (applyState) and calls afterCommit.
- * - afterCommit (step.ts) tells the events (events.ts), runs the commit handlers, disposes the DisposableBoxes the
- *   states dropped (disposal.ts), and starts and ends the background runs (background.ts).
- * - When a handler refused the step, failPath (step.ts) runs the failed step.
- * - finish (run.ts) ends the run's log entry and tells the taps the step ended. The send returns the result.
- * A dispatch whose answers declare transitions:
- * - startTransition (transition.ts) runs the temp step through runStep. Its afterCommit puts the transitions in
- *   `meta.pending`: from there on they are pending.
- * - A transition with no work ends at once, inside the send. startWork (transition.ts) starts the work of each other
- *   one, and the send returns a pending result.
- * - As a work settles, endTransition (transition.ts) runs the end step or the failed end, in a run of its own. Then
- *   drainQueue (queue.ts) runs the sends queued meanwhile.
- * The lock's release (flow.ts) waits for the pending transitions, calls tellRelease (events.ts), and hands the lock on.
- *
- * The example below is not the one above: it shows the application's side, the definition, the registration of a
- * handler and a send, on a smaller `audio` with no meter.
- *
- * @example ```ts
- * const audio = defineState<{ volume: number }>()
- *   .name("audio")
- *   .signals({ mute, unmute })
- *   .variant("unmuted", { initial: true })
- *   .variant("muted", {
- *     handlers: {
- *       muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored("already muted") } },
- *     },
- *   })
- *   .build();
- *
- * defineFlow(audio.unmuted, { signals: { mute: (s) => audio.muted(s) } });
- *
- * const mediaCtrl = {
- *   audio: { volume: 0.5 }, // applyFlow builds the initial instance from these props
- *   el: document.createElement("video"),
- * };
- *
- * applyFlow(mediaCtrl, [audio], (sm) => {
- *   sm.addHandler(audio.muted.handlers.muteEl, (_args, { answer }) => {
- *     if (mediaCtrl.el.muted) {
- *       return answer.already();
- *     }
- *     mediaCtrl.el.muted = true;
- *     return answer.muted();
- *   });
- * });
- *
- * await using send = await lock(mediaCtrl);
- * send(mute()).expect(ResultKind.OK);
- * ```
+ * Its words, defined at the top of index.ts: a target, a signal, a run, a step, a declared transition, pending, the
+ * queue, the lock, a background run.
  */
 import { abortTransition } from "./abort";
 import { awaitBackgroundRuns, endBackgroundRun } from "./background";
@@ -125,6 +27,7 @@ import {
   disposedError,
   type FlowConfig,
   type FlowSubscriber,
+  type LogGroup,
   managementStateMap,
   metaEvenIfDisposed,
   prepareSnapshot,
@@ -395,82 +298,23 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  * ```
  */
 export async function lock(target: object, label?: string): Promise<DispatchFn> {
-  // A disposed flow is answered with the sender below.
-  const meta = metaEvenIfDisposed(target);
-  const id = Symbol("lock");
-
-  // Captured SYNCHRONOUSLY at call time — an async function body runs in the caller's stack
-  // up to its first await, so for UI-triggered locks this still executes inside the
-  // interaction event's synchronous propagation (the whole point: by the time `send()` runs,
-  // microtask hops have long left that stack). Null without a provider — the default.
-  const dispatchContext = label != null ? getGlobalDispatchContext() : null;
-  const lockRequestedAt = dispatchContext != null ? Date.now() : 0;
-
-  const dispose = async (): Promise<void> => {
-    if (meta.lockHolder !== id) {
-      return;
-    }
-
-    // Wait for the pending transitions before releasing. An abort or a queued send can start new ones
-    // when they end, so wait until none is pending.
-    while (meta.pending.length > 0) {
-      await Promise.all(meta.pending.map((t) => t.promise));
-    }
-
-    // Flush this lock's buffered entries as one grouped console block before handing off, so a
-    // following lock's signals never interleave with ours. We still hold the lock here, so no
-    // other dispatch can add to the group. allSettled keeps a rejected finish from dropping the
-    // rest of the group.
-    const group = meta.logGroup;
-    if (group != null) {
-      meta.logGroup = null;
-      const settled = await Promise.allSettled(group.pending);
-      const entries: StateFlowLogEntry[] = [];
-      for (const outcome of settled) {
-        if (outcome.status === "fulfilled") {
-          entries.push(outcome.value);
-        }
-      }
-      emitGrouped(withGlobalLogHandlers(meta.logHandlers), group.label, entries, group.context);
-    }
-
-    // A delivery point of declared events: every commit made while this lock was held or being taken, a background
-    // run's fold during the awaits above included. A disposed flow holds no states to compare.
-    if (!meta.disposed) {
-      tellRelease(target, meta);
-    }
-
-    // Hand ownership directly to the next waiter (no null-gap), else free the lock.
-    const next = meta.lockQueue.shift();
-    if (next) {
-      meta.lockHolder = next.id;
-      next.resolve();
-    } else {
-      meta.lockHolder = null;
-    }
+  const handle: LockHandle = {
+    target,
+    // A disposed flow is answered with the sender below.
+    meta: metaEvenIfDisposed(target),
+    id: Symbol("lock"),
   };
+  const { meta, id } = handle;
+  // Read before the first await. An async function runs in its caller's stack up to there, so a lock() called from a
+  // UI event still runs inside that event's dispatch. A later send() runs after microtask hops that left it long
+  // before.
+  // The context is null without a provider (setGlobalDispatchContextProvider in logger.ts), the default.
+  const context = label != null ? getGlobalDispatchContext() : null;
+  const askedAt = Date.now();
 
   const send: DispatchFn = Object.assign(
-    (signal: Signal, options: DispatchOptions = {}): Result => {
-      // Once disposeFlow ran, every send answers Rejected, whatever this lock's state (see disposeFlow).
-      if (meta.disposed) {
-        return Verdict.rejected("SF008", `${meta.name} is disposed`).withSignal(signal);
-      }
-      if (meta.lockHolder !== id) {
-        throw new StateFlowError("SF020", "Lock has been released");
-      }
-      // The flow is live here, so this throws only for a send from a reducer or a step. Checked before the queue and
-      // the abort below, which would otherwise accept it.
-      checkCanDispatch(target);
-      if (meta.pending.length > 0) {
-        return options.abort
-          ? abortTransition(target, meta, signal, options, id)
-          : queueBehindTransition(meta, signal, () => dispatchNow(target, meta, signal, options, id));
-      }
-
-      return dispatchNow(target, meta, signal, options, id);
-    },
-    { [Symbol.asyncDispose]: dispose },
+    (signal: Signal, options: DispatchOptions = {}): Result => sendUnderLock(handle, signal, options),
+    { [Symbol.asyncDispose]: () => releaseLock(handle) },
   );
 
   // A disposed flow has no lock to hand: lock() resolves at once, even while a lock taken before the dispose is held.
@@ -478,13 +322,13 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
     return send;
   }
 
-  // Claim ownership. If the lock is held OR anyone is already queued, wait our FIFO turn; otherwise take it
-  // immediately. This claim is SYNCHRONOUS (no await between the check and the assignment), so two concurrent lock()
-  // calls can never both take it. dispose() hands ownership DIRECTLY to the next waiter (sets lockHolder = next.id
-  // before resolving), so lockHolder is never null while a waiter is about to resume: a racing lock() cannot slip in
-  // front of a woken waiter and invalidate its handle ("Lock has been released").
+  // The lock is taken at once when it is free and nobody waits; otherwise this call waits its turn, first in first out.
+  // - The check and the claim have no await between them, so two lock() calls never both take the lock.
+  // - releaseLock hands the lock straight to the next waiter: it sets `meta.lockHolder` to the waiter's id before it
+  //   resumes it. So the holder is never null while a waiter is about to resume, and a racing lock() cannot take the
+  //   lock in front of it (which would release the waiter's send, SF020).
   if (meta.lockHolder != null || meta.lockQueue.length > 0) {
-    // dispose() resumes it with meta.lockHolder = id already set; disposeFlow resumes it and hands nothing over.
+    // releaseLock resumes it holding the lock; disposeFlow resumes it and hands nothing over.
     await new Promise<void>((resolve) => meta.lockQueue.push({ id, resolve }));
   } else {
     meta.lockHolder = id;
@@ -497,24 +341,113 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
     return send;
   }
 
-  // We now hold the lock exclusively; drain any in-flight async transition before
-  // the caller dispatches. (The previous holder's dispose already awaited its own
-  // transition before handing off, so this is normally a no-op.)
+  // The lock is held. Wait for a pending transition before the caller sends. The previous holder's release waited for
+  // its own already, so this usually returns at once.
   await sync(target);
 
-  // Start buffering this critical section's log entries so they flush as one labeled group on
-  // release. Set AFTER sync() so entries drained from a previous holder don't join this group.
+  // Opened after sync(), so the entries of a previous holder's transitions do not join this group.
   if (label != null) {
-    // The wait between requesting and holding the lock (queue + transition drain) is the
-    // window in which a user gesture's transient activation can expire — surface it when
-    // it is long enough to matter.
-    const lockWaitMs = dispatchContext != null ? Date.now() - lockRequestedAt : 0;
-    const context =
-      dispatchContext != null && lockWaitMs >= 5 ? `${dispatchContext} [lock ${lockWaitMs}ms]` : dispatchContext;
-    meta.logGroup = { label, pending: [], context };
+    meta.logGroup = openLogGroup(label, context, askedAt);
   }
 
   return send;
+}
+
+/** One lock() call, as its send and its release share it. */
+type LockHandle = {
+  target: object;
+  meta: StateFlowMeta;
+  /** The lock's id: `meta.lockHolder` holds it while this lock holds the target. */
+  id: symbol;
+};
+
+/** The lock's send (see lock). After the release it throws (SF020). */
+function sendUnderLock({ target, meta, id }: LockHandle, signal: Signal, options: DispatchOptions): Result {
+  if (meta.disposed) {
+    return Verdict.rejected("SF008", `${meta.name} is disposed`).withSignal(signal);
+  }
+  if (meta.lockHolder !== id) {
+    throw new StateFlowError("SF020", "Lock has been released");
+  }
+  // The flow is live here, so this throws only for a send from a reducer or a step. Checked before the queue and the
+  // abort below, which would otherwise accept it.
+  checkCanDispatch(target);
+  if (meta.pending.length > 0) {
+    return options.abort
+      ? abortTransition(target, meta, signal, options, id)
+      : queueBehindTransition(meta, signal, () => dispatchNow(target, meta, signal, options, id));
+  }
+
+  return dispatchNow(target, meta, signal, options, id);
+}
+
+/** The lock's release, its `Symbol.asyncDispose`. It does nothing unless this lock holds the target. */
+async function releaseLock({ target, meta, id }: LockHandle): Promise<void> {
+  if (meta.lockHolder !== id) {
+    return;
+  }
+
+  // An abort or a queued send can start new transitions as others end. Not sync(), which throws once disposeFlow ran:
+  // a lock taken before the dispose still releases.
+  while (meta.pending.length > 0) {
+    await Promise.all(meta.pending.map((t) => t.promise));
+  }
+
+  // Flushed before the hand-off, so the next holder's entries never interleave with this group. The lock is still
+  // held, so no other dispatch adds to it.
+  const group = meta.logGroup;
+  if (group != null) {
+    meta.logGroup = null;
+    // allSettled, so one rejected entry does not drop the rest of the group.
+    emitLogGroup(meta, group, await Promise.allSettled(group.entries));
+  }
+
+  // The release tells every commit made while this lock was held or being taken, the step that a background run's
+  // outcome decided during the waits above included. A disposed flow holds no states to compare.
+  if (!meta.disposed) {
+    tellRelease(target, meta);
+  }
+
+  // Straight to the next waiter, so the lock is never free in between (see lock).
+  const next = meta.lockQueue.shift();
+  if (next) {
+    meta.lockHolder = next.id;
+    next.resolve();
+  } else {
+    meta.lockHolder = null;
+  }
+}
+
+/**
+ * The log group of a lock labeled `label`, opened once the lock is held. `context` and `askedAt` are the dispatch
+ * context and the time lock() read at its call. A user gesture's transient activation can expire while lock() waits,
+ * so the context names a wait for the lock of 5 ms or more.
+ */
+function openLogGroup(label: string, context: string | null, askedAt: number): LogGroup {
+  const lockWaitMs = Date.now() - askedAt;
+  return {
+    label,
+    entries: [],
+    context: context != null && lockWaitMs >= 5 ? `${context} [lock ${lockWaitMs}ms]` : context,
+  };
+}
+
+/**
+ * Emits `group`'s entries as one console group, through the flow's and the global log handlers (see emitGrouped in
+ * logger.ts). An entry whose promise rejected logs nothing.
+ */
+function emitLogGroup(
+  meta: StateFlowMeta,
+  group: LogGroup,
+  settledEntries: PromiseSettledResult<StateFlowLogEntry>[],
+): void {
+  const entries: StateFlowLogEntry[] = [];
+  for (const settledEntry of settledEntries) {
+    if (settledEntry.status === "fulfilled") {
+      entries.push(settledEntry.value);
+    }
+  }
+  emitGrouped(withGlobalLogHandlers(meta.logHandlers), group.label, entries, group.context);
 }
 
 /**

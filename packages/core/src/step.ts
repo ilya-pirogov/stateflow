@@ -5,9 +5,9 @@
  * through runStep. background.ts and transition.ts build handler arguments and records with its helpers (argsOf to
  * errorRecord). After a commit, a step tells events.ts and starts and ends background runs.
  *
- * Its words: a run, a plan, an answer, its next, temp and failed states, a declaring node, a face, to adopt, an origin,
- * a step, the failed step and a round (flow.ts); a row and fold (outcomes.ts); a commit delegate
- * (DelegatingOutcome.onCommit in outcomes.ts); the step guard (StateFlowMeta.inStep in meta.ts).
+ * Its words, defined at the top of index.ts: a run, a plan, an answer, its next, temp and failed states, a declaring
+ * node, a face, to adopt, an origin, a step, the failed step, a round, a row, fold, a commit delegate. The step guard
+ * is StateFlowMeta.inStep in meta.ts.
  *
  * A step settles in the round that changes nothing. It works with three snapshots:
  * - stepStart: what the step started from. The other states' rows that answer an outcome run on it, and the commit is

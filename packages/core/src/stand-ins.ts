@@ -3,7 +3,7 @@
  * what runs for each, checkHandlersSet throws (SF103) at a send while one has nothing set, and replaceHandlers puts a
  * stand-in in place of every one. dispatchNow (flow.ts) checks at a send.
  *
- * Its words: a declared handler and its moment (outcomes.ts).
+ * Its words, defined at the top of index.ts: a declared handler and its moment, a stand-in.
  */
 import type { StandIn } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";

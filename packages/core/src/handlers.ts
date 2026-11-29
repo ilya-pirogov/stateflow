@@ -4,8 +4,8 @@
  * ref. So a variant of a nested state is served like a top-level one, and two definitions that share a name never share
  * handlers.
  *
- * Its words: a declared handler, its ref and its moment (outcomes.ts); a step (flow.ts); a stand-in (replaceHandlers
- * in stand-ins.ts); a transition's work (transition.ts).
+ * Its words, defined at the top of index.ts: a declared handler, its ref and its moment, a step, a stand-in, a
+ * transition's work.
  */
 import {
   type AnswerOf,

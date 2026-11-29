@@ -3,7 +3,7 @@
  * the taps the step ended; finishEntry delivers an entry to the log handlers. Every path of a send starts and ends
  * here.
  *
- * Its words: a run, a step and a plan (flow.ts); a tap (taps.ts); a declared transition and its work (transition.ts).
+ * Its words, defined at the top of index.ts: a run, a step, a plan, a tap, a declared transition and its work.
  */
 import type { BackgroundRun } from "./background";
 import { ResultCollector } from "./log-entry";
@@ -133,7 +133,7 @@ export function finishEntry(
   const finished = collector.finish(snapshot, result);
   const group = meta.logGroup;
   if (group != null) {
-    group.pending.push(finished);
+    group.entries.push(finished);
   } else {
     finished
       .then((entry) => {
@@ -143,8 +143,8 @@ export function finishEntry(
       })
       // The dispatch has returned, so no caller can take an error here, and the log only observes. A state's
       // `.stringRepr()` that throws while the entry is finished drops the entry, as a labeled lock's release drops it
-      // (see lock in flow.ts). A log handler's throw skips the handlers after it. Neither reaches the page as an
-      // unhandled rejection.
+      // (see emitLogGroup in flow.ts). A log handler's throw skips the handlers after it. Neither reaches the page as
+      // an unhandled rejection.
       .catch(() => {});
   }
 }

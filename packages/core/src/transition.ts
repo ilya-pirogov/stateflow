@@ -3,19 +3,13 @@
  * which runs a dispatch's plan as one step or as transitions. flow.ts, background.ts and abort.ts run their plans
  * through runPlan. An end drains the queue.
  *
- * Its words: a run, a plan, a step, the failed step, a face, an answer, its next, temp and failed states and a
- * declaring node (flow.ts); the tempFace (plan.ts); a row, fold, noOutcome and a commit delegate (outcomes.ts); FAILURE
- * (symbols.ts); a transitional and an asynchronous variant (VariantOptions in state.ts); the queue (queue.ts); the step
- * guard (StateFlowMeta.inStep in meta.ts).
+ * Its words, defined at the top of index.ts: a run, a plan, a step, the failed step, a face, the tempFace, an answer,
+ * its next, temp and failed states, a declaring node, a row, fold, a commit delegate, a transitional and an
+ * asynchronous variant, the queue, a declared transition, the temp step, work, the end step, the failed end, the
+ * deadline, pending.
+ * noOutcome is in outcomes.ts, FAILURE in symbols.ts, and the step guard is StateFlowMeta.inStep in meta.ts.
  *
- * Its own words, for a row of `audio` that answers
- * `StateResult.transition(audio.muted(a), audio.muting(a), audio.broken(a))`, where `muting` is transitional:
- * - the temp step: the dispatch's first step, which commits muting. The node holds it while the work runs.
- * - work: the transition handlers of the asynchronous variants the end enters. They run at once and share one signal.
- * - the end step: it commits muted once the work succeeded (see reachNext).
- * - the failed end: it commits broken when the work fails or outlasts its timeout (see failEnd). A temp step a handler
- *   refuses commits broken too, through the failed step (see runTempStep).
- * - deadline: the moment the transition's timeoutMs runs out, counted from the start of its work.
+ * The temp step runs in runTempStep, the end step in reachNext, the failed end in failEnd.
  * A transition ends in endTransition, in endAborted after an accepted abort, or in disposeFlow (flow.ts).
  * When an accepted abort commits the failed state: see completeAbort in abort.ts.
  */

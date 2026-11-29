@@ -3,8 +3,8 @@
  * of a flow: its options, a lock's send, a subscriber's change. This module calls none of the modules that run a
  * dispatch.
  *
- * Its words: a target and a snapshot (outcomes.ts); a step and an answer (flow.ts); a declared transition
- * (transition.ts).
+ * Its words, defined at the top of index.ts: a target, a snapshot, a step, an answer, a declared transition, pending,
+ * the queue, the lock, a background run, a delivery point, a stand-in.
  */
 import type { BackgroundRun } from "./background";
 import type { Listener } from "./events";
@@ -22,40 +22,33 @@ import { StateFlowError } from "./utils";
  * the calls that answer a disposed flow themselves. */
 export const managementStateMap = new WeakMap<object, StateFlowMeta>();
 
-/** What the engine keeps for a target its flow is applied to: the flow's states and reducers, the handlers, the lock
- * and its queue, the pending transitions, the background runs, the log and the listeners. */
+/** What the engine keeps for a target its flow is applied to: the flow itself, the lock, the pending transitions and
+ * the queue, the delivery of events and to subscribers, the log, and the handlers with their background runs. */
 export type StateFlowMeta = {
-  /** Every timer of the flow goes through these (see {@link FlowConfig}). */
-  timers: NonNullable<FlowConfig["timers"]>;
-  /** Whether a reducer's next equal by value to its node's instance counts as that instance (FlowConfig.equalAnswers
+  // The flow: its name, its states, its rows and options, whether a step runs and whether it is disposed.
+  /** The target's name in the log and in errors: its `Symbol.toStringTag`, or its constructor's name. */
+  name: string;
+  /** The definitions of the flow's top-level states, as applyFlow was given them. */
+  states: Array<StateDefinition>;
+  /** The rows of each top-level state's tree, by state name, kept from one dispatch to the next (TreeReducers, see
+   * reduce in reducers.ts). An entry holds its tree alive, so applyState drops it when the state commits another
+   * instance, and disposeFlow drops all. */
+  reducers: Map<string, TreeReducers>;
+  /** Whether an answer equal by value to its node's instance counts as that instance (FlowConfig.equalAnswers
    * "value"). */
   byValue: boolean;
-  /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
-  implementations: Implementations;
-  /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
-  handlersReplacedBy: StandIn | null;
-  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts). A stand-in's dispose
-   * clears it. */
-  handlersVerifiedSet: boolean;
-  /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
-   * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
-   * ends unanswered. */
-  backgroundRuns: Map<string, BackgroundRun>;
-  /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
-   * reducers declared more, of several; each ends on its own (see endTransition in transition.ts). Empty while none is
-   * pending. */
-  pending: Transition[];
-  /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
-   * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An
-   * end that commits meanwhile may not decide a node those answers decide (see findAnswerError in step.ts). */
-  aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
+  /** Every timer of the flow goes through these (see {@link FlowConfig}). */
+  timers: NonNullable<FlowConfig["timers"]>;
   /** True while a step runs its handlers and its commit, or a transition's work its handlers' synchronous parts.
    * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still needs
    * the handlers the other removes. */
   inStep: boolean;
-  /** The sends made while a transition is pending (see QueuedSend in queue.ts); run in order once the last pending
-   * transition ended. */
-  queue: QueuedSend[];
+  /** Set by disposeFlow: from then on every call on the target throws (see stateMeta), except disposeFlow itself,
+   * which does nothing, every send, which answers Rejected whatever its lock, lock(), which resolves to such a sender
+   * (see lock in flow.ts), and settled, which waits for the deliveries set before. */
+  disposed: boolean;
+
+  // The lock.
   /** The id of the lock that holds the target or is being taken: lock() sets it before it waits for the pending
    * transitions (see sync in flow.ts), and a release hands it straight to the next waiter. Null only while no lock is
    * held or being taken. */
@@ -64,18 +57,21 @@ export type StateFlowMeta = {
    * lock over directly (lockHolder = next.id) and lockHolder is never null in between. disposeFlow resolves every
    * waiter and hands nothing over: lock() then finds the flow disposed (see lock in flow.ts). */
   lockQueue: Array<{ id: symbol; resolve: () => void }>;
-  states: Array<StateDefinition>;
-  /** The signal reducers of each state's tree, by state name, kept from one dispatch to the next (see reduce in
-   * reducers.ts). An entry holds its tree alive, so applyState drops it when the state commits another instance, and
-   * disposeFlow drops all. */
-  reducers: Map<string, TreeReducers>;
-  name: string;
-  logHandlers: StateFlowLogHandler[];
-  /** The log group of the labeled lock that holds the target, null when none does. While set, each entry is
-   * buffered here and flushed with the others under one console group when the lock is released (see
-   * `lock(target, label)` and `emitGrouped`). `context` is what the dispatch-context provider gave when lock() was
-   * called, null without a provider (the default). */
-  logGroup: { label: string; pending: Array<Promise<StateFlowLogEntry>>; context: string | null } | null;
+
+  // Transitions and the queue.
+  /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
+   * reducers declared more, of several; each ends on its own (see endTransition in transition.ts). Empty while none is
+   * pending. */
+  pending: Transition[];
+  /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
+   * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An
+   * end that commits meanwhile may not decide a node those answers decide (see findAnswerError in step.ts). */
+  aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
+  /** The sends made while a transition is pending (see QueuedSend in queue.ts); run in order once the last pending
+   * transition ended. */
+  queue: QueuedSend[];
+
+  // The delivery of events and to subscribers.
   /** The flow's subscribers (see `subscribeFlow`), which only observe. Each committed change of a node, top-level or
    * nested, is delivered to every subscriber as a `FlowChange` after the commit, on its own turn of `timers`. A flow
    * with no subscribers pays nothing. */
@@ -88,10 +84,38 @@ export type StateFlowMeta = {
   statesAtLastDelivery: FlowSnapshot;
   /** The listeners of each declared event (see listen in events.ts). */
   listeners: Map<EventRef, Set<Listener>>;
-  /** Set by disposeFlow: from then on every call on the target throws (see stateMeta), except disposeFlow itself,
-   * which does nothing, every send, which answers Rejected whatever its lock, lock(), which resolves to such a sender
-   * (see lock in flow.ts), and settled, which waits for the deliveries set before. */
-  disposed: boolean;
+
+  // The log.
+  /** Where the flow's log entries go, besides the global log handlers (FlowConfig.logHandlers). */
+  logHandlers: StateFlowLogHandler[];
+  /** The log group of the labeled lock that holds the target, null when none does. */
+  logGroup: LogGroup | null;
+
+  // The handlers and their background runs.
+  /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
+  implementations: Implementations;
+  /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
+  handlersReplacedBy: StandIn | null;
+  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts). A stand-in's dispose
+   * clears it. */
+  handlersVerifiedSet: boolean;
+  /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
+   * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
+   * ends unanswered. */
+  backgroundRuns: Map<string, BackgroundRun>;
+};
+
+/**
+ * The log group of a labeled lock while it holds the target. Each entry is buffered here and flushed with the others
+ * under one console group when the lock is released (see `lock(target, label)` and `emitGrouped`).
+ */
+export type LogGroup = {
+  /** The lock's label, the console group's title. */
+  label: string;
+  /** Each run's log entry, as its run finishes it (see finishEntry in run.ts). */
+  entries: Array<Promise<StateFlowLogEntry>>;
+  /** What the dispatch-context provider gave when lock() was called, null without a provider (the default). */
+  context: string | null;
 };
 
 /**

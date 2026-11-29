@@ -2,8 +2,8 @@
  * The taps: observers a tool adds for every flow of the page (addFlowTap), told each dispatch's signal, each handler's
  * result and each step's end. run.ts, step.ts and transition.ts tell them through tellTaps.
  *
- * Its words: a step and a run (flow.ts); a declared transition, its temp step, work and end (transition.ts); an
- * accepted abort (abort.ts); the step guard (StateFlowMeta.inStep in meta.ts).
+ * Its words, defined at the top of index.ts: a tap, a step, a run, a declared transition, its temp step, work and
+ * end, an accepted abort. The step guard is StateFlowMeta.inStep in meta.ts.
  *
  * The order of the tellings for one target, by the shape of the dispatch:
  *

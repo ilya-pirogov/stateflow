@@ -3,7 +3,8 @@
  * once no transition is pending (drainQueue). flow.ts and background.ts queue; transition.ts and abort.ts drain at an
  * end.
  *
- * Its words: a declared transition and its end (transition.ts); an accepted abort (abort.ts).
+ * Its words, defined at the top of index.ts: a declared transition and its end, pending, the queue, an accepted
+ * abort.
  */
 import type { StateFlowMeta } from "./meta";
 import { type Result, Verdict } from "./result";

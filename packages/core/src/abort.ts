@@ -3,9 +3,9 @@
  * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
  * calls abortTransition from dispatch and from a lock's send.
  *
- * Its words: a run, an answer, a declaring node, a plan, to adopt (flow.ts); a declared transition, its temp state,
- * work and deadline (transition.ts); the tempFace (plan.ts); the decided tree (Decided in reducers.ts); the queue
- * (queue.ts).
+ * Its words, defined at the top of index.ts: a run, an answer, a declaring node, a plan, to adopt, a declared
+ * transition, its temp state, work and deadline, the tempFace, the queue, an accepted abort. The decided tree is
+ * Decided in reducers.ts.
  */
 import { awaitBackgroundRuns } from "./background";
 import { type DispatchOptions, prepareSnapshot, type StateFlowMeta } from "./meta";
