@@ -24,7 +24,7 @@ Each block below that imports `vitest` is a complete test file. The microphone's
 | Proves | what every outcome, refusal, throw, timeout and abort does to the state, the results and the events | that each handler asks the world what its arguments say and answers the outcome the world's reply means |
 | Cannot prove | that a real handler answers what its dummy's script does | every path of the logic: the fake world reaches only some |
 
-A dummy answers what its script says, so the logic test cannot notice a real handler that answers otherwise: a script can drift from the handler it stands for. The handlers' own test is what catches that drift, so each outcome a handler declares is reached by one of its cases; `checkOutcomes` of the tools reports an outcome that no implementation answers at all.
+A dummy answers what its script says, so the logic test cannot notice a real handler that answers otherwise: a script can drift from the handler it stands for. The handlers' own test is what catches that drift, so each outcome a handler declares is reached by one of its cases; `checkOutcomes` of the tools reports an outcome that nothing answers at all, the outcomes of a handler no implementation is registered for included.
 
 ## Definitions
 
@@ -715,8 +715,8 @@ String(stateVar(idlePlayer.driver)); // "driver.idle"
 
 Two tools read the source, through the TypeScript program a `tsconfig` names:
 
-- **`checkOutcomes({ tsconfig })`** lists, for each implementation an `addHandler` call registers, every outcome its handler declares, except a `timedOut`, that the implementation does not answer: it walks each such implementation and every function of the program's own sources it calls, and lists beside a missing outcome the calls it could not follow. Its limits: a function written inside a walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it throws while the program does not compile.
-- **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; a row that can only ignore or refuse draws no arrow. A row it cannot read is listed after the diagram. Its limits: a helper called in two roles in one row is drawn in its first; a function written inside a row's code and called by name inside a transition's argument is drawn twice; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
+- **`checkOutcomes(definitions, { tsconfig })`** lists every outcome the handlers of the definitions and of those they hold declare, except a `timedOut`, that nothing answers. It walks each implementation an `addHandler` call registers and every function of the program's own sources it calls, following a call through a const alias and counting a function written inside a walked body only where the body calls it or names it, and lists beside a missing outcome the calls it could not follow. A declared handler that no `addHandler` call registers has each of its outcomes listed with `registered` empty, so the check answers for the whole product while its logic runs on dummies. Its limits: an `addHandler` call inside a generic helper is a finding of its own, never a pass; an answer factory is told by the engine's `Answers` type by name; it throws while the program does not compile.
+- **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; a row that can only ignore or refuse draws no arrow. A row it cannot read is listed after the diagram. A function written inside a row's code is drawn in the role of the call that reaches it, or of the code that names it when the row only names it, and one nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
 
 ```typescript
 import { checkOutcomes, drawStates } from "@state-flow/tools";
@@ -724,7 +724,7 @@ import { microphoneState } from "./microphone.state";
 
 /** The checks a project runs over its own sources, with its own tsconfig. */
 function checkSources(tsconfig: string) {
-  return { missing: checkOutcomes({ tsconfig }), diagram: drawStates([microphoneState], { tsconfig }) };
+  return { missing: checkOutcomes([microphoneState], { tsconfig }), diagram: drawStates([microphoneState], { tsconfig }) };
 }
 ```
 

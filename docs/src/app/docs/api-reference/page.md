@@ -2231,28 +2231,43 @@ method waited on and the first method called after the abort; or null once a run
 ### checkOutcomes
 
 ```typescript {% shorthand=true %}
-function checkOutcomes(options: { readonly tsconfig: string }): Array<
+function checkOutcomes(definitions: readonly StateDefinition[], options: { readonly tsconfig: string }): Array<
   | {
       handler: string;    // "<state>.<variant>.<name>"
       outcome: string;
-      registered: string; // the addHandler call, "<file>:<line>"
+      registered: string; // the addHandler call, "<file>:<line>"; "" when none registers the handler
       unfollowed: string[];
     }
   | { registered: string; unfollowed: string[] }
 >
 ```
 
-Lists, for each implementation an `addHandler` call registers, every outcome its handler declares, except a `timedOut`,
-that the implementation does not answer; two implementations of one handler are each reported. It builds the TypeScript
-program of the files `tsconfig` names, test files left out, takes each implementation given as the second argument of an
-`addHandler` call, reads the handler from the type of the first, and walks the implementation's body and the body of
-every function a walked body calls that is declared in the program's own sources, the engine's excepted. An outcome
-counts as answered when a walked body calls one of the handler's answer factories, `answer.gotStream(...)`, or hands the
-factory to a helper. An `addHandler` call inside a generic helper, whose ref a type parameter types, names no one
-handler: it is listed with only `registered` and `unfollowed`. `unfollowed` lists the calls in the walked bodies that
-reach no function body in the sources, which may answer what was not seen. Its limits: a function written inside a
-walked body counts whether or not it is called; an answer factory is told by the engine's `Answers` type by name; it
-throws while the program does not compile.
+Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers: each outcome that the
+implementation an `addHandler` call registers does not answer, whatever handler it registers, and each outcome of a
+handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `addHandler` call
+registers. It builds the TypeScript program of the files `tsconfig` names, test files left out, takes each
+implementation given as the second argument of an `addHandler` call, reads the handler from the type of the first, and
+walks the implementation's body and the body of every function a walked body calls that is declared in the program's
+own sources, the engine's excepted. An outcome counts as answered when a walked body calls one of the handler's answer
+factories, `answer.gotStream(...)`, or hands the factory to a helper. A finding has one form for both ways an outcome goes unanswered: an implementation that does not answer it
+names its `addHandler` call in `registered`; a declared handler that no `addHandler` call registers has every outcome
+listed with `registered` empty, so a product on dummies is reported for each handler it has not written yet. Each
+registration is checked on its own, so two implementations of one handler are each reported. `unfollowed` lists the
+calls in the walked bodies that reach no function body in the sources, which may answer what was not seen.
+
+The walk reads a call through a const alias, `const decide = settle` or `const decide = rules.settle`, to the function
+it names; a `let` or a parameter's default may be replaced, so a call through one is listed in `unfollowed`. A function
+written inside a walked body counts where the body calls it or names it (hands it on, returns it, stores it): one
+declared there, or bound to a local name there, that nothing refers to is not walked. A function written where a value
+is expected, as an argument, a returned value or a property, counts where it is written; so does a method of an object
+literal or of a class written there, and a function bound to a local name through a cast, whether or not anything
+refers to them.
+
+Its limits: an `addHandler` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
+a finding of its own, listed with only `registered` and `unfollowed`, never a pass, and the handler it registers is
+reported as registered by no call. An answer factory is told by the engine's `Answers` type by name. It throws while the
+program does not compile. In a program that maps two copies of the engine to their sources, a walk takes as the
+engine's the copy whose `addHandler` the call resolves to, and walks the other copy's functions as the program's own.
 
 ### drawStates
 
@@ -2275,10 +2290,11 @@ its type:
 - a row whose answer may be props or a call, or an instance it did not build, stays: an arrow to its own variant. A row
   that can only ignore or refuse draws no arrow.
 A row it cannot read is drawn to a state `<state>?` and listed after the diagram, and each call it could not follow is
-listed once. Its limits: a helper called in two roles in one row is drawn in its first; a function written inside a
-row's code and called by name inside a transition's argument is drawn twice; an entry into another state carries no
-role except the failed end, so a nested node whose parent's row declares its transition shows its entries and not the way
-from its temporary variant to its end.
+listed once. A function written inside a row's code is read in the role of the call that reaches it, or, when the row
+only names it, of the code that names it; one that nothing refers to draws nothing. Its limits: a helper called in two
+roles in one row is drawn in its first; an entry into another state carries no role except the failed end, so a nested
+node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its
+end.
 
 ### flowReport and reportChanges
 

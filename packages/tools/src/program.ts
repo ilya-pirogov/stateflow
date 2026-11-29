@@ -96,12 +96,20 @@ export function engineFolderOf({ checker }: Program, engineCall: ts.CallExpressi
  * stops at, the check's own (an answer, a factory), which is not followed. Returns what it could not follow to a body
  * in the sources: `start`, or a call's callee.
  *
- * This is how checkOutcomes and drawStates read code, and these are its limits:
- * - A function written inside a walked body is walked where it is written, whether or not it is ever called.
- * - A function of the sources that a walked body only hands on (`.then(finish)`) or constructs is not walked.
+ * This is how checkOutcomes and drawStates read code. A function written inside a walked body where a value is
+ * expected (an argument, a returned value, a property) is walked where it is written. One declared there, or bound to
+ * a local name there, is walked only when the walked code calls it or names it (hands it on, returns it, stores it):
+ * one that nothing refers to is never walked. One that is only named is walked after the calls, in the role of the code
+ * that names it. A const whose value is another name, an alias (`const decide = settle`,
+ * `const refuse = StateResult.rejected`), is read through to what that name names; names that lead back to each other
+ * stop there, and the call is returned. Its limits:
+ * - A function declared outside the walked bodies that a walked body only hands on (`.then(finish)`) or constructs is
+ *   not walked.
+ * - A method of an object literal or of a class written inside a walked body, and a function bound to a local name
+ *   through a cast or parentheses, are walked where they are written, whether or not anything refers to them.
  * - A call is not followed, and is returned, when its callee names a parameter, a field, a method of an interface, an
- *   overloaded function, `make()()`, `fn.bind(this)`, or another function through an alias
- *   (`const refuse = StateResult.rejected`).
+ *   overloaded function, `make()()`, `fn.bind(this)`, or another name through a `let` or a parameter's default, which
+ *   may be replaced.
  * - A call of a library's function is not followed, nor one of the engine's, whose source is `engineFolder` (see
  *   engineFolderOf): a program whose paths map the engine to its source holds the engine among
  *   its sources, and the callbacks and parameters the engine's own bodies call would otherwise be returned by every
@@ -115,14 +123,17 @@ export function walkCalls(
 ): ts.Node[] {
   const unfollowed: ts.Node[] = [];
   const walked = new Set<ts.Node>();
+  // The bodies of the functions the walked code names without calling them, each with the calls that led to the name.
+  const named: Array<{ body: ts.Node; through: readonly ts.CallExpression[] }> = [];
 
   /**
    * What `site` names: the declaration of its name, or the function a variable, property or parameter of that name is
    * initialized with (`const finish: Implementation<R> = () => ...`), which its annotation hides from its type; `site`
    * itself when it names nothing, as a function written in place. The name of a shorthand property, `{ play }`, names
-   * the value it is given.
+   * the value it is given. A const alias is read through to what its value names; `seen` holds the aliases read so far,
+   * so on names that lead back to each other it returns the repeated name, which has no body.
    */
-  function declarationOf(site: ts.Node): ts.Node | undefined {
+  function declarationOf(site: ts.Node, seen: ReadonlySet<ts.Node> = new Set()): ts.Node | undefined {
     const symbol = ts.isShorthandPropertyAssignment(site)
       ? checker.getShorthandAssignmentValueSymbol(site)
       : checker.getSymbolAtLocation(site);
@@ -131,13 +142,31 @@ export function walkCalls(
     }
     // An imported name is an alias of the one its module declares.
     const declared = (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol).valueDeclaration;
-    return declared !== undefined && ts.hasOnlyExpressionInitializer(declared) && declared.initializer !== undefined
-      ? declared.initializer
-      : declared;
+    if (declared === undefined || !ts.hasOnlyExpressionInitializer(declared) || declared.initializer === undefined) {
+      return declared;
+    }
+    const { initializer } = declared;
+    const isConst =
+      ts.isVariableDeclaration(declared) && (ts.getCombinedNodeFlags(declared) & ts.NodeFlags.Const) !== 0;
+    const isAlias = isConst && (ts.isIdentifier(initializer) || ts.isPropertyAccessExpression(initializer));
+    return isAlias && !seen.has(declared) ? declarationOf(initializer, new Set([...seen, declared])) : initializer;
+  }
+
+  /** The body of `declaration` when it is a function with one. */
+  function bodyOf(declaration: ts.Node | undefined): ts.Node | undefined {
+    return ts.isFunctionLike(declaration) && "body" in declaration ? declaration.body : undefined;
+  }
+
+  /** Visits `body`, reached through the calls `through`, unless it was walked already: a recursive function is walked once. */
+  function walk(body: ts.Node, through: readonly ts.CallExpression[]): void {
+    if (!walked.has(body)) {
+      walked.add(body);
+      visit(body, through);
+    }
   }
 
   /**
-   * Visits the body of the function `site` names, reached through the calls `through`, or lists `site` when what it
+   * Walks the body of the function `site` names, reached through the calls `through`, or lists `site` when what it
    * names is in the sources and is no function with a body there. A library's function is skipped, and so is the
    * engine's.
    */
@@ -149,27 +178,49 @@ export function walkCalls(
     ) {
       return;
     }
-    const body =
-      declaration !== undefined && ts.isFunctionLike(declaration) && "body" in declaration
-        ? declaration.body
-        : undefined;
+    const body = bodyOf(declaration);
     if (body === undefined) {
       unfollowed.push(site);
-    } else if (!walked.has(body)) {
-      // A recursive function is walked once.
-      walked.add(body);
-      visit(body, through);
+    } else {
+      walk(body, through);
     }
   }
 
-  /** Tells `stopAt` every call under `node`, its nested functions included, and enters each call it does not stop at. */
+  /**
+   * Notes the function `name` names, to be walked after the calls, when that function is written inside a walked body:
+   * a name is how such a function leaves the body that writes it. Unlike enter, it adds no call to `through` and lists
+   * nothing. A function written elsewhere that is only named stays unwalked, a limit of walkCalls.
+   */
+  function noteNamed(name: ts.Node, through: readonly ts.CallExpression[]): void {
+    const declaration = declarationOf(name);
+    const body = bodyOf(declaration);
+    if (body !== undefined && ts.findAncestor(declaration, (node) => walked.has(node)) !== undefined) {
+      named.push({ body, through });
+    }
+  }
+
+  /**
+   * Tells `stopAt` every call under `node`, enters each call it does not stop at, and notes each function a name there
+   * names. A function declaration, or a variable bound to a function, is skipped where it is written: it is walked
+   * when the walked code calls it or names it.
+   */
   function visit(node: ts.Node, through: readonly ts.CallExpression[]): void {
+    if (ts.isFunctionDeclaration(node) || (ts.isVariableDeclaration(node) && ts.isFunctionLike(node.initializer))) {
+      return;
+    }
     if (ts.isCallExpression(node) && !stopAt(node, through)) {
       enter(node.expression, [...through, node]);
+    }
+    if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
+      noteNamed(node, through);
     }
     node.forEachChild((child) => visit(child, through));
   }
 
   enter(start, []);
+  // A function both named and called is read in the role of its call. The loop also takes the names its walks note.
+  for (const { body, through } of named) {
+    walk(body, through);
+  }
   return unfollowed;
 }

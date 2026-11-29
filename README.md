@@ -19,8 +19,8 @@ dummies, before any real handler exists; the real handlers come last, on that fr
   outcome that a row takes.
 - **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation.
   An implementation is registered by the handler's name and typed from its declaration: its arguments, and one answer
-  factory per outcome. `checkOutcomes` of the tools reads each implementation an `addHandler` call of the program
-  registers, and reports each outcome its handler declares that the implementation does not answer.
+  factory per outcome. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the
+  program answers: one an implementation never answers, and every outcome of a handler no `addHandler` call registers.
 - **Logic first, on dummies.** `dummies(target)` of the tools stands in for every declared handler of a target, with a
   spy and the declared outcomes to answer; a test scripts only the answers it is about.
 - **Waiting for the world is declared.** A transition (`StateResult.transition(next, temp, failed)`) holds the lock

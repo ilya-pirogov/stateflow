@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { bell, door, gate, hatch, lamp, lift, valve } from "./draw-states-door";
+import { bell, door, gate, hatch, lamp, lift, shutter, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -172,6 +172,21 @@ describe("drawStates", () => {
     bell.quiet --> bell.loud: hum
   }
 %% not followed in bell.quiet hum: ${file}:${hum} (b.level > 5 ? bell.loud : soften)
+`);
+  });
+
+  it("draws a function written in a row where the row calls it, in that call's role, and not one that nothing calls", () => {
+    expect(drawStates([shutter], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state shutter {
+    state "down" as shutter.down
+    state "rolling" as shutter.rolling
+    state "up" as shutter.up
+    state "stuck" as shutter.stuck
+    [*] --> shutter.down
+    shutter.rolling --> shutter.up: roll
+    shutter.down --> shutter.rolling: roll
+    shutter.rolling --> shutter.down: roll (failed end)
+  }
 `);
   });
 

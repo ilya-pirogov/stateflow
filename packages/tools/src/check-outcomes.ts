@@ -2,16 +2,20 @@
  * The outcome check: the types keep an implementation to the outcomes its handler declares; this check reads the other
  * direction, that each declared outcome is answered somewhere in the implementation's calls.
  */
+import { listStates } from "@state-flow/core";
 import ts from "typescript";
 import { callsOf, compile, engineFolderOf, placeOf, walkCalls } from "./program";
 
-/** A declared outcome that no walked body answers. */
+/** A declared outcome that nothing answers. */
 interface OutcomeFinding {
   /** The handler's id, `<state>.<variant>.<name>`. */
   readonly handler: string;
   /** The outcome's name, as its handler declares it. */
   readonly outcome: string;
-  /** The addHandler call, `<file>:<line>`, the file as the program names it. */
+  /**
+   * The addHandler call, `<file>:<line>`, the file as the program names it; empty when no addHandler call the check
+   * can read registers the handler.
+   */
   readonly registered: string;
   /**
    * The calls in the walked bodies that reach no function body in the sources, so may answer what was not seen, each
@@ -23,7 +27,8 @@ interface OutcomeFinding {
 
 /**
  * An addHandler call whose handler the check cannot read: a generic helper's type parameter types its ref
- * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler. It lists itself in `unfollowed`.
+ * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler. It lists itself in `unfollowed`, and
+ * registers nothing the check can see: a declared handler that only such calls register has its outcomes listed too.
  */
 type UnreadRegistration = Pick<OutcomeFinding, "registered" | "unfollowed">;
 
@@ -39,18 +44,25 @@ function isAnswerFactory(signature: ts.Signature): boolean {
 }
 
 /**
- * Lists every declared outcome that no walked body answers, except a `timedOut`, which the engine answers. It builds a
- * TypeScript program of the files `tsconfig` names, test files left out, and throws when that program does not
- * compile. In the program's own sources (its files except declaration files and those of packages, found through
- * node_modules) it takes each implementation given as the second argument of an `addHandler` call, reads the handler
- * from the type of the first argument, and walks the implementation as walkCalls does, within its limits. An outcome
- * counts as answered when a walked body calls one of that handler's answer factories, `answer.gotStream(...)`, or hands
- * the factory to a call, `.catch(answer.lost)` (see isAnswerFactory). Each registration is checked on its own, so two
- * implementations of one handler are each reported.
+ * Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers: each outcome that the
+ * implementation an `addHandler` call registers does not answer, whatever handler it registers, and each outcome of a
+ * handler of `definitions`, or of the definitions they hold at any depth (see listStates), that no `addHandler` call
+ * registers, with `registered` empty. It builds a TypeScript program of the files `tsconfig` names, test files left
+ * out, and throws when that program does not compile. In the program's own sources (its files except declaration files
+ * and those of packages, found through node_modules) it takes each implementation given as the second argument of an
+ * `addHandler` call, reads the handler from the type of the first argument, and walks the implementation as walkCalls
+ * does, within its limits. An outcome counts as answered when a walked body calls one of that handler's answer
+ * factories, `answer.gotStream(...)`, or hands the factory to a call, `.catch(answer.lost)` (see isAnswerFactory). Each
+ * registration is checked on its own, so two implementations of one handler are each reported.
  */
-export function checkOutcomes(options: { readonly tsconfig: string }): Array<OutcomeFinding | UnreadRegistration> {
+export function checkOutcomes(
+  definitions: Parameters<typeof listStates>[0],
+  options: { readonly tsconfig: string },
+): Array<OutcomeFinding | UnreadRegistration> {
   const program = compile(options.tsconfig);
   const { checker } = program;
+  // The ids of the handlers the addHandler calls register, which check records.
+  const registeredIds = new Set<string>();
 
   function propertyType(type: ts.Type, name: string): ts.Type {
     return checker.getTypeOfSymbol(checker.getPropertyOfType(type, name) as ts.Symbol);
@@ -86,13 +98,17 @@ export function checkOutcomes(options: { readonly tsconfig: string }): Array<Out
     return id?.isStringLiteral() ? { id, declaration } : undefined;
   }
 
-  /** The findings of `call`, `addHandler(<ref>, <implementation>)`, for the handler whose ref has the type `ref`. */
+  /**
+   * The findings of `call`, `addHandler(<ref>, <implementation>)`, for the handler whose ref has the type `ref`, whose
+   * id it records in `registeredIds`.
+   */
   function check(call: ts.CallExpression, ref: ts.Type): Array<OutcomeFinding | UnreadRegistration> {
     const handler = handlerOf(ref);
     if (handler === undefined) {
       return [{ registered: placeOf(call), unfollowed: [`${placeOf(call)} ${call.expression.getText()}`] }];
     }
     const { id, declaration } = handler;
+    registeredIds.add(id.value);
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
     const sites = walkCalls(program, engineFolderOf(program, call), call.arguments[1], (node) => {
@@ -124,9 +140,20 @@ export function checkOutcomes(options: { readonly tsconfig: string }): Array<Out
     );
   }
 
-  return callsOf(program, registers).flatMap((call) => {
+  const unanswered = callsOf(program, registers).flatMap((call) => {
     const ref = checker.getTypeAtLocation(call.arguments[0]);
     // A ref chosen at run time, `first ? a : b`, has a union type: the implementation is registered for each.
     return (ref.isUnion() ? ref.types : [ref]).flatMap((each) => check(call, each));
   });
+  const unregistered = listStates(definitions)
+    .flatMap((state) => state.variants)
+    .flatMap((variant) => variant.handlers)
+    .filter((handler) => !registeredIds.has(handler.id))
+    .flatMap((handler) =>
+      handler.outcomes
+        // A timedOut lists its deadline, as its type declares it (see isTimedOut).
+        .filter((outcome) => outcome.timeoutMs === undefined)
+        .map((outcome) => ({ handler: handler.id, outcome: outcome.name, registered: "", unfollowed: [] })),
+    );
+  return [...unanswered, ...unregistered];
 }

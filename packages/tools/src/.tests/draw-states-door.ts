@@ -11,7 +11,9 @@
  * call returns. The lift goes up or down by one of two transitions, its up built by a helper; the valve keeps its own
  * instance, `valve(ctx)`. The lamp's rows answer an instance they are handed, bare or through `StateResult.ok`, and
  * one row's return type is any. The bell rings into a variant its row chooses at run time, hums by a choice of a
- * factory and a helper, and its tune may return props typed as an intersection.
+ * factory and a helper, and its tune may return props typed as an intersection. The shutter rolls up by a transition
+ * whose next a function written in the row builds, which the row names before it calls it, and that row also writes a
+ * function that nothing calls.
  */
 import {
   defineFact,
@@ -204,3 +206,32 @@ defineFlow(bell.quiet, {
 function soften(b: Tone & Volume) {
   return bell.soft(b);
 }
+
+const shutterSignals = { roll: defineSignal("roll") };
+
+export const shutter = defineState<{ height: number }>()
+  .name("shutter")
+  .signals(shutterSignals)
+  .variant("down", { initial: true })
+  .variant("rolling", { transitional: true })
+  .variant("up")
+  .variant("stuck")
+  .build();
+
+defineFlow(shutter.down, {
+  signals: {
+    roll: (s) => {
+      function rolled() {
+        return shutter.up({ height: 1 });
+      }
+      // biome-ignore lint/correctness/noUnusedVariables: the case is a function that nothing calls, which draws nothing.
+      const jammed = () => shutter.stuck(s);
+      const steps = [rolled];
+      return StateResult.transition(
+        steps.length > 0 ? rolled() : shutter.up({ height: 0 }),
+        shutter.rolling(s),
+        shutter.down(s),
+      );
+    },
+  },
+});
