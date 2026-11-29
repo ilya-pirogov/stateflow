@@ -755,6 +755,14 @@ describe("transitions declared in one dispatch", () => {
       const send = await lock(target);
       const original = send(start());
 
+      // The abort's answers are kept from when it was accepted, and no reducer runs again. That holds because what
+      // commits during the wait changes an answer's node only below it:
+      // - Each end that commits changes only its own node. The abort's answers keep that node, or they would have
+      //   answered for its transition (answeredBy in abort.ts).
+      // - The other states' answers in those ends may not decide a node the abort's answers decide. Such an end is
+      //   refused (SF099), as the case "while it waits, an end of a transition it leaves pending may not decide a node
+      //   its answers decide ..." above shows.
+      // So media stands as stop's reducer saw it but for the producer's end below it, which media.idle keeps.
       const aborting = send(stop(), { abort: true });
       await vi.advanceTimersByTimeAsync(10);
 

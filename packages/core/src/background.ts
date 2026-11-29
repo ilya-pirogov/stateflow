@@ -1,9 +1,24 @@
 /**
  * The background handlers (`on: "background"`), which run without the lock: their runs, the timeout of an outcome with
- * timeoutMs, and an answer's step. step.ts starts, restarts and ends runs after a commit; flow.ts and abort.ts wait for
- * them in a send's done(), and flow.ts ends them at disposeFlow. A run's answer is a step: it goes through lock in
- * flow.ts and runPlan in transition.ts, so this module, step.ts, transition.ts, abort.ts and flow.ts import each other.
- * None of them runs anything while modules load.
+ * timeoutMs, and an answer's step.
+ * A background run's signal aborts with a transition's class, TransitionAborted (utils.ts): kind dropped, timeout, or
+ * disposed (disposeFlow in flow.ts).
+ *
+ * The words it takes from other modules:
+ * - a dispatch's run (run.ts, DispatchRun): one dispatch, from its reducers to its last commit, with the log entry it
+ *   writes. A background run, defined below, is another thing.
+ * - a step (step.ts): the unit that commits. Its enter and update calls start and restart background runs.
+ * - the lock (flow.ts, lock): what a caller holds to send. Its holder is `meta.lockHolder`.
+ * - the queue (queue.ts): the sends made while a declared transition is pending. They run once none is.
+ * - a row (rows.ts): a function of a variant's defineFlow block that answers a signal, a fact or an outcome.
+ * - noOutcome (outcomes.ts): what a stand-in answers to do nothing.
+ *
+ * An answer is a step, so this module imports flow.ts and step.ts, and each of them imports this module. None of them
+ * runs anything while modules load. What each takes from the other:
+ * - flow.ts takes awaitBackgroundRuns and endBackgroundRun; this module takes lock.
+ * - step.ts takes the start, restart and end of runs; this module takes argsChanged, callDeclared, nodeArgs and the
+ *   records (errorRecord, recordOf).
+ * One way only: this module takes runPlan from transition.ts, and abort.ts takes awaitBackgroundRuns.
  */
 import { disposeCarried } from "./disposal";
 import { lock } from "./flow";
@@ -35,39 +50,41 @@ import { deferred, TransitionAborted } from "./utils";
 
 /**
  * A background run: a declared handler `on: "background"` running on a node (see `handlers` in the options of a
- * variant), which, unlike a transition's work, does not hold the lock. Kept from the commit of the step that started it
- * until its answer's step takes it, it throws, or it ends unanswered.
+ * variant). Unlike a transition's work, it does not hold the lock. It is kept from the commit of the step that started
+ * it until its answer's step takes it, it throws, or it ends unanswered.
  */
 export type BackgroundRun = {
   ref: HandlerRef;
   /** The enter or update call of the step that started it: the node's path, its name in the log, its key. */
   call: HandlerCall;
   /** Aborts the signal of its handler when it ends unanswered (see endBackgroundRun) or its timedOut answers (see
-   * onBackgroundRunTimedOut): an answer of the implementation after that is dropped. */
+   * onBackgroundRunTimedOut). An answer of the implementation after that is dropped. */
   controller: AbortController;
-  /** The timer of its timedOut, undefined for a handler that declares none; its answer and its end clear it. */
+  /** The timer of its timedOut, undefined for a handler that declares none. Its answer and its end clear it. */
   timer: unknown;
   /** The lock id of the run whose step started it (see DispatchRun.lockId). */
   lockId: symbol | null;
-  /** Resolves once the answer's step ran, or the handler threw or the run ended: the done() of the send that started it
+  /** Resolves once the answer's step ran, the handler threw, or the run ended. The done() of the send that started it
    * waits for it (see awaitBackgroundRuns). */
   finished: { promise: Promise<Finished>; resolve: (finished: Finished) => void };
 };
 
-/** What became of a background run, for the done() of the send that started it: its record, or none when it answered
- * noOutcome, and its answer's step's result, null when no step was made of the answer. */
+/** What became of a background run, for the done() of the send that started it:
+ * - `records`: its record, or none when it answered noOutcome.
+ * - `result`: the result of its answer's step, null when no step was made of the answer. */
 type Finished = { records: OutcomeRecord[]; result: Result | null };
 
 /** The key under which a background run's answer travels in its message (see answerMessage). */
 const ANSWER = Symbol("ANSWER");
 
-/** A background run's answer as the engine dispatches it (see OutcomeMessage), carrying the run and the outcome. */
+/** A background run's answer as the engine dispatches it (see OutcomeMessage in signal.ts), with the run and the
+ * outcome. */
 type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { backgroundRun: BackgroundRun; outcome: Outcome } };
 
 /**
- * Ends the background run of each node that `done`, a committed step, left in the variant that declares the handler
- * (see endBackgroundRun). A node given another instance of the same variant keeps its run going, unless its arguments
- * changed (see restartChangedBackgroundRuns).
+ * Ends the background run of each node that `done`, a committed step, took out of the variant that declares the
+ * handler (see endBackgroundRun). A node given another instance of the same variant keeps its run going, unless its
+ * arguments changed (see restartChangedBackgroundRuns).
  */
 export function endLeftBackgroundRuns(meta: StateFlowMeta, done: Step): void {
   for (const call of done.exit) {
@@ -84,8 +101,9 @@ export function endLeftBackgroundRuns(meta: StateFlowMeta, done: Step): void {
 
 /**
  * Restarts each running background run at a node that `done`, a committed step, gave another instance of the same
- * variant, when its arguments changed (see argsChanged): the run ends as dropped (see endBackgroundRun), whatever is
- * set for its handler, and starts again on the new instance when an implementation or a stand-in is set for it.
+ * variant, when its arguments changed (see argsChanged in step.ts):
+ * - The run ends as dropped (see endBackgroundRun), whatever is set for its handler.
+ * - It starts again on the new instance when an implementation or a stand-in is set for its handler.
  */
 export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void {
   const { meta } = run;
@@ -96,8 +114,8 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
     for (const [name, ref] of Object.entries(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
       const running = meta.backgroundRuns.get(backgroundRunKey(call, ref));
       const spec = specs[name];
-      // A running run last saw the node as it is where the step started: no committed step since its start changed
-      // its arguments.
+      // A running run last saw the node as it is where the step started. No committed step since its start changed
+      // its arguments, or the run would have restarted then.
       if (
         spec.on === "background" &&
         running !== undefined &&
@@ -117,9 +135,9 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
 }
 
 /**
- * Starts each background run with an implementation that the variant of each node `done`, a committed step, entered
- * declares. Only a committed step gets here, so nothing starts for a refused step, nor for an initial or a start
- * instance, which no step entered.
+ * Starts a background run for each background handler with an implementation that the variant of each node `done`, a
+ * committed step, entered declares. Only a committed step gets here. So nothing starts for a refused step, nor for an
+ * initial or a start instance, which no step entered.
  */
 export function startEnteredBackgroundRuns(run: DispatchRun, done: Step): void {
   for (const call of done.enter) {
@@ -130,11 +148,13 @@ export function startEnteredBackgroundRuns(run: DispatchRun, done: Step): void {
 }
 
 /**
- * Starts the background run `declared` on the node of `call`, an enter or update call of a committed step: its
- * implementation gets the arguments its builder makes from the node's committed instance, with the run's signal (see
- * nodeArgs). Its answer goes to onBackgroundRunAnswered; a throw from either, a rejection, or an answer that no answer
- * factory made (SF053) to onBackgroundRunFailed. The first timedOut declared among its outcomes sets its
- * timer on the flow's timers once the implementation returned (see onBackgroundRunTimedOut).
+ * The start of a background run: runs `declared` on the node of `call`, an enter or update call of a committed step.
+ * - The implementation gets the run's signal and the arguments its builder makes from the node's committed instance
+ *   (see nodeArgs in step.ts).
+ * - Its answer goes to onBackgroundRunAnswered.
+ * - A throw, a rejection, or an answer that no answer factory made (SF053) goes to onBackgroundRunFailed.
+ * - The first timedOut its outcomes declare sets the run's timer on the flow's timers, once the implementation
+ *   returned (see onBackgroundRunTimedOut).
  */
 function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Declared): void {
   const { target, meta } = run;
@@ -180,9 +200,11 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
 }
 
 /**
- * Takes `outcome`, the answer of `backgroundRun`: one after the run's signal aborted (it ended, or its
- * timedOut answered) is dropped, and its DisposableBoxes are disposed; {@link noOutcome} ends the run with no
- * step and no record; any other becomes a step of its own (see answerBackgroundRun).
+ * A background run answered: takes `outcome`, the answer of `backgroundRun`.
+ * - After the run's signal aborted (it ended, or its timedOut answered), the answer is dropped and its DisposableBoxes
+ *   are disposed.
+ * - {@link noOutcome} ends the run with no step and no record.
+ * - Any other answer becomes a step of its own (see takeAnswer).
  */
 function onBackgroundRunAnswered(
   target: object,
@@ -203,13 +225,13 @@ function onBackgroundRunAnswered(
     backgroundRun.finished.resolve({ records: [], result: null });
     return;
   }
-  answerBackgroundRun(target, meta, backgroundRun, outcome);
+  takeAnswer(target, meta, backgroundRun, outcome);
 }
 
 /**
- * Answers the timedOut `name` of `backgroundRun`, which has not answered within `ms`: the outcome, of
- * kind rejected with no data, becomes a step of its own (see answerBackgroundRun), and then the run's signal aborts
- * with a TransitionAborted of kind timeout, so the implementation's answer after this is dropped.
+ * A background run timed out: `backgroundRun` has not answered within `ms`, so the engine answers its timedOut `name`.
+ * The outcome, of kind rejected with no data, becomes a step of its own (see takeAnswer). Then the run's
+ * signal aborts with a TransitionAborted of kind timeout, so the implementation's answer after this is dropped.
  */
 function onBackgroundRunTimedOut(
   target: object,
@@ -225,50 +247,54 @@ function onBackgroundRunTimedOut(
     data: undefined,
     reason: undefined,
   });
-  answerBackgroundRun(target, meta, backgroundRun, outcome);
+  takeAnswer(target, meta, backgroundRun, outcome);
   const reason = `${backgroundRun.call.name}: its background handler ${backgroundRun.ref.id} did not answer within ${ms} ms`;
   backgroundRun.controller.abort(new TransitionAborted("timeout", "SF100", reason));
 }
 
 /**
- * Makes `outcome`, an answer of `backgroundRun`, a step of its own (see foldAnswer), whose result, with
- * the outcome's record, the done() of the send that started the run gets. The DisposableBoxes of the outcome's data
- * that the committed states do not hold are disposed then: its step refused it or did not keep them, or never ran, as
- * the run ended while the answer waited for its turn.
+ * Makes `outcome`, an answer of `backgroundRun`, a step of its own (see sendAnswer). The done() of the send that
+ * started the run gets the step's result and the outcome's record. Then the DisposableBoxes of the outcome's data that
+ * the committed states do not hold are disposed. The step refused them or did not keep them, or it never ran, as the
+ * run ended while the answer waited for its turn.
  */
-function answerBackgroundRun(
-  target: object,
-  meta: StateFlowMeta,
-  backgroundRun: BackgroundRun,
-  outcome: Outcome,
-): void {
+function takeAnswer(target: object, meta: StateFlowMeta, backgroundRun: BackgroundRun, outcome: Outcome): void {
   const message = answerMessage(backgroundRun, outcome);
-  foldAnswer(target, meta, backgroundRun, message)
-    // A string form that throws while the step's changes are logged throws out of its dispatch (see runOk in step.ts).
+  sendAnswer(target, meta, backgroundRun, message)
+    // A state's `.stringRepr()` that throws while the step logs its changes throws out of the dispatch (see runOk in
+    // step.ts).
     .catch((error: unknown) => Verdict.error(error).withSignal(message))
     .then((result) => {
       disposeAnswer(target, meta, backgroundRun, outcome);
-      // A deferred resolves once: when the run ended meanwhile, done() keeps the dropped record endBackgroundRun
-      // gave it.
+      // A deferred resolves once. When the run ended meanwhile, done() keeps the dropped record endBackgroundRun gave
+      // it.
       backgroundRun.finished.resolve({ records: [recordOf(backgroundRun.ref, backgroundRun.call, outcome)], result });
     });
 }
 
 /**
- * Dispatches `message`, the answer of `backgroundRun`, and resolves to the result of its step, or to the end of the
- * transition that step declared. The lock held when the answer comes decides how. Being async, it rejects with what the
- * dispatch throws.
+ * Dispatches `message`, the answer of `backgroundRun`. Resolves to the result of its step, or to the end of the
+ * transition that step declared. The lock held when the answer comes decides how:
+ * - No lock is held: a bare dispatch.
+ * - The lock whose send started the run holds: a send of that lock, so it commits before that lock's release.
+ * - Another lock holds: the first send of a lock of its own, taken behind the holder and the callers queued before it.
+ *   When the flow is disposed by then, the answer gets what every send there gets: Rejected, with no step and no entry
+ *   (see lock).
+ *
+ * In the first two, a pending transition queues the answer as it queues a send (see queueBehindTransition in queue.ts).
+ * A holder of a later lock of the same target that awaits done() of the send that started a background handler waits
+ * forever: the handler's answer waits for that holder's release.
+ * Being async, it rejects with what the dispatch throws.
  */
-async function foldAnswer(
+async function sendAnswer(
   target: object,
   meta: StateFlowMeta,
   backgroundRun: BackgroundRun,
   message: AnswerMessage,
 ): Promise<Result> {
   const holder = meta.lockHolder;
-  // No lock: a bare dispatch (`holder` null), since no caller waits for the lock (a release hands it straight to the
-  // next waiter, see lock in flow.ts). The lock whose send started the run: a send of that lock, so it commits before
-  // that lock's release. Either runs at once, or behind the pending transitions as a send waits there.
+  // With no lock held (`holder` null), no caller waits for the lock either: a release hands it straight to the next
+  // waiter (see lock in flow.ts).
   if (holder === null || holder === backgroundRun.lockId) {
     const result =
       meta.pending.length === 0
@@ -276,13 +302,10 @@ async function foldAnswer(
         : queueBehindTransition(meta, message, () => dispatchAnswer(target, meta, message, holder));
     return result.done();
   }
-  // Another lock: the first send of a lock of its own, taken behind the holder and the callers queued before it. A
-  // holder that awaits the done() of the send that started the run deadlocks: this waits for that holder's release.
   const send = await lock(target);
   try {
-    // lock() made this lock the holder and waited for the pending transitions (see sync), so meta.lockHolder is its id
-    // and nothing queues the answer. On a disposed flow lock() resolves at once, and the answer gets what every send
-    // there gets: Rejected, with no step and no entry (see lock).
+    // lock() made this lock the holder and waited for the pending transitions (see sync in flow.ts). So
+    // meta.lockHolder is its id, and nothing queues the answer. On a disposed flow lock() resolves at once.
     const result = meta.disposed ? send(message) : dispatchAnswer(target, meta, message, meta.lockHolder);
     return await result.done();
   } finally {
@@ -291,14 +314,16 @@ async function foldAnswer(
 }
 
 /**
- * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch: the
- * taps are told it (see newRun), and its step runs on the committed snapshot: the row of the run's variant decides it
- * at the run's node, and other states' rows of its name take it (see {@link reduceOutcome}). Unlike a signal, it is
- * not refused when a declared handler has nothing set (see checkHandlersSet in stand-ins.ts), since it only
- * finishes what a send started. The background runs that step starts join no done(): only the runs a send's steps
- * start do. An answer whose run ended while it waited for its turn, so that it is no longer its node's run, is
- * Ignored: unlike one that arrives after its run ended (see onBackgroundRunAnswered), it was sent already, so its turn
- * has an entry, as every queued send's has.
+ * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch.
+ * - The taps are told it (see newRun in run.ts).
+ * - Its step runs on the committed snapshot. The row of the run's variant decides it at the run's node, and other
+ *   states' rows of its name take it (see reduceOutcome in reducers.ts).
+ * - Unlike a signal, it is not refused when a declared handler has nothing set (see checkHandlersSet in
+ *   stand-ins.ts), since it only finishes what a send started.
+ * - The background runs its step starts join no done(): only the runs a send's steps start do.
+ * - When its run ended while it waited for its turn, it is Ignored (SF095). It was sent already, so its turn has an
+ *   entry, as every queued send's has. An answer that arrives after its run ended has none (see
+ *   onBackgroundRunAnswered).
  */
 function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMessage, lockId: symbol | null): Result {
   const { backgroundRun, outcome } = message[ANSWER];
@@ -317,9 +342,9 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
 }
 
 /**
- * Takes `error`, what `backgroundRun` threw or rejected with: no step runs, the node stays as it is,
- * and the done() of the send that started the run gets a record of kind error. Nothing once the run's signal aborted:
- * it ended, or its timedOut answered.
+ * A background run failed: takes `error`, what `backgroundRun` threw or rejected with. No step runs and the node stays
+ * as it is. The done() of the send that started the run gets a record of kind error. Does nothing once the run's
+ * signal aborted: it ended, or its timedOut answered.
  */
 function onBackgroundRunFailed(meta: StateFlowMeta, backgroundRun: BackgroundRun, error: unknown): void {
   if (backgroundRun.controller.signal.aborted) {
@@ -334,9 +359,8 @@ function onBackgroundRunFailed(meta: StateFlowMeta, backgroundRun: BackgroundRun
 }
 
 /**
- * Ends `backgroundRun` unanswered, with `reason`: the done() of the send that started it gets a record
- * of kind dropped, an answer after this is dropped, and the run's signal aborts last, so its listeners find the run
- * ended.
+ * A background run ends unanswered, with `reason`. The done() of the send that started it gets a record of kind
+ * dropped, and an answer after this is dropped. The run's signal aborts last, so its listeners find the run ended.
  */
 export function endBackgroundRun(meta: StateFlowMeta, backgroundRun: BackgroundRun, reason: TransitionAborted): void {
   meta.timers.clearTimeout(backgroundRun.timer);
@@ -351,8 +375,8 @@ export function endBackgroundRun(meta: StateFlowMeta, backgroundRun: BackgroundR
   backgroundRun.controller.abort(reason);
 }
 
-/** Disposes the DisposableBoxes that the data of `outcome`, an answer of `backgroundRun`, holds and the
- * committed states do not hold. */
+/** Disposes the DisposableBoxes that the data of `outcome`, an answer of `backgroundRun`, holds and the committed
+ * states do not hold. */
 function disposeAnswer(target: object, meta: StateFlowMeta, backgroundRun: BackgroundRun, outcome: Outcome): void {
   const carried = [{ call: backgroundRun.call, name: outcome.name, data: outcome.data }];
   disposeCarried(meta, [], carried, prepareSnapshot(target, meta));
@@ -360,11 +384,12 @@ function disposeAnswer(target: object, meta: StateFlowMeta, backgroundRun: Backg
 
 /**
  * `result`, the result of a send whose steps start the background runs `started`, as a result whose done() also waits
- * for each of them to finish (see BackgroundRun.finished), and resolves to the merge of its own outcome with the result
- * of each answer's step, carrying the records of what it waited for, then for each run its record and those of its
- * answer's step (see Result.done); `result` itself when it started none and no end of its transitions is still to come.
- * `started` is read once those ends ran, since an end that commits after the send returned adds the runs it starts to
- * it (see DispatchRun.backgroundRuns in run.ts).
+ * for each run to finish (see BackgroundRun.finished). Its done() resolves to the merge of its own outcome with the
+ * result of each answer's step (see Result.done). Its records come in order: those of what it waited for, then, per
+ * run, the run's record and those of its answer's step.
+ * - It is `result` itself when the send started no run and no end of its transitions is still to come.
+ * - `started` is read once those ends ran: an end that commits after the send returned adds the runs it starts (see
+ *   DispatchRun.backgroundRuns in run.ts).
  */
 export function awaitBackgroundRuns(result: Result, started: readonly BackgroundRun[]): Result {
   if (started.length === 0 && result.kind !== ResultKind.InTransition) {
@@ -386,8 +411,7 @@ export function awaitBackgroundRuns(result: Result, started: readonly Background
   return result.awaiting(final);
 }
 
-/** The message that carries `outcome`, an answer of `backgroundRun`, to its step (see
- * AnswerMessage). */
+/** The message that carries `outcome`, an answer of `backgroundRun`, to its step (see AnswerMessage). */
 function answerMessage(backgroundRun: BackgroundRun, outcome: Outcome): AnswerMessage {
   const name = `${backgroundRun.ref.id}:${outcome.name}`;
   return Object.freeze({

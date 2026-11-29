@@ -38,7 +38,7 @@ export type DispatchRun = {
   /** The changes the run's step committed, as the engine commits them; unset while nothing committed. */
   changes?: readonly StateChange[];
   /** The id of the lock whose send made the run, null for a bare dispatch; a queued send keeps the id it was queued
-   * under. The background runs its steps start fold under that lock while it is held (see foldAnswer in
+   * under. The background runs its steps start fold under that lock while it is held (see sendAnswer in
    * background.ts). */
   lockId: symbol | null;
   /** The background runs its steps started, which the done() of its result waits for (see awaitBackgroundRuns in

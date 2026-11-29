@@ -226,6 +226,61 @@ describe("FlowConfig.timers", () => {
     expect((await started.done()).message).toBe("aborted by stop");
   });
 
+  it("one abort of two transitions moves both deadlines to its wait before it aborts either signal, so a timer that falls due in one work's abort listener ends no transition", async () => {
+    vi.useFakeTimers();
+    const clock = new ManualClock();
+    /** A job like `job`, named `name`, whose transition into done times out after 100 ms. */
+    function twin(name: string) {
+      const state = defineState<{ n: number }>()
+        .name(name)
+        .signals({ start, stop })
+        .variant("idle", { initial: true })
+        .variant("running", { transitional: true })
+        .variant("done", {
+          async: true,
+          // No outcome: its work never answers, and a flow allows one outcome of a name.
+          handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } },
+        })
+        .variant("failed")
+        .variant("stopped")
+        .build();
+      defineFlow(state.idle, {
+        signals: {
+          start: (s) => StateResult.transition(state.done(s), state.running(s), state.failed(s), { timeoutMs: 100 }),
+        },
+      });
+      defineFlow(state.running, { signals: { stop: (s) => state.stopped(s) } });
+      return state;
+    }
+    const a = twin("a");
+    const b = twin("b");
+    // Whichever signal aborts first, its listener runs the clock past both deadlines.
+    const work = (_args: object, { signal: s }: { signal: AbortSignal }) => {
+      s.addEventListener("abort", () => clock.advance(100));
+      return new Promise<never>(() => {});
+    };
+    const target = { a: { n: 0 }, b: { n: 0 } };
+    applyFlow(
+      target,
+      [a, b],
+      (sm) => {
+        sm.addHandler(a.done.handlers.work, work);
+        sm.addHandler(b.done.handlers.work, work);
+      },
+      { timers: clock },
+    );
+    const states = target as unknown as { a: StateInstance<{ n: number }>; b: StateInstance<{ n: number }> };
+    await using send = await lock(target);
+    const started = send(start());
+
+    expect((await send(stop(), { abort: true }).done()).kind).toBe(ResultKind.OK);
+    expect(stateVar(states.a)).toBe(a.stopped);
+    expect(stateVar(states.b)).toBe(b.stopped);
+    const original = await started.done();
+    expect(original.kind).toBe(ResultKind.Rejected);
+    expect(original.message).toBe("aborted by stop");
+  });
+
   it("declared events and subscribers are delivered on turns of the flow's timers", async () => {
     const clock = new ManualClock();
     const target = make(clock, never);

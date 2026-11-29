@@ -2,6 +2,17 @@
  * The abort of pending declared transitions (DispatchOptions.abort): which transitions an abort's answers end, its wait
  * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
  * calls abortTransition from dispatch and from a lock's send.
+ *
+ * The words it takes from other modules:
+ * - a declared transition, its declaring node, temp state, work and deadline (transition.ts).
+ * - a run (run.ts): one dispatch, from its reducers to its last commit, with the log entry it writes.
+ * - an answer (reducers.ts): what one reducer decided for its node, with the node's instance before the signal. The
+ *   decided tree (reducers.ts, Decided) holds the answers at their nodes.
+ * - a plan (plan.ts): what a dispatch's reducers decided, with its first step.
+ * - the tempFace (plan.ts): the committed snapshot with every declaring node at its temp state and every other answer
+ *   at its next state.
+ * - to adopt (tree.ts): to put an answer onto its node as a step has changed that node since its reducer ran.
+ * - the queue (queue.ts): the sends made while a transition is pending. They run once none is.
  */
 import { awaitBackgroundRuns } from "./background";
 import { type DispatchOptions, prepareSnapshot, type StateFlowMeta } from "./meta";
@@ -12,19 +23,30 @@ import { Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, NOTHING_ABORTED, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
-import { runPlan, type Transition, workRecords } from "./transition";
+import { moveDeadlineToWait, runPlan, type Transition, workRecords } from "./transition";
 import { adopt, face, instanceAt, type Path, pathName, within } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
 /**
- * Aborts the pending transitions that `signal`'s answers answer for (see {@link answeredBy}), its reducers run on the
- * committed snapshot, which holds each pending transition's temp. Accepted, the signal of each aborted transition's
- * work aborts with a TransitionAborted of kind aborted, "aborted by <signal>", and the abort waits for each one's work,
- * no longer than what is left of its timeout, then runs its own dispatch (see {@link completeAbort}). The transitions
- * it leaves pending go on meanwhile and end on their own.
+ * Aborts the pending transitions that the answers of `signal` answer for (see answeredBy). Its reducers run on the
+ * committed snapshot, which holds each pending transition's temp state.
  *
- * @returns A pending result of the abort's own dispatch; or, refused, a Rejected or an Error, and every transition
- *   continues.
+ * Refused, it commits nothing and every transition continues:
+ * - SF036: another abort is in progress.
+ * - SF037: its reducers ignore it, or their answers change nothing.
+ * - SF038: a reducer refuses it.
+ * - SF039: its plan is an Error, such as a reducer's throw or an answer that would leave a transitional variant.
+ * - SF098: its answers answer for no pending transition.
+ *
+ * Accepted:
+ * - The signal of each aborted transition's work aborts with a TransitionAborted of kind aborted, "aborted by
+ *   <signal>". The work's listeners run inside that call. A send they make queues behind the abort, a second abort is
+ *   refused (SF036), and a disposeFlow ends the transitions with no step.
+ * - The abort waits for each work, no longer than what is left of its timeout.
+ * - Then it runs its own dispatch (see completeAbort).
+ * - The transitions it leaves pending go on meanwhile and end on their own.
+ *
+ * @returns A pending result of the abort's own dispatch; or, refused, a Rejected or an Error.
  */
 export function abortTransition(
   target: object,
@@ -51,7 +73,7 @@ export function abortTransition(
     if (plan.kind === ResultKind.Ignored) {
       refusal = Verdict.rejected("SF037", `${name} changes nothing; the transition continues`);
     } else if (plan.kind === ResultKind.Rejected) {
-      // A refusal may carry no message (`StateResult.rejected("")`); the signal's name then says what was refused.
+      // A refusal may carry no message (`StateResult.rejected("")`). The signal's name then says what was refused.
       refusal = Verdict.rejected("SF038", `${plan.message ?? `${name} was rejected`}; the transition continues`);
     } else {
       // An Error result always carries an Error: every way to build one goes through toError (result.ts). Its
@@ -77,37 +99,34 @@ export function abortTransition(
   run.aborted = aborted;
   run.collector.setAborted(aborted.map((t) => pathName(t.declared.node.path)));
   meta.aborting = { transitions: aborted, answers: plan.reduction.answers };
-  // Each waits for its own work, no longer than what is left of its own timeout: only its timer knows that on the
-  // flow's timers, so from here its deadline ends this wait instead of the transition. Every `onDeadline` is replaced
-  // before the first abort() runs a work's listeners, so a timer that fires in one of them ends a wait, not a
-  // transition.
+  // 1. Each wait ends when its work settles or at its deadline. Every deadline moves to its wait before any signal
+  //    aborts, so a timer that falls due in a work's abort listener ends a wait, not a transition (timers.spec.ts,
+  //    "one abort of two transitions ...").
   const waits = aborted.map((t) => {
-    const deadline = new Promise<void>((resolve) => {
-      t.onDeadline = resolve;
-    });
-    // `t.promise` resolves during the wait only through disposeFlow (the work's result is dropped while aborting),
-    // and then the work no longer matters.
+    const deadline = moveDeadlineToWait(t);
+    // `t.promise` resolves during the wait only through disposeFlow (onWorkSettled leaves a work's result to the
+    // abort meanwhile). Then the work no longer matters.
     return Promise.race([t.settled, deadline, t.promise]).then(() => {
       // When the work won, the timer would otherwise keep the event loop or a simulated clock busy until the deadline.
       meta.timers.clearTimeout(t.timer);
     });
   });
-  // abort() runs the work's abort listeners inside the call. A send they make queues behind the abort, a second
-  // abort meets `aborting`, and a disposeFlow ends the transitions with no step.
+  // 2. Each aborted work's signal aborts, and its listeners run inside abort().
   const reason = new TransitionAborted("aborted", "SF040", `aborted by ${name}`);
   for (const t of aborted) {
     t.controller.abort(reason);
   }
-
+  // 3. Once every wait ended, the abort's own dispatch runs.
   const outcome = Promise.all(waits).then(() => completeAbort(aborted, plan, run, reason));
   return Verdict.pending(outcome).withSignal(signal);
 }
 
 /**
- * The transitions of `pending` that `reduction`, an abort's, answered for. An answer answers for the transition of the
- * deepest pending node at or above it, so an answer inside a temp answers for that temp's transition and not for that
- * of a pending node above it. It also answers for each pending node it replaces or removes (see {@link replaces}),
- * whose transition could not end at a node that is gone.
+ * The transitions of `pending` that `reduction`, an abort's, answered for:
+ * - An answer answers for the transition of the deepest pending node at or above it. So an answer inside a temp state
+ *   answers for that temp state's transition, and not for that of a pending node above it.
+ * - It also answers for each pending node it replaces or removes (see replaces in plan.ts), whose transition could not
+ *   end at a node that is gone.
  */
 function answeredBy(reduction: Reduction, pending: readonly Transition[]): Transition[] {
   const owners = reduction.answers.map(({ node }) => deepestAt(node.path, pending));
@@ -129,11 +148,13 @@ function pathsOf(transitions: readonly Transition[]): string {
 }
 
 /**
- * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed: each of
- * `aborted` ends Rejected "aborted by <signal>", its declared handlers' records carrying `reason` (see
- * {@link workRecords}), the abort's entry lists every work of theirs as dropped, and the abort's own dispatch runs its
- * plan put on what committed during the wait (see {@link adoptReduction}): a transition the abort left pending may have
- * ended meanwhile. When disposeFlow ran during the wait, no step runs.
+ * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed:
+ * - Each of `aborted` ends Rejected "aborted by <signal>". Its handlers' records carry `reason` (see workRecords in
+ *   transition.ts).
+ * - The abort's entry lists every work of theirs as dropped.
+ * - The abort's own dispatch runs its plan, put on what committed during the wait (see adoptReduction). A transition
+ *   the abort left pending may have ended meanwhile.
+ * - When disposeFlow ran during the wait, no step runs.
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
@@ -168,7 +189,7 @@ function completeAbort(
         `dropped after abort: ${work.result ?? "unsettled"}`,
       );
     }
-    t.dropped = true;
+    t.worksLoggedByAbort = true;
   }
   run.works = aborted.flatMap((t) => t.works);
   const committed = prepareSnapshot(target, meta);
@@ -185,52 +206,56 @@ function completeAbort(
     // As for any send, the abort's done() waits for the background runs its own steps started.
     outcome = awaitBackgroundRuns(result, run.backgroundRuns).done();
   } catch (err) {
-    // The step threw before its commit (a string form that throws while its changes are logged); no caller is on
-    // the stack to take it.
+    // A state's `.stringRepr()` that throws while the step logs its changes stops it before its commit. No caller is
+    // on the stack to take the throw.
     outcome = Verdict.error(err).withSignal(signal);
   }
-  // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending; the last
-  // end drains.
+  // Does nothing while a transition is pending, one the abort's reducers declared or one it left pending. The last
+  // end drains then.
   drainQueue(meta);
   return outcome;
 }
 
 /**
- * `reduction`, an accepted abort's, with each answer put on `committed`, what committed during the abort's wait, as an
- * end is put on what committed last (see adoptAt in plan.ts): its node's instance in `committed` becomes its instance
- * before, and its next, temp and failed take what they share with the instance the reducer ran on from that one (see
- * {@link adopt}). No reducer runs again, and the checks made when the abort was accepted still hold: what commits
- * during the wait is the ends of the transitions the abort left pending, each of which changes only its own node, which
- * these answers keep (or they would have answered for it, see answeredBy), and the other states' answers in those
- * ends, which may not decide a node these answers decide (see findAnswerError in step.ts). So each answer's node
- * stands as the reducer saw it, or holds an end below it, which the answer then keeps.
+ * `reduction`, an accepted abort's, with each answer put on `committed`, what committed during the abort's wait (see
+ * adoptNode). No reducer runs again: what commits during the wait changes an answer's node only below it, which the
+ * answer keeps (merged-transitions.spec.ts, "a transition it leaves pending may end while it waits for the work it
+ * aborts").
  */
 function adoptReduction(reduction: Reduction, committed: FlowSnapshot): Reduction {
   const answers: Answer[] = [];
-  const put = (was: Decided): Decided => {
-    const node: Decided = { path: was.path, answer: null, below: [] };
-    const answer = was.answer;
-    if (answer !== null) {
-      const before = instanceAt(committed, was.path) as StateInstance;
-      const onCommitted = (x: StateInstance) => adopt(x, answer.before, before);
-      node.answer = {
-        ...answer,
-        node,
-        before,
-        next: onCommitted(answer.next),
-        failed: answer.failed === undefined ? undefined : onCommitted(answer.failed),
-        transition:
-          answer.transition === null ? null : { ...answer.transition, temp: onCommitted(answer.transition.temp) },
-      };
-      answers.push(node.answer);
-    }
-    node.below = was.below.map(({ position, decided }) => ({ position, decided: put(decided) }));
-    return node;
-  };
-  const decided = new Map([...reduction.decided].map(([state, was]) => [state, put(was)]));
+  const decided = new Map([...reduction.decided].map(([state, was]) => [state, adoptNode(was, committed, answers)]));
   return {
     decided,
     answers,
     declared: answers.filter((answer): answer is DeclaredAnswer => answer.transition !== null),
   };
+}
+
+/** `was`, one node of an abort's decided tree, put on `committed` with the nodes below; its answers go to `answers`. */
+function adoptNode(was: Decided, committed: FlowSnapshot, answers: Answer[]): Decided {
+  // `node` is made before its answer and the nodes below, since its answer points back at it.
+  const node: Decided = { path: was.path, answer: null, below: [] };
+  const answer = was.answer;
+  if (answer !== null) {
+    // The node's instance in `committed` becomes the answer's instance before, `before`. Each of the answer's states
+    // takes from `before` what it shares with `answer.before` (see adopt in tree.ts), as an end does.
+    const before = instanceAt(committed, was.path) as StateInstance;
+    const adoptOntoBefore = (state: StateInstance) => adopt(state, answer.before, before);
+    node.answer = {
+      ...answer,
+      node,
+      before,
+      next: adoptOntoBefore(answer.next),
+      failed: answer.failed === undefined ? undefined : adoptOntoBefore(answer.failed),
+      transition:
+        answer.transition === null ? null : { ...answer.transition, temp: adoptOntoBefore(answer.transition.temp) },
+    };
+    answers.push(node.answer);
+  }
+  node.below = was.below.map(({ position, decided }) => ({
+    position,
+    decided: adoptNode(decided, committed, answers),
+  }));
+  return node;
 }

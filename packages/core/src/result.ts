@@ -198,9 +198,9 @@ export abstract class Result {
    * outcome above with the result of each answer's fold. Its `outcomes` hold the records of the send's step (a
    * transition's temp step), of each end, and then, per background handler in the order they started, the handler's own
    * record and those of its fold's step. Background handlers that a fold started are not waited for. An answer folds
-   * under the lock whose send started its handler while that lock is held, so done() awaited inside that lock resolves;
-   * awaited under a later lock of the same target, it waits for that lock's release and never resolves, as settled()
-   * does under one's own lock.
+   * under the lock whose send started its handler while that lock is held, so done() awaited inside that lock resolves.
+   * A holder of a later lock of the same target that awaits done() of the send that started a background handler waits
+   * forever: the handler's answer waits for that holder's release. settled() under one's own lock waits forever too.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
