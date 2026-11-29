@@ -180,26 +180,44 @@ describe("nested states declared", () => {
     expect(target.team.lead).toBeUndefined();
   });
 
-  it("building an instance reads each prop's own data and never calls a getter the parser defines, as the tree reads it", () => {
+  it("building an instance freezes deep the data a getter the parser defines returns", () => {
+    const derived = { list: [{ text: "lead" }] };
+    const note = defineState<{ readonly derived: { list: { text: string }[] } }>()
+      .name("note")
+      .variant("on", { initial: true })
+      .parser(() => ({
+        get derived() {
+          return derived;
+        },
+      }))
+      .build();
+
+    // The parser derives `derived`, whatever is given for it.
+    note.on({ derived: { list: [] } });
+
+    expect(Object.isFrozen(derived.list[0])).toBe(true);
+  });
+
+  it("a nested state inside the data a getter the parser defines returns throws SF079, as inside any prop's data", () => {
     const member = defineMember();
-    type Member = InstanceOf<typeof member>;
-    let reads = 0;
-    const team = defineState<{ members: Items<typeof member, number>; readonly first: Member | undefined }>()
+    const team = defineState<{ members: Items<typeof member, number>; readonly firsts: unknown[] }>()
       .name("team")
       .holds({ members: member })
       .variant("on", { initial: true })
       .parser((p) => ({
         members: (p as { members: Items<typeof member, number> }).members,
-        get first(): Member | undefined {
-          reads++;
-          return this.members.get(1);
+        get firsts(): unknown[] {
+          return [this.members.get(1)];
         },
       }))
       .build();
+    const members = member.items<number>().with(1, member.waiting({ id: 1 }));
 
-    team.on({ members: member.items<number>().with(1, member.waiting({ id: 1 })), first: undefined });
-
-    expect(reads).toBe(0);
+    // The parser derives firsts, whatever is given for it.
+    expect(() => team.on({ members, firsts: [] })).toThrow(
+      `State prop \`firsts\` holds member.waiting(id=1) inside its data; ` +
+        `a nested state goes directly in a prop, as an instance or in Items (def.items()).${suffix("SF079")}`,
+    );
   });
 
   it("the nodes of a declaring state come in the order of its props, not of its declaration", async () => {

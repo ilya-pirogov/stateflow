@@ -34,7 +34,16 @@ import {
   type StateDefinition,
   type StateInstance,
 } from "./state";
-import { DEF, type FAILURE, OUTCOME_ROWS, SIGNAL_REDUCERS, SNAPSHOT, VARIANT } from "./symbols";
+import {
+  ANSWER_ROWS,
+  DEF,
+  FACT_REDUCERS,
+  type FAILURE,
+  FOLD_ROWS,
+  SIGNAL_REDUCERS,
+  SNAPSHOT,
+  VARIANT,
+} from "./symbols";
 import {
   above,
   below,
@@ -302,18 +311,17 @@ type Reducible = {
  * The rows of one top-level state's tree, by name, each name's in pre-order (see {@link addReducers}). They stay right
  * while the state holds `top` and no record in `unfilledRecords` is frozen:
  * - an instance is frozen and holds the same nested states for life;
- * - defineFlow may fill a variant's records after its instances exist. It fills its signal record and its outcome
- *   record together, once, and freezes each as it fills it. So a frozen record is a filled one, and an unfrozen
- *   signal record marks both as unfilled.
+ * - defineFlow may fill a variant's records after its instances exist. It fills them together, once, and freezes
+ *   them. So a frozen record is a filled one, and an unfrozen signal record marks them all as unfilled.
  */
 export type TreeReducers = {
   /** The top-level instance whose tree was walked. */
   top: StateInstance;
   /** The signal records of the tree that defineFlow had not filled yet when the tree was walked. */
   unfilledRecords: readonly object[];
-  /** The signal reducers, by signal name. */
+  /** The rows of signals and facts, by message name: the engine reduces a fact as a signal. */
   signals: Record<string, Reducible[]>;
-  /** The rows by which a variant takes outcomes, by outcome name. */
+  /** The rows that decide a step by an outcome, by outcome name (ANSWER_ROWS in symbols.ts). */
   outcomes: Record<string, Reducible[]>;
 };
 
@@ -340,7 +348,8 @@ function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state:
     }
     const node = { instance, path, parent, key };
     addReducers(signals, variant[SIGNAL_REDUCERS], node);
-    addReducers(outcomes, variant[OUTCOME_ROWS], node);
+    addReducers(signals, variant[FACT_REDUCERS], node);
+    addReducers(outcomes, variant[ANSWER_ROWS], node);
     for (const position of childPositions(instance)) {
       visit(valueAt(instance, position) as StateInstance, below(path, position), instance, positionKey(position));
     }
@@ -351,11 +360,10 @@ function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state:
   return tree;
 }
 
-/** Adds each row of `records`, a variant's signal reducers or its rows of outcomes, to `byName`, with its node. */
+/** Adds each row of `records`, one of a variant's records of rows by name, to `byName`, with its node. */
 function addReducers(byName: Record<string, Reducible[]>, records: object, node: Omit<Reducible, "reducer">): void {
   const reducers = records as Readonly<Record<string, Reducible["reducer"]>>;
-  // The record has no prototype (a variant gets it from build()), so for-in visits its own names only; and no symbol,
-  // so FAILURE's reducer, which the engine runs only for a failed step's own nodes, has no list.
+  // The record has no prototype (a variant gets it from build()), so for-in visits its own names only.
   for (const name in reducers) {
     byName[name] ??= [];
     byName[name].push({ ...node, reducer: reducers[name] });
@@ -662,7 +670,7 @@ function foldOne(snapshot: FlowSnapshot, { call, name, data }: OutcomeToFold): S
   // How messages name the reducer: FAILURE is a symbol, whose string form would read Symbol(FAILURE).
   const label = typeof name === "string" ? name : "FAILURE";
   const where = `${call.name}: the row ${label} of ${String(variant)}`;
-  const reducer = variant[OUTCOME_ROWS][name];
+  const reducer = variant[FOLD_ROWS][name];
   if (reducer === undefined) {
     return Verdict.error(new StateFlowError("SF062", `${call.name}: ${String(variant)} has no row for ${label}`));
   }

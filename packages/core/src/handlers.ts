@@ -83,7 +83,7 @@ export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Unt
  * names it, a HandlerCall's `name`), in the order the variant declares them. Each comes with what runs for it:
  * - while the target's stand-in is in force, a call of what the stand-in gives for it at that moment on that node;
  * - otherwise, the implementation the target's setup registered.
- * A handler with neither is left out (see the case below).
+ * A handler with neither is left out.
  */
 export function declaredFor(
   sources: { readonly implementations: Implementations; readonly handlersReplacedBy: StandIn | null },
@@ -98,11 +98,12 @@ export function declaredFor(
       const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
       const implementation: Untyped | undefined =
         standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref, { on, path })(args, tools);
-      // A send checks that every declared handler is set before its step runs (checkHandlersSet in stand-ins.ts).
-      // A transition's end or a background answer has no caller to throw to, and finishes what a send started with
-      // what is set then, so the handler is skipped. The target's next send throws for it (SF103).
-      const standInRemovedWhileAnswerDue = implementation === undefined;
-      return standInRemovedWhileAnswerDue ? [] : [{ ref, spec, implementation }];
+      // No stand-in is in force and no implementation is registered. A send checks before its step runs that every
+      // declared handler is set (checkHandlersSet in stand-ins.ts). So this happens only where a stand-in was disposed
+      // after a send started a transition or a background run. Its end or its answer has no caller to throw to, so the
+      // handler is skipped, and the target's next send throws for it (SF103).
+      const nothingSet = implementation === undefined;
+      return nothingSet ? [] : [{ ref, spec, implementation }];
     });
 }
 
@@ -115,8 +116,8 @@ export interface StateManager {
   /**
    * Registers `implementation` for the declared handler `handler`, `state.variant.handlers.<name>`, typed from its
    * declaration (see {@link Implementation}). Every handler the flow declares needs one, or a stand-in (see
-   * replaceHandlers). Otherwise the target's first send throws, naming each handler that has none (checkHandlersSet in
-   * stand-ins.ts).
+   * replaceHandlers). Otherwise a send throws before its step runs, naming each handler that has none (checkHandlersSet
+   * in stand-ins.ts).
    * @throws StateFlowError SF094 when the handler has an implementation on this target already
    */
   addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
@@ -144,7 +145,7 @@ export function stateManager(implementations: Implementations): StateManager {
  * - an Error for a promise (SF050), since these handlers are synchronous.
  * @throws StateFlowError SF053 for a value that no answer factory of the handler made (see checkedOutcome)
  */
-export function stepResult(answered: unknown, handlerName: string): Result {
+export function stepResult(answered: unknown, handlerId: string): Result {
   // A stand-in answers for any handler, and a handler may declare no outcome that changes nothing (only outcomes with
   // data, or only refusals), so a stand-in that must do nothing answers noOutcome.
   if (isNoOutcome(answered)) {
@@ -157,11 +158,11 @@ export function stepResult(answered: unknown, handlerName: string): Result {
     return Verdict.error(
       new StateFlowError(
         "SF050",
-        `Handler '${handlerName}' returned a promise; enter, exit, update and call handlers are synchronous`,
+        `Handler '${handlerId}' returned a promise; enter, exit, update and call handlers are synchronous`,
       ),
     );
   }
-  return HandlerResult.of(checkedOutcome(answered, handlerName));
+  return HandlerResult.of(checkedOutcome(answered, handlerId));
 }
 
 /**
@@ -175,13 +176,13 @@ export function stepResult(answered: unknown, handlerName: string): Result {
 export function transitionResult(
   invoke: () => unknown,
   take: (answered: unknown) => Result,
-  handlerName: string,
+  handlerId: string,
 ): Promise<Result> {
   try {
     const returned = invoke();
     if (!isThenable(returned)) {
       return Promise.resolve(
-        Verdict.error(new StateFlowError("SF052", `Transition handler '${handlerName}' returned no promise`)),
+        Verdict.error(new StateFlowError("SF052", `Transition handler '${handlerId}' returned no promise`)),
       );
     }
     return Promise.resolve(returned)

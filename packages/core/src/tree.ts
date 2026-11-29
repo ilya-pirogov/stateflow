@@ -99,7 +99,7 @@ export function pathName(path: Path): string {
 
 /**
  * The value `x` holds in its own data property `prop`; undefined for a getter. A getter is a value the parser derived
- * from the props. The engine never calls it, so it is no position, and a rebuild keeps it.
+ * from the props. The tree never calls it: it is no position, and a rebuild keeps it.
  */
 function heldIn(x: object, prop: string): unknown {
   return Object.getOwnPropertyDescriptor(x, prop)?.value;

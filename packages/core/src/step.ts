@@ -61,7 +61,7 @@ import {
 import { type AskedCall, HandlerResult, mergeResults, Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish } from "./run";
 import type { FailureData, FlowSnapshot, StateInstance } from "./state";
-import { DEF, FAILURE, OUTCOME_ROWS, VARIANT } from "./symbols";
+import { DEF, FAILURE, FOLD_ROWS, VARIANT } from "./symbols";
 import { taps, tellTaps } from "./taps";
 import type { Transition } from "./transition";
 import {
@@ -189,7 +189,7 @@ function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
     (call) => originOf(call.instance) !== originOf(instanceAt(step.from, call.path) as StateInstance),
   );
   return [...replaced, ...step.enter].flatMap((call) =>
-    FAILURE in call.instance[VARIANT][OUTCOME_ROWS] ? [{ call, name: FAILURE, data }] : [],
+    FAILURE in call.instance[VARIANT][FOLD_ROWS] ? [{ call, name: FAILURE, data }] : [],
   );
 }
 
@@ -261,6 +261,13 @@ const MAX_STEP_ROUNDS = 100;
  * its arguments. So what it does at once must bear a second call. A release that must happen once waits for the
  * commit in a commit delegate (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state
  * holds.
+ *
+ * A fold is a change like a row's answer. So an update handler whose builder reads what its own row writes runs once
+ * more, in the next round:
+ * - When another state takes its outcome, that run's answer would decide that state a second time, and the step is
+ *   refused (SF030, findAnswerError).
+ * - A row that changes on every answer what the builder reads (a list it appends to, a counter) never settles. After
+ *   MAX_STEP_ROUNDS rounds an ordinary step is refused, and a failed step commits what its last round left (SF104).
  *
  * @returns What it committed, with the failed step's refusal; or, refused, nothing committed and what it carried.
  * @throws What a state's `.stringRepr()` function throws while the step logs its changes (see logChanges), before the

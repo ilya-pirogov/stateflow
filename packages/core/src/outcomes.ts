@@ -123,13 +123,9 @@ interface EnterSpec<TProps = any, TDefs = any> {
  *   change; on the new instance it is the handler's Error.
  * - Its builder gets the node alone: its instance and its key (see KeyContext). A value of another state reaches it
  *   through the node's props, by a row.
- * - Its outcomes act as an enter handler's (see {@link EnterSpec}). A fold is a change like a row's answer, so a
- *   handler whose builder reads what its own row writes runs once more in the same step.
- * - When another state takes the outcome of such a handler, the run once more would decide that state a second time,
- *   and the step is refused (SF030). Keep what the row writes out of the arguments.
- * - A row that changes on every answer what the builder reads (a list it appends to, a counter) makes the handler run
- *   again without end. After 100 runs an ordinary step is refused, and a failed step commits what the last run left
- *   (SF104, see runStep).
+ * - Its outcomes act as an enter handler's (see {@link EnterSpec}).
+ * - A handler whose builder reads what its own row writes runs again after the fold: keep that out of the arguments
+ *   (see runStep in step.ts).
  */
 export interface UpdateSpec<TProps = any> {
   readonly on: "update";

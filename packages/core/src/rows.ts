@@ -119,6 +119,9 @@ type RowRequired<O> = {
 type OtherOutcomeRows<V> = {
   // The index also covers the names of the variant's background rows (see BackgroundRows), so it is typed as one, which
   // may answer a call. Its data is never: any annotation of the data fits, and without one there is nothing to read.
+  // Any name may be another state's outcome, so a mistyped name compiles here. Examples:
+  // - `lti` for the lamp's `lit` is still caught: lit's row is then missing, and FoldRows requires it.
+  // - `nothingAskd` for live's `nothingAsked` is not: that row is optional (see RowRequired).
   readonly [name: string]: BackgroundRow<V, never>;
 };
 

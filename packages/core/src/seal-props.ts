@@ -1,6 +1,6 @@
 /**
- * Sealing an instance's props: the factory freezes their data and checks the nested states they hold, before it makes
- * the instance (factory in state.ts).
+ * Sealing an instance's props: their data is frozen and the nested states they hold are checked, before the instance
+ * is made (makeInstance in state.ts).
  *
  * Its words: a nested state (tree.ts, and `.holds()` of the state builder); an Items (collections.ts); a Box (box.ts).
  */
@@ -117,22 +117,25 @@ function checkHeld(variant: StateVariant, prop: string, value: StateInstance | I
 }
 
 /**
- * Seals the props `inst` that `variant`'s parser returned. The factory calls it after the parser, and freezes `inst`
- * itself afterwards. For each own enumerable prop:
- * - a state instance or an Items held directly is a nested state, built and frozen already: it is checked against
- *   what `variant` declares it holds (see checkHeld);
+ * Seals the props `inst` that `variant`'s parser returned. makeInstance in state.ts calls it after the parser, and
+ * freezes `inst` itself afterwards. For each own enumerable prop, read by its value (a getter the parser defines is
+ * called once):
+ * - a state instance or an Items held directly in a data property is a nested state, built and frozen already: it is
+ *   checked against what `variant` declares it holds (see checkHeld). One a getter returns is not checked;
  * - any other data is frozen in place, deep except under a value that is frozen already (see freezeValue). A nested
  *   state deeper in it is refused.
- * Each prop is read from its own data property, as the tree reads a position (heldIn in tree.ts). A getter the parser
- * defines is never called: it is a value derived from the props, no position, and holds no data to seal. So what it
- * returns is neither frozen nor checked (SF078, SF079, SF102). Inside a prop's data, the walks read values plainly.
  */
 export function sealProps(variant: StateVariant, inst: object): void {
   const seen = new WeakSet<object>();
   for (const key of Object.keys(inst)) {
-    const value: unknown = Object.getOwnPropertyDescriptor(inst, key)?.value;
+    const value: unknown = (inst as Record<string, unknown>)[key];
     if (isState(value) || isItems(value)) {
-      checkHeld(variant, key, value);
+      // A getter's value is data the instance hands out, frozen and checked as data, but no place in the tree: the
+      // tree reads a position from a data property only (heldIn in tree.ts). So a nested state a getter returns holds
+      // no node and is not checked against `.holds()`.
+      if (Object.getOwnPropertyDescriptor(inst, key)?.get === undefined) {
+        checkHeld(variant, key, value);
+      }
     } else {
       freezeValue(key, value, seen);
     }

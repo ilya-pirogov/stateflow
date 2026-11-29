@@ -11,11 +11,25 @@ export const VARIANT = Symbol.for("VARIANT");
 export const SIGNALS = Symbol.for("SIGNALS");
 /** On a definition: the facts it takes, by name, as `.facts()` listed them. */
 export const FACTS = Symbol.for("FACTS");
-/** On a variant: its signal reducers, set once by defineFlow. */
+/** On a variant: the rows of the signals its state takes, by name, set once by defineFlow. */
 export const SIGNAL_REDUCERS = Symbol.for("SIGNAL_REDUCERS");
-/** On a variant: its rows of outcomes, set once by defineFlow, which fold its handlers' outcomes with data into an
- * entered or updated instance, FAILURE into a failed one, and take other states' outcomes of their names. */
-export const OUTCOME_ROWS = Symbol.for("OUTCOME_ROWS");
+/** On a variant: the rows of the facts its state takes, by name, set once by defineFlow. */
+export const FACT_REDUCERS = Symbol.for("FACT_REDUCERS");
+/**
+ * On a variant: its fold rows, by outcome name, set once by defineFlow. Each returns the node in its variant, with data
+ * folded in:
+ * - a row of an outcome its enter, update or transition handlers declare folds that outcome's data;
+ * - FAILURE's row folds what led to a failed step into a node that step enters or updates.
+ * foldOne in reducers.ts runs them.
+ */
+export const FOLD_ROWS = Symbol.for("FOLD_ROWS");
+/**
+ * On a variant: its rows that decide a step, by outcome name, set once by defineFlow:
+ * - a row of its background handler's outcome returns what a signal's row may return;
+ * - a row of another state's outcome returns a next state only (asNextOnly in reducers.ts).
+ * takeOutcome in reducers.ts runs them.
+ */
+export const ANSWER_ROWS = Symbol.for("ANSWER_ROWS");
 /**
  * The key of the row by which a variant takes what led to a failure. A refused step, or the failure of a declared
  * transition, takes nodes to the failed their reducers declared; the engine folds `{ kind, reason, error }` (see

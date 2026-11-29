@@ -20,16 +20,18 @@ import type { Rows } from "./rows";
 import { sealProps } from "./seal-props";
 import type { Message, ReducerContext, SignalReducers } from "./signal";
 import {
+  ANSWER_ROWS,
   DEF,
   EVENTS,
+  FACT_REDUCERS,
   FACTS,
-  type FAILURE,
+  FAILURE,
+  FOLD_ROWS,
   HANDLERS,
   HOLDS,
   IS_ASYNC,
   IS_INITIAL,
   IS_TRANSITIONAL,
-  OUTCOME_ROWS,
   PARSER,
   SIGNAL_REDUCERS,
   SIGNALS,
@@ -266,17 +268,18 @@ export type StateVariant<
   // AnyDefinition).
   readonly [DEF]: StateDefinition<TProps, "", TSignals, TName, string, any, NoHandlers, TFacts>;
   readonly [SIGNAL_REDUCERS]: SignalReducers<TProps, TSignals, TDefs>;
-  /**
-   * Its rows of outcomes by outcome name, and its row of FAILURE, as defineFlow gave them. One record holds two kinds
-   * of row. The engine tells them apart by who answered the outcome, not by the row:
-   * - an outcome a handler of this variant answered inside a step, and FAILURE: a fold row (FoldRow in rows.ts), which
-   *   returns props. foldOne in reducers.ts runs it.
-   * - a background handler's answer, or another state's outcome: a row that answers as a signal's row does.
-   *   reduceOutcomeInStep and reduceBackgroundAnswer in reducers.ts run it.
-   * The rows are typed as returning unknown, since the record holds both kinds.
-   */
-  readonly [OUTCOME_ROWS]: Readonly<
-    Partial<Record<string | typeof FAILURE, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => unknown>>
+  // Typed as a signal's rows: the engine reduces a fact as a signal.
+  readonly [FACT_REDUCERS]: SignalReducers<TProps, TFacts, TDefs>;
+  readonly [FOLD_ROWS]: Readonly<
+    Partial<
+      Record<
+        string | typeof FAILURE,
+        (next: TProps, data: unknown, ctx: ReducerContext<TDefs>) => TProps | StateInstance<TProps>
+      >
+    >
+  >;
+  readonly [ANSWER_ROWS]: Readonly<
+    Partial<Record<string, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => ReducerReturn<TProps, string>>>
   >;
   readonly [IS_INITIAL]: boolean;
   readonly [IS_TRANSITIONAL]: boolean;
@@ -362,16 +365,18 @@ type StateTypedHandlers<H, TProps, TDefs, TIsAsync extends boolean> = H & {
 const MEMBER_NAMES = ["items", "name", "length", "caller", "arguments", "events"] as const;
 
 /** One `.variant()` call: the variant's name, its flags, and its handlers. */
-type VariantSpec<TVariants> = {
-  name: TVariants;
+type VariantSpec = {
+  name: string;
   isInitial: boolean;
   isTransitional: boolean;
   isAsync: boolean;
   handlers: HandlerSpecs;
 };
 
-/** Builds a state's definition (see defineState). Each method returns the builder. Its type parameters are those of
- * the definition it builds: see StateDefinition. */
+/**
+ * Builds a state's definition (see defineState). Each method returns the builder. Its type parameters are those of
+ * the definition it builds: see StateDefinition.
+ */
 class StateBuilder<
   TProps,
   TVariants extends PropertyKey,
@@ -383,11 +388,13 @@ class StateBuilder<
   TFacts = unknown,
   TEvents = Record<never, never>,
 > {
-  #signals?: TSignals;
+  // The fields a method sets are typed without the builder's type parameters. So a method that changes a parameter
+  // sets its field and returns this builder retyped (see #retyped).
+  #signals?: object;
 
-  #facts?: TFacts;
+  #facts?: object;
 
-  readonly #variants: Array<VariantSpec<TVariants>> = [];
+  readonly #variants: VariantSpec[] = [];
 
   #holds: Readonly<Record<string, () => AnyDefinition>> = {};
 
@@ -397,25 +404,22 @@ class StateBuilder<
 
   #stringRepr: StringRepr<TProps, TVariants, TSignals> = (v) => serializeDebug(v);
 
-  #name: TName = "" as TName;
+  #name = "";
+
+  /**
+   * This builder, typed as the builder its caller returns. TypeScript infers `TBuilder` from the caller's return type.
+   * The cast changes the type parameters only: the builder is the same object.
+   */
+  #retyped<TBuilder>(): TBuilder {
+    return this as unknown as TBuilder;
+  }
 
   /** The state's name, which logs, paths and handler ids start with. Required. */
   name<TNewName extends string>(
     name: TNewName,
   ): StateBuilder<TProps, TVariants, TSignals, TNewName, TAsync, TDefs, THandlers, TFacts, TEvents> {
-    const self = this as unknown as StateBuilder<
-      TProps,
-      TVariants,
-      TSignals,
-      TNewName,
-      TAsync,
-      TDefs,
-      THandlers,
-      TFacts,
-      TEvents
-    >;
-    self.#name = name;
-    return self;
+    this.#name = name;
+    return this.#retyped();
   }
 
   /**
@@ -426,44 +430,22 @@ class StateBuilder<
   signals<TArgSignals extends { readonly [K in keyof TArgSignals]: (...args: never[]) => Message<"signal"> }>(
     signals: TArgSignals & { readonly [K in keyof TFacts]?: never },
   ): StateBuilder<TProps, TVariants, TArgSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents> {
-    const self = this as unknown as StateBuilder<
-      TProps,
-      TVariants,
-      TArgSignals,
-      TName,
-      TAsync,
-      TDefs,
-      THandlers,
-      TFacts,
-      TEvents
-    >;
-    self.#signals = signals;
-    return self;
+    this.#signals = signals;
+    return this.#retyped();
   }
 
   /**
    * The facts the state takes, as defineFact makes them, each keyed by its name. A variant's row under `facts` keyed by
    * a fact's name runs for it (see defineFlow). Optional: a state without facts has no rows for them.
-   * - A variant keeps the rows of its signals and of its facts in one record by name, so no name may be one of its
-   *   signals'.
+   * - A message reaches a variant's rows by its name alone, a signal's and a fact's alike, so no name may be one of
+   *   its signals'.
    * - A log entry names the kind the message's factory gave it.
    */
   facts<TArgFacts extends { readonly [K in keyof TArgFacts]: (...args: never[]) => Message<"fact"> }>(
     facts: TArgFacts & { readonly [K in keyof TSignals]?: never },
   ): StateBuilder<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TArgFacts, TEvents> {
-    const self = this as unknown as StateBuilder<
-      TProps,
-      TVariants,
-      TSignals,
-      TName,
-      TAsync,
-      TDefs,
-      THandlers,
-      TArgFacts,
-      TEvents
-    >;
-    self.#facts = facts;
-    return self;
+    this.#facts = facts;
+    return this.#retyped();
   }
 
   /**
@@ -488,7 +470,9 @@ class StateBuilder<
     TIsAsync extends boolean = false,
     TVariantHandlers extends Readonly<Record<string, HandlerSpec<TProps, TDefs>>> = NoHandlers,
   >(
-    // One of the definition's own members does not compile here; a name typed as a string build() refuses.
+    // The name of one of the definition's own members (MEMBER_NAMES):
+    // - written as a literal, it does not compile;
+    // - typed `string`, it passes the compiler, and build() refuses it (SF091).
     variant: TVariant extends (typeof MEMBER_NAMES)[number] ? never : TVariant,
     options: VariantOptions<TIsAsync, StateTypedHandlers<TVariantHandlers, TProps, TDefs, TIsAsync>> = {},
   ): StateBuilder<
@@ -504,21 +488,10 @@ class StateBuilder<
     TFacts,
     TEvents
   > {
-    const self = this as unknown as StateBuilder<
-      TProps,
-      TVariants | TVariant,
-      TSignals,
-      TName,
-      TAsync | ([TIsAsync] extends [true] ? TVariant : never),
-      TDefs,
-      THandlers & { [P in TVariant]: TVariantHandlers },
-      TFacts,
-      TEvents
-    >;
     const isInitial = options.initial === true;
     const isTransitional = options.transitional === true;
     const isAsync = options.async === true;
-    if (isInitial && self.#variants.some((spec) => spec.isInitial)) {
+    if (isInitial && this.#variants.some((spec) => spec.isInitial)) {
       throw new StateFlowError("SF085", "Only one initial state variant is allowed");
     }
     if (isInitial && isTransitional) {
@@ -537,8 +510,8 @@ class StateBuilder<
     if (repeated !== undefined) {
       throw new StateFlowError("SF097", `${variant}: ${repeated} is declared twice among its handlers' outcomes`);
     }
-    self.#variants.push({ name: variant, isInitial, isTransitional, isAsync, handlers });
-    return self;
+    this.#variants.push({ name: variant, isInitial, isTransitional, isAsync, handlers });
+    return this.#retyped();
   }
 
   /**
@@ -577,19 +550,8 @@ class StateBuilder<
   >(
     events: TArgEvents,
   ): StateBuilder<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TFacts, TArgEvents> {
-    const self = this as unknown as StateBuilder<
-      TProps,
-      TVariants,
-      TSignals,
-      TName,
-      TAsync,
-      TDefs,
-      THandlers,
-      TFacts,
-      TArgEvents
-    >;
-    self.#events = events;
-    return self;
+    this.#events = events;
+    return this.#retyped();
   }
 
   /**
@@ -619,8 +581,8 @@ class StateBuilder<
    */
   build(): StateDefinition<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents> {
     // A state built without .signals() or .facts() takes none; its rows for them stay empty.
-    const signals = this.#signals ?? (Object.freeze({}) as TSignals);
-    const facts = this.#facts ?? (Object.freeze({}) as TFacts);
+    const signals = this.#signals ?? Object.freeze({});
+    const facts = this.#facts ?? Object.freeze({});
     const name = this.#name;
 
     if (name === "") {
@@ -631,11 +593,11 @@ class StateBuilder<
       throw new StateFlowError("SF090", "No state variants are defined");
     }
 
-    const taken = this.#variants.find((spec) => (MEMBER_NAMES as readonly string[]).includes(String(spec.name)));
+    const taken = this.#variants.find((spec) => (MEMBER_NAMES as readonly string[]).includes(spec.name));
     if (taken !== undefined) {
       throw new StateFlowError(
         "SF091",
-        `${name}: a variant cannot be named ${String(taken.name)}: the definition has a member of that name`,
+        `${name}: a variant cannot be named ${taken.name}: the definition has a member of that name`,
       );
     }
 
@@ -698,8 +660,8 @@ class StateBuilder<
    * records of rows, its handlers' declarations and their refs. defineFlow fills the records of rows later. */
   private buildVariant(
     def: StateDefinition<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents>,
-    { name: variant, isInitial, isTransitional, isAsync, handlers }: VariantSpec<TVariants>,
-  ): [PropertyKey, StateVariant<TProps, TVariants, TSignals>] {
+    { name: variant, isInitial, isTransitional, isAsync, handlers }: VariantSpec,
+  ): [string, StateVariant<TProps, TVariants, TSignals>] {
     const fn = Object.defineProperties(
       function stateFactory(props) {
         return makeInstance<TProps, TVariants, TSignals>(fn, props);
@@ -707,7 +669,7 @@ class StateBuilder<
       {
         [Symbol.toStringTag]: { value: variant, enumerable: false, writable: false, configurable: false },
         [Symbol.toPrimitive]: {
-          value: () => `${String(def)}.${String(variant)}`,
+          value: () => `${String(def)}.${variant}`,
           enumerable: false,
           writable: false,
           configurable: false,
@@ -716,7 +678,9 @@ class StateBuilder<
         // Rows are looked up by a signal's or an outcome's name. Without a prototype, a name like toString or
         // constructor finds only a row defined under it, never an Object.prototype member.
         [SIGNAL_REDUCERS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
-        [OUTCOME_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
+        [FACT_REDUCERS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
+        [FOLD_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
+        [ANSWER_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
         [IS_INITIAL]: { value: isInitial, enumerable: false, writable: false, configurable: false },
         [IS_TRANSITIONAL]: { value: isTransitional, enumerable: false, writable: false, configurable: false },
         [IS_ASYNC]: { value: isAsync, enumerable: false, writable: false, configurable: false },
@@ -726,7 +690,7 @@ class StateBuilder<
             Object.fromEntries(
               Object.keys(handlers).map((handler) => [
                 handler,
-                Object.freeze({ id: `${this.#name}.${String(variant)}.${handler}` }),
+                Object.freeze({ id: `${this.#name}.${variant}.${handler}` }),
               ]),
             ),
           ),
@@ -934,11 +898,31 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
   if (Object.isFrozen(variant[SIGNAL_REDUCERS])) {
     throw new StateFlowError("SF093", `Flow is already defined: ${String(variant)}`);
   }
-  // The engine reduces a fact as a signal, so a fact's row joins the signals' rows by its name.
-  Object.assign(variant[SIGNAL_REDUCERS], definedRows({ ...rows.signals, ...rows.facts }));
+  // A message reaches a variant's rows by its name alone, a signal's and a fact's alike, so a name has one row: one
+  // under `facts` takes the place of one under `signals`. The state's facts' names say which record the row goes in.
+  const messageRows = definedRows({ ...rows.signals, ...rows.facts });
+  const factNames = Object.keys(variant[DEF][FACTS] as object);
+  for (const name of Object.keys(messageRows)) {
+    const record = factNames.includes(name) ? variant[FACT_REDUCERS] : variant[SIGNAL_REDUCERS];
+    Object.assign(record, { [name]: messageRows[name] });
+  }
+  // Each outcome row goes in the record of what it returns:
+  // - FOLD_ROWS: FAILURE's row, and the row of a name the variant's enter, update or transition handlers declare. It
+  //   returns the node in its variant, with the outcome's data folded in.
+  // - ANSWER_ROWS: every other row. It decides a step, as a signal's row does.
+  // No name needs both: no other state of a flow declares a name this variant declares (applyFlow refuses it, SF014).
+  const stepOutcomeNames = Object.values(variant[HANDLERS] as HandlerSpecs)
+    .filter(({ on }) => on === "enter" || on === "update" || on === "transition")
+    .flatMap((spec) => Object.keys(spec.outcomes));
+  const outcomeRows = definedRows(rows.outcomes ?? {});
+  for (const name of Reflect.ownKeys(outcomeRows)) {
+    const isFoldRow = name === FAILURE || stepOutcomeNames.includes(name as string);
+    Object.assign(isFoldRow ? variant[FOLD_ROWS] : variant[ANSWER_ROWS], { [name]: outcomeRows[name] });
+  }
   Object.freeze(variant[SIGNAL_REDUCERS]);
-  Object.assign(variant[OUTCOME_ROWS], definedRows(rows.outcomes ?? {}));
-  Object.freeze(variant[OUTCOME_ROWS]);
+  Object.freeze(variant[FACT_REDUCERS]);
+  Object.freeze(variant[FOLD_ROWS]);
+  Object.freeze(variant[ANSWER_ROWS]);
 }
 
 /**
@@ -946,7 +930,7 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
  * means no row, as a name left out does. Reflect.ownKeys, unlike Object.entries, lists symbol keys, so FAILURE's row
  * is kept, or dropped when undefined.
  */
-function definedRows(rows: object): object {
+function definedRows(rows: object): Readonly<Record<PropertyKey, unknown>> {
   const byName = rows as Readonly<Record<PropertyKey, unknown>>;
   return Object.fromEntries(
     Reflect.ownKeys(byName)

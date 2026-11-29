@@ -16,7 +16,7 @@ import {
   stateVar,
 } from "..";
 import { getInitialState, getName } from "../state";
-import { FACTS, IS_ASYNC, OUTCOME_ROWS, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
+import { ANSWER_ROWS, FACT_REDUCERS, FACTS, FOLD_ROWS, IS_ASYNC, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
 
 describe("State Management Module", () => {
   describe("defineState", () => {
@@ -271,24 +271,36 @@ describe("State Management Module", () => {
       expect(initialReducers.increment).toHaveBeenCalledTimes(1);
     });
 
-    it("the grouped form puts the rows under signals and facts on the variant's signal rows, by name, and the rows under outcomes, FAILURE's among them, on its result rows", () => {
+    it("the grouped form puts each group's rows on a record of the variant by name: signals, facts, the outcomes its enter, update and transition handlers fold with FAILURE's, and every other outcome's", () => {
       const trackEnded = defineFact("trackEnded");
       const mic = defineState<{ n: number }>()
         .name("mic")
         .signals(signals)
         .facts({ trackEnded })
-        .variant("live", { initial: true })
+        .variant("live", {
+          initial: true,
+          handlers: { measure: { on: "enter", args: () => ({}), outcomes: { measured: ok<{ n: number }>() } } },
+        })
         .build();
       const increment = (m: { n: number }) => ({ n: m.n + 1 });
       const ended = (m: { n: number }) => ({ n: m.n - 1 });
       const failure = (m: { n: number }) => m;
+      const measured = (_m: { n: number }, { n }: { n: number }) => ({ n });
+      const seen = (m: { n: number }) => m;
 
-      defineFlow(mic.live, { signals: { increment }, facts: { trackEnded: ended }, outcomes: { [FAILURE]: failure } });
+      defineFlow(mic.live, {
+        signals: { increment },
+        facts: { trackEnded: ended },
+        outcomes: { [FAILURE]: failure, measured, seen },
+      });
 
-      expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment, trackEnded: ended });
-      expect(mic.live[OUTCOME_ROWS][FAILURE]).toBe(failure);
-      expect(Object.isFrozen(mic.live[SIGNAL_REDUCERS])).toBe(true);
-      expect(Object.isFrozen(mic.live[OUTCOME_ROWS])).toBe(true);
+      expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment });
+      expect({ ...mic.live[FACT_REDUCERS] }).toEqual({ trackEnded: ended });
+      expect({ ...mic.live[FOLD_ROWS] }).toEqual({ [FAILURE]: failure, measured });
+      expect({ ...mic.live[ANSWER_ROWS] }).toEqual({ seen });
+      for (const record of [SIGNAL_REDUCERS, FACT_REDUCERS, FOLD_ROWS, ANSWER_ROWS] as const) {
+        expect(Object.isFrozen(mic.live[record])).toBe(true);
+      }
     });
 
     it("should freeze reducers after definition", () => {

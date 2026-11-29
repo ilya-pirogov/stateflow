@@ -7,6 +7,7 @@ import {
   defineSignal,
   defineState,
   dispatch,
+  listStates,
   ok,
   ResultKind,
   type StateFlowLogEntry,
@@ -97,6 +98,40 @@ describe("facts", () => {
         },
       },
     });
+  });
+
+  it("a row under signals named as a fact gives way to the row under facts: one row of a name runs, and listStates lists it among the facts", () => {
+    const mic = defineState<Props>()
+      .name("mic")
+      .signals({ open })
+      .facts({ trackEnded })
+      .variant("live", { initial: true })
+      .build();
+    const ran: string[] = [];
+    // Held in a variable, the rows get no check for a name the group does not take.
+    const signalRows = {
+      open: (m: Props) => m,
+      trackEnded: (m: Props) => {
+        ran.push("under signals");
+        return m;
+      },
+    };
+    defineFlow(mic.live, {
+      signals: signalRows,
+      facts: {
+        trackEnded: (m) => {
+          ran.push("under facts");
+          return m;
+        },
+      },
+    });
+    const target = { mic: blank };
+    applyFlow(target, [mic], () => {});
+
+    dispatch(target, trackEnded({ reason: "unplugged" }));
+
+    expect(ran).toEqual(["under facts"]);
+    expect(listStates([mic])[0].variants[0]).toMatchObject({ signals: ["open"], facts: ["trackEnded"] });
   });
 
   it("a background handler's outcome is decided by the variant's row of its name under outcomes, which may move the node", async () => {

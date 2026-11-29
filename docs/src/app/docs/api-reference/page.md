@@ -1125,11 +1125,15 @@ function declaredTree(
 `listStates` lists the definitions it is given and those their `.holds()` declare, at any depth, each once, in
 pre-order: each one's name, the signals and facts it takes, the state each prop holds by its `.holds()`, its declared
 events, and its variants in the order of the definition's keys (the order of the `variant()` calls, with names that
-are integers first). Each variant has its marks (the options of `variant()`), its rows by the groups of `defineFlow`,
-in the order of the object given to it (`signals` and `facts`, the messages it has a row for, none before `defineFlow`
-and none mapped to `undefined` there; `outcomeRows`, the outcomes it has a row for, its own and other states',
-`FAILURE` left out), and its declared handlers, each with its id, its moment and its
-outcomes' names and kinds, a timedOut's with its deadline as `timeoutMs`. Transitions are not listed: one exists only
+are integers first). Each variant has its marks (the options of `variant()`), its declared handlers, each with its id,
+its moment and its outcomes' names and kinds, a timedOut's with its deadline as `timeoutMs`, and the names of its rows
+by the groups of `defineFlow`:
+
+- `signals` and `facts`: the messages it has a row for, in the order given to `defineFlow`.
+- `outcomeRows`: the outcomes it has a row for, its own and other states', `FAILURE` left out. First come the outcomes
+  of its own enter, update and transition handlers, then the others, each in the order given to `defineFlow`.
+
+None is listed before `defineFlow`, and none mapped to `undefined` there. Transitions are not listed: one exists only
 as what a row returns.
 
 `listHandlers` lists every handler the flow of `target` declares, on every definition its states hold or whose
@@ -1729,7 +1733,6 @@ A `Box` holds a live resource that cannot be frozen, such as a `MediaStream`, a 
 `DisposableBox` also lets the engine dispose it. `FrozenSet` and `FrozenMap` are the immutable collections for
 data props, and nested states go in [Items](#nested-states). An unfrozen instance of a class in a prop, a plain `Set`
 or `Map` included, makes the factory throw; an `Error`, a `RegExp`, a URL or an event is frozen in place instead.
-A getter the parser defines is not called when the instance is built, so what it returns is neither frozen nor checked.
 
 ### Box
 
