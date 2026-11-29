@@ -19,8 +19,9 @@ interface OutcomeFinding {
   readonly registered: string;
   /**
    * The calls in the walked bodies that reach no function body in the sources, so may answer what was not seen, each
-   * as `<file>:<line> <callee>`; empty when it followed every one. A call of a library's or the engine's function is
-   * not listed: the check reads the engine's answers by their calls, and nothing else there answers for the handler.
+   * as `<file>:<line> <callee>`; empty when it followed every one. A listed call's function may still be walked
+   * through a name, as one under a cast is. A call of a library's or the engine's function is not listed: the check
+   * reads the engine's answers by their calls, and nothing else there answers for the handler.
    */
   readonly unfollowed: readonly string[];
 }

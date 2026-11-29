@@ -59,7 +59,8 @@ class StandIn {
  * A record holds no key function, so when it holds a keyed set the object is built twice: first with no start, every
  * handler off (see handlersOff) and a clock of its own, to read the keyed sets its states hold at any depth, and
  * disposed at once; each keyed set of the record is rebuilt with the key function of that object's keyed sets of its
- * definition. A record with no keyed set builds the object once.
+ * definition. A record with no keyed set builds the object once. What `build` does outside the flow, as a listener it
+ * adds to an outside object or a counter it moves, it does once more for the first object.
  *
  * @throws Error before the replay's object is built, naming the reason: the record's `cannotReplay` is set; the record
  *   names an outcome that its handler, as `definitions` declare it, does not declare; the record names a variant or a
@@ -91,7 +92,8 @@ export async function replay(
     return sharedKeyFunction(
       of,
       firstObjectSets,
-      "the object build returns must hold a keyed set of that definition in its initial states, all of them built with one key function",
+      "the object build returns must hold a keyed set of that definition in its initial states, " +
+        "all of them built with one key function",
     );
   };
   const standIns = new Map<number, StandIn>();
@@ -361,7 +363,8 @@ function decode(
         const misfiled = entries.find(([key, item]) => set.get(key) !== item);
         if (misfiled !== undefined) {
           throw new Error(
-            `${x.of}: a keyed set of it is rebuilt, and the key function found does not file the item printed under ${String(misfiled[0])} there: the printed set was built with another`,
+            `${x.of}: a keyed set of it is rebuilt, and the key function found does not file the item printed under ` +
+              `${String(misfiled[0])} there: the printed set was built with another`,
           );
         }
         return set;

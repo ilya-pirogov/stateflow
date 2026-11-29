@@ -155,7 +155,7 @@ describe("drawStates", () => {
 `);
   });
 
-  it("draws both moves of a factory chosen at run time, lists a choice of a factory and a helper as not followed, and draws a stay for props typed as an intersection", () => {
+  it("draws both moves of a factory chosen at run time, lists a choice of a factory and a helper as not followed and draws the helper it names, and draws a stay for props typed as an intersection", () => {
     const file = fileURLToPath(new URL("./draw-states-door.ts", import.meta.url));
     const hum =
       readFileSync(file, "utf8").split("\n").indexOf("    hum: (b) => (b.level > 5 ? bell.loud : soften)(b),") + 1;
@@ -170,6 +170,7 @@ describe("drawStates", () => {
     bell.quiet --> bell.loud: tune
     bell.quiet --> bell.quiet: tune
     bell.quiet --> bell.loud: hum
+    bell.quiet --> bell.soft: hum
   }
 %% not followed in bell.quiet hum: ${file}:${hum} (b.level > 5 ? bell.loud : soften)
 `);

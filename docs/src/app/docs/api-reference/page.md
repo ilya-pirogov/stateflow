@@ -2249,21 +2249,36 @@ implementation an `addHandler` call registers does not answer, whatever handler 
 handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `addHandler` call
 registers. It builds the TypeScript program of the files `tsconfig` names, test files left out, takes each
 implementation given as the second argument of an `addHandler` call, reads the handler from the type of the first, and
-walks the implementation's body and the body of every function a walked body calls that is declared in the program's
-own sources, the engine's excepted. An outcome counts as answered when a walked body calls one of the handler's answer
+walks the implementation's body and every function of the program's own sources, the engine's excepted, that the
+walked code calls or names. An outcome counts as answered when a walked body calls one of the handler's answer
 factories, `answer.gotStream(...)`, or hands the factory to a helper. A finding has one form for both ways an outcome goes unanswered: an implementation that does not answer it
 names its `addHandler` call in `registered`; a declared handler that no `addHandler` call registers has every outcome
 listed with `registered` empty, so a product on dummies is reported for each handler it has not written yet. Each
 registration is checked on its own, so two implementations of one handler are each reported. `unfollowed` lists the
 calls in the walked bodies that reach no function body in the sources, which may answer what was not seen.
 
-The walk reads a call through a const alias, `const decide = settle` or `const decide = rules.settle`, to the function
-it names; a `let` or a parameter's default may be replaced, so a call through one is listed in `unfollowed`. A function
-written inside a walked body counts where the body calls it or names it (hands it on, returns it, stores it): one
-declared there, or bound to a local name there, that nothing refers to is not walked. A function written where a value
-is expected, as an argument, a returned value or a property, counts where it is written; so does a method of an object
-literal or of a class written there, and a function bound to a local name through a cast, whether or not anything
-refers to them.
+The walk follows a name by one rule: what a name holds is walked when the walked code names it, wherever it is
+declared, by a call or any other use (hands it on, returns it, stores it, spreads it, destructures it, constructs it).
+What a name holds is the function it declares, or what is written in the value of a const, a property or a class up to
+a call or another function: its functions (an object literal's methods, a class's, a function under a cast) and the
+names written there. So:
+- a function or a name written in what a local binding holds counts only through the binding's name, and in one
+  nothing refers to, never; a destructuring reads what it destructures where it is written;
+- the calls a binding's initializer runs count where they are written (`const x = answer.done()`), and so does a
+  function written where a value is expected: an argument, a returned value, an assignment's right side;
+- a member the sources declare is reached by its own name: `rules.accept` walks `accept`, not the rest of `rules`,
+  while a member of a library's, `steps.forEach`, uses the whole value;
+- a name whose value is another name, `const decide = settle` or `{ refuse: rules.refuse }`, is read through to the
+  function it names;
+- a `let`, a parameter and a destructured name may hold another value than their initializer, so no name reads
+  through one: a call through one is listed in `unfollowed`, and what a `let` is initialized with counts only through
+  a member's own name (`spare.jam()`);
+- a name in a type (`: Spare`, `typeof refuse`) is no use.
+
+A call whose callee names a field, a method of an interface, an overloaded function, `make()()`, `fn.bind(this)` or a
+function under a cast is listed in `unfollowed` too; a function under a cast is still walked through its name. A
+parameter's default is not read, and the calls in a class's field initializers count only where a class written in the
+walked code is written. The walk reads no flow: a branch never taken and code after a return count as any other.
 
 Its limits: an `addHandler` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
 a finding of its own, listed with only `registered` and `unfollowed`, never a pass, and the handler it registers is
@@ -2292,11 +2307,11 @@ its type:
 - a row whose answer may be props or a call, or an instance it did not build, stays: an arrow to its own variant. A row
   that can only ignore or refuse draws no arrow.
 A row it cannot read is drawn to a state `<state>?` and listed after the diagram, and each call it could not follow is
-listed once. A function written inside a row's code is read in the role of the call that reaches it, or, when the row
-only names it, of the code that names it; one that nothing refers to draws nothing. Its limits: a helper called in two
-roles in one row is drawn in its first; an entry into another state carries no role except the failed end, so a nested
-node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its
-end.
+listed once. A row's code is read as `checkOutcomes` reads an implementation: a function is read in the role of the
+call that reaches it, or, when the row only names it, wherever it is declared, of the code that names it; one that
+nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; an entry
+into another state carries no role except the failed end, so a nested node whose parent's row declares its transition
+shows its entries and not the way from its temporary variant to its end.
 
 ### flowReport and reportChanges
 
@@ -2369,7 +2384,8 @@ stand-in.
 A print marks a keyed set but cannot hold its key function, so each keyed set is rebuilt with the key function of a
 keyed set of its definition: `parsePrint` takes those from `sets`, and `replay`, when the record holds a keyed set,
 from a first object `build` returns, built with no start, its handlers off and a clock of its own, and disposed at
-once. Both throw, naming the definition, when no keyed set of it is found there, or keyed sets of it with different
-key functions, or one that files a printed item elsewhere than the print has it: the object `build` returns must hold
-a keyed set of each such definition in its initial states, built with the key function the record's were. An Items
-with no mark is read as a map.
+once; what `build` does outside the flow (a listener it adds to an outside object, a counter it moves) it does once
+more for that object. Both throw, naming the definition, when no keyed set of it is found there, or keyed sets of it
+with different key functions, or one that files a printed item elsewhere than the print has it: the object `build`
+returns must hold a keyed set of each such definition in its initial states, built with the key function the record's
+were. An Items with no mark is read as a map.

@@ -245,9 +245,9 @@ function stateLines(state: ListedState): string[] {
  *
  * Limits: a role is read where a factory's call stands, so a factory built before and handed to StateResult later is
  * drawn as a move, and a transition whose temp is built so draws no end. A function's body is read once per row, at
- * the first call that reaches it, so a helper called in two roles in one row is drawn in the first; one written in the
- * row that the row only names, in the role of the code that names it. Names are written into Mermaid's ids as they
- * are: one with a hyphen, a space or a quote breaks the diagram.
+ * the first call that reaches it, so a helper called in two roles in one row is drawn in the first; a helper the row
+ * only names is drawn, wherever it is declared, in the role of the code that names it. Names are written into
+ * Mermaid's ids as they are: one with a hyphen, a space or a quote breaks the diagram.
  */
 export function drawStates(
   definitions: Parameters<typeof listStates>[0],

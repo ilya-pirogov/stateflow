@@ -392,6 +392,298 @@ export function setup(sm: StateManager) {
     expect(check([], { "setup.ts": setup })).toEqual([]);
   });
 
+  it("counts an answer in a function declared outside the implementation that the implementation only hands on", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+
+function finish(answer: SenseAnswers) {
+  return answer.seen();
+}
+
+function run<T>(answer: SenseAnswers, then: (answer: SenseAnswers) => T): T {
+  return then(answer);
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => run(answer, finish));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([]);
+  });
+
+  it("does not count an answer in an object literal bound to a name nothing refers to, and counts it once the code destructures the binding", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const spare = { jam: () => answer.jammed() };
+    return answer.done();
+  });
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+    const spare = { stick: () => answer.stuck() };
+    const { stick } = spare;
+    return Math.random() > 0.5 ? answer.done() : stick();
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "latch,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("counts the calls a binding's initializer runs, and a function one of them takes, where they are written", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const spare = { done: answer.done(), jam: () => answer.jammed() };
+    throw new Error("not written yet");
+  });
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const waiting = new Promise((resolve) => resolve(answer.done()));
+    const spare = { jam: () => answer.jammed() };
+    throw new Error("not written yet");
+  });
+}
+`;
+    const [first, second] = setup.split("\n").flatMap((line, index) => (line.includes("latch,") ? [index + 1] : []));
+    expect(check([], { "setup.ts": setup })).toEqual([
+      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${first}`, unfollowed: [] },
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${second}`,
+        unfollowed: [`${lineOf("setup.ts", setup, "resolve(answer.done())")} resolve`],
+      },
+    ]);
+  });
+
+  it("does not count an answer in a function a module-level const's initializer hands to a call: the const holds what the call returns", () => {
+    const setup = `${imports}
+declare function remember<T>(make: T): T;
+
+const refuse = remember((answer: LatchAnswers) => answer.jammed());
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : refuse(answer)));
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "refuse(answer)")} refuse`],
+      },
+    ]);
+  });
+
+  it("does not count an answer in a module function named only in a local binding nothing refers to", () => {
+    const setup = `${imports}
+function refuse(answer: LatchAnswers) {
+  return answer.jammed();
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const spare = { jam: refuse };
+    const other = refuse;
+    return answer.done();
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("walks only the member a call reaches of an object the sources declare, and the whole value a library's member uses", () => {
+    const setup = `${imports}
+type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+
+const rules = {
+  refuse(answer: LatchAnswers) {
+    return answer.jammed();
+  },
+  accept(answer: LatchAnswers) {
+    return answer.done();
+  },
+};
+
+function finish(answer: SenseAnswers) {
+  return answer.seen();
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => rules.accept(answer));
+  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => {
+    const steps = [finish];
+    return steps.map((step) => step(answer))[0];
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "latch,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("does not count a class or a function named only in a type, a cast's or a type argument", () => {
+    const setup = `${imports}
+class Jammer {
+  jam(answer: LatchAnswers) {
+    return answer.jammed();
+  }
+}
+
+function refuse(answer: LatchAnswers) {
+  return answer.jammed();
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    void ([] as Jammer[]);
+    return answer.done();
+  });
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    void new Array<typeof refuse>();
+    return answer.done();
+  });
+}
+`;
+    const [first, second] = setup.split("\n").flatMap((line, index) => (line.includes("latch,") ? [index + 1] : []));
+    expect(check([], { "setup.ts": setup })).toEqual([
+      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${first}`, unfollowed: [] },
+      { handler: "door.open.latch", outcome: "jammed", registered: `setup.ts:${second}`, unfollowed: [] },
+    ]);
+  });
+
+  it("does not count an answer in a method of a local class nothing constructs or names, and counts it once the code constructs the class", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    class Spare {
+      jam() {
+        return answer.jammed();
+      }
+    }
+    return answer.done();
+  });
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+    class Spare {
+      stick() {
+        return answer.stuck();
+      }
+    }
+    return Math.random() > 0.5 ? answer.done() : new Spare().stick();
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "latch,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("does not count an answer in a function bound through a cast to a name nothing refers to, and counts it once the code names the binding", () => {
+    const setup = `${imports}
+type ReleaseAnswers = Answers<typeof door.open.handlers.release>;
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const jam = (() => answer.jammed()) as () => unknown;
+    return answer.done();
+  });
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+    const stick = (() => answer.stuck()) as () => ReturnType<ReleaseAnswers["stuck"]>;
+    return Math.random() > 0.5 ? answer.done() : stick();
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "latch,"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("does not read through a let holding a function written in place, and reads a member of a let's object by its own name", () => {
+    const setup = `${imports}
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    let decide = (a: LatchAnswers) => a.jammed();
+    return Math.random() > 0.5 ? answer.done() : decide(answer);
+  });
+  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+    let spare = { stick: (a: Answers<typeof door.open.handlers.release>) => a.stuck() };
+    return Math.random() > 0.5 ? answer.done() : spare.stick(answer);
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [`${lineOf("setup.ts", setup, "decide(answer)")} decide`],
+      },
+    ]);
+  });
+
+  it("does not read through a parameter's default written in place, destructured or not: the outcome is reported and the call listed as not followed", () => {
+    const setup = `${imports}
+type LatchAnswer = ReturnType<LatchAnswers["done"]> | ReturnType<LatchAnswers["jammed"]>;
+type Decide = (a: LatchAnswers) => LatchAnswer;
+
+function settle(answer: LatchAnswers, decide: Decide = (a) => a.jammed()): LatchAnswer {
+  return decide(answer);
+}
+
+function settleWith(answer: LatchAnswers, { choose = (a) => a.jammed() }: { choose?: Decide } = {}): LatchAnswer {
+  return choose(answer);
+}
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settle(answer)));
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settleWith(answer)));
+}
+`;
+    const registered = setup.split("\n").flatMap((line, index) => (line.includes("sm.addHandler") ? [index + 1] : []));
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${registered[0]}`,
+        unfollowed: [`${lineOf("setup.ts", setup, "return decide(answer)")} decide`],
+      },
+      {
+        handler: "door.open.latch",
+        outcome: "jammed",
+        registered: `setup.ts:${registered[1]}`,
+        unfollowed: [`${lineOf("setup.ts", setup, "return choose(answer)")} choose`],
+      },
+    ]);
+  });
+
   it("follows a call through a const alias of an answer factory, and of a helper, listing neither as not followed", () => {
     const setup = `${imports}
 function refuse(answer: LatchAnswers) {
@@ -478,7 +770,6 @@ export function setup(sm: StateManager) {
     const registered = lineOf("setup.ts", setup, "sm.addHandler");
     const unfollowed = [`${lineOf("setup.ts", setup, "return decide(answer)")} decide`];
     expect(check([], { "setup.ts": setup })).toEqual([
-      { handler: "door.open.latch", outcome: "done", registered, unfollowed },
       { handler: "door.open.latch", outcome: "jammed", registered, unfollowed },
     ]);
   });
