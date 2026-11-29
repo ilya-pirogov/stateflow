@@ -13,7 +13,9 @@
  * - own sources (program.ts): the program's files except declaration files and those of packages;
  * - the engine's folder (program.ts, engineFolderOf): its functions are the engine's, never walked;
  * - deferred until named: a function declaration, and the functions and names in the value of a variable or a class,
- *   up to a call or another function (isDeferredUntilNamed). They are walked when the walked code uses the name.
+ *   up to a call or another function (isDeferredUntilNamed). They are walked when the walked code uses the name;
+ * - a variable the walk does not read: a `let`, a parameter, a destructured name, a field with no value, a module
+ *   imported whole (targetOf says why).
  */
 import ts from "typescript";
 import { folderOf, type Program } from "./program";
@@ -52,19 +54,22 @@ function withoutCasts(node: ts.Node): ts.Node {
 }
 
 /**
- * What a site leads to (see targetOf), one of four kinds:
- * - `itself`: the site, which the checker gives no symbol: code written in place, `(() => settle())()`, a call's
- *   result, `make()()`, an element access, a member of an `any` value, or a name the checker cannot resolve;
+ * What a site leads to (see targetOf), one of three kinds, each named for what the walk may do with it:
  * - `nothing`: the name a declaration declares, or a name with no declared value;
- * - `declaration`: the declaration, where the walk stops (targetOf says when). A function's or a class's is its code;
- * - `value`: the value a const, a property or a field holds, read through aliases and casts (see withoutCasts).
+ * - `code`: what the walk reads as written. A function's or a class's declaration, the value a const, a property or
+ *   a field holds (through aliases and casts, see withoutCasts), or the site itself when the checker gives it no
+ *   symbol: code written in place, `(() => settle())()`, a call's result, `make()()`, an element access, a member of
+ *   an `any` value, or a name the checker cannot resolve. Code may hold no function, as a method's signature holds
+ *   no body: walkCallee lists a call of one;
+ * - `variable`: a variable the walk does not read.
  *
  *     const rules = { refuse: () => answer.jammed() };   // `rules`, the name declared here, leads to nothing
- *     return rules.refuse();                             // `rules` leads to the object, `refuse` to the arrow: values
+ *     return rules.refuse();                             // `rules` leads to the object, `refuse` to the arrow: code
  */
 type Target =
   | { readonly kind: "nothing" }
-  | { readonly kind: "itself" | "declaration" | "value"; readonly node: ts.Node };
+  | { readonly kind: "code"; readonly node: ts.Node }
+  | { readonly kind: "variable"; readonly node: ts.Node; readonly hasInitializer: boolean };
 
 /**
  * What `site` leads to (see Target). An alias is a value that is another name: `const decide = settle as Decide`,
@@ -79,7 +84,7 @@ function targetOf(walk: Walk, site: ts.Node, seen: ReadonlySet<ts.Node> = new Se
     : walk.checker.getSymbolAtLocation(site);
   // The checker gives a symbol only to a name, and not to every name: a site with none has no declaration to follow.
   if (symbol === undefined) {
-    return { kind: "itself", node: site };
+    return { kind: "code", node: site };
   }
   // An imported name is an alias of the one its module declares.
   const declared = (symbol.flags & ts.SymbolFlags.Alias ? walk.checker.getAliasedSymbol(symbol) : symbol)
@@ -91,34 +96,36 @@ function targetOf(walk: Walk, site: ts.Node, seen: ReadonlySet<ts.Node> = new Se
   if (ts.isShorthandPropertyAssignment(declared)) {
     return targetOf(walk, declared, seen);
   }
-  // The walk stops at a declaration that gives no value to read through:
-  // - one with no initializer: a function, a class, a module imported whole, a field with no value;
-  // - a `let`, a parameter or a destructured name, which may hold another value than its initializer.
-  const stopsAtDeclaration =
-    !ts.hasOnlyExpressionInitializer(declared) ||
-    declared.initializer === undefined ||
+  // A function, a class, or a declaration that is an expression: `const make = class Lamp {}` declares `Lamp` inside
+  // it, and `host.extra = () => ...` declares `extra` by its left side.
+  if (ts.isFunctionLike(declared) || ts.isClassDeclaration(declared) || ts.isExpression(declared)) {
+    return { kind: "code", node: declared };
+  }
+  // A variable the walk does not read: a field with no value or a module imported whole holds no code to read, and
+  // a `let`, a parameter or a destructured name may hold another value than its initializer.
+  //
+  //     let later = () => answer.seen();                   // deferred until named, and `later` does not read it
+  //     later = () => answer.done();                       // walked here, where it is written
+  //     Promise.resolve().then(later);                     // `later` may hold either function: listed
+  //
+  // Nothing reads the value such a variable is declared with: a `let`'s is deferred until named, and a parameter's
+  // default is not read. So a name of one with an initializer is listed. Without one, the variable holds only what
+  // the code assigns or hands to it, read where that is written.
+  const hasInitializer = ts.hasOnlyExpressionInitializer(declared) && declared.initializer !== undefined;
+  const isVariable =
+    !hasInitializer ||
     ts.isParameter(declared) ||
     ts.isBindingElement(declared) ||
     (ts.isVariableDeclaration(declared) && (ts.getCombinedNodeFlags(declared) & ts.NodeFlags.Const) === 0);
-  if (stopsAtDeclaration) {
-    return { kind: "declaration", node: declared };
+  if (isVariable) {
+    return { kind: "variable", node: declared, hasInitializer };
   }
   const value = withoutCasts(declared.initializer);
   const isAlias = ts.isIdentifier(value) || ts.isPropertyAccessExpression(value);
   // On names that lead back to each other, the repeated name is the value: it has no body.
   return isAlias && !seen.has(declared)
     ? targetOf(walk, value, new Set([...seen, declared]))
-    : { kind: "value", node: value };
-}
-
-/**
- * Whether a site leads to something: a target of any kind but `nothing`.
- *
- *     const rules = { refuse: () => answer.jammed() };   // false for `rules`, the name declared here
- *     return rules.refuse();                             // true for `rules` and for `refuse`
- */
-function leadsToSomething(target: Target): target is Extract<Target, { node: ts.Node }> {
-  return target.kind !== "nothing";
+    : { kind: "code", node: value };
 }
 
 /**
@@ -158,11 +165,11 @@ function walkBody(walk: Walk, body: ts.Node, through: readonly ts.CallExpression
 /**
  * Walks at once the body of the function `site` is or names (a call's callee, or the walk's start), reached through the
  * calls `through`. Lists `site` when it leads to nothing, or to something in the own sources that is no function with
- * a body. A library's function and the engine's are skipped.
+ * a body: a variable the walk does not read (targetOf) is one. A library's function and the engine's are skipped.
  */
 function walkCallee(walk: Walk, site: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, withoutCasts(site));
-  if (!leadsToSomething(target)) {
+  if (target.kind === "nothing") {
     walk.unfollowed.add(site);
     return;
   }
@@ -193,65 +200,38 @@ function reachesOnlyOwnMember(walk: Walk, name: ts.Node): boolean {
     return false;
   }
   const member = targetOf(walk, access.name);
-  return leadsToSomething(member) && isOwn(walk, member.node);
+  return member.kind !== "nothing" && isOwn(walk, member.node);
 }
 
 /**
- * Whether the walk reads `node`, what a name leads to, as it is written: a function, a class or an expression. A
- * declaration whose value is set elsewhere is not read: a `let`'s, a parameter's, a destructured name's, a field's
- * with no value. Nor is a module imported whole: its node is a file.
- *
- *     const rules = { refuse: () => answer.jammed() };   // the object `rules` leads to is read as written
- *     return rules.refuse();                             // so is the arrow `refuse` leads to
- *     setTimeout(next, 10);                              // not read when `next` is a `let`
- */
-function isReadableAsWritten(node: ts.Node): boolean {
-  return (
-    ts.isFunctionLike(node) ||
-    ts.isClassDeclaration(node) ||
-    // A value, a site with no symbol, and a named class expression: targetOf gives `const make = class Lamp {}` as
-    // the declaration of `Lamp` inside it.
-    ts.isExpression(node)
-  );
-}
-
-/**
- * Queues what `name` leads to, once, to be walked after the calls: a target the walk reads as written
- * (isReadableAsWritten) in the own sources outside the engine (isOwn). Not when `name` reaches only an own member
- * (reachesOnlyOwnMember): the walk follows that member by its own name. Unlike walkCallee, it adds no call to
- * `through`.
- *
- * What it does not read as written, yet has an initializer, is a `let`, a parameter or a destructured name (targetOf).
- * Nothing reads what such a name is initialized with: a `let`'s value is deferred until named (isDeferredUntilNamed),
- * and a parameter's default is never read. So `name` is listed, as walkCallee lists a call of one, when its type is
- * a function's. One with no initializer holds only what the code assigns or hands to it, read where that is written.
- *
- *     let later = () => answer.seen();
- *     later = () => answer.done();                       // not listed: an assignment's left side uses no value
- *     Promise.resolve().then(later);                     // `later` is listed
- *     let tries = 0;
- *     tries += 1;                                        // not listed: a number runs no code
+ * Notes what `name` leads to (targetOf), in one of three ways:
+ * - nothing to note: it leads to nothing, to something outside the own sources (isOwn), or reaches only an own member
+ *   (reachesOnlyOwnMember), which the walk follows by its own name;
+ * - code: queued once, to be walked after the calls. Unlike walkCallee, it adds no call to `through`;
+ * - a variable the walk does not read: `name` is listed when it is of a function's type, has an initializer, and is
+ *   not an assignment's left side (targetOf says why).
  */
 function noteNamed(walk: Walk, name: ts.Node, through: readonly ts.CallExpression[]): void {
   const target = targetOf(walk, name);
-  if (!leadsToSomething(target) || !isOwn(walk, target.node) || reachesOnlyOwnMember(walk, name)) {
+  if (target.kind === "nothing" || !isOwn(walk, target.node) || reachesOnlyOwnMember(walk, name)) {
     return;
   }
-  const isAssignedTo =
-    ts.isBinaryExpression(name.parent) &&
-    name.parent.left === name &&
-    name.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-  if (isReadableAsWritten(target.node)) {
+  if (target.kind === "code") {
     if (!walk.queuedValues.has(target.node)) {
       walk.queuedValues.add(target.node);
       walk.namedLater.push({ value: target.node, through });
     }
-  } else if (
-    ts.hasOnlyExpressionInitializer(target.node) &&
-    target.node.initializer !== undefined &&
-    walk.checker.getTypeAtLocation(name).getCallSignatures().length > 0 &&
-    !isAssignedTo
-  ) {
+    return;
+  }
+  //     later = () => answer.done();                       // not listed: an assignment's left side uses no value
+  const isAssignedTo =
+    ts.isBinaryExpression(name.parent) &&
+    name.parent.left === name &&
+    name.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+  //     tries += 1;                                        // not listed: a number runs no code
+  const mayRunUnreadFunction =
+    target.hasInitializer && walk.checker.getTypeAtLocation(name).getCallSignatures().length > 0 && !isAssignedTo;
+  if (mayRunUnreadFunction) {
     walk.unfollowed.add(name);
   }
 }
@@ -275,8 +255,7 @@ function walkValue(walk: Walk, value: ts.Node, through: readonly ts.CallExpressi
  * Whether `node`, a function or a name, is deferred until its binding is named: it stands in the value of a class or
  * of a variable that declares one name, with no call and no other function between. The walked code reaches it by the
  * binding's name: a member it calls by name is walked as the callee, and a name it uses whole queues the value
- * (noteNamed). A `let`'s value is never queued: its name leads to its declaration (isReadableAsWritten), and the
- * name is listed as not followed (noteNamed).
+ * (noteNamed). A `let`'s value is never walked: its name leads to a variable the walk does not read (targetOf).
  *
  *     const rules = { refuse: () => answer.jammed() };   // the arrow is deferred: not walked here
  *     return rules.refuse();                             // `rules.refuse` is called: the arrow is walked now
