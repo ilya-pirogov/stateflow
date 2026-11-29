@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Answers,
   applyFlow,
+  DisposableBox,
   defineFlow,
   defineSignal,
   defineState,
@@ -10,6 +11,7 @@ import {
   disposeFlow,
   FAILURE,
   type InstanceOf,
+  type Items,
   isIn,
   listen,
   lock,
@@ -28,6 +30,7 @@ import {
   type TransitionOptions,
 } from "..";
 // Types the package does not export: an implementation's answer, and a variant's `handlers`, which jobShape takes.
+import { madeDisposableBoxes } from "../box";
 import type { AnswerOf, HandlerSpec, HandlerSpecs } from "../outcomes";
 
 /**
@@ -1259,6 +1262,88 @@ describe("abort", () => {
           disposeFlow(target);
         }
         await send[Symbol.asyncDispose]();
+      }
+    });
+
+    // The failed step builds its face (failedStepFace) once a handler refuses the abort's step. Once any DisposableBox
+    // was made, the plan's box check builds that face too, before the step runs. The count of boxes made never goes
+    // down, so the first row holds only while no earlier case in this file makes one.
+    it.each([
+      "no DisposableBox was made",
+      "a DisposableBox was made",
+    ] as const)("of an abort whose parent's answer, failed included, removes the nested node of the transition it aborts, and whose next state's enter refuses (%s): the transition ends aborted, and the failed step commits the parent's failed without the node", async (boxes) => {
+      const create = defineSignal("create");
+      const close = defineSignal("close");
+      const producer = defineState<{ id: string }>()
+        .name("producer")
+        .signals({ create })
+        .variant("idle", { initial: true })
+        .variant("creating", { transitional: true })
+        .variant("active", {
+          async: true,
+          handlers: { create: { on: "transition", args: () => ({}), outcomes: { created: ok() } } },
+        })
+        .variant("failed")
+        .build();
+      defineFlow(producer.idle, {
+        signals: {
+          create: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
+        },
+      });
+      const media = defineState<{ producers: Items<typeof producer> }>()
+        .name("media")
+        .holds({ producers: producer })
+        .signals({ close })
+        .variant("active", { initial: true })
+        .variant("closed", {
+          handlers: {
+            refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
+          },
+        })
+        .variant("broken")
+        .build();
+      // The producer's own row does not answer close: the parent's answer ends its transition.
+      defineFlow(media.active, {
+        signals: {
+          close: () =>
+            StateResult.ok(
+              media.closed({ producers: producer.items() }),
+              media.broken({ producers: producer.items() }),
+            ),
+        },
+      });
+      if (boxes === "a DisposableBox was made") {
+        DisposableBox.of({ [Symbol.dispose]: () => {} });
+      }
+      expect(madeDisposableBoxes > 0).toBe(boxes === "a DisposableBox was made");
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const target = { media: { producers: producer.items().with("cam", producer.idle({ id: "cam" })) } };
+        applyFlow(target, [media], (sm) => {
+          sm.addHandler(producer.active.handlers.create, (_args, { answer, signal }) => honour(signal, answer.created));
+          sm.addHandler(media.closed.handlers.refuseClose, (_args, { answer }) => answer.cannotClose());
+        });
+        const typed = target as unknown as { media: InstanceOf<typeof media> };
+        const send = await lock(target);
+        const creating = send(create());
+
+        const closing = send(close(), { abort: true });
+        await flush();
+
+        expect(String(await closing.done())).toBe("Rejected: cannot close");
+        expect((await creating.done()).message).toBe("aborted by close");
+        expect([stateVar(typed.media), typed.media.producers.size]).toEqual([media.broken, 0]);
+        await send[Symbol.asyncDispose]();
+        // Real timers would let an unhandled rejection surface on the next macrotask; run one.
+        vi.useRealTimers();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
       }
     });
   });

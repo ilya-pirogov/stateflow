@@ -12,7 +12,7 @@
  * pending, the queue, an accepted abort, the failed step, a transitional variant.
  */
 import type { StateFlowMeta } from "./meta";
-import type { FlowSnapshot, StateInstance } from "./state";
+import type { FlowSnapshot } from "./state";
 import type { Transition } from "./transition";
 import { endFace, type Face, findTransitional, instanceAt } from "./tree";
 
@@ -41,13 +41,15 @@ export function failedStepFace(
   // A node left in a transitional variant is refused, since such a variant commits only as a temp state (SF021,
   // checkPlan in plan.ts). An aborted node keeps its temp state in the failedFace when the abort's answer names no
   // failed state, so its transition ends at its failed state here. As in checkPlan, a node is looked at once the
-  // kept transitions reached their next states.
+  // kept transitions reached their next states. A node that is no longer there, since a failed state above it removed
+  // it, cannot be left transitional, so its transition needs no failed end.
   const atNexts = faceWithKeptAtNext(meta, failedFace, aborted);
   let stepFace = failedFace;
   let movedAbortedToFailed = false;
   for (const { declared } of aborted) {
     const { path } = declared.node;
-    if (findTransitional(instanceAt(committed, path), instanceAt(atNexts, path) as StateInstance, path) !== null) {
+    const node = instanceAt(atNexts, path);
+    if (node !== undefined && findTransitional(instanceAt(committed, path), node, path) !== null) {
       stepFace = endFace(stepFace, declared, declared.failed);
       movedAbortedToFailed = true;
     }
