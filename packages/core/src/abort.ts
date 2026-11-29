@@ -3,16 +3,9 @@
  * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
  * calls abortTransition from dispatch and from a lock's send.
  *
- * The words it takes from other modules:
- * - a declared transition, its declaring node, temp state, work and deadline (transition.ts).
- * - a run (run.ts): one dispatch, from its reducers to its last commit, with the log entry it writes.
- * - an answer (reducers.ts): what one reducer decided for its node, with the node's instance before the signal. The
- *   decided tree (reducers.ts, Decided) holds the answers at their nodes.
- * - a plan (plan.ts): what a dispatch's reducers decided, with its first step.
- * - the tempFace (plan.ts): the committed snapshot with every declaring node at its temp state and every other answer
- *   at its next state.
- * - to adopt (tree.ts): to put an answer onto its node as a step has changed that node since its reducer ran.
- * - the queue (queue.ts): the sends made while a transition is pending. They run once none is.
+ * Its words: a run, an answer, a declaring node, a plan, to adopt (flow.ts); a declared transition, its temp state,
+ * work and deadline (transition.ts); the tempFace (plan.ts); the decided tree (Decided in reducers.ts); the queue
+ * (queue.ts).
  */
 import { awaitBackgroundRuns } from "./background";
 import { type DispatchOptions, prepareSnapshot, type StateFlowMeta } from "./meta";

@@ -1,7 +1,6 @@
 /**
- * A row is what defineFlow gives a variant for one signal, fact or outcome; it decides what the node becomes. A
- * signal's row is also called its reducer. This module holds the types that decide which rows defineFlow takes for a
- * variant, and the type of each. Types only. A variant's rows:
+ * The types that decide which rows defineFlow takes for a variant, and the type of each. Types only. A variant's
+ * rows:
  * - the rows of its signals and facts;
  * - the rows that fold its handlers' outcomes with data;
  * - the rows of its background handlers' outcomes;
@@ -9,12 +8,8 @@
  * - its row of FAILURE.
  * The types also say which rows are required.
  *
- * The words it takes from other modules (the table at the head of outcomes.ts defines them in full):
- * - to fold (reducers.ts): to take an outcome's data into its node by the variant's row of the outcome's name, inside
- *   the step whose handler answered it.
- * - a background handler (BackgroundSpec in outcomes.ts): one that runs with the lock free; its answer is a step of
- *   its own.
- * - FAILURE (symbols.ts): the key of the row that takes what led to a failed step (FailureData in state.ts).
+ * Its words: a row and fold (outcomes.ts); a step and the failed step (flow.ts); a background handler (BackgroundSpec
+ * in outcomes.ts); FAILURE (symbols.ts).
  *
  * The examples below use the microphone of examples/microphone. Its variant live declares a background handler,
  * openStream (gotStream and gotFallbackStream with data, nothingAsked ignored, refused rejected with data), an update

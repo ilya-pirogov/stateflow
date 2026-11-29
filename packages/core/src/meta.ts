@@ -2,6 +2,9 @@
  * What the engine keeps for a target its flow is applied to (StateFlowMeta, found by stateMeta), and the public types
  * of a flow: its options, a lock's send, a subscriber's change. This module calls none of the modules that run a
  * dispatch.
+ *
+ * Its words: a target and a snapshot (outcomes.ts); a step and an answer (flow.ts); a declared transition
+ * (transition.ts).
  */
 import type { BackgroundRun } from "./background";
 import type { Listener } from "./events";

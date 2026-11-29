@@ -4,12 +4,8 @@
  * ref. So a variant of a nested state is served like a top-level one, and two definitions that share a name never share
  * handlers.
  *
- * The words it takes from other modules:
- * - a declared handler, its ref and its moment (outcomes.ts): a handler a variant declares by name, `{ on, args,
- *   outcomes }`; the ref names it in code; the moment, its `on`, says when it runs.
- * - a step (step.ts): one change of a target's states, which commits whole or not at all.
- * - a stand-in (replaceHandlers in stand-ins.ts): what a test sets to run in place of every declared handler.
- * - a transition's work (transition.ts): the transition handlers a declared transition runs while its node waits.
+ * Its words: a declared handler, its ref and its moment (outcomes.ts); a step (flow.ts); a stand-in (replaceHandlers
+ * in stand-ins.ts); a transition's work (transition.ts).
  */
 import {
   type AnswerOf,

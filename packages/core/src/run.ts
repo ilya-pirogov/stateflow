@@ -1,7 +1,9 @@
 /**
- * A dispatch's run from its start to its log entry. newRun opens it and tells the taps its signal; finish ends its
- * entry and tells the taps the step ended; finishEntry delivers an entry to the log handlers. Every path of a send
- * starts and ends here. A tap (taps.ts) is a tool's observer of every flow of the page.
+ * A run from its start to its log entry. newRun opens it and tells the taps its signal; finish ends its entry and tells
+ * the taps the step ended; finishEntry delivers an entry to the log handlers. Every path of a send starts and ends
+ * here.
+ *
+ * Its words: a run, a step and a plan (flow.ts); a tap (taps.ts); a declared transition and its work (transition.ts).
  */
 import type { BackgroundRun } from "./background";
 import { ResultCollector } from "./log-entry";
@@ -16,8 +18,13 @@ import type { Transition, WorkCall } from "./transition";
 import type { StateChange } from "./tree";
 
 /**
- * One dispatch, from its reducers to its last commit, a transition's end included: where it goes, and what its entry
- * records. newRun opens it; endRun (transition.ts) opens the run of each transition's end.
+ * One run: where its steps go, and what its log entry records. There are three kinds:
+ * - a send's, opened by newRun: a lock's send, a bare dispatch, a queued send at its turn, a background handler's
+ *   answer. `abort` is false, `aborted` empty and `works` absent.
+ * - an abort's, opened by newRun in abortTransition (abort.ts): `abort` is true. Once the abort is accepted,
+ *   `aborted` holds the transitions it aborts and `works` their works.
+ * - a transition's end's, opened by endRun (transition.ts): its own entry, `works` and `outcomes`; the rest, its list
+ *   of background runs included, comes from the run of the dispatch that declared the transition.
  */
 export type DispatchRun = {
   target: object;

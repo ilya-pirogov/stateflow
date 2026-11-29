@@ -2,11 +2,7 @@
  * Sealing an instance's props: the factory freezes their data and checks the nested states they hold, before it makes
  * the instance (factory in state.ts).
  *
- * The words it takes from other modules:
- * - a nested state (tree.ts): a state instance, or an Items of them, held directly in a prop that `.holds()` declares.
- *   The engine diffs it and runs its handlers.
- * - an Items (collections.ts): an immutable map or keyed set of one definition's instances.
- * - a Box (box.ts): a frozen wrapper of a live resource, whose content the engine never looks into.
+ * Its words: a nested state (tree.ts, and `.holds()` of the state builder); an Items (collections.ts); a Box (box.ts).
  */
 import { definitionOf, FrozenMap, FrozenSet, type Items, isItems } from "./collections";
 import { isState, type StateInstance, type StateVariant } from "./state";

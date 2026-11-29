@@ -3,34 +3,17 @@
  * which runs a dispatch's plan as one step or as transitions. flow.ts, background.ts and abort.ts run their plans
  * through runPlan. An end drains the queue.
  *
- * The words it takes from other modules:
- * - a run (run.ts): one dispatch, from its reducers to its last commit, with the log entry it writes.
- * - a plan (plan.ts): what a dispatch's reducers decided, with its first step.
- * - a step (step.ts): the unit that commits. Its handlers run in rounds, and their outcomes fold into it.
- * - the failed step (step.ts, runFailedStep): the step that commits the failed states after a refusal.
- * - FAILURE (symbols.ts): the outcome a failed step folds first into each failed state with a row for it. Its data's
- *   kind says why the step failed (see failureOutcomes in step.ts).
- * - a face (tree.ts): a snapshot with one side of every answer put in. endFace (plan.ts) puts one declaring node at
- *   one of its states.
- * - the tempFace (plan.ts): the committed snapshot with every declaring node at its temp state and every other answer
- *   at its next state.
- * - a transitional variant (state.ts): one a node holds only as a temp state.
- * - an asynchronous variant (state.ts): one a node enters only as the next state of a declared transition.
- * - a row (rows.ts): a function of a variant's defineFlow block that answers a signal, a fact or an outcome.
- * - to fold (reducers.ts): to take an outcome with data into its node by its variant's row.
- * - noOutcome (outcomes.ts): what a stand-in answers to do nothing.
- * - a commit delegate (outcomes.ts, DelegatingOutcome.onCommit): a function an outcome carries, run once its step
- *   committed.
- * - the queue (queue.ts): the sends made while a transition is pending. They run once none is.
- * - the step guard (meta.ts, StateFlowMeta.inStep): set while a step runs, it refuses a dispatch to the target.
+ * Its words: a run, a plan, a step, the failed step, a face, an answer, its next, temp and failed states and a
+ * declaring node (flow.ts); the tempFace (plan.ts); a row, fold, noOutcome and a commit delegate (outcomes.ts); FAILURE
+ * (symbols.ts); a transitional and an asynchronous variant (VariantOptions in state.ts); the queue (queue.ts); the step
+ * guard (StateFlowMeta.inStep in meta.ts).
  *
- * The words of a declared transition, for a reducer of `audio` that answers
+ * Its own words, for a row of `audio` that answers
  * `StateResult.transition(audio.muted(a), audio.muting(a), audio.broken(a))`, where `muting` is transitional:
- * - declaring node: the node whose reducer answered with the transition, here `audio` (DeclaredAnswer in reducers.ts).
- * - temp state: `muting`. The node holds it while the work runs. The temp step, the dispatch's first step, commits it.
+ * - the temp step: the dispatch's first step, which commits muting. The node holds it while the work runs.
  * - work: the transition handlers of the asynchronous variants the end enters. They run at once and share one signal.
- * - next state: `muted`. The end step commits it once the work succeeded (see reachNext).
- * - failed state: `broken`. The failed end commits it when the work fails or outlasts its timeout (see failEnd).
+ * - the end step: it commits muted once the work succeeded (see reachNext).
+ * - the failed end: it commits broken when the work fails or outlasts its timeout (see failEnd).
  * - deadline: the moment the transition's timeoutMs runs out, counted from the start of its work.
  *
  * Two other steps commit a failed state. A step a handler refuses commits each answer's failed state, transition or
@@ -54,7 +37,7 @@ import {
   type Outcome,
   type OutcomeRecord,
 } from "./outcomes";
-import { endFace, findFaceBoxError, type Plan, prepareStep, type Step } from "./plan";
+import { endFace, findFaceBoxError, type NothingCommits, type Plan, prepareStep, type Step } from "./plan";
 import { drainQueue } from "./queue";
 import { type DeclaredAnswer, fold, type OutcomeWithData } from "./reducers";
 import { HandlerResult, Result, ResultKind, Verdict } from "./result";
@@ -134,7 +117,7 @@ type EndCause = { kind: "succeeded" } | { kind: "refused"; refusal: Result } | {
  * - no answer declared a transition: its first step runs (see runOk in step.ts).
  * - answers declared transitions: they start (see startTransition).
  */
-export function runPlan(run: DispatchRun, committed: FlowSnapshot, plan: Result | Plan): Result {
+export function runPlan(run: DispatchRun, committed: FlowSnapshot, plan: Plan | NothingCommits): Result {
   if (plan instanceof Result) {
     return finish(run, committed, plan);
   }
@@ -260,7 +243,7 @@ function runTempStep(
     const stepped = runStep(run, plan.first, { kind: "temp", starting: transitions });
     if (stepped.to === null) {
       const nexts = transitions.map(({ declared }) => endFace(plan.first.to, declared, declared.next));
-      outcome = failPath(run, plan, { ...stepped, planned: [...stepped.planned, ...nexts] });
+      outcome = failPath(run, plan, { ...stepped, snapshotsToSweep: [...stepped.snapshotsToSweep, ...nexts] });
       return outcome;
     }
     return stepped.to;
@@ -554,7 +537,12 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
     (result as HandlerResult).delegates.map((delegate) => ({ call, name: ref.id, delegate })),
   );
   try {
-    const stepped = runStep(run, step, { kind: "end", delegates, outcomesWithData, planned: [end.to] });
+    const stepped = runStep(run, step, {
+      kind: "end",
+      delegates,
+      outcomesToSweep: outcomesWithData,
+      snapshotsToSweep: [end.to],
+    });
     return stepped.to === null ? stepped : null;
   } catch (err) {
     // A state's `.stringRepr()` that throws while the end step logs its changes stops it before its commit, after its
@@ -568,7 +556,7 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): Refused | null {
  * and its listener disposes what the end carried (see startWork).
  */
 function refusedCarryingNothing(refusal: Result): Refused {
-  return { refusal, outcomesWithData: [], planned: [] };
+  return { refusal, outcomesToSweep: [], snapshotsToSweep: [] };
 }
 
 /**

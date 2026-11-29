@@ -1,7 +1,9 @@
 /**
  * Which declared handlers of a flow have an implementation set, and the stand-ins that replace them: listHandlers lists
  * what runs for each, checkHandlersSet throws (SF103) at a send while one has nothing set, and replaceHandlers puts a
- * stand-in in place of every one. flow.ts checks at a send.
+ * stand-in in place of every one. dispatchNow (flow.ts) checks at a send.
+ *
+ * Its words: a declared handler and its moment (outcomes.ts).
  */
 import type { StandIn } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
@@ -15,7 +17,7 @@ import { StateFlowError } from "./utils";
  * The handlers `target`'s flow declares, as plain data JSON.stringify writes as it is: each with its variant as
  * "<state>.<variant>", its kind (the moment it runs at, a Moment), its declared name, and `set`, what runs for it:
  * "stand-in" while replaceHandlers is in force, else "implementation" when addHandler registered one; null when none
- * is, which a send refuses (see dispatch in flow.ts).
+ * is, which a send refuses (see dispatchNow in flow.ts).
  *
  * They are the handlers of the definitions of the target's states and of those their `.holds()` declare, at any depth,
  * in pre-order, each definition's variants in its keys' order and each variant's handlers in their declaration's order.
@@ -72,9 +74,9 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
  * one replaced, on one target: other targets keep theirs.
  *
  * While it is in force every declared handler counts as set. Its dispose puts the implementations back and makes the
- * target's next send check again that every declared handler has one (see dispatch in flow.ts); what is already under
- * way, a transition's end or a background handler's answer, runs with what is set then. A later call replaces the
- * stand-in of an earlier one, whose dispose then changes nothing.
+ * target's next send check again that every declared handler has one (see dispatchNow in flow.ts). What is already
+ * under way, a transition's end or a background handler's answer, runs with what is set then. A later call replaces
+ * the stand-in of an earlier one, whose dispose then changes nothing.
  *
  * @throws StateFlowError when `target` was never applied, or its flow was disposed
  */

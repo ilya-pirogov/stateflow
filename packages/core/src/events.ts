@@ -3,6 +3,8 @@
  * made while no lock is held or being taken, a temp step), the release's log entry, and the listeners. step.ts calls
  * tellCommit after a commit and flow.ts tellRelease at a lock's release; both diff the states with prepareStep
  * (plan.ts), and a release writes its entry with finishEntry (run.ts).
+ *
+ * Its words: a step (flow.ts); the temp step (transition.ts).
  */
 import { ResultCollector } from "./log-entry";
 import type { StateFlowLogEntry } from "./logger";

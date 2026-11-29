@@ -1,17 +1,11 @@
 /**
  * The background handlers (`on: "background"`), which run without the lock: their runs, the timeout of an outcome with
- * timeoutMs, and an answer's step.
+ * timeoutMs, and an answer's step. A step's enter and update calls start and restart background runs.
  * A background run's signal aborts with a transition's class, TransitionAborted (utils.ts): kind dropped, timeout, or
  * disposed (disposeFlow in flow.ts).
  *
- * The words it takes from other modules:
- * - a dispatch's run (run.ts, DispatchRun): one dispatch, from its reducers to its last commit, with the log entry it
- *   writes. A background run, defined below, is another thing.
- * - a step (step.ts): the unit that commits. Its enter and update calls start and restart background runs.
- * - the lock (flow.ts, lock): what a caller holds to send. Its holder is `meta.lockHolder`.
- * - the queue (queue.ts): the sends made while a declared transition is pending. They run once none is.
- * - a row (rows.ts): a function of a variant's defineFlow block that answers a signal, a fact or an outcome.
- * - noOutcome (outcomes.ts): what a stand-in answers to do nothing.
+ * Its words: a run and a step (flow.ts); the lock (lock in flow.ts, held by `meta.lockHolder`); the queue (queue.ts);
+ * a row and noOutcome (outcomes.ts). A background run, defined below, is not a run.
  *
  * An answer is a step, so this module imports flow.ts and step.ts, and each of them imports this module. None of them
  * runs anything while modules load. What each takes from the other:

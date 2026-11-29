@@ -12,7 +12,8 @@
  * - held call: a background handler's call that a tool's stand-in leaves open, to answer it from a move of the walk or
  *   a step of a record (held-calls.ts, HeldCall).
  * - at rest: a target with no action running, no call open and no transition pending.
- * The engine's words (target, node, step, row, fold, moment) are defined at the top of the core's src/outcomes.ts.
+ * The engine's words are defined at the top of the core's src/outcomes.ts (target, node, row, fold, moment) and of its
+ * src/flow.ts (step and the engine's own).
  */
 export { checkAbort } from "./abort";
 export { checkOutcomes } from "./check-outcomes";

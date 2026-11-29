@@ -1,36 +1,78 @@
 /**
- * The public entry, what an application calls.
+ * The public entry, what an application calls. Its header is the home of the engine's own words. The words of a
+ * definition (target, state, variant, instance, signal, fact, outcome, snapshot, node, row, fold, moment, to refuse,
+ * the world) are in the table at the head of outcomes.ts.
  *
- * The words it takes from other modules:
- * - target, snapshot, node, step, row and fold (outcomes.ts).
- * - a run (run.ts): one dispatch with its log entry.
- * - a tap (taps.ts): a tool's observer of every flow of the page.
- * - a pending transition (transition.ts): a declared transition whose work runs between its temp step and its end.
- * - an answer's next, temp and failed states, and a declaring node (transition.ts).
- * - the snapshots a plan is made of: committed, nextFace, tempFace and failedFace (plan.ts).
- * - a face and to adopt (tree.ts).
- * - a step's rounds (step.ts).
- * - a background run (background.ts): the run of a handler that answers without the lock.
- * - a delivery point of events (events.ts).
+ * The example every word below points into. A target holds `audio`, unmuted, and `meter`, idle. The variant
+ * `audio.muted` declares an enter handler `muteTrack` whose outcome `silenced` carries `{ at }`; `audio.muted` and
+ * `meter.idle` each have a row for `silenced`.
+ * 1. `send(mute())` sends the signal `mute` to the target.
+ * 2. audio's row for `mute` answers `audio.muted(a)`. meter's variant has no row for it.
+ * 3. The step to `{ audio: muted, meter: idle }` runs its first round: `muteTrack` answers `silenced({ at: 12 })`.
+ * 4. muted's row for `silenced` folds `{ at: 12 }` into audio: a new instance of muted that holds it.
+ * 5. meter's row for `silenced` answers `meter.dimmed(m)`, which goes into the snapshot that 4 left.
+ * 6. The second round runs the handlers of what 4 and 5 changed: audio's update handlers whose arguments changed, and
+ *    meter's exit and enter handlers. None of them answers data, so nothing changes and the step settles.
+ * 7. The step commits `{ audio: muted(at=12), meter: dimmed }`.
+ * In its second form, audio's row answers a declared transition, `StateResult.transition(audio.muted(a),
+ * audio.muting(a), audio.broken(a))`, where muted is asynchronous. The temp step commits muting at once. Then the work,
+ * muted's transition handlers, runs, and the sends made meanwhile wait for its end. The end step commits muted when
+ * the work succeeds, and the failed end commits broken when it fails (transition.ts).
  *
- * The path of a send, in the order things happen:
- * - lock (flow.ts) takes the lock, which gives one caller at a time the target's sends. Its send runs dispatchNow
- *   (flow.ts), or abortTransition (abort.ts) for an abort of a pending transition.
- * - queueBehindTransition (queue.ts) keeps a send made while a transition is pending until drainQueue runs it.
- * - newRun (run.ts) opens the run and tells the taps the signal.
- * - checkHandlersSet (stand-ins.ts) throws (SF103) at the first send while a declared handler has nothing set.
- * - reduce (reducers.ts) runs the reducers. prepareDispatch (plan.ts) plans their answers: the plan, its first step's
- *   diff (prepareStep), and the checks.
- * - runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's answer alike: runOk
- *   (step.ts) for a step, startTransition (transition.ts) for transitions.
- * - runStep (step.ts) runs the handlers in rounds, folds their outcomes, commits, hands the changes to the subscribers
- *   (applyState), and calls afterCommit.
+ * The engine's words:
+ * - an answer: what one row decided for its node, with the node's instance the row ran on. audio's `audio.muted(a)` in
+ *   2 is one, and so is meter's `meter.dimmed(m)` in 5.
+ * - an answer's next state, temp state and failed state: where its node goes when all goes well (muted), where it waits
+ *   while its transition's work runs (muting), and where it goes when a handler refuses the step or the work fails
+ *   (broken).
+ * - a declaring node: a node whose answer declares a transition, audio in the second form.
+ * - a run: one dispatch, 1 to 7, with the log entry it writes. A transition's end has a run of its own (see
+ *   DispatchRun in run.ts).
+ * - a plan: the answers of 2, with the snapshot their rows ran on and the first step, 3 to 7 (Plan in plan.ts).
+ * - a face: the snapshot one side of the answers would commit, the committed snapshot with that side of every answer
+ *   put in. In the second form, a dispatch is planned with four snapshots, all but the first of them faces (see
+ *   plan.ts): the committed `{ audio: unmuted, meter: idle }`, the nextFace `{ audio: muted, meter: idle }`, the
+ *   tempFace `{ audio: muting, meter: idle }` and the failedFace `{ audio: broken, meter: idle }`.
+ * - to compose: to put answers into a snapshot, each at its node, with the answers below it inside it, as 5 puts
+ *   meter's (compose in tree.ts).
+ * - to adopt: to put an answer onto its node as the step has changed that node since the row ran. Had a nested state
+ *   of meter, its needle, answered `mute` in 2, meter's row in 5 would still run on meter as it was, and the adopted
+ *   `meter.dimmed(m)` would hold the needle as 2 answered it (adopt in tree.ts).
+ * - an origin: the instance a row built, or the one built from the target's initial props. The instance 4 gives audio
+ *   is its own origin. The engine's rebuild of a node around a changed nested state keeps that node's origin (originOf
+ *   in tree.ts).
+ * - a step: one change of the target's states from one snapshot to the next, 3 to 7 (step.ts). Its handlers run before
+ *   it commits, and it commits whole or not at all. The temp step, the end step and the failed end are steps; so is
+ *   the failed step, which commits the failed states after a handler refused a step (failPath in step.ts).
+ * - a round: one pass of a step's handlers, with the folds and the answers their outcomes bring: 3 to 5, then 6.
+ * Its other words: a tap (taps.ts), a background run (background.ts), a delivery point of events (events.ts).
+ *
+ * The path of a send:
+ * - lock (flow.ts) takes the target's lock. Its send, or a bare dispatch (flow.ts), runs dispatchNow (flow.ts); while
+ *   a transition is pending the send queues instead (queueBehindTransition in queue.ts), or runs abortTransition
+ *   (abort.ts) for an abort.
+ * - dispatchNow opens the run (newRun in run.ts), which tells the taps the signal. Until that check has passed, it
+ *   checks that every declared handler is set (checkHandlersSet in stand-ins.ts, SF103). It runs the reducers (reduce
+ *   in reducers.ts) and plans their answers (prepareDispatch in plan.ts).
+ * - runPlan (transition.ts) runs the plan, for a send, an abort and a background handler's answer alike.
+ * A dispatch whose answers declare no transition:
+ * - runOk (step.ts) runs the first step through runStep (step.ts), which runs its handlers in rounds, folds their
+ *   outcomes, commits, hands the changes to the subscribers (applyState) and calls afterCommit.
  * - afterCommit (step.ts) tells the events (events.ts), runs the commit handlers, disposes the DisposableBoxes the
  *   states dropped (disposal.ts), and starts and ends the background runs (background.ts).
- * - failPath (step.ts) runs the failed step, which commits the failed states, when a handler refused the step.
- * - startWork (transition.ts) runs a transition's work; endTransition (transition.ts) ends it in a step.
- * - finish (run.ts) ends each step's log entry and tells the taps the step ended.
- * - The lock's release (flow.ts) waits for the transitions, calls tellRelease (events.ts), and hands the lock on.
+ * - When a handler refused the step, failPath (step.ts) runs the failed step.
+ * - finish (run.ts) ends the run's log entry and tells the taps the step ended. The send returns the result.
+ * A dispatch whose answers declare transitions:
+ * - startTransition (transition.ts) runs the temp step through runStep. Its afterCommit puts the transitions in
+ *   `meta.pending`: from there on they are pending.
+ * - A transition with no work ends at once, inside the send. startWork (transition.ts) starts the work of each other
+ *   one, and the send returns a pending result.
+ * - As a work settles, endTransition (transition.ts) runs the end step or the failed end, in a run of its own. Then
+ *   drainQueue (queue.ts) runs the sends queued meanwhile.
+ * The lock's release (flow.ts) waits for the pending transitions, calls tellRelease (events.ts), and hands the lock on.
+ *
+ * The example below is not the one above: it shows the application's side, the definition, the registration of a
+ * handler and a send, on a smaller `audio` with no meter.
  *
  * @example ```ts
  * const audio = defineState<{ volume: number }>()
@@ -299,15 +341,7 @@ function claimOutcomeNames(x: StateInstance, declaring: Map<string, AnyDefinitio
  * ```
  */
 export function dispatch(target: object, signal: Signal, options: DispatchOptions = {}): Result {
-  // Reducers are pure — no dispatch, no side effects. Fail fast with a clear
-  // message here before the lock/transition checks below get a chance to run.
-  if (isInReducer()) {
-    throw new StateFlowError("SF015", "Cannot dispatch from inside a reducer");
-  }
-  const meta = stateMeta(target);
-  if (meta.inStep) {
-    throw new StateFlowError("SF016", `Cannot dispatch to ${meta.name} from inside its own dispatch`);
-  }
+  const meta = checkCanDispatch(target);
   // An abort skips the lock: its holder is waiting for the very transitions the abort ends.
   if (options.abort && meta.pending.length > 0) {
     return abortTransition(target, meta, signal, options, null);
@@ -425,13 +459,9 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
       if (meta.lockHolder !== id) {
         throw new StateFlowError("SF020", "Lock has been released");
       }
-      // Reducers are pure. Checked before the queue and the abort below, which would otherwise accept it.
-      if (isInReducer()) {
-        throw new StateFlowError("SF015", "Cannot dispatch from inside a reducer");
-      }
-      if (meta.inStep) {
-        throw new StateFlowError("SF016", `Cannot dispatch to ${meta.name} from inside its own dispatch`);
-      }
+      // The flow is live here, so this throws only for a send from a reducer or a step. Checked before the queue and
+      // the abort below, which would otherwise accept it.
+      checkCanDispatch(target);
       if (meta.pending.length > 0) {
         return options.abort
           ? abortTransition(target, meta, signal, options, id)
@@ -488,10 +518,26 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
 }
 
 /**
+ * Checks that a dispatch or a lock's send to `target` may start, and returns the target's meta (see stateMeta in
+ * meta.ts). Throws where none may start:
+ * - SF015 inside a reducer, which is pure. Checked first, whatever the target.
+ * - SF016 inside a step of the target, whose handlers answer outcomes instead.
+ */
+function checkCanDispatch(target: object): StateFlowMeta {
+  if (isInReducer()) {
+    throw new StateFlowError("SF015", "Cannot dispatch from inside a reducer");
+  }
+  const meta = stateMeta(target);
+  if (meta.inStep) {
+    throw new StateFlowError("SF016", `Cannot dispatch to ${meta.name} from inside its own dispatch`);
+  }
+  return meta;
+}
+
+/**
  * Reduces `signal` from the committed snapshot and runs what its reducers decided, as a send of the lock `lockId`, null
  * for a bare dispatch. It does not check the lock, a pending transition or re-entry: its callers do. It throws SF103
- * unless every declared handler is set (see checkHandlersSet in stand-ins.ts). When the steps started background runs,
- * the result's done() waits for them too (see {@link awaitBackgroundRuns}).
+ * unless every declared handler is set (see checkHandlersSet in stand-ins.ts).
  */
 function dispatchNow(
   target: object,
@@ -508,10 +554,9 @@ function dispatchNow(
     checkHandlersSet(target, meta);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);
-  return awaitBackgroundRuns(
-    runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED)),
-    run.backgroundRuns,
-  );
+  const result = runPlan(run, committed, prepareDispatch(meta, committed, reduction, NOTHING_ABORTED));
+  // done() also waits for the background runs the steps started.
+  return awaitBackgroundRuns(result, run.backgroundRuns);
 }
 
 /**

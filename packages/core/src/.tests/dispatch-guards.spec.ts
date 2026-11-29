@@ -344,6 +344,34 @@ describe("dispatch guards", () => {
     }
   });
 
+  it("the lock holder's send from a transition handler's synchronous part throws, though the transition is pending, and queues nothing", async () => {
+    const job = defineJob();
+    const target = { job: { n: 0 } };
+    let send: DispatchFn | undefined;
+    const thrown: string[] = [];
+    applyFlow(target, [job], (sm) =>
+      sm.addHandler(job.done.handlers.work, (_args, { answer }) => {
+        try {
+          send?.(poke());
+        } catch (err) {
+          thrown.push(String(err));
+          throw err;
+        }
+        return Promise.resolve(answer.worked());
+      }),
+    );
+    send = await lock(target);
+
+    const outcome = await send(start()).done();
+
+    const message =
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.";
+    expect(thrown).toEqual([message]);
+    expect(String(outcome)).toBe(message);
+    expect(String(target.job)).toBe("job.failed(n=0)");
+    await send[Symbol.asyncDispose]();
+  });
+
   it("a queued send that declares a transition stops the drain: the sends queued after it are reduced after that cycle's end, in order", async () => {
     const job = defineJob();
     const entries: StateFlowLogEntry[] = [];

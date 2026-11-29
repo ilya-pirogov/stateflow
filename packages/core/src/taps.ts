@@ -2,6 +2,9 @@
  * The taps: observers a tool adds for every flow of the page (addFlowTap), told each dispatch's signal, each handler's
  * result and each step's end. run.ts, step.ts and transition.ts tell them through tellTaps.
  *
+ * Its words: a step and a run (flow.ts); a declared transition, its temp step, work and end (transition.ts); an
+ * accepted abort (abort.ts); the step guard (StateFlowMeta.inStep in meta.ts).
+ *
  * The order of the tellings for one target, by the shape of the dispatch:
  *
  * | Dispatch                          | Tellings, in order                                                           |
@@ -17,18 +20,21 @@
  * | a handler's dispatch elsewhere    | that target's, inside the handler's call, before its own `handled`           |
  * | disposeFlow, a transition pending | nothing more of it except the late answers' `handled`                        |
  *
- * `dispatched` and `handled` are told inside the step, before it commits, except a late answer; `ended` after it. The
- * transitions of one dispatch share its temp step, and each one's end comes as its own work settles.
- *
- * Every `dispatched` whose dispatch returns is followed by exactly one `ended` with the same signal object; each end of
- * a declared transition adds one `ended` with no `dispatched`. A tool pairs them by the signal's identity, as it pairs
- * a late answer with the call an `ended` listed as unsettled. An accepted abort drops the ends of the transitions it
- * aborts. The end of a transition with work that a handler's dispatch to another target declares comes as its work
- * settles. A dispatch that throws once it was told `dispatched` (a declared handler with nothing set, SF103, a string
- * form, an Error's getter or a flow timer that throws) is told its `ended`, with the Error, only when the throw came
- * from its step. A tap added or removed between a step's `dispatched` and its `ended` gets only the one told while it
- * was there. While a tap is told, its dispatch to the target and its disposeFlow throw, as a handler's do, and the
- * throw is reported as any throw of a tap is.
+ * What else holds:
+ * - `dispatched` and `handled` are told inside the step, before it commits, except a late answer; `ended` after it.
+ * - The transitions of one dispatch share its temp step, and each one's end comes as its own work settles.
+ * - Every `dispatched` whose dispatch returns is followed by exactly one `ended` with the same signal object.
+ * - Each end of a declared transition adds one `ended` with no `dispatched`.
+ * - A tool pairs `dispatched` and `ended` by the signal's identity, as it pairs a late answer with the call an `ended`
+ *   listed as unsettled.
+ * - An accepted abort drops the ends of the transitions it aborts.
+ * - The end of a transition with work that a handler's dispatch to another target declares comes as its work settles.
+ * - A dispatch that throws once it was told `dispatched` is told its `ended`, with the Error, only when the throw came
+ *   from its step. Such throws: SF103 (a declared handler with nothing set), a state's or a signal's `.stringRepr()`,
+ *   an Error's getter, a flow timer.
+ * - A tap added or removed between a step's `dispatched` and its `ended` gets only the one told while it was there.
+ * - While a tap is told, its dispatch to the target and its disposeFlow throw, as a handler's do. The throw is
+ *   reported as any throw of a tap is.
  */
 import type { StateFlowMeta } from "./meta";
 import type { Result } from "./result";

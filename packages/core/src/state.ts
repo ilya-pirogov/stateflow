@@ -2,19 +2,8 @@
  * Defining states. defineState builds a state's definition, whose variants make its instances. defineFlow gives each
  * variant its rows.
  *
- * The words it takes from other modules. The table at the head of outcomes.ts defines the first six, each with the
- * module that holds it:
- * - a node (tree.ts): one place in a target's tree of states, a top-level state or a nested state its props hold.
- * - a step (step.ts): one change of a target's states, which commits whole or not at all.
- * - to refuse a step (result.ts): to keep it from committing, as a Rejected or an Error of a row or a handler does.
- * - a row (rows.ts): what defineFlow gives a variant for one signal, fact or outcome; it decides what the node becomes.
- * - to fold (reducers.ts): to take an outcome's data into the node whose handler answered it, by the variant's row of
- *   the outcome's name, inside that handler's step.
- * - the world: what the handlers talk to, such as the browser or a server; an outcome says what it answered.
- * - a declared transition's temp, next and failed states (transition.ts): where its node waits, where it goes when the
- *   work succeeds, and where it goes when it does not.
- * - a delivery point (events.ts): where the engine decides the declared events: a lock's release, a commit made with no
- *   lock, a declared transition's temp step.
+ * Its words: a node, a row, fold, to refuse and the world (outcomes.ts); a step, an answer's next, temp and failed
+ * states (flow.ts); a declared transition and its work (transition.ts); a delivery point (events.ts).
  *
  * @example ```ts
  * const audio = defineState<{ volume: number }>().name("audio").signals({ mute, unmute })

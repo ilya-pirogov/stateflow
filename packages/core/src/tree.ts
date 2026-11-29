@@ -4,25 +4,8 @@
  * nested states, how the rows' answers compose into a snapshot, and how two snapshots differ node by node. Nothing
  * here touches a target or calls a handler.
  *
- * The words it takes from other modules:
- * - an answer (reducers.ts): what one row decided for its node, with the node's instance before the signal. Its next,
- *   temp and failed states (StateResult in result.ts) are its three sides.
- * - a step (step.ts): one change of a target's states, whose handlers run before it commits.
- * - to fold (reducers.ts): to take an outcome with data into its node by its variant's row.
- * - a transitional or an asynchronous variant (state.ts): one a node holds only as a declared transition's temp state,
- *   or enters only as its next state.
- *
- * A face is the snapshot that one side of the answers would commit: the committed snapshot with that side of every
- * answer composed in (see {@link face}). With `{ audio: unmuted, video: playing }` committed and `audio`'s row
- * answering muted, the face of the next states is `{ audio: muted, video: playing }`.
- *
- * To adopt is to put an instance a row built from another one onto that other one as a step has changed it since (see
- * {@link adopt}). A row answered `{ ...panel, title }` from the panel it saw, and the step has since folded a new level
- * into `panel.knob`. The adopted answer is a panel with the new title that holds the knob as the step left it.
- *
- * An instance's origin is the instance a row built, or the one built from the target's initial props. The engine's
- * rebuild of a node around changed nested states keeps its base's origin (see {@link rebuild}). Any other new instance
- * is its own origin.
+ * Its words: a node and fold (outcomes.ts); an answer, its next, temp and failed states, a step, a face, to compose,
+ * to adopt and an origin (flow.ts); a transitional and an asynchronous variant (VariantOptions in state.ts).
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
@@ -250,7 +233,7 @@ export function placesIn(snapshot: FlowSnapshot): Place[] {
 const rebuiltFrom = new WeakMap<StateInstance, StateInstance>();
 
 /**
- * The origin of `x` (see the module's header). Two instances of one origin differ only in their nested states, so a
+ * The origin of `x` (see the head of flow.ts). Two instances of one origin differ only in their nested states, so a
  * rebuild is no decision of the step's on that node. findLostChange and failureOutcomes (step.ts) use it to tell a
  * rebuild from a decision.
  */
@@ -330,12 +313,15 @@ export function compose(d: Decided, pick: (answer: Answer) => StateInstance, hel
   return subs.length > 0 ? rebuild(base, subs) : base;
 }
 
+/** A face (see the head of flow.ts): the snapshot that one side of a dispatch's answers would commit. */
+export type Face = FlowSnapshot;
+
 /** The snapshot `committed` with every decided top-level state composed (see {@link compose}), frozen. */
 export function face(
   committed: FlowSnapshot,
   decided: ReadonlyMap<string, Decided>,
   pick: (answer: Answer) => StateInstance,
-): FlowSnapshot {
+): Face {
   const composed: Record<string, StateInstance> = { ...committed };
   for (const [state, d] of decided) {
     composed[state] = compose(d, pick, committed[state]);

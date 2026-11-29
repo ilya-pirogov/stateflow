@@ -1,17 +1,12 @@
 /**
- * Results. A row is what defineFlow gives a variant for one signal, fact or outcome: it decides what the node becomes
- * (reducers.ts runs the rows).
- * - A row returns a {@link StateResult}, or props or an instance bare.
+ * Results.
+ * - A row returns a {@link StateResult}, or props or an instance bare (reducers.ts runs the rows).
  * - A handler's outcome becomes a {@link HandlerResult} in its step.
  * - Every result the engine makes is an internal Verdict: a merge, a refusal it finds, a timeout, an abort.
  * `send()` and `dispatch()` return a {@link Result}, the abstract base of all three.
  *
- * The words it takes from other modules:
- * - the failed step (step.ts, runFailedStep): the step that commits the failed states after a refusal.
- * - a background handler (outcomes.ts, BackgroundSpec): a handler that runs with the lock free and answers later, in a
- *   step of its own.
- * - a commit delegate (outcomes.ts, DelegatingOutcome.onCommit): a function an outcome carries, run once its step
- *   committed.
+ * Its words: a row, fold and to refuse (outcomes.ts); a step and the failed step (flow.ts); a background handler
+ * (BackgroundSpec) and a commit delegate (DelegatingOutcome.onCommit), both in outcomes.ts.
  *
  * @example ```ts
  *   // a row: the instance it commits, or a refusal

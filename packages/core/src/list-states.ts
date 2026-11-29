@@ -1,9 +1,7 @@
 /**
  * The listing of a flow's definitions as plain data, which the tools build their reports and diagrams from.
  *
- * The words it takes from other modules:
- * - a row (rows.ts): what defineFlow gives a variant for one signal, fact or outcome.
- * - a moment (outcomes.ts, Moment): when a declared handler runs, its `on`.
+ * Its words: a row and a moment (outcomes.ts).
  */
 import type { HandlerRef, HandlerSpecs, TimedOutSpec } from "./outcomes";
 import type { AnyDefinition } from "./state";

@@ -2,6 +2,8 @@
  * The queue behind a pending declared transition: a send made meanwhile waits there (queueBehindTransition) and runs
  * once no transition is pending (drainQueue). flow.ts and background.ts queue; transition.ts and abort.ts drain at an
  * end.
+ *
+ * Its words: a declared transition and its end (transition.ts); an accepted abort (abort.ts).
  */
 import type { StateFlowMeta } from "./meta";
 import { type Result, Verdict } from "./result";
@@ -26,8 +28,9 @@ export function queueBehindTransition(meta: StateFlowMeta, signal: Signal, dispa
 
 /**
  * Runs the queued sends in order, once no transition is pending, until the queue is empty or one of them leaves
- * transitions pending, whose last end drains the rest. Runs with no caller on the stack, so a send whose dispatch
- * throws settles with the Error and the loop goes on.
+ * transitions pending, whose last end drains the rest. It is called at the end of a transition or of an accepted
+ * abort, where no caller can catch a throw. So a send whose dispatch throws settles with the Error, and the loop goes
+ * on.
  */
 export function drainQueue(meta: StateFlowMeta): void {
   while (meta.pending.length === 0) {

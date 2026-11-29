@@ -1,7 +1,6 @@
 /**
- * Where the rows run, each in reducer scope. A row is what defineFlow gives a variant for one signal, fact or outcome:
- * it decides what the node becomes. A row is also called a reducer, and the names here use the word for rows of every
- * kind. The rows run here are:
+ * Where the rows run, each in reducer scope. A row is also called a reducer, and the names here use the word for rows
+ * of every kind. The rows run here are:
  * - the signal reducers of every node in the flow's tree (top-level and nested states) whose variant has one. They run
  *   on the frozen snapshot from before the signal, and each return is read as an answer or a verdict (see reduce).
  * - the rows that fold, into their own nodes, the outcomes with data a step's handlers answer, and FAILURE's data in
@@ -11,15 +10,8 @@
  * - the row by which a node takes an outcome its background handler answered, read as an answer on the committed
  *   snapshot (see reduceOutcome).
  *
- * To fold is to take an outcome with data into the node whose handler answered it, by its variant's row of the
- * outcome's name. It happens inside the same step, and the node stays in its variant. When the enter handler of
- * `mic.opening` answers `gotStream({ stream })`, its row `gotStream: (mic, { stream }) => ({ ...mic, stream })` gives
- * the node an instance of `opening` that holds the stream, which the step commits (see {@link fold}).
- *
- * The words it takes from other modules:
- * - the failed step (step.ts, runFailedStep): the step that commits the failed states after a refusal.
- * - a background handler (outcomes.ts, BackgroundSpec): a handler that runs with the lock free and answers later, in a
- *   step of its own.
+ * Its words: a row and fold (outcomes.ts); an answer, a step and the failed step (flow.ts); a background handler
+ * (BackgroundSpec in outcomes.ts).
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyString } from "./collections";
