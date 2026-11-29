@@ -2323,6 +2323,11 @@ its type:
   `<state>.<variant> <row>`;
 - a row whose answer may be props or a call, or an instance it did not build, stays: an arrow to its own variant. A row
   that can only ignore or refuse draws no arrow.
+
+The arrows from a variant to itself (a stay, a move to the row's own variant, a transition's temporary variant or end
+that is the variant its row starts from) are drawn as one arrow whose label lists them in order,
+`lamp.on --> lamp.on: flick, dim`: Mermaid draws only one transition from a state to itself.
+
 A row it cannot read is drawn to a state `<state>?` and listed after the diagram, and each call it could not follow is
 listed once. A row's code is read as `checkOutcomes` reads an implementation: a function is read in the role of the
 call that reaches it, or, when the row only names it, wherever it is declared, of the code that names it; one that

@@ -16,7 +16,8 @@
  * - an end: of a transition, from its temporary variant to its next or its failed end (endArrows);
  * - a move: from the row's variant to another of its own state (moveArrow);
  * - a stay: from the row's variant to itself, when the row may leave its node in place (stayArrow, staysInPlace).
- * A row the diagram cannot read is drawn to a state `<state>?` (drawRow).
+ * A row the diagram cannot read is drawn to a state `<state>?` (drawRow). The arrows from a variant to itself, of
+ * every kind and every row, are drawn as one arrow that lists their labels (drawArrow).
  */
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
@@ -326,13 +327,31 @@ function readRow(
 type ListedState = ReturnType<typeof listStates>[number];
 type ListedVariant = ListedState["variants"][number];
 
+/** An arrow of the diagram: from a variant or `[*]` to a variant, with its label. */
+interface Arrow {
+  from: string;
+  to: string;
+  label: string;
+}
+
+/** A line of the diagram that draws arrows: `<from> --> <to>: <labels>`, the labels joined by a comma. */
+interface ArrowLine {
+  /** `<from> --> <to>`: the line without its labels. */
+  ends: string;
+  /**
+   * A Set: one row may bring its label to the arrow from its variant to itself more than once, by building that variant
+   * twice or by building it and staying.
+   */
+  labels: Set<string>;
+}
+
 /** What the diagram is assembled from (see diagramText). */
 interface Drawing {
   /**
-   * The arrows by the state they are drawn in: drawStates gives each listed state its Set. A Set, since one row may
-   * build one variant more than once.
+   * The lines of the arrows by the state they are drawn in: drawStates gives each listed state its Map. An arrow from a
+   * variant to itself is keyed by its ends, `<from> --> <to>`, so all of them are one line; any other by its whole text.
    */
-  readonly arrows: Map<string, Set<string>>;
+  readonly arrows: Map<string, Map<string, ArrowLine>>;
   /** The lines listed after the diagram. */
   readonly listed: Set<string>;
 }
@@ -347,8 +366,12 @@ function failedMark(role: Role): string {
  * drawn state. It enters that variant from `[*]` inside that state, labelled `<variantId> <row>`.
  * Of the roles, only a failed end shows: its label is marked ` (failed end)`.
  */
-function entryArrow(variantId: string, row: string, entered: Built): string {
-  return `[*] --> ${entered.state}.${entered.variant}: ${variantId} ${row}${failedMark(entered.role)}`;
+function entryArrow(variantId: string, row: string, entered: Built): Arrow {
+  return {
+    from: "[*]",
+    to: `${entered.state}.${entered.variant}`,
+    label: `${variantId} ${row}${failedMark(entered.role)}`,
+  };
 }
 
 /**
@@ -357,10 +380,14 @@ function entryArrow(variantId: string, row: string, entered: Built): string {
  * row's state that `built` holds in that call's `temp`. The arrow to `next` is labelled `<row>`, the one to `failed`,
  * the failed end, `<row> (failed end)`.
  */
-function endArrows(row: string, end: Built, built: readonly Built[]): string[] {
+function endArrows(row: string, end: Built, built: readonly Built[]): Arrow[] {
   return built
     .filter((each) => each.at === end.at && each.role === "temp" && each.state === end.state)
-    .map((temp) => `${end.state}.${temp.variant} --> ${end.state}.${end.variant}: ${row}${failedMark(end.role)}`);
+    .map((temp) => ({
+      from: `${end.state}.${temp.variant}`,
+      to: `${end.state}.${end.variant}`,
+      label: `${row}${failedMark(end.role)}`,
+    }));
 }
 
 /**
@@ -369,13 +396,30 @@ function endArrows(row: string, end: Built, built: readonly Built[]): string[] {
  * - inside `temp` of `StateResult.transition(next, temp, failed)`, to the transition's temporary variant;
  * - inside `failed` of `StateResult.ok(next, failed)`, to the row's failed end, and its label says so.
  */
-function moveArrow(variantId: string, row: string, moved: Built): string {
-  return `${variantId} --> ${moved.state}.${moved.variant}: ${row}${failedMark(moved.role)}`;
+function moveArrow(variantId: string, row: string, moved: Built): Arrow {
+  return { from: variantId, to: `${moved.state}.${moved.variant}`, label: `${row}${failedMark(moved.role)}` };
 }
 
 /** The arrow of the row `row` of `variantId` that leaves its node in place (see staysInPlace), labelled `<row>`. */
-function stayArrow(variantId: string, row: string): string {
-  return `${variantId} --> ${variantId}: ${row}`;
+function stayArrow(variantId: string, row: string): Arrow {
+  return { from: variantId, to: variantId, label: row };
+}
+
+/**
+ * Adds `arrow` to the lines of `state`'s arrows, in the order first added; a state that is not drawn has no arrows.
+ * Two arrows between two different variants are two lines. The arrows from a variant to itself are one line, which
+ * lists their labels in the order added: Mermaid draws only one transition from a state to itself, the last one written.
+ */
+function drawArrow(drawing: Drawing, state: string, { from, to, label }: Arrow): void {
+  const lines = drawing.arrows.get(state);
+  if (lines === undefined) {
+    return;
+  }
+  const ends = `${from} --> ${to}`;
+  const key = from === to ? ends : `${ends}: ${label}`;
+  const line = lines.get(key) ?? { ends, labels: new Set<string>() };
+  line.labels.add(label);
+  lines.set(key, line);
 }
 
 /**
@@ -406,31 +450,28 @@ function staysInPlace(rowCode: RowCode, callsOkOrTransition: boolean, buildsOwn:
  */
 function drawRow(source: Source, drawing: Drawing, state: string, variant: string, group: Group, row: string): void {
   const variantId = `${state}.${variant}`;
-  // A cast: every listed state has its Set (see Drawing), and only listed states' rows are drawn.
-  const own = drawing.arrows.get(state) as Set<string>;
   const rowCode = source.rows.get(rowKey(variantId, group, row));
   const reading = rowCode?.start === undefined ? undefined : readRow(source, rowCode.start, state, variant);
   if (rowCode === undefined || reading === undefined) {
-    own.add(`${variantId} --> ${state}?: ${row}`);
+    drawArrow(drawing, state, { from: variantId, to: `${state}?`, label: row });
     drawing.listed.add(`%% not read, drawn to ${state}?: ${variantId} ${row}`);
     return;
   }
   const { built, callsOkOrTransition, unfollowed } = reading;
   for (const each of built) {
     if (each.state !== state) {
-      // A state that is not drawn has no arrows.
-      drawing.arrows.get(each.state)?.add(entryArrow(variantId, row, each));
+      drawArrow(drawing, each.state, entryArrow(variantId, row, each));
     } else if (each.role === "next" || each.role === "failed") {
       for (const arrow of endArrows(row, each, built)) {
-        own.add(arrow);
+        drawArrow(drawing, state, arrow);
       }
     } else {
-      own.add(moveArrow(variantId, row, each));
+      drawArrow(drawing, state, moveArrow(variantId, row, each));
     }
   }
   const buildsOwn = built.some((each) => each.state === state);
   if (staysInPlace(rowCode, callsOkOrTransition, buildsOwn)) {
-    own.add(stayArrow(variantId, row));
+    drawArrow(drawing, state, stayArrow(variantId, row));
   }
   for (const site of unfollowed) {
     drawing.listed.add(`%% not followed in ${variantId} ${row}: ${placeOf(site)} ${site.getText()}`);
@@ -469,8 +510,10 @@ function diagramText(listedStates: readonly ListedState[], drawing: Drawing): st
     const inside = [
       ...state.variants.map((variant) => `state "${variant.name}" as ${state.name}.${variant.name}`),
       ...state.variants.filter((variant) => variant.initial).map((variant) => `[*] --> ${state.name}.${variant.name}`),
-      // A cast: every listed state has its Set (see Drawing).
-      ...(drawing.arrows.get(state.name) as Set<string>),
+      // A cast: every listed state has its Map (see Drawing).
+      ...[...(drawing.arrows.get(state.name) as Map<string, ArrowLine>).values()].map(
+        ({ ends, labels }) => `${ends}: ${[...labels].join(", ")}`,
+      ),
       ...state.variants.flatMap((variant) => note(`${state.name}.${variant.name}`, handlerLines(variant.handlers))),
     ];
     lines.push(
@@ -503,7 +546,7 @@ export function drawStates(
   const source: Source = { ...program, flows, rows: collectRows(flows, program.checker) };
   const listedStates = listStates(definitions);
   const drawing: Drawing = {
-    arrows: new Map(listedStates.map((state) => [state.name, new Set<string>()])),
+    arrows: new Map(listedStates.map((state) => [state.name, new Map<string, ArrowLine>()])),
     listed: new Set<string>(),
   };
   for (const state of listedStates) {

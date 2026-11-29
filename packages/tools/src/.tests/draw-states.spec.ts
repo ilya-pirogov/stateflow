@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { bell, door, gate, hatch, lamp, lever, lift, shutter, valve } from "./draw-states-door";
+import { bell, dimmer, door, gate, hatch, lamp, lever, lift, pump, shutter, valve } from "./draw-states-door";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -48,9 +48,8 @@ describe("drawStates", () => {
     door.open --> door.jammed: close (failed end)
     door.open --> door?: kick
     door.jammed --> door.shut: kick
-    door.jammed --> door.jammed: kick
+    door.jammed --> door.jammed: kick, late
     door.jammed --> door.shut: heard
-    door.jammed --> door.jammed: late
     note right of door.open
       swing on transition: swung ok, stuck rejected
     end note
@@ -128,9 +127,8 @@ describe("drawStates", () => {
     state "stuck" as valve.stuck
     [*] --> valve.shut
     valve.shut --> valve.open: turn
-    valve.shut --> valve.shut: turn
+    valve.shut --> valve.shut: turn, hold
     valve.shut --> valve.stuck: turn (failed end)
-    valve.shut --> valve.shut: hold
     valve.shut --> valve.stuck: hold (failed end)
   }
 `);
@@ -145,8 +143,7 @@ describe("drawStates", () => {
   state lamp {
     state "on" as lamp.on
     [*] --> lamp.on
-    lamp.on --> lamp.on: flick
-    lamp.on --> lamp.on: dim
+    lamp.on --> lamp.on: flick, dim
     lamp.on --> lamp?: parse
   }
 %% not followed in lamp.on flick: ${file}:${flick} kept
@@ -202,6 +199,30 @@ describe("drawStates", () => {
 `);
   });
 
+  it("draws the rows that leave a variant in place as one arrow to itself, labelled with each row in order, beside a row's move", () => {
+    expect(drawStates([dimmer], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state dimmer {
+    state "low" as dimmer.low
+    state "high" as dimmer.high
+    [*] --> dimmer.low
+    dimmer.low --> dimmer.low: dim, brighten, blink
+    dimmer.low --> dimmer.high: brighten
+  }
+`);
+  });
+
+  it("draws a transition's temp and failed end that are the variant its row starts from in that variant's one arrow to itself", () => {
+    expect(drawStates([pump], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state pump {
+    state "idle" as pump.idle
+    state "running" as pump.running
+    [*] --> pump.idle
+    pump.idle --> pump.running: prime
+    pump.idle --> pump.idle: prime, prime (failed end), tap
+  }
+`);
+  });
+
   it("draws the player: play, one named function of two rows, declares a transition, drawn once per arrow", () => {
     expect(drawStates([driverState], { tsconfig: core })).toBe(`stateDiagram-v2
   state driver {
@@ -241,9 +262,7 @@ describe("drawStates", () => {
     media.idle --> media.opening: open
     media.opening --> media.idle: open (failed end)
     media.opening --> media.idle: close
-    media.active --> media.active: addProducer
-    media.active --> media.active: addProducer (failed end)
-    media.active --> media.active: removeProducer
+    media.active --> media.active: addProducer, addProducer (failed end), removeProducer
     media.active --> media.idle: close
   }
   note right of media
@@ -270,9 +289,7 @@ describe("drawStates", () => {
     [*] --> producer.active: media.active addProducer
     [*] --> producer.creating: media.active addProducer
     [*] --> producer.failed: media.active addProducer (failed end)
-    producer.active --> producer.active: pause
-    producer.active --> producer.active: resume
-    producer.active --> producer.active: created
+    producer.active --> producer.active: pause, resume, created
     note right of producer.active
       produce on transition: created ok
       pauseOrResume on update: applied ok

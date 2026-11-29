@@ -183,7 +183,9 @@ reports and the nested states a state may hold are declared in the state file to
   `unfollowed`.
 - Tools: `drawStates(definitions, { tsconfig })` draws a Mermaid state diagram from the source: each definition's
   variants, an arrow per move a row's code makes, transitions through their temporary variants, and notes with the
-  declared handlers, outcomes, events and nested states.
+  declared handlers, outcomes, events and nested states. The arrows from a variant to itself, such as each row that
+  leaves it in place, are one arrow whose label lists them, since Mermaid draws only one transition from a state to
+  itself.
 - Tools: the types `WalkSamples` and `Build`, the function walk, replay and dryRun take to build an object of their own.
 
 ### Fixed

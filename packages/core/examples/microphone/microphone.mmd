@@ -7,11 +7,8 @@ stateDiagram-v2
     microphone.off --> microphone.live: open
     microphone.off --> microphone.off: setEnabled
     microphone.live --> microphone.off: close
-    microphone.live --> microphone.live: setEnabled
-    microphone.live --> microphone.live: resetEcho
+    microphone.live --> microphone.live: setEnabled, resetEcho, gotStream, gotFallbackStream
     microphone.live --> microphone.failed: streamEnded
-    microphone.live --> microphone.live: gotStream
-    microphone.live --> microphone.live: gotFallbackStream
     microphone.live --> microphone.off: nothingAsked
     microphone.live --> microphone.failed: refused
     microphone.failed --> microphone.live: open

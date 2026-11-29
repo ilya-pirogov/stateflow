@@ -13,7 +13,9 @@
  * one row's return type is any. The bell rings into a variant its row chooses at run time, hums by a choice of a
  * factory and a helper, and its tune may return props typed as an intersection. The shutter rolls up by a transition
  * whose next a function written in the row builds, which the row names before it calls it, and that row also writes a
- * function that nothing calls. The lever flips on by a row that counts in a `let`.
+ * function that nothing calls. The lever flips on by a row that counts in a `let`. The dimmer's low takes three
+ * signals in place, and brighten also moves it to high. The pump primes by a transition whose temporary variant and
+ * failed end are idle, the variant its row starts from.
  */
 import {
   defineFact,
@@ -252,5 +254,38 @@ defineFlow(lever.off, {
       flips += 1;
       return lever.on({ flips });
     },
+  },
+});
+
+const dimmerSignals = { dim: defineSignal("dim"), brighten: defineSignal("brighten"), blink: defineSignal("blink") };
+
+export const dimmer = defineState<{ level: number }>()
+  .name("dimmer")
+  .signals(dimmerSignals)
+  .variant("low", { initial: true })
+  .variant("high")
+  .build();
+
+defineFlow(dimmer.low, {
+  signals: {
+    dim: (d) => ({ level: Math.max(0, d.level - 1) }),
+    brighten: (d) => (d.level > 2 ? dimmer.high(d) : { level: d.level + 1 }),
+    blink: (d) => ({ ...d }),
+  },
+});
+
+const pumpSignals = { prime: defineSignal("prime"), tap: defineSignal("tap") };
+
+export const pump = defineState<{ strokes: number }>()
+  .name("pump")
+  .signals(pumpSignals)
+  .variant("idle", { initial: true })
+  .variant("running")
+  .build();
+
+defineFlow(pump.idle, {
+  signals: {
+    prime: (p) => StateResult.transition(pump.running(p), pump.idle(p), pump.idle(p)),
+    tap: (p) => ({ strokes: p.strokes + 1 }),
   },
 });
