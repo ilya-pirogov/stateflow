@@ -1,9 +1,15 @@
 /**
  * The state diagram: what the definitions are made of, from listStates, and where each row moves its node, from the
  * row's code.
+ *
  * - a row: what defineFlow gives a variant for one signal, fact or outcome, a function of its rows object;
  * - a role: where in a StateResult call a variant's factory is called, which says what the arrow it gives means;
  * - the walk (walk-calls.ts, walkCalls): how a row's code and the code it calls are read.
+ *
+ * The file is in three parts, in this order, and drawStates at its end runs them:
+ * 1. finding the rows: the code of each row of the program's defineFlow calls (collectRows);
+ * 2. reading one row's roles: the variants its code builds, each with its role (readRow);
+ * 3. drawing the diagram: the arrows each row draws (drawRow) and the diagram's text (diagramText).
  *
  * The four kinds of arrow a row draws:
  * - an entry: into a variant of another state, from `[*]` inside it (entryArrow);
@@ -17,9 +23,7 @@ import ts from "typescript";
 import { callsOf, compile, engineFolderOf, type Program, placeOf } from "./program";
 import { walkCalls } from "./walk-calls";
 
-/** One definition as listStates lists it, and one of its variants. */
-type ListedState = ReturnType<typeof listStates>[number];
-type ListedVariant = ListedState["variants"][number];
+// 1. Finding the rows
 
 /** The groups of defineFlow's rows object. */
 type Group = "signals" | "facts" | "outcomes";
@@ -50,40 +54,6 @@ interface Source extends Program {
   readonly flows: readonly ts.CallExpression[];
   /** The code of each row of those calls, by its key (see collectRows). */
   readonly rows: ReadonlyMap<string, RowCode | undefined>;
-}
-
-/**
- * Where a call of a variant's factory stands in its row:
- * - `next`, `temp`, `failed`: an argument of `StateResult.transition(next, temp, failed)`. The next and the failed
- *   state are its ends, drawn from its temporary variant;
- * - `okFailed`: the argument `failed` of `StateResult.ok(next, failed)`, a failed end drawn from the row's variant;
- * - `move`: anywhere else.
- */
-type Role = "move" | "next" | "temp" | "failed" | "okFailed";
-
-/** The roles of the arguments of StateResult's methods, by method, in the order of its parameters. */
-const argumentRoles: Readonly<Record<string, readonly Role[]>> = {
-  transition: ["next", "temp", "failed"],
-  ok: ["move", "okFailed"],
-};
-
-/** A variant a row's code builds, its role there, and the StateResult call whose argument it stands in, if any. */
-interface Built {
-  state: string;
-  variant: string;
-  role: Role;
-  at?: ts.CallExpression;
-}
-
-/** What the diagram is assembled from (see diagramText). */
-interface Drawing {
-  /**
-   * The arrows by the state they are drawn in: drawStates gives each listed state its Set. A Set, since one row may
-   * build one variant more than once.
-   */
-  readonly arrows: Map<string, Set<string>>;
-  /** The lines listed after the diagram. */
-  readonly listed: Set<string>;
 }
 
 /**
@@ -149,30 +119,6 @@ function variantNamesOf(type: ts.Type): [state: string, variant: string] | undef
 }
 
 /**
- * The state's name of a definition's type, recognized by the engine's name of the type, StateDefinition; undefined for
- * any other type.
- */
-function stateNameOfDefinition(type: ts.Type): string | undefined {
-  return type.aliasSymbol?.name === "StateDefinition"
-    ? (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value
-    : undefined;
-}
-
-/**
- * What a callee may be: each branch of a conditional, `(c ? a : b)(x)`, at any depth, else the callee itself. Each
- * branch is read on its own, since TypeScript reduces the conditional's type to one variant's when the variants' types
- * are alike.
- */
-function calleesOf(callee: ts.Expression): ts.Expression[] {
-  if (ts.isParenthesizedExpression(callee)) {
-    return calleesOf(callee.expression);
-  }
-  return ts.isConditionalExpression(callee)
-    ? [...calleesOf(callee.whenTrue), ...calleesOf(callee.whenFalse)]
-    : [callee];
-}
-
-/**
  * Where the reading of a row declared by `declared` that returns `returned` starts (see RowCode). A row is declared
  * where its rows object is written, in the call or elsewhere: `play: (s) => ...` is read from its value, `{ play }`
  * and `play(s) { ... }` from the declaration itself.
@@ -215,6 +161,55 @@ function collectRows(flows: readonly ts.CallExpression[], checker: ts.TypeChecke
     rows.set(key, rows.has(key) ? undefined : row);
   }
   return rows;
+}
+
+// 2. Reading one row's roles
+
+/**
+ * Where a call of a variant's factory stands in its row:
+ * - `next`, `temp`, `failed`: an argument of `StateResult.transition(next, temp, failed)`. The next and the failed
+ *   state are its ends, drawn from its temporary variant;
+ * - `okFailed`: the argument `failed` of `StateResult.ok(next, failed)`, a failed end drawn from the row's variant;
+ * - `move`: anywhere else.
+ */
+type Role = "move" | "next" | "temp" | "failed" | "okFailed";
+
+/** The roles of the arguments of StateResult's methods, by method, in the order of its parameters. */
+const argumentRoles: Readonly<Record<string, readonly Role[]>> = {
+  transition: ["next", "temp", "failed"],
+  ok: ["move", "okFailed"],
+};
+
+/** A variant a row's code builds, its role there, and the StateResult call whose argument it stands in, if any. */
+interface Built {
+  state: string;
+  variant: string;
+  role: Role;
+  at?: ts.CallExpression;
+}
+
+/**
+ * The state's name of a definition's type, recognized by the engine's name of the type, StateDefinition; undefined for
+ * any other type.
+ */
+function stateNameOfDefinition(type: ts.Type): string | undefined {
+  return type.aliasSymbol?.name === "StateDefinition"
+    ? (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value
+    : undefined;
+}
+
+/**
+ * What a callee may be: each branch of a conditional, `(c ? a : b)(x)`, at any depth, else the callee itself. Each
+ * branch is read on its own, since TypeScript reduces the conditional's type to one variant's when the variants' types
+ * are alike.
+ */
+function calleesOf(callee: ts.Expression): ts.Expression[] {
+  if (ts.isParenthesizedExpression(callee)) {
+    return calleesOf(callee.expression);
+  }
+  return ts.isConditionalExpression(callee)
+    ? [...calleesOf(callee.whenTrue), ...calleesOf(callee.whenFalse)]
+    : [callee];
 }
 
 /** The name of the StateResult method `call` calls, undefined for a call of anything else. */
@@ -323,6 +318,23 @@ function readRow(
     return builds.length === callees.length;
   });
   return unfollowed.includes(start) ? undefined : { built, callsOkOrTransition, unfollowed };
+}
+
+// 3. Drawing the diagram
+
+/** One definition as listStates lists it, and one of its variants. */
+type ListedState = ReturnType<typeof listStates>[number];
+type ListedVariant = ListedState["variants"][number];
+
+/** What the diagram is assembled from (see diagramText). */
+interface Drawing {
+  /**
+   * The arrows by the state they are drawn in: drawStates gives each listed state its Set. A Set, since one row may
+   * build one variant more than once.
+   */
+  readonly arrows: Map<string, Set<string>>;
+  /** The lines listed after the diagram. */
+  readonly listed: Set<string>;
 }
 
 /** ` (failed end)` for a variant built where a failed end is, nothing otherwise: the label of its arrow says so. */
