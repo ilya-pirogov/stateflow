@@ -384,7 +384,7 @@ describe("update handlers run when their arguments changed", () => {
   });
 
   describe("a later round of the step", () => {
-    it("a node another state's answer updates compares its arguments with its instance where the step started", () => {
+    it("a node another state's answer updates compares its arguments with those built on the snapshot the round before ran its handlers on", () => {
       const nudge = defineSignal<{ level: number }>("nudge");
       const knob = defineState<{ level: number; shown: number }>()
         .name("knob")
@@ -423,8 +423,8 @@ describe("update handlers run when their arguments changed", () => {
       });
 
       // The knob folds applied, shown 3, and the engine rebuilds the panel around it; the panel's row for applied then
-      // updates the panel in a second round, where the rebuild it replaces already shows 3 but the panel the step
-      // started from shows 0.
+      // updates the panel, so a second round runs its handlers, comparing with the snapshot the first round ran its
+      // handlers on, where the knob still shows 0.
       dispatch(target, nudge({ level: 3 }));
 
       expect(target.panel.note).toBe(1);

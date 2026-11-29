@@ -1,38 +1,30 @@
 /**
  * The abort of pending declared transitions (DispatchOptions.abort): which transitions an abort's answers end, its wait
- * for their work, and its own dispatch once the wait ended, a step or new transitions. flow.ts calls abortTransition
- * from dispatch and from a lock's send.
+ * for their work, and its own dispatch once the wait ended, run as any plan (see runPlan in transition.ts). flow.ts
+ * calls abortTransition from dispatch and from a lock's send.
  */
 import { awaitBackgroundRuns } from "./background";
-import {
-  type DispatchOptions,
-  type DispatchRun,
-  type Plan,
-  prepareSnapshot,
-  type StateFlowMeta,
-  type Transition,
-} from "./meta";
-import { askedCalls, prepareDispatch, prepareStep, replaces } from "./plan";
+import { type DispatchOptions, prepareSnapshot, type StateFlowMeta } from "./meta";
+import { askedCalls, type Plan, prepareDispatch, prepareStep, replaces } from "./plan";
 import { drainQueue } from "./queue";
 import { type Answer, type Decided, type DeclaredAnswer, type Reduction, reduce } from "./reducers";
 import { Result, ResultKind, Verdict } from "./result";
-import { finish, newRun } from "./run";
+import { type DispatchRun, finish, newRun } from "./run";
 import type { Signal } from "./signal";
 import type { FlowSnapshot, StateInstance } from "./state";
-import { runOk } from "./step";
-import { startTransition, workRecords } from "./transition";
+import { runPlan, type Transition, workRecords } from "./transition";
 import { adopt, face, instanceAt, type Path, pathName, within } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
 /**
- * Aborts the pending transitions with `signal` (see {@link DispatchOptions}): every reducer the signal reaches runs on
- * the committed snapshot, which holds each pending transition's temp, and the abort is for the transitions its answers
- * answer for (see {@link answeredBy}). It is refused when the reducers refuse or change nothing, when they answer for
- * no pending transition, when they break a rule of the plan (see {@link prepareDispatch}), and when another abort is in
- * progress; every transition then continues. Accepted, the signal of each aborted transition's work aborts with a
- * TransitionAborted of kind aborted, "aborted by <signal>", and the abort waits for each one's work to settle, no
- * longer than what is left of its timeout and not past a disposeFlow, then runs its own dispatch (see
- * {@link completeAbort}). The transitions it leaves pending go on meanwhile and end on their own.
+ * Aborts the pending transitions that `signal`'s answers answer for (see {@link answeredBy}), its reducers run on the
+ * committed snapshot, which holds each pending transition's temp. Accepted, the signal of each aborted transition's
+ * work aborts with a TransitionAborted of kind aborted, "aborted by <signal>", and the abort waits for each one's work,
+ * no longer than what is left of its timeout, then runs its own dispatch (see {@link completeAbort}). The transitions
+ * it leaves pending go on meanwhile and end on their own.
+ *
+ * @returns A pending result of the abort's own dispatch; or, refused, a Rejected or an Error, and every transition
+ *   continues.
  */
 export function abortTransition(
   target: object,
@@ -86,12 +78,12 @@ export function abortTransition(
   run.collector.setAborted(aborted.map((t) => pathName(t.declared.node.path)));
   meta.aborting = { transitions: aborted, answers: plan.reduction.answers };
   // Each waits for its own work, no longer than what is left of its own timeout: only its timer knows that on the
-  // flow's timers, so from here it ends this wait at the deadline instead of the transition. Every timer is swapped
+  // flow's timers, so from here its deadline ends this wait instead of the transition. Every `onDeadline` is replaced
   // before the first abort() runs a work's listeners, so a timer that fires in one of them ends a wait, not a
   // transition.
   const waits = aborted.map((t) => {
     const deadline = new Promise<void>((resolve) => {
-      t.expire = resolve;
+      t.onDeadline = resolve;
     });
     // `t.promise` resolves during the wait only through disposeFlow (the work's result is dropped while aborting),
     // and then the work no longer matters.
@@ -138,13 +130,10 @@ function pathsOf(transitions: readonly Transition[]): string {
 
 /**
  * Completes an accepted abort once the work of each transition it aborts settled or its deadline passed: each of
- * `aborted` ends Rejected "aborted by <signal>", its declared handlers' records carrying `reason`, the
- * TransitionAborted its work's signal aborted with (see {@link workRecords}), the abort's entry lists every work of
- * theirs as dropped, with what it settled to or as unsettled, and the abort's own dispatch runs its plan: a step, or
- * new transitions its reducers declared, which join those pending. The plan's answers stay as its reducers gave them
- * when the abort was accepted, and its step is prepared now, from the snapshot committed last (see
- * {@link adoptReduction}): a transition the abort left pending may have ended during the wait. When disposeFlow ran
- * during the wait, no step runs.
+ * `aborted` ends Rejected "aborted by <signal>", its declared handlers' records carrying `reason` (see
+ * {@link workRecords}), the abort's entry lists every work of theirs as dropped, and the abort's own dispatch runs its
+ * plan put on what committed during the wait (see {@link adoptReduction}): a transition the abort left pending may have
+ * ended meanwhile. When disposeFlow ran during the wait, no step runs.
  *
  * @returns The abort's result: its step's, or the merged ends of the transitions it declared.
  */
@@ -160,7 +149,7 @@ function completeAbort(
     // disposeFlow ran during the wait: the target is torn down, so no step runs.
     return finish(
       run,
-      plan.C,
+      plan.committed,
       Verdict.error(new StateFlowError("SF041", `flow disposed during the abort of ${pathsOf(aborted)}`)),
     );
   }
@@ -182,23 +171,17 @@ function completeAbort(
     t.dropped = true;
   }
   run.works = aborted.flatMap((t) => t.works);
-  const C = prepareSnapshot(target, meta);
-  const reduction = adoptReduction(plan.reduction, C);
-  const now: Plan = {
-    C,
+  const committed = prepareSnapshot(target, meta);
+  const reduction = adoptReduction(plan.reduction, committed);
+  const tempFace = face(committed, reduction.decided, (answer) => answer.transition?.temp ?? answer.next);
+  const adopted: Plan = {
+    committed,
     reduction,
-    first: {
-      ...prepareStep(
-        meta,
-        C,
-        face(C, reduction.decided, (answer) => answer.transition?.temp ?? answer.next),
-      ),
-      call: askedCalls(reduction),
-    },
+    first: { ...prepareStep(meta, committed, tempFace), call: askedCalls(reduction) },
   };
   let outcome: Result | Promise<Result>;
   try {
-    const result = reduction.declared.length > 0 ? startTransition(run, now) : runOk(run, now);
+    const result = runPlan(run, committed, adopted);
     // As for any send, the abort's done() waits for the background runs its own steps started.
     outcome = awaitBackgroundRuns(result, run.backgroundRuns).done();
   } catch (err) {
@@ -213,30 +196,31 @@ function completeAbort(
 }
 
 /**
- * `reduction`, an accepted abort's, with each answer put on `C`, what committed during the abort's wait, as an end is
- * put on what committed last (see adoptAt in plan.ts): its node's instance in `C` becomes its instance before, and its
- * next, temp and failed take what they share with the instance the reducer ran on from that one (see {@link adopt}). No
- * reducer runs again, and the checks made when the abort was accepted still hold: what commits during the wait is the
- * ends of the transitions the abort left pending, each of which changes only its own node, which these answers keep (or
- * they would have answered for it, see answeredBy), and the other states' answers in those ends, which may not decide a
- * node these answers decide (see answerOutcome in step.ts). So each answer's node stands as the reducer saw it, or
- * holds an end below it, which the answer then keeps.
+ * `reduction`, an accepted abort's, with each answer put on `committed`, what committed during the abort's wait, as an
+ * end is put on what committed last (see adoptAt in plan.ts): its node's instance in `committed` becomes its instance
+ * before, and its next, temp and failed take what they share with the instance the reducer ran on from that one (see
+ * {@link adopt}). No reducer runs again, and the checks made when the abort was accepted still hold: what commits
+ * during the wait is the ends of the transitions the abort left pending, each of which changes only its own node, which
+ * these answers keep (or they would have answered for it, see answeredBy), and the other states' answers in those
+ * ends, which may not decide a node these answers decide (see findAnswerError in step.ts). So each answer's node
+ * stands as the reducer saw it, or holds an end below it, which the answer then keeps.
  */
-function adoptReduction(reduction: Reduction, C: FlowSnapshot): Reduction {
+function adoptReduction(reduction: Reduction, committed: FlowSnapshot): Reduction {
   const answers: Answer[] = [];
   const put = (was: Decided): Decided => {
     const node: Decided = { path: was.path, answer: null, below: [] };
     const answer = was.answer;
     if (answer !== null) {
-      const before = instanceAt(C, was.path) as StateInstance;
-      const onC = (x: StateInstance) => adopt(x, answer.before, before);
+      const before = instanceAt(committed, was.path) as StateInstance;
+      const onCommitted = (x: StateInstance) => adopt(x, answer.before, before);
       node.answer = {
         ...answer,
         node,
         before,
-        next: onC(answer.next),
-        failed: answer.failed === undefined ? undefined : onC(answer.failed),
-        transition: answer.transition === null ? null : { ...answer.transition, temp: onC(answer.transition.temp) },
+        next: onCommitted(answer.next),
+        failed: answer.failed === undefined ? undefined : onCommitted(answer.failed),
+        transition:
+          answer.transition === null ? null : { ...answer.transition, temp: onCommitted(answer.transition.temp) },
       };
       answers.push(node.answer);
     }

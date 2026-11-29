@@ -3,12 +3,49 @@
  * entry and tells the taps the step ended, and finishEntry delivers an entry to the log handlers. Every path of a send
  * starts and ends here.
  */
+import type { BackgroundRun } from "./background";
 import { withGlobalLogHandlers } from "./logger";
-import type { DispatchOptions, DispatchRun, StateFlowMeta, Transition } from "./meta";
+import type { DispatchOptions, StateFlowMeta } from "./meta";
+import type { OutcomeRecord } from "./outcomes";
 import { type Result, ResultCollector } from "./result";
 import type { Signal } from "./signal";
 import type { FlowSnapshot } from "./state";
 import { type FlowTapStep, taps, tellTaps } from "./taps";
+import type { Transition, WorkCall } from "./transition";
+import type { StateChange } from "./tree";
+
+/**
+ * One dispatch, from its reducers to its last commit, a transition's end included: where it goes, and what its entry
+ * records. newRun opens it; endRun (transition.ts) opens the run of each transition's end.
+ */
+export type DispatchRun = {
+  target: object;
+  meta: StateFlowMeta;
+  signal: Signal;
+  /** Writes no entry; see {@link DispatchOptions}. */
+  mute: boolean;
+  /** The entry its steps write. */
+  collector: ResultCollector;
+  /** The transitions it aborts (see answeredBy in abort.ts): set on an abort's dispatch, empty for a refused one, and
+   * kept by the ends of the transitions that dispatch declares; null on any other. */
+  aborted: readonly Transition[] | null;
+  /** The works of the transition whose end, or whose drop by an accepted abort, this run's entry writes; absent on
+   * any other run. finish tells the taps those still unsettled. */
+  works?: readonly WorkCall[];
+  /** The changes the run's step committed, as the engine commits them; unset while nothing committed. */
+  changes?: readonly StateChange[];
+  /** The id of the lock whose send made the run, null for a bare dispatch; a queued send keeps the id it was queued
+   * under. The background runs its steps start fold under that lock while it is held (see foldAnswer in
+   * background.ts). */
+  lockId: symbol | null;
+  /** The background runs its steps started, which the done() of its result waits for (see awaitBackgroundRuns in
+   * background.ts). The run of a transition's end shares its send's list (see endRun in transition.ts), so the runs an
+   * end starts join it, even after the send returned. */
+  backgroundRuns: BackgroundRun[];
+  /** The records of the outcomes its steps' declared exit, update, enter and call handlers answered, in the order of
+   * their calls, which the result of its entry reports (see finish). */
+  outcomes: OutcomeRecord[];
+};
 
 /** A new dispatch of `signal` on `target` under the lock `lockId`, with its own entry; `aborted` is set on an
  * abort's. */
@@ -52,7 +89,7 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
       result: tagged,
       transition: entry.transition,
       pending: run.meta.pending.length > 0,
-      changes: run.committed ?? [],
+      changes: run.changes ?? [],
       events: entry.events,
       unsettled: (run.works ?? []).filter((work) => work.result === null).map((work) => work.call),
     };

@@ -1,14 +1,14 @@
 /**
  * The background handlers (`on: "background"`), which run without the lock: their runs, the timeout of an outcome with
  * timeoutMs, and an answer's step. step.ts starts, restarts and ends runs after a commit; flow.ts and abort.ts wait for
- * them in a send's done(), and flow.ts ends them at disposeFlow. A run's answer is a step: it goes through lock and
- * runPlan in flow.ts, so this module, step.ts, transition.ts, abort.ts and flow.ts import each other. None of them runs
- * anything while modules load.
+ * them in a send's done(), and flow.ts ends them at disposeFlow. A run's answer is a step: it goes through lock in
+ * flow.ts and runPlan in transition.ts, so this module, step.ts, transition.ts, abort.ts and flow.ts import each other.
+ * None of them runs anything while modules load.
  */
 import { disposeCarried } from "./disposal";
-import { lock, runPlan } from "./flow";
+import { lock } from "./flow";
 import { type Declared, declaredFor } from "./handlers";
-import { type DispatchRun, prepareSnapshot, type StateFlowMeta, type Step } from "./meta";
+import { prepareSnapshot, type StateFlowMeta } from "./meta";
 import {
   type BackgroundSpec,
   checkedOutcome,
@@ -19,15 +19,16 @@ import {
   type OutcomeRecord,
   type TimedOutSpec,
 } from "./outcomes";
-import { prepareDispatch } from "./plan";
+import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
 import { reduceOutcome } from "./reducers";
 import { mergeResults, type Result, ResultKind, Verdict } from "./result";
-import { finish, newRun } from "./run";
+import { type DispatchRun, finish, newRun } from "./run";
 import type { OutcomeMessage } from "./signal";
 import type { StateInstance } from "./state";
 import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./step";
 import { HANDLERS, MESSAGE_KIND, VARIANT } from "./symbols";
+import { runPlan } from "./transition";
 import { type HandlerCall, instanceAt } from "./tree";
 import { deferred, TransitionAborted } from "./utils";
 
@@ -49,12 +50,12 @@ export type BackgroundRun = {
   lockId: symbol | null;
   /** Resolves once the answer's step ran, or the handler threw or the run ended: the done() of the send that started it
    * waits for it (see awaitBackgroundRuns). */
-  fold: { promise: Promise<Folded>; resolve: (folded: Folded) => void };
+  finished: { promise: Promise<Finished>; resolve: (finished: Finished) => void };
 };
 
 /** What became of a background run, for the done() of the send that started it: its record, or none when it answered
  * noOutcome, and its answer's step's result, null when no step was made of the answer. */
-type Folded = { records: OutcomeRecord[]; result: Result | null };
+type Finished = { records: OutcomeRecord[]; result: Result | null };
 
 /** The key under which a background run's answer travels in its message (see answerMessage). */
 const ANSWER = Symbol("ANSWER");
@@ -143,7 +144,7 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
     controller: new AbortController(),
     timer: undefined,
     lockId: run.lockId,
-    fold: deferred<Folded>(),
+    finished: deferred<Finished>(),
   };
   meta.backgroundRuns.set(backgroundRunKey(call, ref), backgroundRun);
   run.backgroundRuns.push(backgroundRun);
@@ -195,7 +196,7 @@ function onBackgroundRunAnswered(
   // noOutcome is typed apart from every outcome, so no implementation can return it; hence the cast.
   if ((outcome as unknown) === noOutcome) {
     meta.backgroundRuns.delete(backgroundRunKey(backgroundRun.call, backgroundRun.ref));
-    backgroundRun.fold.resolve({ records: [], result: null });
+    backgroundRun.finished.resolve({ records: [], result: null });
     return;
   }
   answerBackgroundRun(target, meta, backgroundRun, outcome);
@@ -245,21 +246,14 @@ function answerBackgroundRun(
       disposeAnswer(target, meta, backgroundRun, outcome);
       // A deferred resolves once: when the run ended meanwhile, done() keeps the dropped record endBackgroundRun
       // gave it.
-      backgroundRun.fold.resolve({ records: [recordOf(backgroundRun.ref, backgroundRun.call, outcome)], result });
+      backgroundRun.finished.resolve({ records: [recordOf(backgroundRun.ref, backgroundRun.call, outcome)], result });
     });
 }
 
 /**
  * Dispatches `message`, the answer of `backgroundRun`, and resolves to the result of its step, or to the end of the
- * transition that step declared. The lock held when the answer comes decides how:
- * - no lock: as a bare dispatch, since no caller waits for the lock (a release hands it straight to the next waiter,
- *   see lock);
- * - the lock whose send started the run: as a send of that lock, so it commits before that lock's release;
- * - another lock: as the first send of a lock of its own, taken behind the holder and the callers queued before it. A
- *   holder that awaits the done() of the send that started the run deadlocks: the fold waits for that holder's
- *   release.
- * In the first two cases it runs at once, or behind a pending transition as a send waits. Being async, it rejects with
- * what the dispatch throws.
+ * transition that step declared. The lock held when the answer comes decides how. Being async, it rejects with what the
+ * dispatch throws.
  */
 async function foldAnswer(
   target: object,
@@ -268,6 +262,9 @@ async function foldAnswer(
   message: AnswerMessage,
 ): Promise<Result> {
   const holder = meta.lockHolder;
+  // No lock: a bare dispatch (`holder` null), since no caller waits for the lock (a release hands it straight to the
+  // next waiter, see lock in flow.ts). The lock whose send started the run: a send of that lock, so it commits before
+  // that lock's release. Either runs at once, or behind the pending transitions as a send waits there.
   if (holder === null || holder === backgroundRun.lockId) {
     const result =
       meta.pending.length === 0
@@ -275,6 +272,8 @@ async function foldAnswer(
         : queueBehindTransition(meta, message, () => dispatchAnswer(target, meta, message, holder));
     return result.done();
   }
+  // Another lock: the first send of a lock of its own, taken behind the holder and the callers queued before it. A
+  // holder that awaits the done() of the send that started the run deadlocks: this waits for that holder's release.
   const send = await lock(target);
   try {
     // lock() made this lock the holder and waited for the pending transitions (see sync), so meta.lockHolder is its id
@@ -291,7 +290,7 @@ async function foldAnswer(
  * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch: the
  * taps are told it (see newRun), and its step runs on the committed snapshot: the row of the run's variant decides it
  * at the run's node, and other states' rows of its name take it (see {@link reduceOutcome}). Unlike a signal, it is
- * not refused when a declared handler has nothing set (see checkHandlersSet in handlers-set.ts), since it only
+ * not refused when a declared handler has nothing set (see checkHandlersSet in stand-ins.ts), since it only
  * finishes what a send started. The background runs that step starts join no done(): only the runs a send's steps
  * start do. An answer whose run ended while it waited for its turn, so that it is no longer its node's run, is
  * Ignored: unlike one that arrives after its run ended (see onBackgroundRunAnswered), it was sent already, so its turn
@@ -324,7 +323,10 @@ function onBackgroundRunFailed(meta: StateFlowMeta, backgroundRun: BackgroundRun
   }
   meta.timers.clearTimeout(backgroundRun.timer);
   meta.backgroundRuns.delete(backgroundRunKey(backgroundRun.call, backgroundRun.ref));
-  backgroundRun.fold.resolve({ records: [errorRecord(backgroundRun.ref, backgroundRun.call, error)], result: null });
+  backgroundRun.finished.resolve({
+    records: [errorRecord(backgroundRun.ref, backgroundRun.call, error)],
+    result: null,
+  });
 }
 
 /**
@@ -341,7 +343,7 @@ export function endBackgroundRun(meta: StateFlowMeta, backgroundRun: BackgroundR
     reason: reason.message,
     data: undefined,
   });
-  backgroundRun.fold.resolve({ records: [dropped], result: null });
+  backgroundRun.finished.resolve({ records: [dropped], result: null });
   backgroundRun.controller.abort(reason);
 }
 
@@ -354,24 +356,27 @@ function disposeAnswer(target: object, meta: StateFlowMeta, backgroundRun: Backg
 
 /**
  * `result`, the result of a send whose steps start the background runs `started`, as a result whose done() also waits
- * for each of them to fold or end, and resolves to the merge of its own outcome with the result of each fold, carrying
- * the records of what it waited for, then for each run its record and those of its fold's step (see Result.done);
- * `result` itself when it started none and no end of its transitions is still to come. `started` is read once those
- * ends ran, since an end that commits after the send returned adds the runs it starts to it (see
- * DispatchRun.backgroundRuns).
+ * for each of them to finish (see BackgroundRun.finished), and resolves to the merge of its own outcome with the result
+ * of each answer's step, carrying the records of what it waited for, then for each run its record and those of its
+ * answer's step (see Result.done); `result` itself when it started none and no end of its transitions is still to come.
+ * `started` is read once those ends ran, since an end that commits after the send returned adds the runs it starts to
+ * it (see DispatchRun.backgroundRuns in run.ts).
  */
 export function awaitBackgroundRuns(result: Result, started: readonly BackgroundRun[]): Result {
   if (started.length === 0 && result.kind !== ResultKind.InTransition) {
     return result;
   }
   const final = result.done().then(async (outcome) => {
-    const folded = await Promise.all(started.map((backgroundRun) => backgroundRun.fold.promise));
+    const finished = await Promise.all(started.map((backgroundRun) => backgroundRun.finished.promise));
     // A merge makes a copy: with nothing to merge, done() gives the end's own Result, the one FlowTap.ended was told.
-    return folded.length === 0
+    return finished.length === 0
       ? outcome
-      : mergeResults([outcome, ...folded.flatMap((each) => (each.result === null ? [] : [each.result]))]).withOutcomes([
+      : mergeResults([
+          outcome,
+          ...finished.flatMap((each) => (each.result === null ? [] : [each.result])),
+        ]).withOutcomes([
           ...outcome.outcomes,
-          ...folded.flatMap((each) => [...each.records, ...(each.result?.outcomes ?? [])]),
+          ...finished.flatMap((each) => [...each.records, ...(each.result?.outcomes ?? [])]),
         ]);
   });
   return result.awaiting(final);

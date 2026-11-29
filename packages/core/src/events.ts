@@ -128,13 +128,10 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
 /**
  * Tells the declared events of a step's commit when the commit is a delivery point (see tellEvents), and returns them
  * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff, and `tempStep` says
- * it is a temp step, one whose dispatch declared transitions:
- * - with no lock held or being taken (see StateFlowMeta.lockHolder), every commit before this one was told at once or
- *   at its lock's release, so the states last told are those the step started from, and its own diff is what changed
- *   since;
- * - under a lock, a temp step is a delivery point too, since the lock's release waits for its transitions and the
- *   application must see the temp while their work runs; the commits the lock made before it are not told yet, so its
- *   diff starts at the states last told;
+ * its dispatch declared transitions:
+ * - with no lock held or being taken (see StateFlowMeta.lockHolder), every commit is a delivery point;
+ * - under a lock, a temp step is one too, since the lock's release waits for its transitions and the application must
+ *   see the temp while their work runs; the commits the lock made before it are not told yet;
  * - any other commit under a lock is told at that lock's release (see tellRelease).
  */
 export function tellCommit(
@@ -144,6 +141,8 @@ export function tellCommit(
   tempStep: boolean,
 ): StateFlowLogEntry["events"] {
   if (meta.lockHolder === null) {
+    // The step's own diff is the diff from the states last told, since with no lock every commit before it was told at
+    // once or at its lock's release; diffing them again costs about 3 % of "sync reducer dispatch" in state.bench.ts.
     return tellEvents(meta, committed, changes);
   }
   return tempStep ? tellEvents(meta, committed, prepareStep(meta, meta.toldStates, committed).changes) : [];

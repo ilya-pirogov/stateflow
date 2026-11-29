@@ -7,6 +7,11 @@
  * - the rows by which the other states take an outcome, read as answers on the snapshot the step started from;
  * - the row by which a node takes an outcome its background handler answered, read as an answer on the committed
  *   snapshot.
+ *
+ * To fold is to take an outcome with data into the node whose handler answered it, by its variant's row of the
+ * outcome's name, inside the same step and without leaving the variant: when the enter handler of `mic.opening`
+ * answers `gotStream({ stream })`, its row `gotStream: (mic, { stream }) => ({ ...mic, stream })` gives the node an
+ * instance of `opening` that holds the stream, which the step commits (see {@link fold}).
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyString } from "./collections";
@@ -512,15 +517,16 @@ export type OutcomeWithData = OutcomeToFold & { name: string };
 /**
  * Folds `outcomes` into `snapshot`, the snapshot the step prepared, in their order: each one's row gets the node as
  * folded so far, and what it returns takes the node's place. A failure is the step's failure (see {@link foldOne}): it
- * stops the fold, or in a floor step, which commits whatever happens, skips that outcome and is kept.
+ * stops the fold with `stopsAtFailure`, and without it, in a failed step, which commits whatever happens, skips that
+ * outcome and is kept.
  *
- * @returns The snapshot as folded, frozen; the failure, or in a floor step the merge of every failure, null when none
- *   failed; and `taken`, the outcomes that folded, in their order.
+ * @returns The snapshot as folded, frozen; the failure, or without `stopsAtFailure` the merge of every failure, null
+ *   when none failed; and `taken`, the outcomes that folded, in their order.
  */
 export function fold(
   snapshot: FlowSnapshot,
   outcomes: readonly OutcomeToFold[],
-  floor: boolean,
+  stopsAtFailure: boolean,
 ): { snapshot: FlowSnapshot; failure: Result | null; taken: OutcomeToFold[] } {
   let folded = snapshot;
   const failures: Result[] = [];
@@ -529,7 +535,7 @@ export function fold(
     const x = foldOne(folded, outcome);
     if (x instanceof Result) {
       failures.push(x);
-      if (!floor) {
+      if (stopsAtFailure) {
         break;
       }
     } else {

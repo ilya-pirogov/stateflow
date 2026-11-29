@@ -5,7 +5,14 @@
  * node by node. Nothing here touches a target or calls a handler.
  *
  * A face is the snapshot that one side of the reducers' answers (each answer's next, temp or failed) would commit: the
- * committed snapshot with that side of every answer composed in (see {@link face}).
+ * committed snapshot with that side of every answer composed in (see {@link face}). With `{ audio: unmuted, video:
+ * playing }` committed and `audio`'s reducer answering muted, the face of the nexts is
+ * `{ audio: muted, video: playing }`.
+ *
+ * To adopt is to put an instance a reducer built from another one onto that other one as a step has changed it since
+ * (see {@link adopt}): a reducer answered `{ ...panel, title }` from the panel it saw, and the step has since folded a
+ * new level into `panel.knob`; the adopted answer is a panel with the new title that holds the knob as the step left
+ * it.
  */
 import { DisposableBox } from "./box";
 import { type Items, isItems, keyString, replaceItem } from "./collections";
@@ -484,7 +491,7 @@ export function findTransitionalIn(from: FlowSnapshot, to: FlowSnapshot): Path |
  * committed it: there the answers below it and the outcomes with data folded into them stand in place. So a child the
  * reducer kept as it was (`...s`) comes as it stands in `cur`, and a node the reducer built anew stays, with the same
  * rule applied below it. When `x` is `built` itself, it is `cur`. Where `cur` holds no node at a position of `x` (a
- * failed face that dropped it), `x`'s own child stays. Runs no user code.
+ * failedFace that dropped it, see plan.ts), `x`'s own child stays. Runs no user code.
  */
 export function adopt(x: StateInstance, built: StateInstance, cur: StateInstance): StateInstance {
   if (x === built) {

@@ -88,8 +88,9 @@ export function declaredFor(
       const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
       const implementation: Untyped | undefined =
         standIn === null ? sources.implementations.get(ref) : (args, tools) => standIn(ref, { on, path })(args, tools);
-      // Nothing is set only when a stand-in was disposed while a transition's end or a background handler's answer was
-      // still to come: the target's next send refuses the handler (see checkHandlersSet in handlers-set.ts).
+      // Nothing is set only once a stand-in was disposed while a transition's end or a background handler's answer was
+      // still to come. That end or answer has no caller to throw to, and finishes what a send started with what is set
+      // then, so the handler is skipped; the target's next send throws for it (SF103).
       return implementation === undefined ? [] : [{ ref, spec, implementation }];
     });
 }

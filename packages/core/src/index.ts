@@ -6,7 +6,6 @@ export { listen } from "./events";
 
 export { applyFlow, dispatch, disposeFlow, lock, settled, subscribeFlow, sync } from "./flow";
 export { Implementation, StateManager } from "./handlers";
-export { listHandlers, replaceHandlers } from "./handlers-set";
 export {
   addGlobalLogHandler,
   consoleLogHandler,
@@ -37,6 +36,7 @@ export {
   TransitionOptions,
 } from "./result";
 export { defineFact, defineSignal, Message, MessageKind, ReducerContext, Signal } from "./signal";
+export { listHandlers, replaceHandlers } from "./stand-ins";
 export {
   defineFlow,
   defineState,

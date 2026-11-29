@@ -1,19 +1,18 @@
 /**
- * What the engine keeps for a target its flow is applied to (StateFlowMeta, found by stateMeta), the flow's options,
- * and the shapes of a send in flight: its run, its plan, its steps, its declared transitions and the sends queued
- * behind them: the shapes several modules share, in one place. The modules that run a dispatch read these; this one
- * calls none of them.
+ * What the engine keeps for a target its flow is applied to (StateFlowMeta, found by stateMeta), and the public types
+ * of a flow: its options, a lock's send, a subscriber's change. This module calls none of the modules that run a
+ * dispatch.
  */
 import type { BackgroundRun } from "./background";
 import type { Listener } from "./events";
 import type { Implementations, StandIn } from "./handlers";
 import type { StateFlowLogEntry, StateFlowLogHandler } from "./logger";
-import type { HandlerRef, Outcome, OutcomeRecord } from "./outcomes";
-import type { Answer, DeclaredAnswer, OutcomeWithData, Reduction, TreeReducers } from "./reducers";
-import type { AskedCall, Result, ResultCollector } from "./result";
+import type { QueuedSend } from "./queue";
+import type { Answer, TreeReducers } from "./reducers";
+import type { Result } from "./result";
 import type { Signal } from "./signal";
 import type { EventRef, FlowSnapshot, StateDefinition, StateInstance } from "./state";
-import type { HandlerCall, StateChange } from "./tree";
+import type { Transition } from "./transition";
 import { StateFlowError } from "./utils";
 
 /** Every applied target's meta. stateMeta reads it and throws for a disposed flow; lock, settled and disposeFlow read
@@ -32,12 +31,12 @@ export type StateFlowMeta = {
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
   standIn: StandIn | null;
-  /** Whether a send found every declared handler set (see checkHandlersSet in handlers-set.ts); a stand-in's dispose
+  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts); a stand-in's dispose
    * clears it. */
   checked: boolean;
   /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
-   * background.ts): from the commit of the step that
-   * started each until its answer's step takes it, it throws, or it ends unanswered. */
+   * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
+   * ends unanswered. */
   backgroundRuns: Map<string, BackgroundRun>;
   /** The declared transitions that have started and not ended yet, of one dispatch or, after an accepted abort whose
    * reducers declared more, of several; each ends on its own (see endTransition in transition.ts). Empty while none is
@@ -45,14 +44,14 @@ export type StateFlowMeta = {
   pending: Transition[];
   /** The accepted abort waiting for the works of the transitions it aborts, null otherwise: those transitions, whose
    * works' results are dropped from now on, and its reducers' answers, which its step applies once the wait ends. An
-   * end that commits meanwhile may not decide a node those answers decide (see answerOutcome in step.ts). */
+   * end that commits meanwhile may not decide a node those answers decide (see findAnswerError in step.ts). */
   aborting: { transitions: readonly Transition[]; answers: readonly Answer[] } | null;
   /** True while a step runs its handlers and its commit, or a transition's work its handlers' synchronous parts.
    * A dispatch to this target, or its disposeFlow, throws meanwhile: the step would overwrite the one, and still needs
    * the handlers the other removes. */
   inStep: boolean;
-  /** The sends made while a transition is pending (see QueuedSend); run in order once the last pending transition
-   * ended. */
+  /** The sends made while a transition is pending (see QueuedSend in queue.ts); run in order once the last pending
+   * transition ended. */
   queue: QueuedSend[];
   /** The id of the lock that holds the target or is being taken: lock() sets it before it waits for the pending
    * transitions (see sync in flow.ts), and a release hands it straight to the next waiter. Null only while no lock is
@@ -63,8 +62,9 @@ export type StateFlowMeta = {
    * nothing over: lock() finds the flow disposed (see lock in flow.ts). */
   lockQueue: Array<{ id: symbol; resolve: () => void }>;
   states: Array<StateDefinition>;
-  /** The signal reducers of each state's tree, by state name, kept from one dispatch to the next (see reduce). An entry
-   * holds its tree alive, so applyState drops it when the state commits another instance, and disposeFlow drops all. */
+  /** The signal reducers of each state's tree, by state name, kept from one dispatch to the next (see reduce in
+   * reducers.ts). An entry holds its tree alive, so applyState drops it when the state commits another instance, and
+   * disposeFlow drops all. */
   reducers: Map<string, TreeReducers>;
   name: string;
   logHandlers: StateFlowLogHandler[];
@@ -82,9 +82,9 @@ export type StateFlowMeta = {
    * events. Each one takes itself off as it starts; settled waits until none is left. */
   deliveries: number;
   /** The committed states at the last delivery point of declared events, the initial ones first, which the next one
-   * compares the committed states with (see tellEvents). */
+   * compares the committed states with (see tellEvents in events.ts). */
   toldStates: FlowSnapshot;
-  /** The listeners of each declared event (see listen). */
+  /** The listeners of each declared event (see listen in events.ts). */
   listeners: Map<EventRef, Set<Listener>>;
   /** Set by disposeFlow: from then on every call on the target throws (see stateMeta), except disposeFlow itself,
    * which does nothing, every send, which answers Rejected whatever its lock, lock(), which resolves to such a sender
@@ -185,129 +185,6 @@ export interface DispatchOptions {
   /** Write no log entry for this dispatch (none of a transition it declares). */
   mute?: boolean;
 }
-
-/**
- * A step prepared from one snapshot to another without touching the world: the handler calls it makes on the
- * nodes of every state's tree, and the nodes it changes.
- */
-export type Step = {
-  from: FlowSnapshot;
-  /** The snapshot the step prepared, frozen, which its handlers' arguments are built from. It commits with the
-   * outcomes with data its update and enter handlers answer folded in, and the other states' answers to them (see
-   * runStep in step.ts). */
-  to: FlowSnapshot;
-  exit: HandlerCall[];
-  update: HandlerCall[];
-  /** Also the calls of the commit handlers, which are keyed like enter handlers. */
-  enter: HandlerCall[];
-  /** The calls the reducers of the step's signal asked for (see StateResult.call); empty in every other step. */
-  call: AskedHandlerCall[];
-  changes: StateChange[];
-};
-
-/** A call a reducer asked for (see StateResult.call): the node it runs on, and the handler with its arguments. */
-export type AskedHandlerCall = HandlerCall & { asked: AskedCall };
-
-/** What the reducers of a dispatch decided, prepared without touching the world: the committed snapshot `C` they ran
- * on, their reduction, and the first step: to next, or for a declared transition to its temp face. */
-export type Plan = { C: FlowSnapshot; reduction: Reduction; first: Step };
-
-/**
- * What a failed step follows, as it takes it over: the refusal of the step before it, or what ended the transition, and
- * what that step carried, the outcomes with data its handlers answered and the snapshots it planned, whose
- * DisposableBoxes the failed step disposes with its own (see runFailedStep in step.ts); none where no step ran, or
- * where the step threw and disposed them itself.
- */
-export type Refused = {
-  refusal: Result;
-  outcomesWithData: readonly OutcomeWithData[];
-  planned: readonly FlowSnapshot[];
-};
-
-/**
- * One dispatch, from its reducers to its last commit, a transition's end included: where it goes, and what its entry
- * records.
- */
-export type DispatchRun = {
-  target: object;
-  meta: StateFlowMeta;
-  signal: Signal;
-  /** Writes no entry; see {@link DispatchOptions}. */
-  mute: boolean;
-  /** The entry its steps write. */
-  collector: ResultCollector;
-  /** The transitions it aborts (see answeredBy in abort.ts): set on an abort's dispatch, empty for a refused one, and
-   * kept by the ends of the transitions that dispatch declares; null on any other. */
-  aborted: readonly Transition[] | null;
-  /** The works of the transition whose end, or whose drop by an accepted abort, this run's entry writes; absent on
-   * any other run. finish tells the taps those still unsettled. */
-  works?: readonly WorkCall[];
-  /** The changes the run's step committed, as the engine commits them; unset while nothing committed. */
-  committed?: readonly StateChange[];
-  /** The id of the lock whose send made the run, null for a bare dispatch; a queued send keeps the id it was queued
-   * under. The background runs its steps start fold under that lock while it is held (see foldAnswer in
-   * background.ts). */
-  lockId: symbol | null;
-  /** The background runs its steps started, which the done() of its result waits for (see awaitBackgroundRuns). The run
-   * of a transition's end shares its send's list (see endTransition in transition.ts), so the runs an end starts join
-   * it, even after the send returned. */
-  backgroundRuns: BackgroundRun[];
-  /** The records of the outcomes its steps' declared exit, update, enter and call handlers answered, in the order of
-   * their calls, which the result of its entry reports (see finish in run.ts). */
-  outcomes: OutcomeRecord[];
-};
-
-/**
- * A transition handler as its transition's work calls it, on the node of `call`: its ref, whose id names it in the log,
- * and `invoke`, which calls it on the snapshot planned for the end, with the transition's signal.
- */
-export type PlannedWork = {
-  call: HandlerCall;
-  ref: HandlerRef;
-  invoke: () => unknown;
-};
-
-/** A transition handler called as a transition's work, the Result it settled to, null until it settles, and the
- * outcome it answered, which its record reports, null while it has answered none. */
-export type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | null };
-
-/** A declared transition from its start to its end; see startTransition in transition.ts. Each transition a dispatch
- * declares has its own: its work, its timer and its signal belong to it alone. */
-export type Transition = {
-  /** The dispatch that declared it. */
-  run: DispatchRun;
-  declared: DeclaredAnswer;
-  /** Aborts the signal its work's handlers share, with a TransitionAborted: on an accepted abort, the timeout, a
-   * failure, or disposeFlow. */
-  controller: AbortController;
-  /** Fires at the deadline and calls `expire`; every other end clears it. Set when the work starts. */
-  timer: unknown;
-  /** What the timer calls: the timeout's end (see onTimeout in transition.ts), or, once an abort is accepted, the end
-   * of the abort's wait for the work (see abortTransition in abort.ts). Set when the work starts. */
-  expire: () => void;
-  /** The transition handlers called as its work, in the order of the end's enter calls. */
-  works: WorkCall[];
-  /** Settles when every work has settled. Set when the work starts. */
-  settled: Promise<unknown>;
-  /** Set once an accepted abort's entry logged the works: a work that settles after that is reported on the
-   * console, since no entry will show it. */
-  dropped: boolean;
-  startTime: number;
-  /** Resolves with the outcome; the pending result of its dispatch waits on it, with those of the other transitions
-   * that dispatch declared. */
-  promise: Promise<Result>;
-  /** Every end resolves through here, which stamps the outcome with the transition's span (startedAt when it
-   * started, finishedAt the end) before it resolves `promise`. */
-  resolve: (outcome: Result) => void;
-};
-
-/** A send made while a transition was pending, by a lock holder or as a background handler's answer: its signal, the
- * dispatch that runs it at its turn, and the settle of its pending result. */
-type QueuedSend = {
-  signal: Signal;
-  dispatch: () => Result;
-  settle: (outcome: Result | Promise<Result>) => void;
-};
 
 /** A lock's dispatch function; see lock (flow.ts). */
 export type DispatchFn = ((signal: Signal, options?: DispatchOptions) => Result) & {

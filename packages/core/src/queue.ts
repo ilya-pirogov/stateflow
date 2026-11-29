@@ -8,6 +8,14 @@ import { type Result, Verdict } from "./result";
 import type { Signal } from "./signal";
 import { deferred } from "./utils";
 
+/** A send made while a transition was pending, by a lock holder or as a background handler's answer: its signal, the
+ * dispatch that runs it at its turn, and the settle of its pending result. queueBehindTransition builds it. */
+export type QueuedSend = {
+  signal: Signal;
+  dispatch: () => Result;
+  settle: (outcome: Result | Promise<Result>) => void;
+};
+
 /** Queues `signal` behind the pending transitions: `dispatch` runs it after the last end, in order (see drainQueue);
  * `signal` names the pending result and the Error a throw of `dispatch` settles it with. */
 export function queueBehindTransition(meta: StateFlowMeta, signal: Signal, dispatch: () => Result): Result {

@@ -1,7 +1,7 @@
 /**
- * Which implementation runs for each handler a flow declares: listHandlers lists them, checkHandlersSet throws (SF103)
- * at a send while one has nothing set, and replaceHandlers puts a stand-in in place of every one. flow.ts checks at a
- * send.
+ * Which declared handlers of a flow have an implementation set, and the stand-ins that replace them: listHandlers lists
+ * what runs for each, checkHandlersSet throws (SF103) at a send while one has nothing set, and replaceHandlers puts a
+ * stand-in in place of every one. flow.ts checks at a send.
  */
 import type { StandIn } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
