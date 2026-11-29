@@ -364,7 +364,7 @@ sm.addHandler(playerState.playing.handlers.loadPending, ({ url }, { answer }) =>
 
 Handlers read their arguments, never the target:
 
-- **The arguments are the step's values.** During a handler the target still holds the instances from before the commit; the builder makes the arguments from the new instance, and may read the other states of the step's snapshot through its `ctx`.
+- **The arguments are the step's values.** During an enter, update, exit, call or transition handler the target still holds the instances from before the commit; the builder makes the arguments from the new instance, and may read the other states of the step's snapshot through its `ctx`; an update or a background handler's builder gets only `{ key }` in its place.
 - **A resource belongs to the state that holds it.** It is acquired by a handler of that variant (the transition handler, for an entry that waits for it), enters props as an outcome's data in a `Box`, and is released when a committed step drops it. An event from the resource becomes a fact, sent through a lock, never a write from its callback.
 - **Handlers apply; rows decide.** A check that must refuse a message belongs in a row, which refuses before any effect.
 
@@ -573,7 +573,7 @@ A state that the application must hear declares its events, as `connectionState`
 - **Count equal answers as no change.** With `equalAnswers: "value"` in the flow's config, a row's answer of its node's variant with equal props counts as the node's instance, so no handler runs and nothing commits there; the price is a walk of the props for such answers.
 - **Run an update handler only for what it applies.** Its builder returns only what the handler reads, so a step that changes other props runs nothing.
 - **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry.
-- **Know the price of `DisposableBox`.** Until the process makes its first one, a send skips the box checks and scans. From then on, every send reads the props of every node of the states it may commit: on Node 24, a bare dispatch of a six-prop state with a nested state and a box takes about 9% longer than one with no box made (see [DisposableBox](/docs/api-reference#disposable-box)).
+- **Know the price of `DisposableBox`.** Until the process makes its first one, a send skips the box checks and scans. From then on, every send reads the props of every node of the states it may commit: on Node 24, a bare dispatch of a six-prop state with a nested state and a box takes about 10% longer than one with no box made (see [DisposableBox](/docs/api-reference#disposable-box)).
 
 ```typescript
 // Renders the media at most once per microtask, with its latest instance.

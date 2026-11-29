@@ -19,8 +19,7 @@ reports and the nested states a state may hold are declared in the state file to
   with the types `EnterHandler`, `StateHandler`, `UpdateHandler`, `TransitionHandler` and `CommitHandler` and the
   arguments they were given (the instance, the snapshot, the instance before the step, the key). A variant declares
   its handlers (`handlers`, see Added) and `sm.addHandler(state.variant.handlers.<name>, implementation)` registers
-  one; an implementation gets the arguments its declaration's builder makes, which reads the instance and a reducer's
-  `ctx`.
+  one; an implementation gets the arguments its declaration's builder makes (see Added).
 - Named results: the variant option `results`, `variant.results.<name>(data)` and their parsers, and the factories of
   `HandlerResult` (`ok`, `ignored`, `rejected`, `error`). A handler answers one of its declared outcomes through the
   factories it is given, `answer.<outcome>(data)`, whose type is the outcome's data; a commit delegate is
@@ -44,20 +43,18 @@ reports and the nested states a state may hold are declared in the state file to
 
 ### Changed (breaking)
 
-- A declared update handler runs, and a running background handler starts again, when its arguments changed: when
-  what its builder makes from the new instance differs by value from what it makes from the instance before (as
-  `equalAnswers: "value"` compares props), or the builder throws on the instance before, which cannot show the two are
-  the same. The new instance is a row's or the engine's rebuild of the node around a nested state that changed, so a
-  change below the node that its builder reads runs the handler in the step that makes it.
+- A declared update handler runs only when its arguments changed: when what its builder makes from the new instance
+  differs by value from what it makes from the instance before (as `equalAnswers: "value"` compares props), or the
+  builder throws on the instance before, which cannot show the two are the same. The new instance is a row's or the
+  engine's rebuild of the node around a nested state that changed, so a change below the node that its builder reads
+  runs the handler in the step that makes it. 2.0.2 ran an update handler at every new instance of its variant: a
+  builder returns what its handler applies, so the handler runs when that changes.
 - An outcome's fold is a change like a row's answer: what an enter, update or failed step's fold puts into a node or
   below it runs, in a further round of the same step, the update handlers there and above whose arguments it changed,
-  the answering handler's own included when its builder reads what its row wrote, as a background handler's answer
-  always did. A step whose rounds still change arguments after 100 rounds is refused with SF104; a failed step commits
-  with that error.
+  the answering handler's own included when its builder reads what its row wrote, as for a background handler's
+  answer, which is a step of its own. A step whose rounds still change arguments after 100 rounds is refused with
+  SF104; a failed step commits with that error.
 - `equalAnswers: "value"` holds `NaN` equal to `NaN`, where 2.0 compared by `===`; so do a handler's arguments.
-- The builder of an update or a background handler is `args(instance, { key })`: it gets the node's key in its
-  parent's `Items` in place of a row's `ctx`, so it reads no other state and no parent. A value of another state
-  reaches it through the node's props, by a row of the node for the same signal or for one sent under the same lock.
 - A variant may not be named `events`, `name`, `length`, `caller` or `arguments`, members the definition has already,
   as it may not be named `items` (SF091); a name written literally does not compile.
 - A nested state sits only in a prop that `.holds({ <prop>: state })` declares, as an instance of that state, null or
@@ -115,20 +112,22 @@ reports and the nested states a state may hold are declared in the state file to
   dummies.
 - Tools: the canonical print marks a keyed set, `"keyed":true` after `"of"`; an Items with no mark reads as a map.
   `replay` rebuilds a keyed set with the key function of the object `build` returns, which it builds once more for it,
-  with no start and its handlers off, so a session that adds to a keyed set replays with no difference where it
-  reported one; `parsePrint` takes those keyed sets as its third argument. Both throw, naming the definition, when
-  they find no keyed set of it, keyed sets of it with different key functions, or one that files a printed item
-  elsewhere than the print has it.
+  with no start and its handlers off; `parsePrint` takes those keyed sets as its third argument. Both throw, naming the
+  definition, when they find no keyed set of it, keyed sets of it with different key functions, or one that files a
+  printed item elsewhere than the print has it.
 
 ### Added
 
 - Declared handlers: `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `on` is the moment: `enter`,
   `update`, `exit` and `call` run inside the step before its commit, `commit` right after it, `transition` (only on an
   `{ async: true }` variant) as the work of a declared transition, and `background` with the lock free; the exported
-  type `Moment` is their union. `args` builds the handler's arguments from the node's instance and a reducer's `ctx`,
-  under a row's rules. `state.variant.handlers.<name>` is the handler's ref (`HandlerRef`), its id
-  `<state>.<variant>.<name>`. `sm.addHandler(ref, implementation)` registers it once per target (SF094), typed by
-  `Implementation<typeof ref>`; the target's first send throws naming each declared handler that has none (SF103).
+  type `Moment` is their union. `args` builds the handler's arguments under a row's rules, from the node's instance
+  and a reducer's `ctx`; an update or a background handler's builder is `args(instance, { key })`, the node's key in
+  its parent's `Items`, so it reads no other state and no parent, and a value of another state reaches it through the
+  node's props, by a row of the node for the same signal or for one sent under the same lock.
+  `state.variant.handlers.<name>` is the handler's ref (`HandlerRef`), its id `<state>.<variant>.<name>`.
+  `sm.addHandler(ref, implementation)` registers it once per target (SF094), typed by `Implementation<typeof ref>`;
+  the target's first send throws naming each declared handler that has none (SF103).
 - Outcomes: `ok`, `ignored` and `rejected`, each with the reason it means and the type of its data
   (`rejected<{ name: string }>("the browser refused")`), and `timedOut(ms)`, which the engine answers for a background
   handler that has not answered in time (SF100); it compiles only among a background handler's outcomes, and its
@@ -185,6 +184,13 @@ reports and the nested states a state may hold are declared in the state file to
   variants, an arrow per move a row's code makes, transitions through their temporary variants, and notes with the
   declared handlers, outcomes, events and nested states.
 - Tools: the types `WalkSamples` and `Build`, the function walk, replay and dryRun take to build an object of their own.
+
+### Fixed
+
+- Tools: `replay` rebuilt a keyed set as a map and reported differences the session never had; a session that adds to
+  a keyed set now replays with no difference (see Changed).
+- Tools: the inert proxy `walk` and `dryRun` put in each `DisposableBox` binds the methods it hands out, so a method
+  that reads a private field of its class runs, and a method read twice is one function.
 
 ## [2.0.2] - 2026-11-19
 

@@ -229,12 +229,12 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
 
 - An **update** handler runs when its arguments changed: what its builder makes from the new instance and from the
   instance before differ. The new instance is a row's, or the engine's rebuild of the node around a nested state that
-  changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance
-  before cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
-  `equalAnswers: "value"` compares props: a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`), a Box
-  by the value it wraps, a `FrozenSet` or a `FrozenMap` by its elements, an array or a plain record key by key,
-  anything else only when it is the same object (a nested state's instance, an `Items`, a `Map`, a `Set`, a class
-  instance). So a fresh object of equal values is no change.
+  changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance before
+  cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
+  `equalAnswers: "value"` compares props: a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`), a Box by `===` on the
+  value it wraps, so two boxes of `NaN` differ, a `FrozenSet` by its elements, a `FrozenMap` by its keys and equal
+  values, an array or a plain record key by key, anything else only when it is the same object (a nested state's
+  instance, an `Items`, a `Map`, a `Set`, a class instance). So a fresh object of equal values is no change.
 - A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
   one the code that changed the other state sends under the same lock.
 - An outcome's fold is a change as a row's answer is: what it puts into a node or below it runs, in a further round
@@ -428,8 +428,7 @@ function defineFlow(variant, rows: { signals?, facts?, outcomes? }): void
 `signals` holds the rows of the signals the state takes, `facts` those of its facts, and `outcomes` every row of an
 outcome: its handlers', other states', and [FAILURE](#failed). `outcomes` is required when the variant must have a
 row in it: for an ok outcome with data of its enter, update and transition handlers, and for a background outcome
-that carries data or refuses. The other groups are optional. A variant of a state that takes no signal or fact and
-has no outcome of its own must still give `outcomes`, with `FAILURE`'s row.
+that carries data or refuses. The other groups are optional.
 
 #### Rows
 
@@ -2044,15 +2043,16 @@ target replaces them: their scripts and their dispose then do nothing. Each dumm
 test scripts it:
 - `answer(handler, script)`: from now on `handler` answers what `script` picks with its outcome factories; a
   transition or a background handler answers it without waiting for the test.
-- Unscripted, a handler that runs inside its step answers `noOutcome`: the step goes on, and the result records no
-  outcome of it. A transition or a background handler leaves its call open until the test resolves it.
-- `pending(handler)`: the open calls of `handler`, oldest first, each with its arguments and `resolve`, which
-  answers it now. A background handler's answer folds as a step of its own after `resolve` returns: await `done()`
-  of the send that started the handler to see it. A call stays listed until the test resolves it, also after its
-  transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes nothing,
-  since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is left of
-  its timeout: resolving the work's open call ends that wait, and the engine drops the answer.
-- `calls(handler)`: the arguments of every call of `handler`, oldest first.
+- Unscripted, a handler that answers at once (enter, update, exit, call, commit) answers `noOutcome`: the step goes
+  on, and the result records no outcome of it. A transition or a background handler leaves its call open until the
+  test resolves it.
+- `pending(handler)`: a new array of the calls of `handler` open now, oldest first, each with its arguments and
+  `resolve`, which answers it now. A background handler's answer folds as a step of its own after `resolve` returns:
+  await `done()` of the send that started the handler to see it. A call stays listed until the test resolves it, also
+  after its transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes
+  nothing, since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is
+  left of its timeout: resolving the work's open call ends that wait, and the engine drops the answer.
+- `calls(handler)`: a new array of the arguments of every call of `handler` so far, oldest first.
 - A script that throws is a handler that threw, and the engine checks an answer as it checks an implementation's.
 
 A dummy answers what its script says, so a logic test on dummies cannot notice a real handler that answers
@@ -2393,8 +2393,9 @@ up there and in the definitions their `.holds()` declare (see
 [declaredTree](#list-states-list-handlers-and-declared-tree)). `parsePrint` reads its `definitions` the same way. A
 background handler started by a send made inside `build` is not answered from the record.
 `printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
-states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed value a new
-stand-in.
+states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed or referenced
+value as a fake value that holds nothing and whose dispose does nothing, one per value the print numbers, so two boxes
+of one value hold one fake value.
 
 A print marks a keyed set but cannot hold its key function, so each keyed set is rebuilt with the key function of a
 keyed set of its definition: `parsePrint` takes those from `sets`, and `replay`, when the record holds a keyed set,

@@ -32,7 +32,7 @@ A row that returns the instance it was given changes nothing and runs no handler
 
 ### A Frozen Context
 
-A row's third argument, `ctx`, is frozen, and so is the one a handler's arguments builder gets. It reads the other top-level states as they were before the message, by definition (`accountState(ctx)`) or by name (`ctx.read("account")`), and a nested state reads its parent through `ctx.parent` and its key through `ctx.key`. A write to it throws in strict-mode code, which modules and classes are, and the throw is the row's Error. A row decides its own node only.
+A row's third argument, `ctx`, is frozen, and so is the one a handler's arguments builder gets. It reads the other top-level states as they were before the message, by definition (`accountState(ctx)`) or by name (`ctx.read("account")`), and a nested state reads its parent through `ctx.parent` and its key through `ctx.key`. A write to it throws in strict-mode code, which modules and classes are, and the throw is the row's Error. A row decides its own node only. An update or a background handler's builder gets only `{ key }` in its place, the node's key.
 
 ## Atomic Steps
 
