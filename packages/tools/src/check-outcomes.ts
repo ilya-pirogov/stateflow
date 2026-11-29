@@ -24,8 +24,9 @@ interface UnansweredOutcome {
   readonly registered: string;
   /**
    * The calls and names in the walked bodies that reach no function body in the sources, each as
-   * `<file>:<line> <callee or name>`: they may answer what was not seen. Empty when it followed every one. A call of a library's or the engine's function is
-   * not listed: the check reads the engine's answers by their calls, and nothing else there answers for the handler.
+   * `<file>:<line> <callee or name>`: they may answer what was not seen. Empty when it followed every one. A call of a
+   * library's or the engine's function is not listed: the check reads the engine's answers by their calls, and nothing
+   * else there answers for the handler.
    */
   readonly unfollowed: readonly string[];
 }
