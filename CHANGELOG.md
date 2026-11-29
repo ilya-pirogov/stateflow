@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-29
+
 A state now says what its handlers are. A variant declares each handler by name, with the moment it runs at, the
 arguments it gets and the outcomes it may answer; an implementation is registered by that name and typed from the
 declaration, and the engine refuses a target's first send while a declared handler has none. So the whole logic of a
@@ -761,7 +763,8 @@ defaults.
   `stateVar`, and the public symbols `PARSER`, `SIGNALS`, `STRING_REPR`,
   `VARIANT`.
 
-[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/ilya-pirogov/stateflow/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/ilya-pirogov/stateflow/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/ilya-pirogov/stateflow/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/ilya-pirogov/stateflow/compare/v1.2.0...v2.0.0
