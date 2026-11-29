@@ -2273,15 +2273,17 @@ names written there. So:
   while a member of a library's, `steps.forEach`, uses the whole value;
 - a name whose value is another name, `const decide = settle` or `{ refuse: rules.refuse }`, is read through to the
   function it names;
+- parentheses and casts change a value's type, not the value: a callee or a value written under them,
+  `(settle as Decide)(x)` or `const decide = settle as Decide`, is read without them;
 - a `let`, a parameter and a destructured name may hold another value than their initializer, so no name reads
   through one: a call through one is listed in `unfollowed`, and what a `let` is initialized with counts only through
   a member's own name (`spare.jam()`);
 - a name in a type (`: Spare`, `typeof refuse`) is no use.
 
-A call whose callee names a field, a method of an interface, an overloaded function, `make()()`, `fn.bind(this)` or a
-function under a cast is listed in `unfollowed` too; a function under a cast is still walked through its name. A
-parameter's default is not read, and the calls in a class's field initializers count only where a class written in the
-walked code is written. The walk reads no flow: a branch never taken and code after a return count as any other.
+A call whose callee names a field, a method of an interface, an overloaded function, `make()()` or `fn.bind(this)` is
+listed in `unfollowed` too. A parameter's default is not read, and the calls in a class's field initializers count
+only where a class written in the walked code is written. The walk reads no flow: a branch never taken and code after
+a return count as any other.
 
 Its limits: an `addHandler` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
 a finding of its own, listed with only `registered` and `unfollowed`, never a pass, and the handler it registers is

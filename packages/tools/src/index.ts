@@ -5,10 +5,10 @@
  * - world: what a product's handlers talk to and its facts report, a browser or a server; a test has none.
  * - stand-in: what the engine runs in place of every declared handler's implementation on one target while
  *   replaceHandlers keeps it in force (stand-ins.ts holds the tools' own); of a world object, what a DisposableBox
- *   holds in its place (standInBox, the walk's inertStates).
+ *   holds in its place (standInBox, inertStates).
  * - dummy: the stand-in for one declared handler that dummies() sets: it records each call and answers as a test
  *   scripts it.
- * - telling: one time something is told to a tap (a dispatch, a step's end) or to a target (a fact the walk sends).
+ * - telling: one time something is told to a tap (a dispatch, a step's end).
  * - held call: a background handler's call that a tool's stand-in leaves open, to answer it from a move of the walk or
  *   a step of a record (HeldCall).
  * - at rest: a target with no action running, no call open and no transition pending.

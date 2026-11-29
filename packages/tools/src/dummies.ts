@@ -1,3 +1,8 @@
+/**
+ * The dummies a test runs a product on (see Dummies).
+ * - a stand-in: what the engine runs in place of every declared handler's implementation on one target while
+ *   replaceHandlers keeps it in force.
+ */
 import {
   type Answers,
   DisposableBox,
@@ -29,10 +34,10 @@ interface OpenCall<R extends HandlerRef> {
  * What `dummies(target)` returns, the dummies of one target: one for every handler its flow declares, registered or
  * not, which records each call and answers as the test scripts it. So a product with no real handler yet runs on them,
  * and a product with real handlers runs none of them. Make them before the target's first send, which checks that
- * every declared handler is set. Unscripted, a handler that runs inside its step does nothing: the step goes on, and
- * its result records no outcome of the handler (see noOutcome). A transition or a background handler leaves its call
- * open until the test resolves it (`pending`). A script that throws is a handler that threw. The engine checks an
- * answer as it checks an implementation's.
+ * every declared handler is set. Unscripted, an enter, update, exit, call or commit handler answers at once and does
+ * nothing: the step goes on, and its result records no outcome of the handler (see noOutcome). A transition or a
+ * background handler answers later: it leaves its call open until the test resolves it (`pending`). A script that
+ * throws is a handler that threw. The engine checks an answer as it checks an implementation's.
  */
 export interface Dummies extends Disposable {
   /** From now on `handler` answers what `script` picks with its outcome factories; a transition or a background
@@ -61,6 +66,7 @@ export function dummies(target: object): Dummies {
   const open = new Map<OpenCall<HandlerRef>, string>();
   const standIns = replaceHandlers(target, (handler, { on }) => (args, tools) => {
     const { answer } = tools as { readonly answer: Factories };
+    // Replaced, not pushed to: an array `calls` handed out stays as it was.
     called.set(handler.id, [...(called.get(handler.id) ?? []), args]);
     const script = scripts.get(handler.id);
     if (!answersLater(on)) {

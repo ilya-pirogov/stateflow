@@ -1,5 +1,8 @@
 /**
- * The TypeScript program the checks that read code build: the files a tsconfig names, with its type checker.
+ * The TypeScript program the checks that read code build, and the walk of its code they share (walkCalls).
+ * - own sources: the program's files except declaration files and those of packages (found through node_modules);
+ * - what a name holds: the function it declares, or what is written in the value of a const, a property or a class,
+ *   up to a call or another function: its functions (an object literal's methods, a class's) and the names there.
  */
 import ts from "typescript";
 
@@ -25,13 +28,14 @@ function refuse(diagnostics: readonly ts.Diagnostic[]): void {
   }
 }
 
-/** A compiled program: its type checker, and its own sources (see compile). */
+/**
+ * A compiled program: its type checker, and its own sources (see compile). The engine's folder is not kept here: the
+ * sources may import the engine by any path (the engine's own examples import its source by a relative one), so only
+ * a call the checker resolves to the engine gives its folder (see engineFolderOf).
+ */
 type Program = { checker: ts.TypeChecker; sources: Set<ts.SourceFile> };
 
-/**
- * The program of the files `tsconfig` names, test files left out, and its own sources: its files except declaration
- * files and those of packages (found through node_modules). Throws when the program does not compile.
- */
+/** The program of the files `tsconfig` names, test files left out. Throws when the program does not compile. */
 export function compile(tsconfig: string): Program {
   const config = ts.getParsedCommandLineOfConfigFile(tsconfig, undefined, {
     ...ts.sys,
@@ -89,43 +93,31 @@ export function engineFolderOf({ checker }: Program, engineCall: ts.CallExpressi
   return folderOf(checker.getResolvedSignature(engineCall)?.declaration as ts.Node);
 }
 
+/** `node` without the parentheses and casts around it, `(settle as Decide)`: they change its type, not its value. */
+function withoutCasts(node: ts.Node): ts.Node {
+  let inner = node;
+  while (
+    ts.isParenthesizedExpression(inner) ||
+    ts.isAssertionExpression(inner) ||
+    ts.isSatisfiesExpression(inner) ||
+    ts.isNonNullExpression(inner)
+  ) {
+    inner = inner.expression;
+  }
+  return inner;
+}
+
 /**
- * Walks the function `start` is or names, and every function of the program's own sources that the walked code calls
- * or names, each body once. `stopAt` is told every call in the walked bodies, with the calls that led to the body it is
- * in, outermost first (none in `start`'s own); it returns true for a call the walk stops at, the check's own (an
- * answer, a factory), which is not followed. Returns what it could not follow to a body in the sources: `start`, or a
- * call's callee.
+ * Walks the function `start` is or names, and every function of the program's own sources outside `engineFolder` that
+ * the walked code calls or names, each body once: what a name holds is walked when the walked code uses the name, by a
+ * call or any other use (handing it on, returning, storing, spreading, destructuring or constructing it). This is how
+ * checkOutcomes and drawStates read code. `stopAt` gets every call in the walked bodies, with the calls that led to
+ * its body, outermost first; a call it returns true for is the check's own and is not followed. Returns what it could
+ * not follow to a body in the sources: `start`, or a call's callee.
  *
- * This is how checkOutcomes and drawStates read code, by one rule: what a name holds is walked when the walked code
- * names it, wherever it is declared, by a call or any other use (handing it on, returning it, storing it, spreading it,
- * destructuring it, constructing it). What a name holds is the function it declares, or what is written in the value
- * of a const, a property or a class up to a call or another function: its functions (an object literal's methods, a
- * class's, a function under a cast) and the names written there. Hence:
- * - A function or a name written in what a local binding holds counts only through the binding's name, and in one
- *   nothing refers to, never. A destructuring reads what it destructures, so it is a use where it is written.
- * - The calls a binding's initializer runs count where they are written (`const x = answer.done()`), and so does a
- *   function written where a value is expected: an argument, a returned value, an assignment's right side.
- * - A member the sources declare is reached by its own name: `rules.accept` walks `accept`, not the rest of `rules`. A
- *   member of a library's, `steps.forEach`, uses the whole value.
- * - A name whose value is another name, an alias (`const decide = settle`, `{ refuse: rules.refuse }`), is read through
- *   to what that name names; names that lead back to each other stop there, and the call is returned.
- * - A `let`, a parameter and a destructured name may hold another value than their initializer, so no name reads
- *   through one: a call through one is returned, and what a `let` is initialized with counts only through a member's
- *   own name (`spare.jam()`).
- * - A name in a type (`: Spare`, `typeof refuse`) runs nothing and is no use.
- * - A called function is walked at its first call; one only named, after the calls, in the role of the code that names
- *   it.
- *
- * Its limits:
- * - A call is returned when its callee names a field, a method of an interface, an overloaded function, `make()()`,
- *   `fn.bind(this)`, or a function under a cast, which is still walked through its name.
- * - A library's function is not walked, nor the engine's, whose source is `engineFolder` (see engineFolderOf): a
- *   program whose paths map the engine to its source holds the engine among its sources, and the callbacks and
- *   parameters the engine's own bodies call would otherwise be returned by every walk. In a program that holds two
- *   copies of the engine, only the copy of that folder is the engine's.
- * - A parameter's default is not read, and the calls in a class's field initializers count only where a class written
- *   in a walked body is written.
- * - It reads no flow: a branch never taken and code after a return are walked as any other.
+ * Limits: a call is returned when its callee is a field, a method of an interface, an overloaded function, `make()()`,
+ * `fn.bind(this)`, or a `let`, a parameter or a destructured name (see targetOf); a parameter's default is not read; a
+ * class's field initializers count where the class is written; no flow is read, so a branch never taken counts.
  */
 export function walkCalls(
   { checker, sources }: Program,
@@ -136,16 +128,18 @@ export function walkCalls(
   const unfollowed: ts.Node[] = [];
   // The bodies walked and the values named, each taken once.
   const walked = new Set<ts.Node>();
-  // What the walked code names without calling it, each with the calls that led to the name.
+  // What the walked code names without calling it, each with the calls that led to the name: a called function is
+  // walked at its first call, one only named after the calls, in the role of the code that names it.
   const named: Array<{ value: ts.Node; through: readonly ts.CallExpression[] }> = [];
 
   /**
    * What `site` names: the declaration of its name, or the value a const, a property or a field of that name is
    * initialized with (`const finish: Implementation<R> = () => ...`), which its annotation hides from its type; `site`
    * itself when it names nothing, as a function written in place; undefined for the name a declaration declares, which
-   * is no use of it. The name of a shorthand property, `{ play }`, names the value it is given. An alias is read
-   * through to what its value names; `seen` holds the aliases read so far, so on names that lead back to each other it
-   * returns the repeated name, which has no body.
+   * is no use of it. The name of a shorthand property, `{ play }`, names the value it is given. The value is read
+   * without its casts (see withoutCasts). An alias, a value that is another name (`const decide = settle as Decide`,
+   * `{ refuse: rules.refuse }`), is read through to what that name names; `seen` holds the aliases read so far, so on names that lead back to each other it returns the repeated name,
+   * which has no body. A `let`, a parameter and a destructured name name their declaration.
    */
   function targetOf(site: ts.Node, seen: ReadonlySet<ts.Node> = new Set()): ts.Node | undefined {
     const symbol = ts.isShorthandPropertyAssignment(site)
@@ -169,12 +163,17 @@ export function walkCalls(
     ) {
       return declared;
     }
-    const { initializer } = declared;
+    const initializer = withoutCasts(declared.initializer);
     const isAlias = ts.isIdentifier(initializer) || ts.isPropertyAccessExpression(initializer);
     return isAlias && !seen.has(declared) ? targetOf(initializer, new Set([...seen, declared])) : initializer;
   }
 
-  /** Whether `node` is in the program's own sources and not in the engine's. */
+  /**
+   * Whether `node` is in the program's own sources and not in the engine's. A program whose paths map the engine to its
+   * source holds the engine among its sources, and the callbacks and parameters the engine's own bodies call would
+   * otherwise be returned by every walk; in a program that holds two copies of the engine, only the copy of
+   * `engineFolder` is the engine's.
+   */
   function isOwn(node: ts.Node): boolean {
     return sources.has(node.getSourceFile()) && folderOf(node) !== engineFolder;
   }
@@ -201,12 +200,12 @@ export function walkCalls(
   }
 
   /**
-   * Walks the body of the function `site` names, reached through the calls `through`, or lists `site` when what it
-   * names is in the sources and is no function with a body there. A library's function is skipped, and so is the
-   * engine's.
+   * Walks the body of the function `site` names, read without its casts (see withoutCasts), reached through the calls
+   * `through`, or lists `site` when what it names is in the sources and is no function with a body there. A library's
+   * function is skipped, and so is the engine's.
    */
   function enter(site: ts.Node, through: readonly ts.CallExpression[]): void {
-    const target = targetOf(site);
+    const target = targetOf(withoutCasts(site));
     if (target !== undefined && !isOwn(target)) {
       return;
     }
@@ -220,7 +219,9 @@ export function walkCalls(
 
   /**
    * Whether `name` only reaches a member of its value that the sources declare, as `rules` and `nested` do in
-   * `rules.nested.accept`: the member's own name is then the use.
+   * `rules.nested.accept`: the member's own name is then the use, so `rules.accept` walks `accept`, not the rest of
+   * `rules`, and a `let`'s object counts through its member's name (`spare.jam()`). A member of a library's,
+   * `steps.forEach`, uses the whole value.
    */
   function reachesOwnMember(name: ts.Node): boolean {
     const reached = ts.isPropertyAccessExpression(name.parent) && name.parent.name === name ? name.parent : name;
@@ -251,8 +252,8 @@ export function walkCalls(
   }
 
   /**
-   * Walks what `value` holds (see walkCalls), reached through the calls `through`: its body when it is a function, the
-   * value a name there names, and what its parts hold, up to a call.
+   * Walks what `value` holds, reached through the calls `through`: its body when it is a function, the value a name
+   * there names, and what its parts hold, up to a call.
    */
   function walkHeld(value: ts.Node, through: readonly ts.CallExpression[]): void {
     const body = bodyOf(value);
@@ -268,7 +269,9 @@ export function walkCalls(
   /**
    * Whether `node`, a function or a name written inside a walked body, is part of what a local binding holds: written
    * in the initializer of a variable that declares one name, or in a class, with no call and no other function
-   * between them (see walkCalls).
+   * between them. It then counts only through the binding's name, and in a binding nothing refers to, never. So a
+   * destructuring, the calls an initializer runs (`const x = answer.done()`), and a function written as an argument, a
+   * returned value or an assignment's right side count where they are written.
    */
   function isHeld(node: ts.Node): boolean {
     const holder = ts.findAncestor(node.parent, (ancestor) =>
@@ -280,7 +283,7 @@ export function walkCalls(
   }
 
   /**
-   * Tells `stopAt` every call under `node`, enters each call it does not stop at, and notes what each name there names.
+   * Passes `stopAt` every call under `node`, enters each call it does not stop at, and notes what each name there names.
    * A type, a function declaration, and a function or a name a local binding holds (see isHeld) are skipped where they
    * are written: what a binding holds is walked when the walked code names the binding.
    */

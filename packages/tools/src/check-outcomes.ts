@@ -1,6 +1,8 @@
 /**
  * The outcome check: the types keep an implementation to the outcomes its handler declares; this check reads the other
  * direction, that each declared outcome is answered somewhere in the implementation's calls.
+ * - a registration: an `addHandler(ref, implementation)` call, which sets the implementation of one declared handler;
+ * - an answer factory: one of the functions an implementation answers by, `answer.done()`, each making one outcome.
  */
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
@@ -19,9 +21,8 @@ interface OutcomeFinding {
   readonly registered: string;
   /**
    * The calls in the walked bodies that reach no function body in the sources, so may answer what was not seen, each
-   * as `<file>:<line> <callee>`; empty when it followed every one. A listed call's function may still be walked
-   * through a name, as one under a cast is. A call of a library's or the engine's function is not listed: the check
-   * reads the engine's answers by their calls, and nothing else there answers for the handler.
+   * as `<file>:<line> <callee>`; empty when it followed every one. A call of a library's or the engine's function is
+   * not listed: the check reads the engine's answers by their calls, and nothing else there answers for the handler.
    */
   readonly unfollowed: readonly string[];
 }
@@ -34,8 +35,8 @@ interface OutcomeFinding {
 type UnreadRegistration = Pick<OutcomeFinding, "registered" | "unfollowed">;
 
 /**
- * Whether `signature` is an answer factory's. A factory is told by where its signature is declared, inside the engine's
- * type named `Answers`, not by what it returns: a function typed to return an outcome may only throw.
+ * Whether `signature` is an answer factory's. A factory is recognized by where its signature is declared, inside the
+ * engine's type named `Answers`, not by what it returns: a function typed to return an outcome may only throw.
  */
 function isAnswerFactory(signature: ts.Signature): boolean {
   return (
@@ -79,7 +80,8 @@ export function checkOutcomes(
 
   /**
    * Whether `outcome`, a property of a declaration's `outcomes`, is a `timedOut`: the engine answers one itself, at its
-   * deadline, so no implementation answers it. It is told by its `timeoutMs`, which the engine's timedOut declares.
+   * deadline, so no implementation answers it. It is recognized by its `timeoutMs`, which the engine's timedOut
+   * declares.
    */
   function isTimedOut(outcome: ts.Symbol): boolean {
     return checker.getPropertyOfType(checker.getTypeOfSymbol(outcome), "timeoutMs") !== undefined;
@@ -116,6 +118,9 @@ export function checkOutcomes(
       const called = made(node.expression);
       const handedOn = node.arguments.map(made);
       for (const outcome of [called, ...handedOn]) {
+        // The engine's outcome type, Outcome<Id, Name>, carries its handler's id and its own name as literal types. An
+        // outcome another handler's factory makes does not count: the engine refuses it from this handler (SF053). One
+        // whose handler type takes this id, `string` in a factory typed for any handler, may be this handler's.
         if (outcome !== undefined && checker.isTypeAssignableTo(id, propertyType(outcome, "handler"))) {
           found.add((propertyType(outcome, "name") as ts.StringLiteralType).value);
         }
@@ -131,8 +136,8 @@ export function checkOutcomes(
       .map((outcome) => ({ handler: id.value, outcome: outcome.name, registered: placeOf(call), unfollowed }));
   }
 
-  /** Whether `method`, a declaration a call resolves to, is StateManager.addHandler, however the call is written: told
-   * by the engine's names of the interface and the method. */
+  /** Whether `method`, a declaration a call resolves to, is StateManager.addHandler, however the call is written,
+   * recognized by the engine's names of the interface and the method. */
   function registers(method: ts.Declaration): boolean {
     return (
       ts.isMethodSignature(method) &&

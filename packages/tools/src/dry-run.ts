@@ -9,9 +9,9 @@ import {
   sync,
 } from "@state-flow/core";
 import { type Build, TestClock } from "./clock";
+import { inertStates } from "./inert-boxes";
 import { printValue, statesOf } from "./print";
 import { doNothingOn, onFirstDispatch } from "./stand-ins";
-import { inertStates } from "./walk";
 
 /**
  * What `signal` would do to `target` now, without touching it: the first step of its dispatch, as the rows decide it.

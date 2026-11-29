@@ -1,6 +1,8 @@
 /**
- * What the tools that stand in for a target's declared handlers (see replaceHandlers) share. The words stand-in, held
- * call and at rest are defined at the top of index.ts.
+ * What the tools that stand in for a target's declared handlers share.
+ * - a stand-in: what the engine runs in place of every declared handler's implementation on one target while
+ *   replaceHandlers keeps it in force;
+ * - a held call: a background handler's call that a tool's stand-in leaves open, to answer it later (HeldCall).
  */
 import { addFlowTap, listHandlers, type Moment, noOutcome, replaceHandlers } from "@state-flow/core";
 
@@ -8,8 +10,9 @@ import { addFlowTap, listHandlers, type Moment, noOutcome, replaceHandlers } fro
 export type Factories = Readonly<Record<string, (data?: unknown) => unknown>>;
 
 /**
- * Whether a handler declared at the moment `on` answers by a promise: a transition or a background handler. A switch
- * over every moment, so a moment the engine adds does not compile here until it is placed.
+ * Whether a handler declared at the moment `on` answers later, by a promise: true for a transition and a background
+ * handler, false for an enter, update, exit, call and commit handler, which answer at once. A switch over every
+ * moment, so a moment the engine adds does not compile here until it is placed.
  */
 export function answersLater(on: Moment): boolean {
   switch (on) {

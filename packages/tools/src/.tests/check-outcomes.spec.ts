@@ -702,6 +702,64 @@ export function setup(sm: StateManager) {
     expect(check([], { "setup.ts": setup })).toEqual([]);
   });
 
+  it("follows a call of a function or an alias a const holds under a cast or parentheses, listing neither as not followed", () => {
+    const setup = `${imports}
+type Refuse = (answer: LatchAnswers) => ReturnType<LatchAnswers["jammed"]>;
+
+function refuse(answer: LatchAnswers) {
+  return answer.jammed();
+}
+
+const decide = (refuse as Refuse);
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const jam = ((a: LatchAnswers) => a.jammed()) as Refuse;
+    return Math.random() > 0.5 ? jam(answer) : decide(answer);
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "done",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
+  it("follows a callee written under a cast, parentheses or a non-null mark, and a property's or a satisfies' value, listing none as not followed", () => {
+    const setup = `${imports}
+type Refuse = (answer: LatchAnswers) => ReturnType<LatchAnswers["jammed"]>;
+
+function refuse(answer: LatchAnswers) {
+  return answer.jammed();
+}
+
+const checked = refuse satisfies Refuse;
+const rules = { jam: ((a: LatchAnswers) => a.jammed()) as Refuse };
+
+export function setup(sm: StateManager) {
+  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+    const pick = Math.random();
+    if (pick > 0.8) return (refuse as Refuse)(answer);
+    if (pick > 0.6) return (refuse)(answer);
+    if (pick > 0.4) return checked!(answer);
+    return rules.jam(answer);
+  });
+}
+`;
+    expect(check([], { "setup.ts": setup })).toEqual([
+      {
+        handler: "door.open.latch",
+        outcome: "done",
+        registered: lineOf("setup.ts", setup, "sm.addHandler"),
+        unfollowed: [],
+      },
+    ]);
+  });
+
   it("follows a call through a const alias of a member, a helper of a module imported whole", () => {
     const rules = `import type { Answers } from "@state-flow/core";
 import type { door } from "./door";
