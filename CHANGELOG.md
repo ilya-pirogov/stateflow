@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A labeled `lock()` opened its `console.group` even when `consoleLogHandler` was not among the
+  flow's log handlers, so a flow that logs elsewhere left an empty header in the console for every
+  labeled section. The group is now opened only when `consoleLogHandler` is one of the flow's
+  handlers; every handler still receives the entries with `groupLabel` set. A custom handler that
+  prints to the console itself no longer gets the label's group around its output.
+
+## [1.2.0] - 2026-07-07
+
 ### Added
 
 - `Box` / `isBox` — an opaque, owned handle for live resources (MediaStream, sockets, DOM
@@ -68,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stateVar`, and the public symbols `PARSER`, `SIGNALS`, `STRING_REPR`,
   `VARIANT`.
 
-[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/ilya-pirogov/stateflow/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ilya-pirogov/stateflow/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/ilya-pirogov/stateflow/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/ilya-pirogov/stateflow/releases/tag/v1.0.0

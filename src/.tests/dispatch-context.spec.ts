@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // import it from "@state-flow/core", so this pins the public export.
 import {
   applyFlow,
+  consoleLogHandler,
   defineFlow,
   defineSignal,
   defineState,
@@ -50,9 +51,13 @@ describe("lock(target, label) — dispatch context capture", () => {
     setConsoleLogSilenced(false);
     groupSpy = vi.spyOn(console, "group").mockImplementation(() => {});
     vi.spyOn(console, "groupEnd").mockImplementation(() => {});
+    // The console handler's own output; the header belongs to it, so it is among the handlers.
+    vi.spyOn(console, "groupCollapsed").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "debug").mockImplementation(() => {});
 
     applyFlow(app, [s], () => {}, {
-      logHandlers: [(entry: StateFlowLogEntry): void => void entries.push(entry)],
+      logHandlers: [(entry: StateFlowLogEntry): void => void entries.push(entry), consoleLogHandler],
     });
   });
 

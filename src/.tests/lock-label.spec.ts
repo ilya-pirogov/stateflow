@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applyFlow, defineFlow, defineSignal, defineState, lock, setConsoleLogSilenced } from "..";
+import { applyFlow, consoleLogHandler, defineFlow, defineSignal, defineState, lock, setConsoleLogSilenced } from "..";
 import type { StateFlowLogEntry } from "../logger";
 import { Result } from "../result";
 
@@ -65,6 +65,12 @@ describe("lock(target, label) — grouped logging", () => {
     groupEndSpy = vi.spyOn(console, "groupEnd").mockImplementation(() => {
       timeline.push("groupEnd");
     });
+    // The console handler's own output: one collapsed group per signal, closed by a groupEnd.
+    vi.spyOn(console, "groupCollapsed").mockImplementation(() => {
+      timeline.push("collapsed");
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "debug").mockImplementation(() => {});
 
     const handler = (entry: StateFlowLogEntry): void => {
       entries.push(entry);
@@ -82,7 +88,7 @@ describe("lock(target, label) — grouped logging", () => {
           }, 1000),
         );
       },
-      { logHandlers: [handler] },
+      { logHandlers: [handler, consoleLogHandler] },
     );
   });
 
@@ -104,7 +110,8 @@ describe("lock(target, label) — grouped logging", () => {
     // Released: one outer group opened with the label, the entry emitted inside, group closed.
     expect(groupSpy).toHaveBeenCalledTimes(1);
     expect(groupSpy).toHaveBeenCalledWith("play request");
-    expect(groupEndSpy).toHaveBeenCalledTimes(1);
+    // Two closes: the signal's own collapsed group, then the label's.
+    expect(groupEndSpy).toHaveBeenCalledTimes(2);
     expect(entries).toHaveLength(1);
     expect(entries[0].groupLabel).toBe("play request");
   });
@@ -117,8 +124,15 @@ describe("lock(target, label) — grouped logging", () => {
       await send(signals.finish()).done();
     }
 
-    // The whole timeline proves correct nesting: open → entries (in order) → close.
-    expect(timeline).toEqual(["group:multi", "entry:go", "entry:go", "entry:finish", "groupEnd"]);
+    // The whole timeline proves correct nesting: open → per signal, the entry and its collapsed
+    // group (in order) → close.
+    expect(timeline).toEqual([
+      "group:multi",
+      ...["entry:go", "collapsed", "groupEnd"],
+      ...["entry:go", "collapsed", "groupEnd"],
+      ...["entry:finish", "collapsed", "groupEnd"],
+      "groupEnd",
+    ]);
     expect(entries.every((e) => e.groupLabel === "multi")).toBe(true);
   });
 
@@ -144,6 +158,21 @@ describe("lock(target, label) — grouped logging", () => {
     expect(groupSpy).not.toHaveBeenCalled();
     expect(groupEndSpy).not.toHaveBeenCalled();
     expect(entries).toHaveLength(0);
+  });
+
+  it("opens no console group when the console handler is not among the flow's handlers", async () => {
+    const elsewhere = { lbl: { n: 0 } };
+    const delivered: StateFlowLogEntry[] = [];
+    applyFlow(elsewhere, [s], () => {}, { logHandlers: [(entry) => delivered.push(entry)] });
+
+    {
+      await using send = await lock(elsewhere, "logged elsewhere");
+      await send(signals.go()).done();
+    }
+
+    expect(groupSpy).not.toHaveBeenCalled();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].groupLabel).toBe("logged elsewhere");
   });
 
   it("leaves unlabeled lock() unchanged: immediate emit, no grouping, no groupLabel", async () => {
