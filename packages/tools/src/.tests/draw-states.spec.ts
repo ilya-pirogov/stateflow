@@ -6,8 +6,10 @@ import { defineState, type InstanceOf } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
+import { microphoneState as microphoneOnFlowHandlers } from "../../../core/src/.tests/fixtures/microphone-flow";
 import { drawStates } from "..";
 import { bell, dimmer, door, gate, hatch, lamp, lever, lift, pump, shutter, valve } from "./draw-states-door";
+import { meterState } from "./microphone-meter";
 
 /**
  * The tools' tsconfig, whose program holds the door's file, with Node's types: the tools' program takes them only
@@ -307,6 +309,23 @@ describe("drawStates", () => {
     await expect(drawStates([microphoneState], { tsconfig: core })).toMatchFileSnapshot(
       "../../../core/examples/microphone/microphone.mmd",
     );
+  });
+
+  it("draws a microphone whose flows declare its handlers as the example's file shows it: each outcome's row is the argument of the .row() on its declaration, its arrow labelled by the outcome's name", () => {
+    const example = fileURLToPath(new URL("../../../core/examples/microphone/microphone.mmd", import.meta.url));
+    expect(drawStates([microphoneOnFlowHandlers], { tsconfig: tools })).toBe(readFileSync(example, "utf8"));
+  });
+
+  it("draws a row under takes from the variant that takes the outcome, labelled by the outcome's name, for the handler its entry's from returns", () => {
+    expect(drawStates([meterState], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state meter {
+    state "idle" as meter.idle
+    state "measuring" as meter.measuring
+    [*] --> meter.idle
+    meter.idle --> meter.measuring: gotStream
+    meter.idle --> meter.measuring: gotFallbackStream
+  }
+`);
   });
 
   it("names every state a prop may hold in its holder's note", () => {

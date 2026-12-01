@@ -27,8 +27,10 @@ import {
 import { describe, expect, it } from "vitest";
 import { Player, recordingWorld, Session } from "../../../core/examples/examples";
 import { definitions, subject } from "../../../core/examples/flows";
+import { microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
 import { dryRun, dummies, flowReport, handlersOff, printStates, recordSessions, reportChanges, TestClock } from "..";
 import { compareJson } from "../compare";
+import { meterState } from "./microphone-meter";
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const checkedIn = path("../../../core/examples/report.txt");
@@ -141,6 +143,48 @@ describe("the flow report", () => {
         "lamp.warming.glow outcome glowing ok",
         "lamp.warming.warm outcome cold rejected timedOut 1000",
         "lamp.warming.warm outcome lit ok",
+        "",
+      ].join("\n"),
+    );
+  });
+  it("lists a row an outcome's declaration carries and a row under takes by its handler's id and its outcome, <variant> reducer <handler id>:<outcome>", () => {
+    expect(flowReport([microphoneState, meterState])).toBe(
+      [
+        "meter.idle",
+        "meter.idle initial",
+        "meter.idle reducer microphone.live.openStream:gotFallbackStream",
+        "meter.idle reducer microphone.live.openStream:gotStream",
+        "meter.measuring",
+        "microphone event failed",
+        "microphone event opened",
+        "microphone.failed",
+        "microphone.failed reducer open",
+        "microphone.failed reducer setEnabled",
+        "microphone.live",
+        "microphone.live handler applyEnabled update",
+        "microphone.live handler openStream background",
+        "microphone.live handler resetCanceller call",
+        "microphone.live reducer close",
+        "microphone.live reducer microphone.live.openStream:gotFallbackStream",
+        "microphone.live reducer microphone.live.openStream:gotStream",
+        "microphone.live reducer microphone.live.openStream:nothingAsked",
+        "microphone.live reducer microphone.live.openStream:refused",
+        "microphone.live reducer resetEcho",
+        "microphone.live reducer setEnabled",
+        "microphone.live reducer streamEnded",
+        "microphone.live.applyEnabled outcome applied ok",
+        "microphone.live.applyEnabled outcome ended ignored",
+        "microphone.live.applyEnabled outcome noStream ignored",
+        "microphone.live.openStream outcome gotFallbackStream ok",
+        "microphone.live.openStream outcome gotStream ok",
+        "microphone.live.openStream outcome nothingAsked ignored",
+        "microphone.live.openStream outcome refused rejected",
+        "microphone.live.resetCanceller outcome noCanceller rejected",
+        "microphone.live.resetCanceller outcome reset ok",
+        "microphone.off",
+        "microphone.off initial",
+        "microphone.off reducer open",
+        "microphone.off reducer setEnabled",
         "",
       ].join("\n"),
     );

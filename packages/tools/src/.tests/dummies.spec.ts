@@ -15,6 +15,12 @@ import {
   StateResult,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
+import {
+  microphoneLive,
+  microphoneSignals,
+  microphoneState,
+  type OpenStream,
+} from "../../../core/src/.tests/fixtures/microphone-flow";
 import { type Dummies, dummies, standInBox, TestClock, type WalkSubject, walk } from "..";
 
 /**
@@ -256,6 +262,35 @@ describe("dummies", () => {
       failure: null,
       steps: 14,
     });
+  });
+
+  it("stands in for every handler a flow declares, by the refs defineFlow returned: a background handler's call stays open until resolved, an update handler is called with its arguments, and a call answers what its script picks", async () => {
+    const mic = {
+      microphone: microphoneState.off({
+        constraints: false,
+        stream: null,
+        fallback: false,
+        enabled: true,
+        error: null,
+      }),
+    };
+    applyFlow(mic, [microphoneState], () => {}, { logHandlers: [() => {}] });
+    using world = dummies(mic);
+    world.answer(microphoneLive.resetCanceller, (_args, answer) => answer.noCanceller());
+    const stream = standInBox<OpenStream>("a stream");
+
+    // done() waits for openStream's outcome to fold.
+    const opening = dispatch(mic, microphoneSignals.open({ constraints: true }));
+    // openStream's call starts once the step that entered live committed.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(world.pending(microphoneLive.openStream).map(({ args }) => args)).toEqual([{ constraints: true }]);
+    world.pending(microphoneLive.openStream)[0]?.resolve((answer) => answer.gotStream({ stream }));
+    await opening.done();
+    const reset = dispatch(mic, microphoneSignals.resetEcho());
+
+    expect([isIn(mic.microphone, "live"), mic.microphone.stream]).toEqual([true, stream]);
+    expect(world.calls(microphoneLive.applyEnabled)).toEqual([{ stream, enabled: true }]);
+    expect([reset.kind, reset.message]).toEqual([ResultKind.Rejected, "the device has no echo canceller"]);
   });
 
   it("standInBox stands for a world object a state holds and counts how often the engine disposed it", () => {

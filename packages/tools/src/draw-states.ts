@@ -22,15 +22,21 @@
 import { listStates } from "@state-flow/core";
 import ts from "typescript";
 import { callsOf, compile, engineFolderOf, type Program, placeOf } from "./program";
+import { rowsByHandler } from "./report";
 import { walkCalls } from "./walk-calls";
 
 // 1. Finding the rows
 
-/** The groups of defineFlow's rows object. */
+/**
+ * The groups of the diagram's rows. `outcomes` also holds the rows written under `handlers` and `takes` (see rowKey).
+ */
 type Group = "signals" | "facts" | "outcomes";
 
-/** A row as the diagram looks it up: `<state>.<variant> <group> <row>`, its group named as defineFlow's rows object
- * names it. */
+/**
+ * A row as the diagram looks it up: `<state>.<variant> <group> <row>`. A row of the group `outcomes` is named by its
+ * outcome's name under `outcomes`, or `<handler id>:<outcome>` when it is written on the outcome's declaration under
+ * `handlers` or under `takes`: there two handlers' outcomes may share a name.
+ */
 function rowKey(variantId: string, group: Group, row: string): string {
   return `${variantId} ${group} ${row}`;
 }
@@ -126,38 +132,115 @@ function variantNamesOf(type: ts.Type): [state: string, variant: string] | undef
 }
 
 /**
- * Where the reading of a row declared by `declared` that returns `returned` starts (see RowCode). A row is declared
- * where its rows object is written, in the call or elsewhere: `play: (s) => ...` is read from its value, `{ play }`
- * and `play(s) { ... }` from the declaration itself.
+ * Where the reading of a row declared by `declared` starts. A row is declared where its rows object is written, in
+ * the call or elsewhere: `play: (s) => ...` is read from its value, `{ play }` and `play(s) { ... }` from the
+ * declaration itself.
  */
-function startOf(declared: ts.Declaration | undefined, returned: ts.Type): ts.Node | undefined {
-  if (declared === undefined || (returned.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) {
-    return undefined;
-  }
-  return ts.isPropertyAssignment(declared) ? declared.initializer : declared;
+function startOf(declared: ts.Declaration | undefined): ts.Node | undefined {
+  return declared !== undefined && ts.isPropertyAssignment(declared) ? declared.initializer : declared;
 }
 
-/** Each row of the rows object of the defineFlow call `call`, by its key (see rowKey), with its code. */
+/**
+ * The code of a row whose function has the type `row`, read from `start` (see RowCode). A row may be undefined, which
+ * defineFlow takes as no row: its type has no call signature, and it answers nothing.
+ */
+function codeOf(start: ts.Node | undefined, row: ts.Type, checker: ts.TypeChecker): RowCode {
+  const [signature] = row.getCallSignatures();
+  const returned = signature === undefined ? checker.getUnknownType() : checker.getReturnTypeOfSignature(signature);
+  const saysNothing = (returned.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
+  return { start: saysNothing ? undefined : start, ...answersOf(returned, checker) };
+}
+
+/** The code of each row of `group`, an object of rows by name, by its name, each declared as startOf says. */
+function rowsByName(group: ts.Type, checker: ts.TypeChecker): Array<[string, RowCode]> {
+  return checker
+    .getPropertiesOfType(group)
+    .map((row) => [row.name, codeOf(startOf(row.valueDeclaration), checker.getTypeOfSymbol(row), checker)]);
+}
+
+/**
+ * The function that the outcome declared by `declared` carries as its row, `ok("...").row(fn)`: the argument of its
+ * `.row` call, written in place under `outcomes` of a handler. Undefined for an outcome declared bare, or by a name or
+ * a call written elsewhere, which the diagram does not follow: such a row is drawn as not read (see drawRow).
+ */
+function rowArgumentOf(declared: ts.Declaration | undefined): ts.Expression | undefined {
+  const value = declared !== undefined && ts.isPropertyAssignment(declared) ? declared.initializer : undefined;
+  const callsRow =
+    value !== undefined &&
+    ts.isCallExpression(value) &&
+    ts.isPropertyAccessExpression(value.expression) &&
+    value.expression.name.text === "row";
+  return callsRow ? value.arguments[0] : undefined;
+}
+
+/**
+ * The rows of a variant's own handlers, `handlers` of its rows object, each named `<handler id>:<outcome>`: one per
+ * outcome whose declaration carries its row (see rowArgumentOf). `variantId` is `<state>.<variant>`, and defineFlow
+ * gives each handler it declares the id `<state>.<variant>.<handler>`.
+ */
+function ownOutcomeRows(handlers: ts.Type, variantId: string, checker: ts.TypeChecker): Array<[string, RowCode]> {
+  return checker.getPropertiesOfType(handlers).flatMap((handler) => {
+    // A cast: every handler under `handlers` has its `outcomes` (HandlerSpec, outcomes.ts).
+    const outcomes = checker.getPropertyOfType(checker.getTypeOfSymbol(handler), "outcomes") as ts.Symbol;
+    return checker
+      .getPropertiesOfType(checker.getTypeOfSymbol(outcomes))
+      .flatMap((outcome): Array<[string, RowCode]> => {
+        const row = rowArgumentOf(outcome.valueDeclaration);
+        return row === undefined
+          ? []
+          : [[`${variantId}.${handler.name}:${outcome.name}`, codeOf(row, checker.getTypeAtLocation(row), checker)]];
+      });
+  });
+}
+
+/**
+ * The rows of `takes` of a rows object, whose type is `takes`, each named `<handler id>:<outcome>`: one per handler
+ * an entry's `from` returns and row of its `rows`. The ids are read from the type `from` returns, a tuple of the refs
+ * of the handlers, each a `HandlerRef<Id, S>` whose `Id` is a string literal.
+ */
+function takenRows(takes: ts.Type, checker: ts.TypeChecker): Array<[string, RowCode]> {
+  // Casts: defineFlow types `takes` as a tuple of entries, and each entry's `from` as returning a tuple of refs (Takes
+  // and RefsInPlaceOrAsConst in rows.ts); a tuple's type arguments are its elements.
+  return checker.getTypeArguments(takes as ts.TypeReference).flatMap((entry) => {
+    const from = checker.getTypeOfSymbol(checker.getPropertyOfType(entry, "from") as ts.Symbol);
+    const refs = checker.getReturnTypeOfSignature(from.getCallSignatures()[0] as ts.Signature) as ts.TypeReference;
+    const rows = rowsByName(checker.getTypeOfSymbol(checker.getPropertyOfType(entry, "rows") as ts.Symbol), checker);
+    return checker.getTypeArguments(refs).flatMap((ref) => {
+      // `Id`, the first type argument of the engine's `HandlerRef<Id, S>` (outcomes.ts).
+      const id = (checker.getTypeArguments(ref as ts.TypeReference)[0] as ts.StringLiteralType).value;
+      return rows.map(([outcome, code]): [string, RowCode] => [`${id}:${outcome}`, code]);
+    });
+  });
+}
+
+/**
+ * Each row of the rows object of the defineFlow call `call`, by its key (see rowKey), with its code: the rows of
+ * `signals`, `facts` and `outcomes` by their names, and those of `handlers` and `takes` by `<handler id>:<outcome>`.
+ */
 function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string, RowCode]> {
   // Casts: a defineFlow call written with its two arguments has both. One written with a spread argument has not, and
   // the read throws.
   const [state, variant] = variantNamesOf(checker.getTypeAtLocation(call.arguments[0] as ts.Expression)) ?? [];
+  const variantId = `${state}.${variant}`;
   const rows = checker.getTypeAtLocation(call.arguments[1] as ts.Expression);
-  return (["signals", "facts", "outcomes"] as const).flatMap((group) => {
-    const rowsOfGroup = checker.getPropertyOfType(rows, group);
-    return (rowsOfGroup ? checker.getPropertiesOfType(checker.getTypeOfSymbol(rowsOfGroup)) : []).map(
-      (row): [string, RowCode] => {
-        // A row may be undefined, which defineFlow takes as no row.
-        const [signature] = checker.getTypeOfSymbol(row).getCallSignatures();
-        const returned =
-          signature === undefined ? checker.getUnknownType() : checker.getReturnTypeOfSignature(signature);
-        return [
-          rowKey(`${state}.${variant}`, group, row.name),
-          { start: startOf(row.valueDeclaration, returned), ...answersOf(returned, checker) },
-        ];
-      },
-    );
+  const groupOf = (name: string) => {
+    const group = checker.getPropertyOfType(rows, name);
+    return group === undefined ? undefined : checker.getTypeOfSymbol(group);
+  };
+  const named = (["signals", "facts", "outcomes"] as const).flatMap((group) => {
+    const rowsOfGroup = groupOf(group);
+    return (rowsOfGroup === undefined ? [] : rowsByName(rowsOfGroup, checker)).map(([row, code]): [string, RowCode] => [
+      rowKey(variantId, group, row),
+      code,
+    ]);
   });
+  const handlers = groupOf("handlers");
+  const takes = groupOf("takes");
+  const byHandler = [
+    ...(handlers === undefined ? [] : ownOutcomeRows(handlers, variantId, checker)),
+    ...(takes === undefined ? [] : takenRows(takes, checker)),
+  ].map(([row, code]): [string, RowCode] => [rowKey(variantId, "outcomes", row), code]);
+  return [...named, ...byHandler];
 }
 
 /**
@@ -447,39 +530,75 @@ function staysInPlace(rowCode: RowCode, callsOkOrTransition: boolean, buildsOwn:
 }
 
 /**
+ * A row of a listed variant to draw: its group and its name there (see rowKey), and the label of its arrows. The label
+ * is the row's name, but for a row named `<handler id>:<outcome>`, whose arrows the outcome alone labels.
+ */
+interface RowToDraw {
+  group: Group;
+  row: string;
+  label: string;
+}
+
+/**
+ * The rows of `variant` to draw, as listStates lists them, in this order: its signals', its facts', its rows under
+ * `outcomes`; then those it has of outcomes written where their handler is named (rowsByHandler).
+ */
+function rowsToDraw(variant: ListedVariant): RowToDraw[] {
+  const byName = (group: Group, names: readonly string[]) => names.map((row) => ({ group, row, label: row }));
+  return [
+    ...byName("signals", variant.signals),
+    ...byName("facts", variant.facts),
+    ...byName("outcomes", variant.outcomeRows),
+    ...rowsByHandler(variant).map(
+      ([handler, outcome]): RowToDraw => ({
+        group: "outcomes",
+        row: `${handler}:${outcome}`,
+        label: outcome,
+      }),
+    ),
+  ];
+}
+
+/**
  * Draws the row `row` of the group `group` of `state`'s variant `variant` into `drawing`: an arrow per variant its
- * code builds, by its role (entryArrow, endArrows, moveArrow), and one to its own variant when it stays (stayArrow).
- * Listed after the diagram:
+ * code builds, by its role (entryArrow, endArrows, moveArrow), and one to its own variant when it stays (stayArrow),
+ * each labelled `label`. Listed after the diagram:
  * - a row not read, drawn to a state `<state>?`: `%% not read, drawn to <state>?: <state>.<variant> <row>`. It is a
  *   row whose function the program does not give, whose return type is any or unknown, or that another definition of
  *   its state's name also has: the diagram knows a row by its state's name;
  * - each call or name its reading could not follow, once, which may build what was not seen:
  *   `%% not followed in <state>.<variant> <row>: <file>:<line> <callee or name>`.
  */
-function drawRow(source: Source, drawing: Drawing, state: string, variant: string, group: Group, row: string): void {
+function drawRow(
+  source: Source,
+  drawing: Drawing,
+  state: string,
+  variant: string,
+  { group, row, label }: RowToDraw,
+): void {
   const variantId = `${state}.${variant}`;
   const rowCode = source.rows.get(rowKey(variantId, group, row));
   const reading = rowCode?.start === undefined ? undefined : readRow(source, rowCode.start, state, variant);
   if (rowCode === undefined || reading === undefined) {
-    drawArrow(drawing, state, { from: variantId, to: `${state}?`, label: row });
+    drawArrow(drawing, state, { from: variantId, to: `${state}?`, label });
     drawing.listed.add(`%% not read, drawn to ${state}?: ${variantId} ${row}`);
     return;
   }
   const { built, callsOkOrTransition, unfollowed } = reading;
   for (const each of built) {
     if (each.state !== state) {
-      drawArrow(drawing, each.state, entryArrow(variantId, row, each));
+      drawArrow(drawing, each.state, entryArrow(variantId, label, each));
     } else if (each.role === "next" || each.role === "failed") {
-      for (const arrow of endArrows(row, each, built)) {
+      for (const arrow of endArrows(label, each, built)) {
         drawArrow(drawing, state, arrow);
       }
     } else {
-      drawArrow(drawing, state, moveArrow(variantId, row, each));
+      drawArrow(drawing, state, moveArrow(variantId, label, each));
     }
   }
   const buildsOwn = built.some((each) => each.state === state);
   if (staysInPlace(rowCode, callsOkOrTransition, buildsOwn)) {
-    drawArrow(drawing, state, stayArrow(variantId, row));
+    drawArrow(drawing, state, stayArrow(variantId, label));
   }
   for (const site of unfollowed) {
     drawing.listed.add(`%% not followed in ${variantId} ${row}: ${placeOf(site)} ${site.getText()}`);
@@ -559,14 +678,8 @@ export function drawStates(
   };
   for (const state of listedStates) {
     for (const variant of state.variants) {
-      for (const [group, rows] of [
-        ["signals", variant.signals],
-        ["facts", variant.facts],
-        ["outcomes", variant.outcomeRows],
-      ] as const) {
-        for (const row of rows) {
-          drawRow(source, drawing, state.name, variant.name, group, row);
-        }
+      for (const row of rowsToDraw(variant)) {
+        drawRow(source, drawing, state.name, variant.name, row);
       }
     }
   }

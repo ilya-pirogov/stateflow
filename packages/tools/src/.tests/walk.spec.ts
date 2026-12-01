@@ -23,7 +23,9 @@ import {
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import { media, producer, transport } from "../../../core/examples/examples";
+import { microphoneSignals, microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
 import { dummies, standInBox, type TestClock, type WalkSamples, type WalkSubject, walk, walkPath } from "..";
+import { meterState } from "./microphone-meter";
 
 // A feed loads a url, takes the world's parts for it, and holds the world's connection in a DisposableBox. A mistake is
 // planted in a feed of its own, as a variant takes one flow: "merge" adds parts where it should replace them, "stale"
@@ -743,6 +745,98 @@ it("answers a background outcome that only another state has a row for, and asks
     .build();
   defineFlow(heater.idle, { signals: { start: (s) => heater.warming(s) } });
   defineFlow(alarm.quiet, { outcomes: { hot: (s) => alarm.ringing(s) } });
+  const subject: WalkSubject<{ heater: Infer<typeof heater>; alarm: Infer<typeof alarm> }> = {
+    build(flow) {
+      const target = { heater: { n: 0 }, alarm: { n: 0 } };
+      applyFlow(target, [heater, alarm], () => {}, flow);
+      return target;
+    },
+    definitions: [heater, alarm],
+    actions: {
+      start: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(start()).expect(ResultKind.OK);
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: { hot: undefined } },
+    invariants: { "the alarm stays quiet": (t) => String(stateVar(t.alarm)) === "alarm.quiet" },
+    stepTime: 0,
+  };
+  const { failure } = await walk(subject, bfs(3));
+  expect(failure).toEqual({ check: "the alarm stays quiet", path: ["start", "heater.warming.warm:hot at heater"] });
+  expect(await walkPath(subject, failure?.path ?? [])).toEqual(failure);
+  await expect(walk({ ...subject, samples: { facts: {}, outcomes: {} } }, bfs(3))).rejects.toThrow(
+    "walk: the subject gives no sample for the outcome hot",
+  );
+});
+
+it("moves by each outcome of a background handler declared in a flow whose declaration carries its row, by the handler's id, and runs the rows that take it under takes", async () => {
+  // open moves the microphone to live, whose openStream's call stays open. From live the walk moves by open, by the
+  // fact streamEnded and by openStream's four outcomes, in order; gotStream, the first, also has the meter measure.
+  const subject: WalkSubject<{ microphone: Infer<typeof microphoneState>; meter: Infer<typeof meterState> }> = {
+    build(flow) {
+      const target = {
+        microphone: { constraints: false, stream: null, fallback: false, enabled: true, error: null },
+        meter: { fallback: false },
+      };
+      applyFlow(target, [microphoneState, meterState], () => {}, flow);
+      return target;
+    },
+    definitions: [microphoneState, meterState],
+    actions: {
+      open: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(microphoneSignals.open({ constraints: true })).expect(ResultKind.OK);
+        },
+      },
+    },
+    samples: {
+      facts: { streamEnded: { stream: standInBox("an ended stream") } },
+      outcomes: {
+        gotStream: { stream: standInBox("a stream") },
+        gotFallbackStream: { stream: standInBox("a fallback stream") },
+        nothingAsked: undefined,
+        refused: { name: "NotAllowedError" },
+      },
+    },
+    invariants: { "the meter stays idle": (t) => String(stateVar(t.meter)) === "meter.idle" },
+    stepTime: 0,
+  };
+  const { failure } = await walk(subject, bfs(3));
+  expect(failure).toEqual({
+    check: "the meter stays idle",
+    path: ["open", "microphone.live.openStream:gotStream at microphone"],
+  });
+  expect(await walkPath(subject, failure?.path ?? [])).toEqual(failure);
+  await expect(
+    walk({ ...subject, samples: { facts: subject.samples?.facts ?? {}, outcomes: {} } }, bfs(3)),
+  ).rejects.toThrow(
+    "walk: the subject gives no sample for the outcome gotStream, the outcome gotFallbackStream, the outcome nothingAsked, the outcome refused",
+  );
+});
+
+it("answers a background outcome declared in a flow with no row of its own that another state takes under takes, and asks a sample for it", async () => {
+  // The heater's warm declares hot bare; the alarm takes it by warm's ref.
+  const start = defineSignal("start");
+  const heater = defineState<{ n: number }>()
+    .name("heater")
+    .signals({ start })
+    .variant("idle", { initial: true })
+    .variant("warming")
+    .build();
+  const alarm = defineState<{ n: number }>()
+    .name("alarm")
+    .variant("quiet", { initial: true })
+    .variant("ringing")
+    .build();
+  defineFlow(heater.idle, { signals: { start: (s) => heater.warming(s) } });
+  const heaterWarming = defineFlow(heater.warming, {
+    handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok("the water is hot") } } },
+  });
+  defineFlow(alarm.quiet, { takes: [{ from: () => [heaterWarming.warm], rows: { hot: (s) => alarm.ringing(s) } }] });
   const subject: WalkSubject<{ heater: Infer<typeof heater>; alarm: Infer<typeof alarm> }> = {
     build(flow) {
       const target = { heater: { n: 0 }, alarm: { n: 0 } };

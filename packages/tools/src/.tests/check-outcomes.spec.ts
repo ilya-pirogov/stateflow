@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
 import { checkOutcomes } from "../check-outcomes.ts";
 import { gate, yard } from "./check-outcomes-gate";
 
@@ -383,6 +384,36 @@ export function setup(sm: StateManager) {
 `;
     expect(check([yard], { "gate.ts": gateFile, "setup.ts": setup })).toEqual([
       unregistered("gate.open.watch", "seen"),
+    ]);
+  });
+
+  it("reads a handler declared in defineFlow by the ref defineFlow returned: the outcomes its implementation does not answer, and each outcome of the flow's handlers that no addHandler call registers", () => {
+    // The checked program reads the fixture through this file.
+    const microphone = `export { microphoneLive } from "${fileURLToPath(new URL("../../../core/src/.tests/fixtures/microphone-flow", import.meta.url))}";
+`;
+    const setup = `import type { StateManager } from "@state-flow/core";
+import { microphoneLive } from "./microphone";
+
+export function setup(sm: StateManager) {
+  sm.addHandler(microphoneLive.openStream, async (_args, { answer }) => answer.nothingAsked());
+}
+`;
+    const unanswered = (outcome: string) => ({
+      kind: "unanswered",
+      handler: "microphone.live.openStream",
+      outcome,
+      registered: lineOf("setup.ts", setup, "sm.addHandler"),
+      unfollowed: [],
+    });
+    expect(check([microphoneState], { "microphone.ts": microphone, "setup.ts": setup })).toEqual([
+      unanswered("gotStream"),
+      unanswered("gotFallbackStream"),
+      unanswered("refused"),
+      unregistered("microphone.live.applyEnabled", "applied"),
+      unregistered("microphone.live.applyEnabled", "noStream"),
+      unregistered("microphone.live.applyEnabled", "ended"),
+      unregistered("microphone.live.resetCanceller", "reset"),
+      unregistered("microphone.live.resetCanceller", "noCanceller"),
     ]);
   });
 
