@@ -120,7 +120,7 @@ type ResultContext = {
   handler: string | null;
   /** What that handler was doing, such as "enter media.producers[cam]". Set by withStateUpdating. */
   stateUpdating: string | null;
-  /** The kinds expect() was given on a result that still waits. done() checks the result it resolves to. */
+  /** The kinds the last expect() that passed was given. done() checks the result it resolves to against them. */
   expectedKinds: ResultKind[] | null;
 };
 
@@ -147,7 +147,7 @@ export abstract class Result {
   readonly #outcomeName: string | undefined;
 
   // What done() waits for. Set only on the result of a send whose end is still to come, or whose steps started
-  // background handlers. A result waits when it is InTransition or when this field is set (see expect):
+  // background handlers. A result waits when it is InTransition or when this field is set (see done):
   // - a declared transition (StateResult.transition) is InTransition with nothing here;
   // - a send that waits for background handlers only keeps its own kind (see awaiting).
   readonly #pending: Promise<Result> | null;
@@ -203,7 +203,7 @@ export abstract class Result {
   }
 
   /**
-   * The send's final result, once all the send started has ended. It applies a deferred `expect()` to that result.
+   * The send's final result, once all the send started has ended. It checks that result against `expect()`'s kinds.
    * The send's steps are its own and the ends of the transitions it declared.
    * - A result that does not wait resolves to itself.
    * - A pending result resolves to the end its declared transition reached, or to a queued send's own result once it
@@ -313,22 +313,17 @@ export abstract class Result {
   }
 
   /**
-   * Throws unless the result's kind is one of `kinds`; returns the result.
-   * - A result that does not wait is checked at once.
-   * - An InTransition result, or one whose done() waits for background handlers, is checked when done() resolves,
-   *   against the result it resolves to. `.expect(...).done()` and `.done()` after `.expect(...)` are the same.
+   * Throws unless the result's kind is one of `kinds`; returns the result. It checks what is known when it is called,
+   * and done() checks what comes later:
+   * - A result whose kind is not InTransition is checked at once. One whose done() waits for background handlers is
+   *   checked again when done() resolves, against the result it resolves to.
+   * - An InTransition result is checked only when done() resolves, against the end it resolves to.
+   * `.expect(...).done()` and `.done()` after `.expect(...)` are the same.
    *
    * @throws StateFlowError (SF066) naming the kind the result got, its signal and its handler.
    */
   expect(...kinds: ResultKind[]): this {
-    if (this.kind === ResultKind.InTransition || this.#pending != null) {
-      // No side promise is parked here: one that rejected would be an unhandled rejection whenever done() is never
-      // called. done() checks the context's expectedKinds instead.
-      this.#context.expectedKinds = kinds;
-      return this;
-    }
-
-    if (!kinds.includes(this.kind)) {
+    if (this.kind !== ResultKind.InTransition && !kinds.includes(this.kind)) {
       throw new StateFlowError(
         "SF066",
         buildErrorMessages(
@@ -342,6 +337,9 @@ export abstract class Result {
         this.error,
       );
     }
+    // done() checks the result it resolves to against these kinds. No side promise is parked for it: one that rejected
+    // would be an unhandled rejection whenever done() is never called.
+    this.#context.expectedKinds = kinds;
     return this;
   }
 

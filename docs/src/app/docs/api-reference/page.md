@@ -935,8 +935,8 @@ pending an abort is an ordinary dispatch, except that under a held lock it retur
 Every other caller sends through [lock](#lock), so its signals queue instead of throwing.
 
 It returns a Result; while a declared transition runs, a pending `InTransition` result, whose `done()` resolves to the
-end. `.expect()` on a pending result is checked at `.done()`, so a dispatch that may start a transition chains
-`.done()`.
+end. `.expect()` on an `InTransition` result is checked at `.done()` (see [Result](#result)), so a dispatch that may
+start a transition chains `.done()`.
 
 ```typescript
 window.addEventListener("beforeunload", () => {
@@ -1236,7 +1236,7 @@ abstract class Result {
   get startedAt(): number;
   get finishedAt(): number;
   in(...kinds: ResultKind[]): boolean;
-  expect(...kinds: ResultKind[]): this; // throws StateFlowError for another kind; on a pending result, checked by done()
+  expect(...kinds: ResultKind[]): this; // throws StateFlowError for another kind; done() checks the final result too
   done(): Promise<Result>;              // a pending result's outcome; the result itself otherwise
   merge(other: Result): Result;
 }
@@ -1255,6 +1255,18 @@ reduced, or the Error of `disposeFlow` when it ended the transition first. When 
 transition it declared, started background handlers, it resolves once each one's answer has folded or the handler
 ended, to the merge of that outcome with each fold's result. Background handlers that a fold started are not waited
 for. `done()` does not wait for events.
+
+`expect(...kinds)` checks what is known when it is called, and `done()` checks what comes later:
+
+- A result that does not wait is checked at once.
+- An `InTransition` result is checked only when `done()` resolves, against the end it resolves to.
+- A result that waits for background handlers only has its step's kind: OK, or Rejected or Error when the step
+  committed a failed state that starts a background handler. It is checked at once by that kind, and again when
+  `done()` resolves.
+
+So `.expect(ResultKind.OK)` throws at the call when the send's own step was refused, also when the caller does not
+await the background work. A kind only the final result can have is expected on it:
+`(await send(signal).done()).expect(ResultKind.Rejected)`.
 
 `outcomes` are the records of the declared handlers a send ran, one per handler and node. On the send's own result,
 those of the exit, update, enter and call handlers of the steps it ran before it returned, in the order of the calls;

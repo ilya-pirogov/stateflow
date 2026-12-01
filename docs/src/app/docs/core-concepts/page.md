@@ -278,8 +278,9 @@ async function save(editor: Editor) {
 | `Error` | A row or a handler threw or broke a rule; as for Rejected. |
 
 A result also carries the outcome records of the handlers its steps ran: `outcomesOf(doc.saved.handlers.upload)`
-gives upload's, each with its kind, name, reason and data. `.expect(...kinds)` throws for another kind, checked at
-`.done()` on a pending result.
+gives upload's, each with its kind, name, reason and data. `.expect(...kinds)` throws for another kind. It checks the
+kind a result has when it is called, and `.done()` checks the final result: an `InTransition` result is checked at
+`.done()` only, and a send that waits for background handlers is checked at both.
 
 ## Lock: The Dispatch Pathway
 

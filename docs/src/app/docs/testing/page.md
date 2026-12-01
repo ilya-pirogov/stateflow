@@ -140,7 +140,7 @@ describe("user flow", () => {
 });
 ```
 
-A send that declares no transition and starts no background handler returns its final result at once; `await send(signal).done()` fits every kind.
+A send that declares no transition and starts no background handler returns its final result at once; `await send(signal).done()` fits every kind. `expect()` checks the kind a result has at the call, and `done()` the final result: a send that starts a background handler has its step's kind at once, so a test that expects the outcome of its fold writes `(await send(signal).done()).expect(ResultKind.Rejected)`.
 
 ## The Logic Test, on Dummies
 

@@ -7,9 +7,9 @@ import { defineSignal } from "../signal";
 import { defineFlow, defineState } from "../state";
 
 /**
- * `expect()` on the pending result a dispatch returns while its declared transition runs is enforced by `done()`:
- * an end of another kind makes done() throw, and no unhandled rejection is left behind (an assertion parked on a
- * side promise that done() never reads would leave one and let the end pass).
+ * `expect()` checks at the call a result whose kind is not InTransition, and `done()` checks the final result:
+ * an end or a fold of another kind makes done() throw, and no unhandled rejection is left behind (an assertion parked
+ * on a side promise that done() never reads would leave one and let the end pass).
  */
 describe("expect() on async dispatch transitions", () => {
   // Capture unhandled rejections during the test body, restore afterwards.
@@ -145,28 +145,38 @@ describe("expect() on async dispatch transitions", () => {
   });
 
   /** A target whose `go` enters busy, whose background handler `run` answers `outcome`; busy's row of refused
-   * refuses. */
-  function makeJob(outcome: "finished" | "refused") {
+   * refuses, and its row of broken throws. */
+  function makeJob(outcome: "finished" | "refused" | "broken") {
     const go = defineSignal("go");
     const job = defineState<{ n: number }>()
       .name("job")
       .signals({ go })
       .variant("idle", { initial: true })
       .variant("busy", {
-        handlers: { run: { on: "background", args: () => ({}), outcomes: { finished: ok(), refused: rejected() } } },
+        handlers: {
+          run: {
+            on: "background",
+            args: () => ({}),
+            outcomes: { finished: ok(), refused: rejected(), broken: ok() },
+          },
+        },
       })
       .variant("done")
       .build();
     defineFlow(job.idle, { signals: { go: (j) => job.busy(j) } });
     defineFlow(job.busy, {
-      outcomes: { finished: (j) => job.done(j), refused: () => StateResult.rejected("not now") },
+      outcomes: {
+        finished: (j) => job.done(j),
+        refused: () => StateResult.rejected("not now"),
+        broken: () => {
+          throw new Error("the row broke");
+        },
+      },
     });
     defineFlow(job.done, {});
     const context = { job: { n: 0 } };
     applyFlow(context, [job], (sm) =>
-      sm.addHandler(job.busy.handlers.run, async (_args, { answer }) =>
-        outcome === "finished" ? answer.finished() : answer.refused(),
-      ),
+      sm.addHandler(job.busy.handlers.run, async (_args, { answer }) => answer[outcome]()),
     );
     return { context, go };
   }
@@ -183,15 +193,65 @@ describe("expect() on async dispatch transitions", () => {
     expect(unhandled).toHaveLength(0);
   });
 
-  it("expect(Rejected).done() on a send whose step started a background handler accepts the Rejected its fold gives, and expect(OK).done() an OK fold", async () => {
+  it("the final result of a send whose step started a background handler is Rejected when its fold refuses and OK when it finishes: expect() on done()'s result checks that kind", async () => {
     const refused = makeJob("refused");
     const finished = makeJob("finished");
 
-    const rejectedFinal = await dispatch(refused.context, refused.go()).expect(ResultKind.Rejected).done();
+    const rejectedFinal = (await dispatch(refused.context, refused.go()).done()).expect(ResultKind.Rejected);
     const okFinal = await dispatch(finished.context, finished.go()).expect(ResultKind.OK).done();
 
     expect(rejectedFinal.kind).toBe(ResultKind.Rejected);
     expect(okFinal.kind).toBe(ResultKind.OK);
     expect(String(finished.context.job)).toBe("job.done(n=0)");
+  });
+
+  it("a send that waits for background handlers only is checked by its own kind at the call: expect(OK) returns it, expect(Rejected) throws SF066 at once", () => {
+    const { context, go } = makeJob("finished");
+
+    const sent = dispatch(context, go());
+
+    expect(sent.expect(ResultKind.OK)).toBe(sent);
+    expect(() => sent.expect(ResultKind.Rejected)).toThrow(expect.objectContaining({ code: "SF066" }));
+  });
+
+  it("a send that waits for background handlers only is checked again at done(), against the final result: a fold whose row throws makes done() throw SF066 with the row's error as its cause", async () => {
+    const { context, go } = makeJob("broken");
+
+    const sent = dispatch(context, go()).expect(ResultKind.OK);
+
+    await expect(sent.done()).rejects.toThrow(
+      expect.objectContaining({ code: "SF066", cause: expect.objectContaining({ message: "the row broke" }) }),
+    );
+  });
+
+  it("a send that waits for background handlers only, with expect(OK) and no done(), leaves no unhandled rejection when the final result is not OK", async () => {
+    const { context, go } = makeJob("refused");
+
+    dispatch(context, go()).expect(ResultKind.OK);
+    // The background handler answers and its fold runs within this turn.
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it("an InTransition result is checked only at done(): expect(OK) returns it at the call, and done() throws SF066 on a Rejected end", async () => {
+    const { context, signals } = makeContext("refused");
+
+    const pending = dispatch(context, signals.go());
+
+    expect(pending.kind).toBe(ResultKind.InTransition);
+    expect(pending.expect(ResultKind.OK)).toBe(pending);
+    await expect(pending.done()).rejects.toThrow(expect.objectContaining({ code: "SF066" }));
+  });
+
+  it("a result that does not wait is checked at the call: expect(Ignored) returns it, expect(OK) throws SF066 at once", async () => {
+    const { context, go } = makeJob("finished");
+    await dispatch(context, go()).done();
+
+    // The variant job.done takes no go, so this send is Ignored and starts nothing.
+    const ignoredSend = dispatch(context, go());
+
+    expect(ignoredSend.expect(ResultKind.Ignored)).toBe(ignoredSend);
+    expect(() => ignoredSend.expect(ResultKind.OK)).toThrow(expect.objectContaining({ code: "SF066" }));
   });
 });
