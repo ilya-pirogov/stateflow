@@ -6,6 +6,7 @@ import {
   defineSignal,
   defineState,
   ignored,
+  type OutcomeData,
   ok,
   rejected,
   type StateManager,
@@ -74,6 +75,30 @@ export const door = defineState<{ n: number }>()
     handlers: { swing: { on: "background", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } },
   })
   .build();
+
+// Another state's row names the data of an outcome it takes by the handler's declaration.
+const meter = defineState<{ live: boolean }>().name("meter").variant("on", { initial: true }).build();
+type GotTrack = OutcomeData<typeof mic.live.handlers.openTrack, "gotTrack">;
+defineFlow(meter.on, { outcomes: { gotTrack: (m, { track }: GotTrack) => ({ ...m, live: track.deref().id > 0 }) } });
+// The declaration's data has no such member.
+defineFlow(meter.on, { outcomes: { gotTrack: (m, { stream }: GotTrack) => ({ ...m, live: stream !== null }) } }); // EXPECT ERROR
+// The handler declares no outcome of that name.
+export type Unnamed = OutcomeData<typeof mic.live.handlers.openTrack, "gotStream">; // EXPECT ERROR
+
+// Of a union of handlers, the name is one each declares, and the data is the union of theirs.
+const bell = defineState<{ n: number }>()
+  .name("bell")
+  .variant("silent", { initial: true })
+  .variant("ringing", {
+    handlers: { ring: { on: "background", args: () => ({}), outcomes: { gotTrack: ok<{ volume: number }>() } } },
+  })
+  .build();
+type EitherTrack = OutcomeData<typeof mic.live.handlers.openTrack | typeof bell.ringing.handlers.ring, "gotTrack">;
+export const trackOrVolume = (data: EitherTrack) => ("track" in data ? data.track : data.volume);
+// A member only one of them carries is not there to read.
+export const volume = (data: EitherTrack) => data.volume; // EXPECT ERROR
+// Only the microphone's handler declares refused.
+export type Refused = OutcomeData<typeof mic.live.handlers.openTrack | typeof bell.ringing.handlers.ring, "refused">; // EXPECT ERROR
 
 // The engine answers a timedOut: an implementation has no factory for it.
 sm.addHandler(door.opening.handlers.swing, async (_args, { answer }) => answer.tooSlow()); // EXPECT ERROR

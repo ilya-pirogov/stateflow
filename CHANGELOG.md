@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a state that declares a name takes no other node's outcome of it; a state that declares none of that name takes
   whichever answered. The walk answers such outcomes with one sample of the name.
 - `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
+- The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the
+  union of theirs. A row that takes another state's outcome annotates its data with it, and stops compiling when the
+  declaration drops the name or the data the row reads.
 - Tools: `walk` on dummies. A call that a target's dummies leave open, of an unscripted transition or background
   handler the walk moves by, is held by the walk and answered by its moves, as on a target with no stand-in. A scripted
   handler answers by its script and gives no move; a call the test resolves through `pending` gives none afterwards.

@@ -1759,7 +1759,7 @@ describe("a background handler, which does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent; and for OutcomeData, a member the data lacks, a name the handler does not declare, a member only one handler of a union carries, or a name only one declares", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/background-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);

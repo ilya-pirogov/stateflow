@@ -271,7 +271,10 @@ Each handler of a variant runs for every node of the target's tree in that varia
 declares them. A name declared on two variants is two handlers; a move between those variants is an exit and an
 entry. A variant's outcomes share one row per name, so a name is declared once per variant (SF097), and one
 definition of a flow declares it, or several that one `.holds()` entry lists together (SF014). A node of a state that
-declares a name takes no other node's outcome of it; a state that does not takes whichever answered.
+declares a name takes no other node's outcome of it; a state that does not takes whichever answered. The row of a
+state that takes another state's outcome names the data's type itself: `OutcomeData<typeof handler, "name">` reads it
+from the handler's declaration, from a union of handlers the union of theirs. The row then stops compiling when the
+declaration drops the name or the data the row reads; nothing checks that name against the row's own.
 
 ```typescript {% shorthand=true %}
 interface HandlerRef<Id extends string = string> {
@@ -1940,8 +1943,8 @@ String(stateVar(taskState.assigned({ title: "Write", assignee: "u1", priority: "
 ### Exported types
 
 For annotations: `StateDefinition`, `StateVariant`, `StateInstance`, `InstanceOf`, `Infer`, `Signal`, `Message`,
-`MessageKind`, `ReducerContext`, `ReducerReturn` (what a row may return), `FailureData`, `FlowSnapshot`,
-`StateManager`, `Implementation`, `HandlerRef`, `Answers`, `Moment`, `OutcomeRecord`, `EventRef`, `DispatchFn`,
+`MessageKind`, `ReducerContext`, `ReducerReturn` (what a row may return), `FailureData`, `FlowSnapshot`, `StateManager`,
+`Implementation`, `HandlerRef`, `Answers`, `OutcomeData`, `Moment`, `OutcomeRecord`, `EventRef`, `DispatchFn`,
 `DispatchOptions`, `TransitionOptions`, `FlowConfig`, `FlowChange`, `FlowSubscriber`, `FlowTap`, `FlowTapStep`,
 `BoxOptions`, `StateFlowLogEntry` and `StateFlowLogHandler`. The symbols: `FAILURE`, the key of a failure's row, and
 `PARSER`, `SIGNALS`, `STRING_REPR` and `VARIANT`, the keys of a definition's and an instance's own members.

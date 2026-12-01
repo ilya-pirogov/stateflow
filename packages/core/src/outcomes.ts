@@ -264,6 +264,17 @@ type OutcomesOf<R> = SpecOf<R>["outcomes"];
 /** The data an outcome declared as `O` carries, `undefined` for none. */
 export type DataOf<O> = O extends OutcomeSpec<OutcomeKind, infer D> ? D : never;
 
+/**
+ * The data of the outcome named `N` of the declared handler `R`, `undefined` for none. For a union of handlers, `N` is
+ * a name each of them declares, and the data is the union of theirs.
+ *
+ * A row that takes another state's outcome names the data's type itself (see OtherOutcomeRows in rows.ts). Named by
+ * this type, it stops compiling when the declaration drops the name or the data the row reads. Nothing checks `N`
+ * against the row's own name. Example, for a meter that takes the microphone's gotStream:
+ * `gotStream: (meter, { stream }: OutcomeData<typeof microphone.live.handlers.openStream, "gotStream">) => ...`.
+ */
+export type OutcomeData<R extends HandlerRef, N extends keyof OutcomesOf<R>> = DataOf<OutcomesOf<R>[N]>;
+
 /** The arguments the builder of the declared handler `R` makes; for a call, those its row passes. */
 export type ArgsOf<R> =
   SpecOf<R>["args"] extends PassedByCaller<infer A> ? A : ReturnType<Exclude<SpecOf<R>, CallSpec>["args"]>;

@@ -114,8 +114,9 @@ type RowRequired<O> = {
  * - The row answers as a signal's row does, except that a transition, a failed state or a call is an Error (SF056, see
  *   asNextOnly in reducers.ts).
  * Example: a level meter that shows whether the microphone has a stream takes its gotStream. It names the data's type
- * itself, since nothing ties the name to the state that declares it:
- * `outcomes: { gotStream: (meter, { stream }: { stream: DisposableBox<OpenStream> }) => ({ ...meter, live: true }) }`
+ * itself, since nothing ties the name to the state that declares it; OutcomeData (outcomes.ts) reads that type from the
+ * handler's declaration:
+ * `gotStream: (meter, data: OutcomeData<typeof microphone.live.handlers.openStream, "gotStream">) => ...`
  */
 type OtherOutcomeRows<V> = {
   // The index also covers the names of the variant's background rows (see BackgroundRows), so it is typed as one, which

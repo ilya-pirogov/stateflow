@@ -247,6 +247,7 @@ export {
   ignored,
   Moment,
   noOutcome,
+  OutcomeData,
   OutcomeRecord,
   ok,
   passedByCaller,
