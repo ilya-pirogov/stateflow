@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-01
+
 ### Fixed
 
 - A labeled `lock()` opened its `console.group` even when `consoleLogHandler` was not among the
@@ -78,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stateVar`, and the public symbols `PARSER`, `SIGNALS`, `STRING_REPR`,
   `VARIANT`.
 
-[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/ilya-pirogov/stateflow/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/ilya-pirogov/stateflow/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ilya-pirogov/stateflow/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ilya-pirogov/stateflow/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/ilya-pirogov/stateflow/compare/v1.0.0...v1.0.1
