@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whichever answered. The walk answers such outcomes with one sample of the name.
 - `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
 
+### Fixed
+
+- Tools: the package's source type-checks in a product that sets `noUncheckedIndexedAccess`. The package is published
+  as TypeScript source, so a product's compiler checks it with the product's own options.
+
 ## [2.1.0] - 2026-11-29
 
 A state now says what its handlers are. A variant declares each handler by name, with the moment it runs at, the

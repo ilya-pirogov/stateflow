@@ -116,7 +116,8 @@ export function checkOutcomes(
       (ref.flags & ts.TypeFlags.Object) !== 0 && ((ref as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0;
     const typeArguments = isReference ? checker.getTypeArguments(ref as ts.TypeReference) : [];
     const id = typeArguments[handlerIdAt];
-    return id?.isStringLiteral() ? { id, declaration: typeArguments[declarationAt] } : undefined;
+    // A cast: a HandlerRef whose id is a string literal has its declaration too.
+    return id?.isStringLiteral() ? { id, declaration: typeArguments[declarationAt] as ts.Type } : undefined;
   }
 
   /**
@@ -137,7 +138,8 @@ export function checkOutcomes(
     const outcomes = propertyType(declaration, "outcomes");
     const found = new Set<string>();
     const engineFolder = engineFolderOf(program, call);
-    const sites = walkCalls(program, engineFolder, call.arguments[1], (node) => {
+    // A cast: see the registrations below.
+    const sites = walkCalls(program, engineFolder, call.arguments[1] as ts.Expression, (node) => {
       const called = made(node.expression, engineFolder);
       const handedOn = node.arguments.map((argument) => made(argument, engineFolder));
       for (const outcome of [called, ...handedOn]) {
@@ -180,7 +182,9 @@ export function checkOutcomes(
   }
 
   const registrations = callsOf(program, registers).flatMap((call) => {
-    const ref = checker.getTypeAtLocation(call.arguments[0]);
+    // A cast: an addHandler call written with its two arguments has both. One written with a spread argument has not,
+    // and the check throws.
+    const ref = checker.getTypeAtLocation(call.arguments[0] as ts.Expression);
     // A ref chosen at run time, `first ? a : b`, has a union type: the implementation is registered for each.
     return (ref.isUnion() ? ref.types : [ref]).map((each) => ({ call, handler: handlerOf(each) }));
   });

@@ -90,7 +90,9 @@ function answersOf(
     mayBeInstance: types.some(isInstance),
     mayCall: types.some(
       (type) =>
-        isStateResult(type) && (checker.getTypeArguments(type as ts.TypeReference)[0].flags & ts.TypeFlags.Never) === 0,
+        isStateResult(type) &&
+        // A cast: StateResult has one type argument.
+        ((checker.getTypeArguments(type as ts.TypeReference)[0] as ts.Type).flags & ts.TypeFlags.Never) === 0,
     ),
   };
 }
@@ -115,8 +117,12 @@ function variantNamesOf(type: ts.Type): [state: string, variant: string] | undef
   if (type.aliasSymbol?.name !== "StateVariant") {
     return undefined;
   }
-  const names = (type.aliasTypeArguments ?? []) as readonly ts.StringLiteralType[];
-  return [names[stateNameAt].value, names[variantNameAt].value];
+  // Casts: a variant's own type names its state and itself at these two places, each by a string literal. One typed
+  // as the bare StateVariant names neither, and the read throws.
+  return [
+    (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value,
+    (type.aliasTypeArguments?.[variantNameAt] as ts.StringLiteralType).value,
+  ];
 }
 
 /**
@@ -133,8 +139,10 @@ function startOf(declared: ts.Declaration | undefined, returned: ts.Type): ts.No
 
 /** Each row of the rows object of the defineFlow call `call`, by its key (see rowKey), with its code. */
 function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string, RowCode]> {
-  const [state, variant] = variantNamesOf(checker.getTypeAtLocation(call.arguments[0])) ?? [];
-  const rows = checker.getTypeAtLocation(call.arguments[1]);
+  // Casts: a defineFlow call written with its two arguments has both. One written with a spread argument has not, and
+  // the read throws.
+  const [state, variant] = variantNamesOf(checker.getTypeAtLocation(call.arguments[0] as ts.Expression)) ?? [];
+  const rows = checker.getTypeAtLocation(call.arguments[1] as ts.Expression);
   return (["signals", "facts", "outcomes"] as const).flatMap((group) => {
     const rowsOfGroup = checker.getPropertyOfType(rows, group);
     return (rowsOfGroup ? checker.getPropertiesOfType(checker.getTypeOfSymbol(rowsOfGroup)) : []).map(
@@ -273,7 +281,7 @@ function roleOf(
  * defineFlow call, so the program holds one, and each such call resolves to the engine's function.
  */
 function engineFolderFromFirstFlow(source: Source): string {
-  return engineFolderOf(source, source.flows[0]);
+  return engineFolderOf(source, source.flows[0] as ts.CallExpression);
 }
 
 /**

@@ -100,7 +100,8 @@ export async function answerHeld(
   const call = held.get(answers) as WalkCall;
   held.delete(answers);
   if (outcome.timeoutMs === undefined) {
-    call.settle(call.answer[outcome.name](inertPayload(samples?.outcomes[outcome.name])));
+    // A cast: a move answers with an outcome its call's handler declares, so the call has that factory.
+    call.settle((call.answer[outcome.name] as Factories[string])(inertPayload(samples?.outcomes[outcome.name])));
     return;
   }
   await advanceUntil(clock, () => call.signal.aborted);
