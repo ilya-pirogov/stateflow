@@ -5,7 +5,7 @@ import { listStates } from "@state-flow/core";
  * units, so neither the order of the definitions nor of their variants shows and a change of the model adds or removes
  * only its own lines. For each definition `<state>`, as listStates gives them:
  * - `<state> event <event>` for each event it declares;
- * - `<state> holds <prop> <held state>` for each prop its `.holds()` declares;
+ * - `<state> holds <prop> <held state>` for each state each prop its `.holds()` declares may hold;
  * and for each of its variants `<state>.<variant>`:
  * - `<state>.<variant>`, that the variant exists;
  * - `<state>.<variant> initial`, `... transitional`, `... async`, one line per mark it has;
@@ -28,7 +28,7 @@ export function flowReport(states: Parameters<typeof listStates>[0]): string {
   const lines = [
     ...definitions.flatMap((state) => state.events.map((event) => `${state.name} event ${event}`)),
     ...definitions.flatMap((state) =>
-      Object.entries(state.holds).map(([prop, held]) => `${state.name} holds ${prop} ${held}`),
+      Object.entries(state.holds).flatMap(([prop, held]) => held.map((each) => `${state.name} holds ${prop} ${each}`)),
     ),
     ...variants.flatMap((variant) => [
       variant.id,

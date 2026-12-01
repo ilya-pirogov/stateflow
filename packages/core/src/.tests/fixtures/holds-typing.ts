@@ -36,3 +36,24 @@ type FolderDefinition = StateDefinition<Folder, "open", unknown, "folder">;
 defineState<Folder>()
   .name("box")
   .holds({ folders: () => lamp }); // EXPECT ERROR
+
+// A list of states for a prop typed as an instance of one of them or null, named or returned by a function.
+type Light = InstanceOf<typeof lamp> | InstanceOf<typeof meter> | null;
+export const desk = defineState<{ light: Light }>()
+  .name("desk")
+  .holds({ light: [lamp, meter] })
+  .variant("on", { initial: true })
+  .build();
+defineState<{ light: Light }>()
+  .name("bench")
+  .holds({ light: () => [lamp, meter] });
+
+// The light prop may hold a meter, which the list leaves out.
+defineState<{ light: Light }>()
+  .name("lantern")
+  .holds({ light: [lamp] }); // EXPECT ERROR
+
+// A list holds no Items.
+defineState<{ lamps: Items<typeof lamp, string> }>()
+  .name("rack")
+  .holds({ lamps: [lamp] }); // EXPECT ERROR

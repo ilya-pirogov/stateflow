@@ -436,6 +436,10 @@ defineFlow(producer.active, {
 - A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () =>
   folder })`, and has its type written out, since TypeScript cannot infer a definition from an initializer that names
   it.
+- A prop that holds one of several states names them in a list, `.holds({ driver: [webrtcDriver, hlsDriver] })`:
+  it holds an instance of one of them or `null`. A row that puts in an instance of another listed state exits the old
+  node and enters the new one. Listed states may declare outcomes of one name: a node takes no other node's outcome of
+  a name its own state declares, and a state that declares none of that name takes whichever answered.
 
 ## Events
 

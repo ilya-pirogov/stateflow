@@ -5,7 +5,7 @@
  * - a held call (held-calls.ts): a background handler's call that the walk holds open until a move answers it;
  * - at rest: a target with no action running, no call open and no transition pending.
  */
-import { defineFact, listStates } from "@state-flow/core";
+import { declaredOutcomeNames, declaredTree, defineFact, listStates } from "@state-flow/core";
 import { heldVariants } from "./coverage";
 import { answerMoves, heldCallKey } from "./held-calls";
 import { inertPayload } from "./inert-boxes";
@@ -24,8 +24,8 @@ interface Listed {
   /** The facts each variant has a row for, except those an action is named after, by its id "<state>.<variant>". */
   facts: Map<string, string[]>;
   /**
-   * The outcomes the walk answers each background handler with, by its id: those its own variant or another state has
-   * a row for, the rows the engine runs for it. One that has none is not here.
+   * The outcomes the walk answers each background handler with, by its id: those its own variant, or a state that
+   * declares no outcome of the name, has a row for, the rows the engine runs for it. One that has none is not here.
    */
   outcomes: Map<string, ListedOutcome[]>;
 }
@@ -52,14 +52,19 @@ function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): L
   const variants = listStates(definitions).flatMap((state) =>
     state.variants.map((variant) => ({ ...variant, state: state.name, id: `${state.name}.${variant.name}` })),
   );
+  // By state name, the outcome names the state declares; listStates lists each of these states.
+  const declares = new Map([...declaredTree(definitions)].map((def) => [String(def), declaredOutcomeNames(def)]));
   const outcomes = variants
     .flatMap((own) => {
-      // The answering node is in its handler's variant, and no other node of its state takes the outcome.
-      const others = variants.filter(({ state }) => state !== own.state);
-      const rows = new Set([own, ...others].flatMap(({ outcomeRows }) => outcomeRows));
+      // The answering node takes the outcome by its own variant's row. A node of a state that declares the name takes
+      // no other node's outcome of it, so the other takers are the states that do not.
+      const taken = (name: string) =>
+        [own, ...variants.filter(({ state }) => !declares.get(state)?.has(name))].some(({ outcomeRows }) =>
+          outcomeRows.includes(name),
+        );
       return own.handlers
         .filter(({ on }) => on === "background")
-        .map(({ id, outcomes }) => [id, outcomes.filter(({ name }) => rows.has(name))] as const);
+        .map(({ id, outcomes }) => [id, outcomes.filter(({ name }) => taken(name))] as const);
     })
     .filter(([, answered]) => answered.length > 0);
   const facts = variants.map(({ id, facts }) => [id, facts.filter((fact) => !Object.hasOwn(actions, fact))] as const);
@@ -75,10 +80,16 @@ function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcom
     ...[...new Set([...listed.facts.values()].flat())]
       .filter((fact) => !(fact in samples.facts))
       .map((fact) => `the fact ${fact}`),
-    ...[...listed.outcomes.values()]
-      .flat()
-      .filter(({ name, timeoutMs }) => timeoutMs === undefined && !(name in samples.outcomes))
-      .map(({ name }) => `the outcome ${name}`),
+    ...[
+      ...new Set(
+        [...listed.outcomes.values()]
+          .flat()
+          .filter(({ timeoutMs }) => timeoutMs === undefined)
+          .map(({ name }) => name),
+      ),
+    ]
+      .filter((name) => !(name in samples.outcomes))
+      .map((name) => `the outcome ${name}`),
   ];
   if (missing.length > 0) {
     throw new Error(`walk: the subject gives no sample for ${missing.join(", ")}`);

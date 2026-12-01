@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defineState, type InstanceOf } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
@@ -306,5 +307,32 @@ describe("drawStates", () => {
     await expect(drawStates([microphoneState], { tsconfig: core })).toMatchFileSnapshot(
       "../../../core/examples/microphone/microphone.mmd",
     );
+  });
+
+  it("names every state a prop may hold in its holder's note", () => {
+    const tape = defineState<{ n: number }>().name("tape").variant("stopped", { initial: true }).build();
+    const disc = defineState<{ n: number }>().name("disc").variant("stopped", { initial: true }).build();
+    const deck = defineState<{ slot: InstanceOf<typeof tape> | InstanceOf<typeof disc> | null }>()
+      .name("deck")
+      .holds({ slot: [tape, disc] })
+      .variant("idle", { initial: true })
+      .build();
+    expect(drawStates([deck], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state deck {
+    state "idle" as deck.idle
+    [*] --> deck.idle
+  }
+  note right of deck
+    holds tape or disc in slot
+  end note
+  state tape {
+    state "stopped" as tape.stopped
+    [*] --> tape.stopped
+  }
+  state disc {
+    state "stopped" as disc.stopped
+    [*] --> disc.stopped
+  }
+`);
   });
 });

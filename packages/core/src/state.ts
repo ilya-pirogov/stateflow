@@ -103,14 +103,38 @@ export type FailureData = {
 export type NoHandlers = Record<never, never>;
 
 /**
- * What `.holds()` names for a prop: the held state's definition, or a function that returns it. The function form
- * names a definition that does not exist yet where `.holds()` is called: the state itself, or a state that holds it.
+ * What `.holds()` names for a prop: the held state's definition, a list of the definitions it may hold, or a function
+ * that returns either. The function form names a definition that does not exist yet where `.holds()` is called: the
+ * state itself, or a state that holds it.
  */
-type Held = AnyDefinition | (() => AnyDefinition);
+type Held = AnyDefinition | readonly AnyDefinition[] | (() => AnyDefinition | readonly AnyDefinition[]);
 
 /**
- * Whether a state whose props are `TProps` may declare that its prop `K` holds the definition `D`. It may when `K` is
- * one of its props, typed as an instance of `D`, its Items, null or undefined.
+ * A function that returns the definitions `held` names, a list always, of one for a single definition: what `[HOLDS]`
+ * keeps by prop. For the forms that are no function the list is made here once, so the check at every build of an
+ * instance (checkHeld in seal-props.ts) makes none. `flat()` opens a list and keeps a definition as it is.
+ */
+function heldList(held: Held): () => readonly AnyDefinition[] {
+  // A definition is a function too, which carries the signals every definition does.
+  if (typeof held === "function" && !(SIGNALS in held)) {
+    return () => [held()].flat();
+  }
+  const list = [held].flat();
+  return () => list;
+}
+
+/**
+ * What a prop may hold where `.holds()` names `D` for it: an instance of a listed definition for a list; an instance of
+ * the definition or its Items for one; null or undefined for both.
+ */
+type HeldValue<D> =
+  | (D extends readonly (infer Listed)[] ? InstanceOf<Listed> : InstanceOf<D> | Items<D, any>)
+  | null
+  | undefined;
+
+/**
+ * Whether a state whose props are `TProps` may declare that its prop `K` holds `D`, a definition or a list of them. It
+ * may when `K` is one of its props, typed as what `D` lets it hold (see HeldValue).
  * - Yields `unknown` when it may.
  * - Otherwise yields an object type whose member no definition has. The argument of `.holds()` then fails to
  *   type-check, and the member's string shows in the compiler's message.
@@ -118,9 +142,9 @@ type Held = AnyDefinition | (() => AnyDefinition);
  * transport>` is `unknown`, and with `typeof producer` it is `{ heldType: ... }`.
  */
 type HoldsFits<TProps, K, D> = K extends keyof TProps
-  ? [TProps[K]] extends [InstanceOf<D> | Items<D, any> | null | undefined]
+  ? [TProps[K]] extends [HeldValue<D>]
     ? unknown
-    : { readonly heldType: "this prop's type is not the held state, its Items or null" }
+    : { readonly heldType: "this prop's type is not what .holds() names for it, or null" }
   : { readonly heldProp: "this state has no such prop" };
 
 /** Type-only: the key of the payload in an {@link EventRef}'s type. No object holds it at run time. */
@@ -219,11 +243,11 @@ export type StateDefinition<
   readonly [Symbol.toStringTag]: TName;
   readonly [SIGNALS]: TSignals;
   readonly [FACTS]: TFacts;
-  /** By prop, a function that returns the definition whose nested states the prop holds (see `.holds()`). Empty when
-   * the state declares nothing it holds. */
+  /** By prop, a function that returns the definitions whose nested states the prop may hold (see `.holds()`): a list
+   * always, of one where `.holds()` names one. Empty when the state declares nothing it holds. */
   // AnyDefinition written out: the alias names this type, and TypeScript reports a definition type of nine parameters
   // that refers to it through that alias as circular.
-  readonly [HOLDS]: Readonly<Record<string, () => StateDefinition<any, never, any, any>>>;
+  readonly [HOLDS]: Readonly<Record<string, () => readonly StateDefinition<any, never, any, any>[]>>;
   readonly [PARSER]: Parser<TProps>;
   readonly [STRING_REPR]: StringRepr<TProps, TVariants, TSignals>;
   /** The builders of its declared events, by name (see `.events()`). */
@@ -396,7 +420,7 @@ class StateBuilder<
 
   readonly #variants: VariantSpec[] = [];
 
-  #holds: Readonly<Record<string, () => AnyDefinition>> = {};
+  #holds: Readonly<Record<string, () => readonly AnyDefinition[]>> = {};
 
   #events: Readonly<Record<string, EventBuilder<any>>> = {};
 
@@ -519,22 +543,24 @@ class StateBuilder<
    * (`state.items()`).
    * - A prop names the state, or a function that returns it where the state is not built yet: a state that holds
    *   itself, directly or through other states (`.holds({ children: () => folder })`).
-   * - It compiles only when each key is a prop typed as that state's instance, its Items, null or undefined.
+   * - A prop may name a list of states instead, and holds an instance of one of them or null:
+   *   `.holds({ driver: [webrtcDriver, hlsDriver] })`, or `() => [...]` for states not built yet. A list holds no Items.
+   * - It compiles only when each key is a prop typed as what it names: that state's instance, its Items, an instance
+   *   of a listed state, null or undefined.
    * - Building an instance checks it (checkHeld in seal-props.ts). A prop holds a nested state or an Items only where
-   *   it is declared here, of the definition named. An Items is checked by its definition, not item by item.
+   *   it is declared here, of a definition named. An Items is checked by its definition, not item by item.
    * - A state that declares nothing it holds holds no nested state.
    * - Only string-keyed props are looked at: a nested state under a symbol-keyed prop is neither checked nor a node.
    */
   holds<THolds extends Readonly<Record<string, Held>>>(
-    // A definition is a function too, of the snapshot: the type tells the function form by its taking no argument, the
-    // code by its lacking the signals every definition carries.
+    // A definition is a function too, of the snapshot: the type tells the function form by its taking no argument.
     holds: THolds & {
       readonly [K in keyof THolds]: HoldsFits<TProps, K, THolds[K] extends () => infer D ? D : THolds[K]>;
     },
   ): this {
     // Each as a function, called only when the definition is read, once every definition is built.
     const entries = Object.entries(holds as Readonly<Record<string, Held>>);
-    this.#holds = Object.fromEntries(entries.map(([prop, held]) => [prop, SIGNALS in held ? () => held : held]));
+    this.#holds = Object.fromEntries(entries.map(([prop, held]) => [prop, heldList(held)]));
     return this;
   }
 
@@ -784,6 +810,32 @@ export function getName<T extends StateDefinition>(def: T): ExtractName<T> {
 }
 
 /**
+ * The outcome names of each definition asked about (see declaredOutcomeNames). A definition is frozen once built, so
+ * they never change. A WeakMap, so it holds no definition alive.
+ */
+const outcomeNamesOf = new WeakMap<AnyDefinition, ReadonlySet<string>>();
+
+/**
+ * The names of the outcomes that the handlers of `def`'s variants declare, each once. A node of `def`'s state takes no
+ * other node's outcome of these names (takeOutcome in reducers.ts, which asks for every node that has a row of the
+ * name at every answer).
+ */
+export function declaredOutcomeNames(def: AnyDefinition): ReadonlySet<string> {
+  let names = outcomeNamesOf.get(def);
+  if (names === undefined) {
+    // A definition's own enumerable values are its variants.
+    const variants: StateVariant[] = Object.values(def);
+    names = new Set(
+      variants.flatMap((variant) =>
+        Object.values(variant[HANDLERS] as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
+      ),
+    );
+    outcomeNamesOf.set(def, names);
+  }
+  return names;
+}
+
+/**
  * Builds a new immutable instance of the variant `value` from `props`: the parser, sealProps, then
  * {@link instantiate}. Every variant's factory calls it.
  *
@@ -910,7 +962,7 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
   // - FOLD_ROWS: FAILURE's row, and the row of a name the variant's enter, update or transition handlers declare. It
   //   returns the node in its variant, with the outcome's data folded in.
   // - ANSWER_ROWS: every other row. It decides a step, as a signal's row does.
-  // No name needs both: no other state of a flow declares a name this variant declares (applyFlow refuses it, SF014).
+  // No name needs both: a state that declares a name takes no other node's outcome of it (takeOutcome in reducers.ts).
   const stepOutcomeNames = Object.values(variant[HANDLERS] as HandlerSpecs)
     .filter(({ on }) => on === "enter" || on === "update" || on === "transition")
     .flatMap((spec) => Object.keys(spec.outcomes));

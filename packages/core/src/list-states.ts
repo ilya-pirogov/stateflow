@@ -23,7 +23,8 @@ import { declaredTree } from "./tree";
 
 /**
  * The definitions `states`, and those their `.holds()` declare at any depth, each once in pre-order, as plain data.
- * - Per definition: its name, signals, facts, `holds` (prop to the held state's name), events and variants.
+ * - Per definition: its name, signals, facts, `holds` (prop to the names of the states it may hold, a list always),
+ *   events and variants.
  * - Per variant: its name; its `initial`, `transitional` and `async` marks; the names its rows take, by defineFlow's
  *   groups (`signals`, `facts`, `outcomeRows`, which leaves FAILURE out); its declared handlers. `outcomeRows` lists
  *   the outcomes of its own enter, update and transition handlers first, then the others.
@@ -37,7 +38,7 @@ export function listStates(states: readonly AnyDefinition[]) {
     name: String(def),
     signals: Object.keys(def[SIGNALS] as object),
     facts: Object.keys(def[FACTS] as object),
-    holds: Object.fromEntries(Object.entries(def[HOLDS]).map(([prop, held]) => [prop, String(held())])),
+    holds: Object.fromEntries(Object.entries(def[HOLDS]).map(([prop, held]) => [prop, held().map(String)])),
     events: Object.keys(def[EVENTS]),
     variants: Object.entries(def).map(([name, variant]) => {
       const refs = variant.handlers as Readonly<Record<string, HandlerRef>>;

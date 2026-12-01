@@ -11,15 +11,22 @@ import {
   dispatch,
   type InstanceOf,
   type Items,
+  listen,
+  listHandlers,
+  listStates,
+  lock,
   noOutcome,
   ok,
   ResultKind,
   replaceHandlers,
   type StateDefinition,
   type StateFlowLogEntry,
+  StateResult,
+  settled,
   stateVar,
 } from "..";
 import errorCodes from "../error-codes.json";
+import { HOLDS } from "../symbols";
 
 /**
  * Nested states declared: `.holds({ <prop>: state })` names the props that hold nested states and the state each
@@ -312,7 +319,7 @@ describe("nested states declared", () => {
     expect(tree.on({ child: node.on({ id: 1 }) }).child?.id).toBe(1);
   });
 
-  it("the compile fixture fails exactly on its marked lines: a prop the state lacks, one typed as data, as another state's instance or as another state's Items, whether the state is named or returned by a function", () => {
+  it("the compile fixture fails exactly on its marked lines: a prop the state lacks, one typed as data, as another state's instance or as another state's Items, whether the state is named or returned by a function; a list that leaves out a state the prop's type admits, or that is given for an Items", () => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
     const file = join(repo, "src/.tests/fixtures/holds-typing.ts");
     const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
@@ -334,4 +341,415 @@ describe("nested states declared", () => {
     expect([...diagnosed.keys()].sort((a, b) => a - b)).toEqual(marked);
     expect(marked.length).toBeGreaterThan(0);
   }, 60_000); // A program over the package's sources takes the compiler a few seconds.
+
+  /**
+   * A prop that `.holds()` gives a list holds an instance of one of the listed states, or null. The states one entry
+   * lists may declare outcomes of one name: no node of a state that declares the name takes another node's outcome
+   * of it, and a state that does not declare it takes whichever answered.
+   */
+  describe("a prop that holds one of several states", () => {
+    const use = defineSignal("use");
+    const swap = defineSignal("swap");
+    const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    const side = (x: object | undefined): string => (x === undefined ? "none" : String(x));
+
+    /**
+     * Two kinds of driver, each its own state with its own props, whose variants, handlers, outcomes and event have
+     * the same names. Entering loading runs attach, a new instance of it refresh, leaving it detach; its background
+     * handler fetch answers loaded, whose row moves the driver to ready. Each tells changed with its two sides.
+     */
+    function defineDrivers() {
+      const webrtc = defineState<{ room: string }>()
+        .name("webrtc")
+        .variant("loading", {
+          initial: true,
+          handlers: {
+            attach: { on: "enter", args: (d) => ({ room: d.room }), outcomes: { attached: ok() } },
+            refresh: { on: "update", args: (d) => ({ room: d.room }), outcomes: { refreshed: ok() } },
+            detach: { on: "exit", args: (d) => ({ room: d.room }), outcomes: { detached: ok() } },
+            fetch: { on: "background", args: (d) => ({ room: d.room }), outcomes: { loaded: ok<{ label: string }>() } },
+          },
+        })
+        .variant("ready")
+        .events({ changed: (before, after) => [side(before), side(after)] })
+        .build();
+      defineFlow(webrtc.loading, { outcomes: { loaded: (d) => webrtc.ready(d) } });
+      defineFlow(webrtc.ready, {});
+      const hls = defineState<{ manifest: string }>()
+        .name("hls")
+        .variant("loading", {
+          initial: true,
+          handlers: {
+            attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok() } },
+            refresh: { on: "update", args: (d) => ({ manifest: d.manifest }), outcomes: { refreshed: ok() } },
+            detach: { on: "exit", args: (d) => ({ manifest: d.manifest }), outcomes: { detached: ok() } },
+            fetch: {
+              on: "background",
+              args: (d) => ({ manifest: d.manifest }),
+              outcomes: { loaded: ok<{ label: string }>() },
+            },
+          },
+        })
+        .variant("ready")
+        .events({ changed: (before, after) => [side(before), side(after)] })
+        .build();
+      defineFlow(hls.loading, { outcomes: { loaded: (d) => hls.ready(d) } });
+      defineFlow(hls.ready, {});
+      return { webrtc, hls };
+    }
+    type Drivers = ReturnType<typeof defineDrivers>;
+    type Driver = InstanceOf<Drivers["webrtc"]> | InstanceOf<Drivers["hls"]>;
+
+    /** A player whose driver is one of the two kinds or none: use gives it a webrtc driver, swap an hls one. */
+    function definePlayer({ webrtc, hls }: Drivers) {
+      const player = defineState<{ driver: Driver | null }>()
+        .name("player")
+        .signals({ use, swap })
+        .holds({ driver: [webrtc, hls] })
+        .variant("on", { initial: true })
+        .build();
+      defineFlow(player.on, {
+        signals: {
+          use: () => ({ driver: webrtc.loading({ room: "r1" }) }),
+          swap: () => ({ driver: hls.loading({ manifest: "m.m3u8" }) }),
+        },
+      });
+      return player;
+    }
+
+    /** A background handler's call the test answers. */
+    type Fetch = {
+      id: string;
+      path: string;
+      signal: AbortSignal;
+      answer: { loaded: (data: { label: string }) => unknown };
+      resolve: (outcome: unknown) => void;
+    };
+
+    /**
+     * Stands in for every handler of `target`: each one inside a step records its id and arguments in `calls` and
+     * answers its one outcome; each background fetch stays open in `fetches` until the test answers it.
+     */
+    function standIn(target: object) {
+      const calls: Array<[string, object]> = [];
+      const fetches: Fetch[] = [];
+      const disposable = replaceHandlers(target, (handler, { on, path }) => (args, tools) => {
+        const { answer, signal } = tools as { answer: Record<string, (data?: object) => unknown>; signal: AbortSignal };
+        if (on === "background") {
+          return new Promise((resolve) => fetches.push({ id: handler.id, path, signal, answer, resolve } as Fetch));
+        }
+        calls.push([handler.id, args]);
+        return Object.values(answer)[0]();
+      });
+      return { calls, fetches, [Symbol.dispose]: () => disposable[Symbol.dispose]() };
+    }
+
+    it("a prop declared with a list builds with an instance of each listed state and with null; an instance of an unlisted state throws SF102, which names the listed ones", () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const flv = defineState<{ url: string }>().name("flv").variant("idle", { initial: true }).build();
+
+      expect(String(player.on({ driver: drivers.webrtc.loading({ room: "r1" }) }))).toBe(
+        "player.on(driver=webrtc.loading(room=r1))",
+      );
+      expect(String(player.on({ driver: drivers.hls.ready({ manifest: "m" }) }))).toBe(
+        "player.on(driver=hls.ready(manifest=m))",
+      );
+      expect(player.on({ driver: null }).driver).toBeNull();
+      // A cast: the type refuses the flv driver, which the list leaves out.
+      expect(() => player.on({ driver: flv.idle({ url: "" }) as never })).toThrow(
+        `player.on: driver holds flv; player declares webrtc, hls there${suffix("SF102")}`,
+      );
+    });
+
+    it("a list, and a single state, given as they are, are kept as one list that every read returns: the check at each build of an instance makes none", () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const lamp = defineState<{ on: boolean }>().name("lamp").variant("off", { initial: true }).build();
+      const room = defineState<{ lamp: InstanceOf<typeof lamp> | null }>()
+        .name("room")
+        .holds({ lamp })
+        .variant("lit", { initial: true })
+        .build();
+
+      expect(player[HOLDS].driver()).toBe(player[HOLDS].driver());
+      expect(room[HOLDS].lamp()).toBe(room[HOLDS].lamp());
+      expect(room[HOLDS].lamp()).toEqual([lamp]);
+    });
+
+    it("a list returned by a function names states not built yet: a state that lists itself, and one built after it", () => {
+      // A definition whose props name it cannot be inferred from its own initializer, so its type is written out.
+      interface Folder {
+        inside: InstanceOf<FolderDefinition> | InstanceOf<typeof file> | null;
+      }
+      type FolderDefinition = StateDefinition<Folder, "open", unknown, "folder">;
+      const folder: FolderDefinition = defineState<Folder>()
+        .name("folder")
+        .holds({ inside: () => [folder, file] })
+        .variant("open", { initial: true })
+        .build();
+      const file = defineState<{ size: number }>().name("file").variant("closed", { initial: true }).build();
+
+      const tree = folder.open({ inside: folder.open({ inside: file.closed({ size: 1 }) }) });
+
+      expect(String(tree)).toBe("folder.open(inside=folder.open(inside=file.closed(size=1)))");
+      expect(listStates([folder]).map(({ name, holds }) => [name, holds])).toEqual([
+        ["folder", { inside: ["folder", "file"] }],
+        ["file", {}],
+      ]);
+    });
+
+    it("listStates, listHandlers and the check that every declared handler is set read every listed state: the first send is refused while no node holds one", () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const target = { player: { driver: null } };
+      applyFlow(target, [player], () => {});
+
+      expect(listStates([player]).map(({ name, holds }) => [name, holds])).toEqual([
+        ["player", { driver: ["webrtc", "hls"] }],
+        ["webrtc", {}],
+        ["hls", {}],
+      ]);
+      expect(listHandlers(target).map(({ variant, name }) => `${variant}.${name}`)).toEqual([
+        "webrtc.loading.attach",
+        "webrtc.loading.refresh",
+        "webrtc.loading.detach",
+        "webrtc.loading.fetch",
+        "hls.loading.attach",
+        "hls.loading.refresh",
+        "hls.loading.detach",
+        "hls.loading.fetch",
+      ]);
+      expect(() => dispatch(target, use())).toThrow(
+        "no implementation is set for webrtc.loading.attach, webrtc.loading.refresh, webrtc.loading.detach, " +
+          "webrtc.loading.fetch, hls.loading.attach, hls.loading.refresh, hls.loading.detach, hls.loading.fetch;",
+      );
+    });
+
+    it("a row that gives the prop an instance of another listed state exits the old node and enters the new one, each handler with its own state's arguments, and runs no update handler, though variant and handlers have the same names", () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const target = { player: { driver: null } };
+      applyFlow(target, [player], () => {});
+      using handlers = standIn(target);
+
+      dispatch(target, use());
+      dispatch(target, swap());
+
+      expect(handlers.calls).toEqual([
+        ["webrtc.loading.attach", { room: "r1" }],
+        ["webrtc.loading.detach", { room: "r1" }],
+        ["hls.loading.attach", { manifest: "m.m3u8" }],
+      ]);
+    });
+
+    it("the same replacement while the old node's background handler runs drops its answer, which changes nothing; the new node's own background handler runs and its answer is taken", async () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const target = { player: { driver: null } };
+      applyFlow(target, [player], () => {});
+      using handlers = standIn(target);
+      const used = dispatch(target, use());
+      const swapped = dispatch(target, swap());
+      const [webrtcFetch, hlsFetch] = handlers.fetches;
+
+      webrtcFetch.resolve(webrtcFetch.answer.loaded({ label: "webrtc" }));
+      hlsFetch.resolve(hlsFetch.answer.loaded({ label: "hls" }));
+      await swapped.done();
+
+      expect(handlers.fetches.map(({ id, path }) => `${id} at ${path}`)).toEqual([
+        "webrtc.loading.fetch at player.driver",
+        "hls.loading.fetch at player.driver",
+      ]);
+      expect(webrtcFetch.signal.aborted).toBe(true);
+      expect((await used.done()).outcomesOf(drivers.webrtc.loading.handlers.fetch)).toMatchObject([
+        { kind: "dropped" },
+      ]);
+      expect(String(target.player)).toBe("player.on(driver=hls.ready(manifest=m.m3u8))");
+    });
+
+    it("the same replacement while the old node's transition is pending ends that transition as a replacement by another instance of its own state ends it", async () => {
+      const start = defineSignal("start");
+      const stop = defineSignal("stop");
+      /** A link whose start is a declared transition through connecting to live, whose transition handler connects. */
+      function defineLink<N extends string>(name: N) {
+        const link = defineState<{ id: string }>()
+          .name(name)
+          .signals({ start })
+          .variant("idle", { initial: true })
+          .variant("connecting", { transitional: true })
+          .variant("live", {
+            async: true,
+            handlers: { connect: { on: "transition", args: () => ({}), outcomes: { connected: ok() } } },
+          })
+          .variant("failed")
+          .build();
+        defineFlow(link.idle, {
+          signals: { start: (l) => StateResult.transition(link.live(l), link.connecting(l), link.failed(l)) },
+        });
+        return link;
+      }
+
+      // How the cam's pending transition ends: replaced first by a cam, its own state, then by a mic.
+      const ends: Array<{
+        stopKind: ResultKind;
+        startEnd: string;
+        connectAborted: boolean[];
+        loggedAborted?: string[];
+      }> = [];
+      for (const replacedBy of ["cam", "mic"] as const) {
+        const cam = defineLink("cam");
+        const mic = defineLink("mic");
+        const media = defineState<{ link: InstanceOf<typeof cam> | InstanceOf<typeof mic> }>()
+          .name("media")
+          .signals({ stop })
+          .holds({ link: [cam, mic] })
+          .variant("on", { initial: true })
+          .build();
+        // A new link in place of the one whose transition is pending; the link's temp has no row for stop.
+        defineFlow(media.on, {
+          signals: { stop: () => ({ link: (replacedBy === "cam" ? cam : mic).idle({ id: "new" }) }) },
+        });
+        const entries: StateFlowLogEntry[] = [];
+        const target = { media: { link: cam.idle({ id: "old" }) } };
+        applyFlow(target, [media], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+        const signals: AbortSignal[] = [];
+        // Each connect waits until its signal aborts, and then throws the signal's reason.
+        using _standIns = replaceHandlers(target, () => (_args, tools) => {
+          const { signal } = tools as { signal: AbortSignal };
+          signals.push(signal);
+          return new Promise((_resolve, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
+        });
+        const send = await lock(target);
+        const original = send(start());
+
+        const aborting = send(stop(), { abort: true });
+        await tick();
+
+        expect(String(target.media)).toBe(`media.on(link=${replacedBy}.idle(id=new))`);
+        ends.push({
+          stopKind: (await aborting.done()).kind,
+          startEnd: String(await original.done()),
+          connectAborted: signals.map((signal) => signal.aborted),
+          // The accepted abort's log entry names the nodes whose transitions it aborted.
+          loggedAborted: await send[Symbol.asyncDispose]()
+            .then(tick)
+            .then(() => entries.find((entry) => entry.aborted !== undefined)?.aborted),
+        });
+      }
+
+      const [byOwnState, byOtherState] = ends;
+      expect(byOtherState).toEqual(byOwnState);
+      expect(byOwnState).toEqual({
+        stopKind: ResultKind.OK,
+        startEnd: "Rejected: aborted by stop",
+        connectAborted: [true],
+        loggedAborted: ["media.link"],
+      });
+    });
+
+    it("events at such a replacement: the old state's builders get (old, undefined), then the new one's (undefined, next), so no builder gets an instance of another state; the log keeps one change for the position", async () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const entries: StateFlowLogEntry[] = [];
+      const target = { player: { driver: null } };
+      applyFlow(target, [player], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      using _handlers = standIn(target);
+      const told: string[] = [];
+      using _webrtc = listen(target, drivers.webrtc.events.changed, (sides) => told.push(`webrtc: ${sides}`));
+      using _hls = listen(target, drivers.hls.events.changed, (sides) => told.push(`hls: ${sides}`));
+      dispatch(target, use());
+      await settled(target);
+      told.length = 0;
+
+      dispatch(target, swap());
+      await settled(target);
+      await tick();
+
+      expect(told).toEqual(["webrtc: webrtc.loading(room=r1),none", "hls: none,hls.loading(manifest=m.m3u8)"]);
+      expect(entries.at(-1)?.stateChanges.map((change) => change.stateName)).toEqual(["player", "player.driver"]);
+    });
+
+    it("listed states may declare outcomes of one name; a third that declares it and is listed with only one of them is refused (SF014), as are two that no entry lists together", () => {
+      const loads = <N extends string>(name: N) =>
+        defineState<{ n: number }>()
+          .name(name)
+          .variant("loading", {
+            initial: true,
+            handlers: { fetch: { on: "background", args: () => ({}), outcomes: { loaded: ok() } } },
+          })
+          .build();
+      const a = loads("a");
+      const b = loads("b");
+      const c = loads("c");
+      type Held = InstanceOf<typeof a> | InstanceOf<typeof b> | InstanceOf<typeof c> | null;
+      const holder = (lists: Readonly<Record<"first" | "second", readonly (typeof a | typeof b | typeof c)[]>>) =>
+        defineState<{ first: Held; second: Held }>()
+          .name("holder")
+          .holds(lists)
+          .variant("on", { initial: true })
+          .build();
+      const target = () => ({ holder: { first: null, second: null }, other: { n: 0 } });
+
+      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b] })], () => {})).not.toThrow();
+      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b, c] })], () => {})).toThrow(
+        "a and c both declare an outcome named loaded; every state with a row of that name takes it, so one state of a " +
+          `flow declares it, or several that one .holds() entry lists together${suffix("SF014")}`,
+      );
+      const other = loads("other");
+      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b] }), other], () => {})).toThrow(
+        "a and other both declare an outcome named loaded",
+      );
+    });
+
+    it("whichever listed state answers, a state that does not declare the name takes it by its one row, with that answer's data", async () => {
+      const drivers = defineDrivers();
+      const player = definePlayer(drivers);
+      const quality = defineState<{ label: string }>().name("quality").variant("shown", { initial: true }).build();
+      defineFlow(quality.shown, { outcomes: { loaded: (_q, { label }: { label: string }) => ({ label }) } });
+      const target = { player: { driver: null }, quality: { label: "" } };
+      applyFlow(target, [player, quality], () => {});
+      using handlers = standIn(target);
+      const labels: string[] = [];
+
+      for (const signal of [use, swap]) {
+        const sent = dispatch(target, signal());
+        const fetch = handlers.fetches.at(-1) as Fetch;
+        fetch.resolve(fetch.answer.loaded({ label: fetch.id }));
+        await sent.done();
+        labels.push(target.quality.label);
+      }
+
+      expect(labels).toEqual(["webrtc.loading.fetch", "hls.loading.fetch"]);
+    });
+
+    it("two nodes of different listed states that share a background outcome's name, each with its own row of it: one's answer runs its own row only, never the other node's", async () => {
+      const both = defineSignal("both");
+      const { webrtc, hls } = defineDrivers();
+      const player = defineState<{ main: Driver | null; preview: Driver | null }>()
+        .name("player")
+        .signals({ both })
+        .holds({ main: [webrtc, hls], preview: [webrtc, hls] })
+        .variant("on", { initial: true })
+        .build();
+      defineFlow(player.on, {
+        signals: {
+          both: () => ({ main: webrtc.loading({ room: "r1" }), preview: hls.loading({ manifest: "m.m3u8" }) }),
+        },
+      });
+      const target = { player: { main: null, preview: null } };
+      applyFlow(target, [player], () => {});
+      using handlers = standIn(target);
+      const sent = dispatch(target, both());
+      const [mainFetch, previewFetch] = handlers.fetches;
+
+      mainFetch.resolve(mainFetch.answer.loaded({ label: "main" }));
+      await tick();
+
+      expect(String(target.player)).toBe("player.on(main=webrtc.ready(room=r1) preview=hls.loading(manifest=m.m3u8))");
+      previewFetch.resolve(previewFetch.answer.loaded({ label: "preview" }));
+      await sent.done();
+      expect(String(target.player)).toBe("player.on(main=webrtc.ready(room=r1) preview=hls.ready(manifest=m.m3u8))");
+    });
+  });
 });

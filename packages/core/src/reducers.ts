@@ -29,6 +29,7 @@ import {
 import type { ReducerContext, Signal } from "./signal";
 import {
   type AnyDefinition,
+  declaredOutcomeNames,
   type FlowSnapshot,
   getName,
   isState,
@@ -216,15 +217,16 @@ export function reduceBackgroundAnswer(
  * - The node for which `takesByOwnRow` holds takes it by its own row, which decides as a signal's row does, not held
  *   to a next only. It holds for the answering node of a background outcome (see reduceBackgroundAnswer), and for no
  *   node in a step, where that node folds it (see reduceOutcomeInStep).
- * - Every node of another state decides a next only. A transition, a failed state or a call is an Error (see
- *   asNextOnly).
+ * - No other node of a state that declares the name takes it.
+ * - Every node of a state that does not declare the name decides a next only. A transition, a failed state or a call
+ *   is an Error (see asNextOnly).
  *
  * @returns The answers as a reduction, and the results of the rows that decided nothing, unmerged.
  */
 function takeOutcome(
   states: readonly StateDefinition[],
   snapshot: FlowSnapshot,
-  { call, name, data }: OutcomeWithData,
+  { name, data }: OutcomeWithData,
   known: Map<string, TreeReducers>,
   byValue: boolean,
   takesByOwnRow: (path: Path) => boolean,
@@ -232,15 +234,15 @@ function takeOutcome(
   const answers: Answer[] = [];
   const undecided: Result[] = [];
   const decided = new Map<string, Decided>();
-  const answeringState = call.instance[VARIANT][DEF];
   for (const def of states) {
     const state = getName(def);
     for (const reducible of reducersOf(known, snapshot[state], state).outcomes[name] ?? []) {
       const { instance, path } = reducible;
       const byOwnRow = takesByOwnRow(path);
-      // An outcome belongs to the node whose handler answered it, so no other node of its state takes it
-      // (outcomes.spec.ts, "a sibling of the same state does not take a node's outcome").
-      if (instance[VARIANT][DEF] === answeringState && !byOwnRow) {
+      // An outcome belongs to the node whose handler answered it. A row of its name in a state that declares the name
+      // is the row of that state's own outcome: such a state is the answering node's, or another that one `.holds()`
+      // entry lists with it (claimOutcomeNames in flow.ts).
+      if (!byOwnRow && declaredOutcomeNames(instance[VARIANT][DEF]).has(name)) {
         continue;
       }
       const where = () => `${pathName(path)}: the row ${name} of ${String(instance[VARIANT])}`;

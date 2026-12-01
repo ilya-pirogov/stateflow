@@ -145,6 +145,28 @@ describe("the flow report", () => {
       ].join("\n"),
     );
   });
+  it("lists, for a prop that holds one of several states, a line per state it may hold", () => {
+    const tape = defineState<{ n: number }>().name("tape").variant("stopped", { initial: true }).build();
+    const disc = defineState<{ n: number }>().name("disc").variant("stopped", { initial: true }).build();
+    const deck = defineState<{ slot: InstanceOf<typeof tape> | InstanceOf<typeof disc> | null }>()
+      .name("deck")
+      .holds({ slot: [tape, disc] })
+      .variant("idle", { initial: true })
+      .build();
+    expect(flowReport([deck])).toBe(
+      [
+        "deck holds slot disc",
+        "deck holds slot tape",
+        "deck.idle",
+        "deck.idle initial",
+        "disc.stopped",
+        "disc.stopped initial",
+        "tape.stopped",
+        "tape.stopped initial",
+        "",
+      ].join("\n"),
+    );
+  });
 });
 
 /**

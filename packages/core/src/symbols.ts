@@ -38,8 +38,8 @@ export const ANSWER_ROWS = Symbol.for("ANSWER_ROWS");
  * registry, so no symbol user code makes, `Symbol.for("FAILURE")` included, can be either.
  */
 export const FAILURE = Symbol("FAILURE");
-/** On a definition: by prop, a function that returns the definition whose nested states the prop holds (see
- * `.holds()`); empty when it declares nothing it holds. */
+/** On a definition: by prop, a function that returns the list of definitions whose nested states the prop may hold
+ * (see `.holds()`); empty when it declares nothing it holds. */
 export const HOLDS = Symbol.for("HOLDS");
 /** On a definition: the builders of its declared events, by name (see `.events()`). */
 export const EVENTS = Symbol.for("EVENTS");

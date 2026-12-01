@@ -67,7 +67,7 @@ describe("listStates and listHandlers", () => {
         name: "player",
         signals: ["add", "load", "tick"],
         facts: [],
-        holds: { tracks: "track" },
+        holds: { tracks: ["track"] },
         events: [],
         variants: [
           {
@@ -245,7 +245,7 @@ describe("listStates and listHandlers", () => {
       expect(listed.map(({ name }) => name)).toEqual(["link", "socket"]);
       const [listedLink, listedSocket] = listed;
 
-      expect(listedLink).toMatchObject({ name: "link", holds: { socket: "socket" }, facts: [], events: [] });
+      expect(listedLink).toMatchObject({ name: "link", holds: { socket: ["socket"] }, facts: [], events: [] });
       expect(listedLink.variants[0].handlers).toStrictEqual([
         { name: "announce", id: "link.up.announce", on: "commit", outcomes: [{ name: "announced", kind: "ok" }] },
       ]);

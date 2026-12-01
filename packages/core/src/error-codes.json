@@ -60,9 +60,9 @@
     "fix": "Start in a synchronous variant and enter this one with StateResult.transition."
   },
   "SF014": {
-    "message": "<state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it",
-    "cause": "Two state definitions of one flow declare an outcome of the same name.",
-    "fix": "Rename one of the outcomes, or declare it on one state only."
+    "message": "<state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together",
+    "cause": "Two state definitions of one flow declare an outcome of the same name, and no .holds() entry of the flow lists both.",
+    "fix": "Rename one of the outcomes, declare it on one state only, or list the states that share it in one .holds() entry."
   },
   "SF015": {
     "message": "Cannot dispatch from inside a reducer",
@@ -465,8 +465,8 @@
     "fix": "Have the handler stop on abort and release what it acquired; it runs again with the new arguments, and the answer of this run will not be taken."
   },
   "SF102": {
-    "message": "<variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the state it holds there, or none> there",
-    "cause": "An instance was built one of whose props holds a nested state or an Items where its definition's .holds() does not declare it: in a prop it leaves out, or of another definition than the one it names there, or anywhere when the definition declares nothing it holds.",
+    "message": "<variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the states it may hold there, or none> there",
+    "cause": "An instance was built one of whose props holds a nested state or an Items where its definition's .holds() does not declare it: in a prop it leaves out, or of a definition that is none of those it names there, or anywhere when the definition declares nothing it holds.",
     "fix": "Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it."
   },
   "SF103": {

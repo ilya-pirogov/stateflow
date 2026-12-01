@@ -99,19 +99,19 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
  * Throws SF102 when `value`, the prop `prop` of an instance of `variant`, is a nested state or an Items whose
  * definition the definition's `.holds()` does not declare there:
  * - in a prop `.holds()` leaves out;
- * - of another definition than the one it names there;
+ * - of a definition that is none of those it names there;
  * - anywhere, when the definition declares nothing it holds.
  * An Items is checked by its definition, not item by item, since with() takes only instances of that definition.
  */
 function checkHeld(variant: StateVariant, prop: string, value: StateInstance | Items<unknown, unknown>): void {
   const held = isState(value) ? value[VARIANT][DEF] : definitionOf(value);
-  const declared = variant[DEF][HOLDS][prop];
   // Called here, when an instance is built, not when `.holds()` is: it may name a definition built after this one.
-  if (held !== declared?.()) {
+  const declared = variant[DEF][HOLDS][prop]?.() ?? [];
+  if (!declared.includes(held)) {
     throw new StateFlowError(
       "SF102",
       `${String(variant)}: ${prop} holds ${String(held)}; ` +
-        `${String(variant[DEF])} declares ${declared === undefined ? "none" : String(declared())} there`,
+        `${String(variant[DEF])} declares ${declared.length === 0 ? "none" : declared.join(", ")} there`,
     );
   }
 }

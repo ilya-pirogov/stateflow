@@ -85,7 +85,8 @@ Builder methods:
 - `.name(name)`: the target's property that holds the state, and its name in logs. Required.
 - `.signals(signals)` and `.facts(facts)`: the messages the state takes, each under its name. Optional.
 - `.variant(name, options?)`: adds a variant (below).
-- `.holds({ prop: state })`: the props that hold nested states (see [Nested states](#nested-states)).
+- `.holds({ prop: state })`: the props that hold nested states, each one state or a list of them (see
+  [Nested states](#nested-states)).
 - `.events({ name: builder })`: the state's events (see [Events](#events)).
 - `.parser(fn)`: builds the props from what a factory is given. It must return a plain object (prototype
   `Object.prototype` or `null`), or the factory throws.
@@ -269,7 +270,8 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
 Each handler of a variant runs for every node of the target's tree in that variant, in the order the variant
 declares them. A name declared on two variants is two handlers; a move between those variants is an exit and an
 entry. A variant's outcomes share one row per name, so a name is declared once per variant (SF097), and one
-definition of a flow declares it (SF014).
+definition of a flow declares it, or several that one `.holds()` entry lists together (SF014). A node of a state that
+declares a name takes no other node's outcome of it; a state that does not takes whichever answered.
 
 ```typescript {% shorthand=true %}
 interface HandlerRef<Id extends string = string> {
@@ -357,8 +359,13 @@ function definitionOf(items: Items): StateDefinition // the definition it holds 
   state, `null`, or its Items. It compiles only when each key is a prop typed so. A state that holds itself, directly
   or through other states, names it by a function, `.holds({ children: () => folder })`, and has its type written
   out, since TypeScript cannot infer a definition from an initializer that names it. Building an instance checks it:
-  a nested state or an Items stands only in a prop declared for it, of the definition named there (SF102); an Items
+  a nested state or an Items stands only in a prop declared for it, of a definition named there (SF102); an Items
   is checked by its definition, not item by item.
+- A prop that holds one of several states names them in a list, `.holds({ driver: [webrtcDriver, hlsDriver] })`, or
+  `() => [...]` for states not built yet. It holds an instance of one of them or `null`, never an Items, and compiles
+  only when typed so. A row that puts in an instance of another listed state exits the old node and enters the new
+  one, whose handlers and events are its own. The nodes below are compared by position, as under a change of variant:
+  one whose instance stays the same carries on.
 - `def.items()` builds an empty map of `def`'s instances; `def.items({ key: (item) => item.id })` an empty keyed
   set, which files each element under its key.
 - An Items is immutable and reads as a `ReadonlyMap` in insertion order. `with` and `without` return a new one;
@@ -601,7 +608,7 @@ turns at each moment.
 `applyFlow` throws for an argument that is not a state definition, a state whose props the target lacks, an initial
 instance that holds a transitional variant at any depth, or an asynchronous one unless `start` gave it, and two
 definitions that declare outcomes of one name, among the states and every definition their `.holds()` declare at any
-depth (SF014).
+depth, unless one `.holds()` entry lists both (SF014).
 
 `FlowConfig`, every field optional:
 - `logHandlers: StateFlowLogHandler[]`: the flow's log handlers; absent or empty means `consoleLogHandler`.
@@ -809,6 +816,9 @@ function listen<P>(
 - An event runs for every node of its state that differs between the two, a nested state's once per such node, so an
   Items tells one per item that changed; a top-level state's runs at every point that found anything changed, which
   lets it read other states through `ctx.read`.
+- Where a prop that holds one of several states now holds an instance of another of them, the old node ended and a
+  new one began: the old state's events get `(old, undefined)`, then the new one's `(undefined, next)`. No builder gets
+  an instance of another state.
 - A payload reaches each listener on a later turn of the flow's timers, with the node's path, as the log names it, and
   its key, while the listener is registered: once its Disposable or `disposeFlow` removed it, a payload decided before
   does not reach it. A throw from a builder is listed in the log entry and delivers nothing; a throw from a listener
@@ -1090,7 +1100,7 @@ function listStates(states: readonly StateDefinition<any, never, any, any>[]): A
   name: string;
   signals: string[];
   facts: string[];
-  holds: Record<string, string>;
+  holds: Record<string, string[]>;
   events: string[];
   variants: Array<{
     name: string;
@@ -1119,14 +1129,16 @@ function listHandlers(target: object): Array<{
 function declaredTree(
   states: readonly StateDefinition<any, never, any, any>[],
 ): Set<StateDefinition<any, never, any, any>>
+
+function declaredOutcomeNames(def: StateDefinition<any, never, any, any>): ReadonlySet<string>
 ```
 
 `listStates` lists the definitions it is given and those their `.holds()` declare, at any depth, each once, in
-pre-order: each one's name, the signals and facts it takes, the state each prop holds by its `.holds()`, its declared
-events, and its variants in the order of the definition's keys (the order of the `variant()` calls, with names that
-are integers first). Each variant has its marks (the options of `variant()`), its declared handlers, each with its id,
-its moment and its outcomes' names and kinds, a timedOut's with its deadline as `timeoutMs`, and the names of its rows
-by the groups of `defineFlow`:
+pre-order: each one's name, the signals and facts it takes, by prop the names of the states its `.holds()` lets it
+hold (a list always, of one where `.holds()` names one state), its declared events, and its variants in the order of
+the definition's keys (the order of the `variant()` calls, with names that are integers first). Each variant has its
+marks (the options of `variant()`), its declared handlers, each with its id, its moment and its outcomes' names and
+kinds, a timedOut's with its deadline as `timeoutMs`, and the names of its rows by the groups of `defineFlow`:
 
 - `signals` and `facts`: the messages it has a row for, in the order given to `defineFlow`.
 - `outcomeRows`: the outcomes it has a row for, its own and other states', `FAILURE` left out. First come the outcomes
@@ -1144,6 +1156,9 @@ flow was disposed.
 `declaredTree` gives the definitions it is given and those their `.holds()` declare, at any depth, each once, in the
 order `listStates` lists them: every definition a flow applied with `states` can hold, read from the definitions
 alone.
+
+`declaredOutcomeNames` gives the names of the outcomes the handlers of a definition's variants declare, each once: a
+node of that state takes no other node's outcome of those names.
 
 ```typescript
 const mute = defineSignal("mute");
@@ -2013,7 +2028,8 @@ It is thrown, or carried by an Error result, for:
 - any call on a target that was never applied, and on a disposed one any call except `disposeFlow`, `settled`, `lock()`
   and a lock's send (see [disposeFlow](#dispose-flow));
 - a nested state inside data instead of directly in a prop;
-- two definitions of one flow declaring outcomes of one name (SF014, `applyFlow`).
+- two definitions of one flow declaring outcomes of one name that no `.holds()` entry lists together (SF014,
+  `applyFlow`).
 
 ## Tools
 
@@ -2199,10 +2215,11 @@ interface WalkSamples {
 moves, then `options.runs` random runs of `options.runLength` moves from the first state; it stops at the first
 failure. The moves from a state: the subject's actions; each fact that a variant of its states has a row for, told
 with its sample, except a fact an action is named after; and, while a background handler's call is open, each of its
-outcomes that its own variant or another state has a row for, answered with its sample, a timedOut by moving the
-clock to it. Every other declared handler does nothing (`noOutcome`), and an object whose build gives it dummies keeps
-them. Before the first step it reads the definitions and throws naming each fact and background outcome it moves by
-that `samples` has no sample for; `undefined` is the sample of one that carries nothing.
+outcomes that its own variant, or a state that does not declare that name, has a row for, answered with its sample, a
+timedOut by moving the clock to it. Every other declared handler does nothing (`noOutcome`), and an object whose build
+gives it dummies keeps them. Before the first step it reads the definitions and throws naming each fact and background
+outcome it moves by that `samples` has no sample for; `undefined` is the sample of one that carries nothing. A sample
+is given by name, so states that one prop may hold and that share an outcome's name are answered with one sample.
 
 Each step builds a new object from the states it starts from, on a `TestClock` of its own, and checks, naming the
 first that fails: "settles" (every action ended and `settled()` resolved, unless a call the walk answers is open),

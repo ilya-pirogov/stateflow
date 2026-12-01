@@ -495,11 +495,11 @@ function handlerLines(handlers: ListedVariant["handlers"]): string[] {
   });
 }
 
-/** The lines of a definition's note: its events and the states its props hold. */
+/** The lines of a definition's note: its events and the states its props may hold (`holds a or b in prop`). */
 function stateLines(state: ListedState): string[] {
   return [
     ...(state.events.length > 0 ? [`events: ${state.events.join(", ")}`] : []),
-    ...Object.entries(state.holds).map(([prop, held]) => `holds ${held} in ${prop}`),
+    ...Object.entries(state.holds).map(([prop, held]) => `holds ${held.join(" or ")} in ${prop}`),
   ];
 }
 

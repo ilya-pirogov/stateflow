@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `listStates()` lists `holds` as a list of state names by prop, `{ driver: ["webrtc", "hls"] }`, where it gave one
+  name. `flowReport` writes a `holds` line per listed state, and `drawStates` names them in one line,
+  `holds webrtc or hls in driver`.
+
+### Added
+
+- A prop that holds one of several states: `.holds({ driver: [webrtcDriver, hlsDriver] })`, or `() => [...]` for
+  states not built yet. It holds an instance of one of them or null, never an `Items`, and compiles only when typed
+  so; SF102 names every listed state. A row that puts in an instance of another listed state exits the old node and
+  enters the new one; at that position the old state's events get `(old, undefined)` and the new one's
+  `(undefined, next)`.
+- States one `.holds()` entry lists together may declare outcomes of one name (SF014 refuses any other pair, now once
+  every state passed `applyFlow`'s other checks, since an entry of any of them may list the pair). A node
+  of a state that declares a name takes no other node's outcome of it; a state that declares none of that name takes
+  whichever answered. The walk answers such outcomes with one sample of the name.
+- `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
+
 ## [2.1.0] - 2026-11-29
 
 A state now says what its handlers are. A variant declares each handler by name, with the moment it runs at, the

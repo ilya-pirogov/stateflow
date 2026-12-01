@@ -34,7 +34,6 @@ import {
   type StateFlowMeta,
   stateMeta,
 } from "./meta";
-import type { HandlerSpecs } from "./outcomes";
 import { prepareDispatch } from "./plan";
 import { queueBehindTransition } from "./queue";
 import { isInReducer } from "./reducer-scope";
@@ -46,14 +45,13 @@ import { checkHandlersSet } from "./stand-ins";
 import {
   type AnyDefinition,
   type ArrayToRecord,
+  declaredOutcomeNames,
   getInitialState,
   getName,
   isStateDef,
   type StateDefinition,
-  type StateInstance,
-  type StateVariant,
 } from "./state";
-import { DEF, HANDLERS, VARIANT } from "./symbols";
+import { DEF, HOLDS, VARIANT } from "./symbols";
 import { endPendingAtDispose } from "./transition-end";
 import { runPlan } from "./transition-start";
 import { declaredTree, findAsynchronousEntry, findTransitional, pathName, topLevel } from "./tree";
@@ -79,8 +77,9 @@ import { StateFlowError, TransitionAborted } from "./utils";
  *     temp state of a declared transition.
  *   - SF012: an initial instance that FlowConfig.start did not give, or a nested state it holds, is in an asynchronous
  *     variant, which a node enters only as the next state of a declared transition.
- *   - SF014: two definitions declare outcomes of one name. They are the definitions of the initial instances and those
- *     their `.holds()` declare, at any depth, since every state with a row of that name takes such an outcome.
+ *   - SF014: two definitions declare outcomes of one name, and no `.holds()` entry lists both. They are the definitions
+ *     of the initial instances and those their `.holds()` declare, at any depth (see claimOutcomeNames). It is checked
+ *     once every state passed the checks above, since an entry of any of them may list the pair.
  *
  * @example
  * ```ts
@@ -102,8 +101,9 @@ export function applyFlow<TStates extends Array<object>>(
   initializer: (sm: StateManager) => void,
   config: FlowConfig = {},
 ): void {
-  // Each outcome name the definitions seen so far declare, with the one that declares it.
-  const declaring = new Map<string, AnyDefinition>();
+  // The definitions of the initial instances. One that FlowConfig.start gives may be of another definition than the
+  // state's own, and the flow holds that one.
+  const roots: AnyDefinition[] = [];
   for (const def of states) {
     if (!isStateDef(def)) {
       throw new StateFlowError("SF009", "Incorrect state definition");
@@ -134,9 +134,10 @@ export function applyFlow<TStates extends Array<object>>(
         `${pathName(asynchronous.path)} starts in ${String(asynchronous.entered[VARIANT])}, whose entry is asynchronous; declare a transition into it`,
       );
     }
-    claimOutcomeNames(initial, declaring);
+    roots.push(initial[VARIANT][DEF]);
     Object.defineProperty(target, name, { value: initial });
   }
+  claimOutcomeNames(declaredTree(roots));
 
   const logHandlers = config.logHandlers?.length ? config.logHandlers : [consoleLogHandler];
   const flowName = String(Symbol.toStringTag in target ? target[Symbol.toStringTag] : target.constructor.name);
@@ -176,27 +177,29 @@ export function applyFlow<TStates extends Array<object>>(
 }
 
 /**
- * Adds to `declaring` the names of the outcomes declared by the handlers of `x`'s definition and of the definitions
- * its `.holds()` declare, at any depth (see declaredTree), each with its definition. Every state with a row of an
- * outcome's name takes an outcome of that name, so one definition of a flow declares it, on one variant or several.
+ * Refuses an outcome's name that two of `defs`, the definitions a flow can hold (see declaredTree), declare, unless one
+ * `.holds()` entry of the flow lists both.
+ * - A state that has a row of the name and does not declare it takes the outcome, whichever declaring state answered.
+ * - The states one prop may hold are kinds of one thing, so their sharing a name is meant. Any other pair is a clash of
+ *   names between unrelated states.
+ * - Nodes of the declaring states take none of each other's outcomes of the name (takeOutcome in reducers.ts).
  *
- * @throws StateFlowError when `declaring` gives a name to another definition already
+ * @throws StateFlowError SF014, naming the first pair of declaring states that no entry lists together
  */
-function claimOutcomeNames(x: StateInstance, declaring: Map<string, AnyDefinition>): void {
-  for (const def of declaredTree([x[VARIANT][DEF]])) {
-    // A definition's own enumerable values are its variants.
-    const names = Object.values(def).flatMap((variant: StateVariant) =>
-      Object.values(variant[HANDLERS] as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
-    );
-    for (const name of names) {
-      const other = declaring.get(name) ?? def;
-      if (other !== def) {
+function claimOutcomeNames(defs: ReadonlySet<AnyDefinition>): void {
+  const lists = [...defs].flatMap((def) => Object.values(def[HOLDS]).map((held) => held()));
+  const declaring = new Map<string, AnyDefinition[]>();
+  for (const def of defs) {
+    for (const name of declaredOutcomeNames(def)) {
+      const others = declaring.get(name) ?? [];
+      const unlisted = others.find((other) => !lists.some((list) => list.includes(other) && list.includes(def)));
+      if (unlisted !== undefined) {
         throw new StateFlowError(
           "SF014",
-          `${String(other)} and ${String(def)} both declare an outcome named ${name}; every state with a row of that name takes it, so one state of a flow declares it`,
+          `${String(unlisted)} and ${String(def)} both declare an outcome named ${name}; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together`,
         );
       }
-      declaring.set(name, def);
+      declaring.set(name, [...others, def]);
     }
   }
 }

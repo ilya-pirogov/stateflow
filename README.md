@@ -470,7 +470,7 @@ browser, does. `drawStates` of the tools draws the microphone's diagram from the
 | **Background handler** | Work that does not hold the lock: started once its variant is entered, aborted when the node leaves it; its outcome is a step of its own, and `done()` of the send whose step, or whose transition's end, started it waits for that step. |
 | **Call** | `StateResult.call(ref, args)`: the node stays as it is, and the call handler runs in the step. |
 | **`failed` and `FAILURE`** | Where a node goes when a handler refuses its step or a transition's work fails, and the result that carries the failure's `{ kind, reason, error, outcome, data }` into it. |
-| **Nested states and `Items`** | A prop declared by `.holds()` that holds another state's instance, or an immutable map or keyed set of them (`def.items()`). |
+| **Nested states and `Items`** | A prop declared by `.holds()` that holds another state's instance, an instance of one of several listed states, or an immutable map or keyed set of one state's instances (`def.items()`). |
 | **Events** | Declared on the state, decided at a lock's release, at a commit made with no lock held, and at a transition's temp step; heard with `listen`. |
 | **`lock` / `send`** | An exclusive, queued lock and the `send` that dispatches under it. |
 | **`replaceHandlers` / `noOutcome`** | Stand in for every declared handler of one target; a stand-in that answers `noOutcome` does nothing. The tools' dummies are built on it. |

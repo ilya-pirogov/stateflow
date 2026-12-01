@@ -107,8 +107,9 @@ type RowRequired<O> = {
 }[keyof O];
 
 /**
- * The rows by which the variant `V` takes other states' outcomes, by outcome name. Under a name the variant does not
- * declare, a row takes another state's outcome of that name, in the step that takes the outcome.
+ * The rows by which the variant `V` takes other states' outcomes, by outcome name. Under a name its state does not
+ * declare, a row takes another state's outcome of that name, in the step that takes the outcome. In a state that
+ * declares the name, the row takes only its own node's outcome (takeOutcome in reducers.ts).
  * - `state` is the node's instance before that step, typed as its props.
  * - The row answers as a signal's row does, except that a transition, a failed state or a call is an Error (SF056, see
  *   asNextOnly in reducers.ts).

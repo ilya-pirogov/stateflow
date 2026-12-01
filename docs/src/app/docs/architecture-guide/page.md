@@ -214,7 +214,7 @@ defineFlow(downloadState.downloading, {
 
 ### Composition in Depth
 
-A prop may hold another state's instance, or an `Items` of them: nested states, with their own messages, rows and handlers. The parent declares them with `.holds()` and decides its children: its instance says which children exist and in which variants, and the engine enters, exits and updates them as the parent's instance changes.
+A prop may hold another state's instance, or an `Items` of them: nested states, with their own messages, rows and handlers. The parent declares them with `.holds()` and decides its children: its instance says which children exist and in which variants, and the engine enters, exits and updates them as the parent's instance changes. A prop may also hold one of several states, `.holds({ driver: [webrtcDriver, hlsDriver] })`: putting in an instance of another listed state exits the old node and enters the new one.
 
 ```typescript
 const producerSignals = { pauseProducer: defineSignal<{ key: string }>("pauseProducer") };

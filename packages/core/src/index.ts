@@ -263,6 +263,7 @@ export {
 export { defineFact, defineSignal, Message, MessageKind, ReducerContext, Signal } from "./signal";
 export { listHandlers, replaceHandlers } from "./stand-ins";
 export {
+  declaredOutcomeNames,
   defineFlow,
   defineState,
   EventRef,

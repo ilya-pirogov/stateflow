@@ -185,7 +185,9 @@ function addDeclaredTree(def: AnyDefinition, defs: Set<AnyDefinition>): void {
   }
   defs.add(def);
   for (const held of Object.values(def[HOLDS])) {
-    addDeclaredTree(held(), defs);
+    for (const listed of held()) {
+      addDeclaredTree(listed, defs);
+    }
   }
 }
 

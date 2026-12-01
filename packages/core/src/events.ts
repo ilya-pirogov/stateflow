@@ -80,16 +80,22 @@ function unchangedTopLevel(state: string, after: FlowSnapshot): StateChange {
 }
 
 /**
- * Tells the events of `node`'s definition, in declaration order, built from its instance before and after; a position
- * holds instances of the one definition `.holds()` names there. Each payload goes to the event's listeners (see
- * deliverEvent). Returns each event that gave one, and each whose builder threw, with the throw, which also goes to
- * console.error: a builder cannot break what committed.
+ * Tells the events of `change`'s definition, in declaration order, built from its instance before and after. Each
+ * payload goes to the event's listeners (see deliverEvent). Returns each event that gave one, and each whose builder
+ * threw, with the throw, which also goes to console.error: a builder cannot break what committed.
+ *
+ * A prop that `.holds()` gives a list may hold an instance of another definition after the change. Then the node of
+ * the one ended and a node of the other began: the old definition's builders get `(old, undefined)`, then the new
+ * one's `(undefined, next)`.
  */
-function tellNode(
-  meta: StateFlowMeta,
-  { path, stateName: nodeName, old, next }: StateChange,
-  read: EventContext["read"],
-): StateFlowLogEntry["events"] {
+function tellNode(meta: StateFlowMeta, change: StateChange, read: EventContext["read"]): StateFlowLogEntry["events"] {
+  const { path, stateName: nodeName, old, next } = change;
+  if (old !== undefined && next !== undefined && old[VARIANT][DEF] !== next[VARIANT][DEF]) {
+    return [
+      ...tellNode(meta, { ...change, next: undefined }, read),
+      ...tellNode(meta, { ...change, old: undefined }, read),
+    ];
+  }
   const last = path.positions[path.positions.length - 1];
   const ctx: EventContext = Object.freeze({ key: last === undefined ? undefined : positionKey(last), read });
   const decided: StateFlowLogEntry["events"] = [];

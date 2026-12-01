@@ -867,3 +867,115 @@ it("asks for its samples while the subject's dummies stand in, though it answers
     "walk: the subject gives no sample for the fact flick, the outcome lit",
   );
 });
+
+it("moves by the answer of each state a prop may hold, when they share a background outcome's name, and asks one sample of it", async () => {
+  // A player whose driver is a webrtc or an hls driver: each loads in the background and answers loaded, which its own
+  // row takes into ready. useWebrtc and useHls put in a driver of that kind.
+  const loads = <N extends string>(name: N) => {
+    const driver = defineState<{ label: string }>()
+      .name(name)
+      .variant("loading", {
+        initial: true,
+        handlers: { fetch: { on: "background", args: () => ({}), outcomes: { loaded: ok<{ label: string }>() } } },
+      })
+      .variant("ready")
+      .build();
+    defineFlow(driver.loading, { outcomes: { loaded: (d, { label }) => driver.ready({ label }) } });
+    return driver;
+  };
+  const webrtc = loads("webrtc");
+  const hls = loads("hls");
+  const useWebrtc = defineSignal("useWebrtc");
+  const useHls = defineSignal("useHls");
+  const player = defineState<{ driver: InstanceOf<typeof webrtc> | InstanceOf<typeof hls> | null }>()
+    .name("player")
+    .signals({ useWebrtc, useHls })
+    .holds({ driver: [webrtc, hls] })
+    .variant("on", { initial: true })
+    .build();
+  defineFlow(player.on, {
+    signals: {
+      useWebrtc: () => ({ driver: webrtc.loading({ label: "" }) }),
+      useHls: () => ({ driver: hls.loading({ label: "" }) }),
+    },
+  });
+  const sendAndRelease = (signal: () => Signal) => async (t: { player: Infer<typeof player> }) => {
+    const send = await lock(t);
+    const done = send(signal()).done();
+    await send[Symbol.asyncDispose]();
+    await done;
+  };
+  const subject = (readyKind: string): WalkSubject<{ player: Infer<typeof player> }> => ({
+    build(flow) {
+      const target = { player: { driver: null } };
+      applyFlow(target, [player], () => {}, flow);
+      return target;
+    },
+    definitions: [player],
+    actions: { useWebrtc: { call: sendAndRelease(useWebrtc) }, useHls: { call: sendAndRelease(useHls) } },
+    samples: { facts: {}, outcomes: { loaded: { label: "720p" } } },
+    // It fails once that kind of driver is ready: the failure's path shows the walk answered its loaded.
+    invariants: {
+      [`no ${readyKind} driver is ready`]: (t) => String(t.player.driver) !== `${readyKind}.ready(label=720p)`,
+    },
+    stepTime: 0,
+  });
+
+  for (const kind of ["webrtc", "hls"]) {
+    const { failure } = await walk(subject(kind), bfs(3));
+    const use = kind === "webrtc" ? "useWebrtc" : "useHls";
+    expect(failure).toEqual({
+      check: `no ${kind} driver is ready`,
+      path: [use, `${kind}.loading.fetch:loaded at player.driver`],
+    });
+  }
+  await expect(walk({ ...subject("hls"), samples: { facts: {}, outcomes: {} } }, bfs(3))).rejects.toThrow(
+    /^walk: the subject gives no sample for the outcome loaded$/,
+  );
+});
+
+it("answers no background outcome that only another state declaring its name has a row for, and asks no sample for it", async () => {
+  // The meter and the gauge, which a panel's dial may hold, both declare tick, and only the gauge's live has a row for
+  // it. The engine runs no row of a state that declares the name for another node's outcome, so no tick is ever
+  // answered: the walk reaches the meter and nothing more.
+  const poll = { on: "background", args: () => ({}), outcomes: { tick: ok() } } as const;
+  const meter = defineState<{ n: number }>()
+    .name("meter")
+    .variant("live", { initial: true, handlers: { poll } })
+    .build();
+  const gauge = defineState<{ n: number }>()
+    .name("gauge")
+    .variant("idle", { initial: true, handlers: { poll } })
+    .variant("live")
+    .build();
+  defineFlow(gauge.live, { outcomes: { tick: (g) => ({ n: g.n + 1 }) } });
+  const fit = defineSignal("fit");
+  const panel = defineState<{ dial: InstanceOf<typeof meter> | InstanceOf<typeof gauge> | null }>()
+    .name("panel")
+    .signals({ fit })
+    .holds({ dial: [meter, gauge] })
+    .variant("on", { initial: true })
+    .build();
+  defineFlow(panel.on, { signals: { fit: () => ({ dial: meter.live({ n: 0 }) }) } });
+  const subject: WalkSubject<{ panel: Infer<typeof panel> }> = {
+    build(flow) {
+      const target = { panel: { dial: null } };
+      applyFlow(target, [panel], () => {}, flow);
+      return target;
+    },
+    definitions: [panel],
+    actions: {
+      fit: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(fit()).expect(ResultKind.OK);
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: {} },
+    invariants: {},
+    stepTime: 0,
+  };
+  // The first state, the empty panel, and the panel with the meter.
+  expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, fixedPoint: true, states: 2 });
+});
