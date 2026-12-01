@@ -61,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A declared event's payload decided before `disposeFlow` reaches its listeners, as an event due before it fired in
   2.0. 2.1.0 dropped it.
+- A product that emits declarations compiles a file that exports a state. The entry now exports the types a state's
+  inferred type names: `OutcomeSpec`, `TimedOutSpec`, `PassedByCaller`, `KeyContext`, `EventContext` and `NoHandlers`.
+  In 2.1.0 the product's compiler refused every exported state (TS2883, TS4023).
+- Such a product also compiles an export whose type holds an instance in an intersection, as an instance with more
+  members or a schema library's object type has it, or an instance that `isIn` narrowed. Those types wrote out a key
+  the file could not name (TS4023); the parts that hold the keys are now the exported types `InstanceBase` and
+  `InVariant`.
 - Tools: the package's source type-checks in a product that sets `noUncheckedIndexedAccess`. The package is published
   as TypeScript source, so a product's compiler checks it with the product's own options.
 

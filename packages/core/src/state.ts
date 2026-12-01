@@ -320,6 +320,17 @@ export type StateVariant<
 };
 
 /**
+ * What an instance has besides its props: its variant, `TVariant`. A type of its own so that a product's declarations
+ * write this part by its name where they write an instance's type out as an intersection, as for an instance with more
+ * members. Its key they write only in a file that imports VARIANT, which a type computed from an instance's members,
+ * as a spread's is, still needs.
+ */
+export type InstanceBase<TVariant> = {
+  readonly [Symbol.toStringTag]: string;
+  readonly [VARIANT]: TVariant;
+};
+
+/**
  * An instance of a state: its props, frozen, and its variant. The state's name, `TName`, is part of the type through
  * the variant, so instances of two states with the same props are not of one type. Its type parameters: see
  * StateDefinition.
@@ -329,10 +340,7 @@ export type StateInstance<
   TVariants extends PropertyKey = string,
   TSignals = unknown,
   TName extends string = string,
-> = {
-  readonly [Symbol.toStringTag]: string;
-  readonly [VARIANT]: StateVariant<TProps, TVariants, TSignals, TName>;
-} & {
+> = InstanceBase<StateVariant<TProps, TVariants, TSignals, TName>> & {
   readonly [K in keyof TProps]: TProps[K];
 };
 
@@ -915,6 +923,10 @@ type VariantNamesOf<I> = I extends StateInstance<any, infer V, any, any> ? Exclu
 // undefined or never, where it should leave the type as it was.
 declare const CHECKED_BY_IS_IN: unique symbol;
 
+/** What isIn adds to the type of an instance it found in one of the variants `N`. A type of its own, as InstanceBase
+ * is, so that a product's declarations write it by its name: the key above no file can import. */
+export type InVariant<N> = { readonly [CHECKED_BY_IS_IN]: N };
+
 /**
  * Whether `instance` is in one of the named variants, typed by its definition: `isIn(ctx.read("driver"),
  * "registering")`.
@@ -924,7 +936,7 @@ declare const CHECKED_BY_IS_IN: unique symbol;
 export function isIn<I extends StateInstance<any, any, any, any>, N extends VariantNamesOf<I>>(
   instance: I | undefined,
   ...names: N[]
-): instance is I & { readonly [CHECKED_BY_IS_IN]: N } {
+): instance is I & InVariant<N> {
   return instance !== undefined && (names as string[]).includes(stateVar(instance)[Symbol.toStringTag]);
 }
 

@@ -1959,6 +1959,14 @@ For annotations: `StateDefinition`, `StateVariant`, `StateInstance`, `InstanceOf
 `BoxOptions`, `StateFlowLogEntry` and `StateFlowLogHandler`. The symbols: `FAILURE`, the key of a failure's row, and
 `PARSER`, `SIGNALS`, `STRING_REPR` and `VARIANT`, the keys of a definition's and an instance's own members.
 
+A product that emits declarations writes out the inferred type of each state it exports, which names more of the
+package's types: `OutcomeSpec`, `TimedOutSpec` and `PassedByCaller` (what `ok`, `ignored`, `rejected`, `timedOut` and
+`passedByCaller` return), `KeyContext` and `EventContext` (the second argument of an update or background handler's
+`args` and the third of an event's builder), `NoHandlers` (the handlers of a variant that declares none),
+`InstanceBase` (the part of a `StateInstance` that is not its props) and `InVariant` (what `isIn` adds to the type it
+narrows). A type computed from an instance's members, as a spread's is, has the key `VARIANT` written out: a file
+that exports one imports `VARIANT`.
+
 ## Log Entries
 
 Each step writes one log entry (`StateFlowLogEntry`) to the flow's log handlers, and a refused or ignored dispatch

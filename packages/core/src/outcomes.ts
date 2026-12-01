@@ -201,7 +201,7 @@ export interface BackgroundSpec<TProps = any> {
 
 /** What the builder of an update or a background handler gets beside the node's instance: `key`, the node's key in its
  * parent's Items. It never changes while the node lives. Undefined at the top level and for a single nested state. */
-interface KeyContext {
+export interface KeyContext {
   readonly key: unknown;
 }
 
