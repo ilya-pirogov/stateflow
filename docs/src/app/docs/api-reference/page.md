@@ -812,10 +812,12 @@ function listen<P>(
   point found it and as this one finds it, each undefined where the node held no instance of the state, and the same
   instance where it did not change, and returns the payload, or undefined for none. `ctx.key` is the node's key in its
   parent's Items, and `ctx.read(name)` gives another top-level state's `{ before, after }`.
-- The delivery points: a lock's release, for every commit made while the lock was held or being taken; a commit made
-  while no lock is held or being taken, at once after it; and a declared transition's temp step, as its wait starts,
-  so the application sees the temporary variant. Each compares the states of the last delivery point with the
-  committed ones, so a node changed twice under one lock tells once.
+- The delivery points: a commit made while no lock is held or being taken, at once after it; under a lock, a declared
+  transition's temp step, as its wait starts, and the step that ends it (its next state, its failed state or an
+  accepted abort's step), as it commits, so the application sees the temporary variant while the work runs and where
+  the work ended; and a lock's release, for every other commit made while the lock was held or being taken. Each
+  compares the states of the last delivery point with the committed ones, so a node changed twice under one lock
+  tells once.
 - An event runs for every node of its state that differs between the two, a nested state's once per such node, so an
   Items tells one per item that changed; a top-level state's runs at every point that found anything changed, which
   lets it read other states through `ctx.read`.
@@ -828,6 +830,10 @@ function listen<P>(
   goes to `console.error`. Nothing an event does can break a commit.
 - A commit's events are in the log entry of the step that decided them; a lock's release that decided any writes an
   entry of its own, whose message is `release`.
+- A step that is a delivery point decides its events before its commit delegates run, so what a delegate starts is
+  heard after them.
+- A payload decided under a lock may reach its listener while the lock is still held: a listener that sends takes the
+  lock (`lock()`), since a bare `dispatch()` throws while one is held (SF018).
 
 ```typescript
 using failures = listen(player, driverState.events.failed, ({ reason }) => showError(reason));
@@ -900,7 +906,7 @@ type DispatchFn = ((signal: Signal, options?: DispatchOptions) => Result) & {
   lock's release, which the awaiting holder never reaches: it never resolves. Release the lock before awaiting
   `done()`, as the README's `Microphone` does.
 - The release waits until no transition is pending, also one that an abort or a queued signal started, then decides
-  the events of the commits made under the lock, and hands the lock to the next caller.
+  the events of the commits made under the lock since its last delivery point, and hands the lock to the next caller.
 - `send()` throws once the lock is released, inside a row, and inside the target's own step, unless the flow is
   disposed (below); the target's first send also throws while a declared handler has no implementation (SF103).
 - `label` buffers the section's log entries and flushes them under one console group on release.
@@ -993,7 +999,7 @@ await settled(player); // every payload decided so far has reached its listeners
 ### subscribeFlow
 
 Subscribes to every committed change on a flow, nested states included, observation-only: for a UI binding that must
-see each commit, where an [event](#events) tells the changes of a whole lock at its release.
+see each commit, where an [event](#events) tells only at its delivery points, once for the commits between two of them.
 
 ```typescript {% shorthand=true %}
 function subscribeFlow(target: object, subscriber: (change: FlowChange) => void): Disposable

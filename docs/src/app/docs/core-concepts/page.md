@@ -446,9 +446,9 @@ defineFlow(producer.active, {
 
 A state declares its events: each builder gets a node as the last delivery point found it and as this one finds it,
 and returns the payload, or undefined for none. The engine decides them when a lock is released, at once after a
-commit made with no lock held, and at a declared transition's temp step; each payload reaches its listeners on a later
-turn of the flow's timers. So a listener sees the states before and after a whole operation, and nothing it does can
-break a commit.
+commit made with no lock held, and at a declared transition's temp step and end; each payload reaches its listeners on
+a later turn of the flow's timers. So a listener sees the states before and after a whole operation, and nothing it
+does can break a commit.
 
 ```typescript
 using savedListener = listen(editor, doc.events.saved, ({ revision }) => console.log(`saved as revision ${revision}`));

@@ -91,8 +91,9 @@
  *   is `meta.lockHolder`.
  * - background run: one call of a background handler on a node, from the commit that started it until the step its
  *   outcome decides. It is no run.
- * - delivery point: where the declared events are decided: a lock's release, a temp step's commit, and every commit
- *   made while no lock is held or being taken (events.ts).
+ * - delivery point: where the declared events are decided: a lock's release, the commit of a declared transition's
+ *   temp step or of the step that ends it, an accepted abort's included, and every commit made while no lock is held
+ *   or being taken (events.ts).
  * - tap: an observer a tool adds for every flow of the page (addFlowTap in taps.ts).
  * - stand-in: what replaceHandlers runs in place of every declared handler of a target.
  * - commit delegate: what an outcome leaves for its step's commit (DelegatingOutcome.onCommit in outcomes.ts).

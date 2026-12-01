@@ -406,8 +406,9 @@ async function releaseLock({ target, meta, id }: LockHandle): Promise<void> {
     emitLogGroup(meta, group, await Promise.allSettled(group.entries));
   }
 
-  // The release tells every commit made while this lock was held or being taken, the step that a background run's
-  // outcome decided during the waits above included. A disposed flow holds no states to compare.
+  // The release tells every commit made since the last delivery point while this lock was held or being taken, the
+  // step that a background run's outcome decided during the waits above included. A disposed flow holds no states to
+  // compare.
   if (!meta.disposed) {
     tellRelease(target, meta);
   }

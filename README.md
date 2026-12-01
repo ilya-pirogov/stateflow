@@ -30,8 +30,8 @@ dummies, before any real handler exists; the real handlers come last, on that fr
 - **Deeply immutable snapshots.** Instances are deep-frozen. A live resource sits in an opaque `Box`, whose `deref()`
   throws inside a row, or in a `DisposableBox`, which the engine disposes once no state holds it.
 - **Events in the state.** A state declares its events; the engine decides them when the lock is released (a commit
-  made with no lock held decides its own, and so does a transition's temp step) and delivers them after, so a
-  listener sees the states before and after a whole operation.
+  made with no lock held decides its own, and so do a transition's temp step and its end) and delivers them after, so
+  a listener sees the states before and after a whole operation.
 - **Type safety end to end.** Payloads, rows, outcomes and their data, implementations, events and sibling reads by
   name (`ctx.read`, `isIn`) are checked at compile time.
 
@@ -471,7 +471,7 @@ browser, does. `drawStates` of the tools draws the microphone's diagram from the
 | **Call** | `StateResult.call(ref, args)`: the node stays as it is, and the call handler runs in the step. |
 | **`failed` and `FAILURE`** | Where a node goes when a handler refuses its step or a transition's work fails, and the result that carries the failure's `{ kind, reason, error, outcome, data }` into it. |
 | **Nested states and `Items`** | A prop declared by `.holds()` that holds another state's instance, an instance of one of several listed states, or an immutable map or keyed set of one state's instances (`def.items()`). |
-| **Events** | Declared on the state, decided at a lock's release, at a commit made with no lock held, and at a transition's temp step; heard with `listen`. |
+| **Events** | Declared on the state, decided at a lock's release, at a commit made with no lock held, and at a transition's temp step and end; heard with `listen`. |
 | **`lock` / `send`** | An exclusive, queued lock and the `send` that dispatches under it. |
 | **`replaceHandlers` / `noOutcome`** | Stand in for every declared handler of one target; a stand-in that answers `noOutcome` does nothing. The tools' dummies are built on it. |
 | **`Box` / `DisposableBox`** | An opaque handle for a live resource in state (`deref` throws in rows), and one the engine disposes once no state holds it. |

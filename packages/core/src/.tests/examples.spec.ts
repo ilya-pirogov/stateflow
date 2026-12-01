@@ -208,8 +208,8 @@ describe("acceptance", () => {
         expect(result.kind).toBe(ResultKind.OK);
         expect(stateVar(player.driver)).toBe(driverState.active);
         expect(player.driver.manifest).toBeNull();
-        // The temp step inside play's send; the end once the work answered, with no outcome of either handler; then
-        // the lock's release, an entry of its own.
+        // The temp step inside play's send; the end once the work answered, with no outcome of either handler. The end
+        // told its events as it committed, so the lock's release writes no entry.
         const handled = (type: string, handlerName: string) => ({
           type,
           handlerName,
@@ -219,7 +219,6 @@ describe("acceptance", () => {
         expect(entries.map((entry) => [entry.transition, entry.isAsync, entry.handlerResults])).toEqual([
           ["temp", false, []],
           ["final", true, [handled("transition", fetchManifest.id), handled("enter", attach.id)]],
-          [undefined, false, []],
         ]);
       } finally {
         removeLogHandler();

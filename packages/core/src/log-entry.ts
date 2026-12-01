@@ -58,6 +58,11 @@ export class ResultCollector {
     this.entry.transition = which;
   }
 
+  /** Whether the entry is marked as a declared transition's (see setTransition). */
+  get ofTransition(): boolean {
+    return this.entry.transition !== undefined;
+  }
+
   /** Marks the entry as an accepted abort of the transitions of the nodes at `paths` (`media.producers[cam]`). */
   setAborted(paths: string[]): void {
     this.entry.aborted = paths;

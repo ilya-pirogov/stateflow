@@ -341,7 +341,7 @@ export const driverState = defineState<DriverProps>()
   .variant("failed")
   .stringRepr((d) => (d.reason === undefined ? d.url : `${d.url}: ${d.reason}`))
   // What the application hears; each event is decided when the lock is released, and when a transition's temporary
-  // variant commits
+  // variant or its end commits
   .events({
     /** The media of `url` is on the screen. */
     playing: (before, after) => (isIn(after, "active") && !isIn(before, "active") ? { url: after.url } : undefined),

@@ -16,6 +16,7 @@ import {
   lock,
   ok,
   ResultCollector,
+  rejected,
   type StateFlowLogEntry,
   type StateInstance,
   StateResult,
@@ -29,9 +30,9 @@ import type { EventRef } from "../state";
  * Declared events: a state declares its events, `.events({ <name>: (before, after, ctx) => payload | undefined })`,
  * and `listen(target, state.events.<name>, listener)` hears them. The engine decides them at its delivery points: a
  * commit made while no lock is held or being taken, at once after it; a declared transition's temp step, as its wait
- * starts; and a lock's release, for every other commit made while the lock was held or being taken. Each point
- * compares the states of the last delivery point with the committed ones, and each payload reaches each listener on a
- * later turn of the flow's timers.
+ * starts, and the step that ends it; and a lock's release, for every other commit made while the lock was held or
+ * being taken. Each point compares the states of the last delivery point with the committed ones, and each payload
+ * reaches each listener on a later turn of the flow's timers.
  */
 describe("declared events", () => {
   const rename = defineSignal<{ id: string; name: string }>("rename");
@@ -39,6 +40,7 @@ describe("declared events", () => {
   const join = defineSignal<{ id: string }>("join");
   const leave = defineSignal<{ id: string }>("leave");
   const warm = defineSignal("warm");
+  const cut = defineSignal("cut");
   const open = defineSignal("open");
 
   /** The variant `after` holds when it is another than `before`'s: what a state's `variant` event tells. */
@@ -85,15 +87,16 @@ describe("declared events", () => {
     },
   });
 
-  /** A lamp whose warm is a declared transition, through the temp warming; its work is the test's. */
+  /** A lamp whose warm is a declared transition, through the temp warming; its work is the test's. cut, sent as an
+   * abort, takes the warming lamp back to off. */
   const lamp = defineState<{ n: number }>()
     .name("lamp")
-    .signals({ warm })
+    .signals({ warm, cut })
     .variant("off", { initial: true })
     .variant("warming", { transitional: true })
     .variant("on", {
       async: true,
-      handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmedUp: ok() } } },
+      handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmedUp: ok(), burnt: rejected() } } },
     })
     .events({ variant: entered })
     .build();
@@ -102,7 +105,7 @@ describe("declared events", () => {
       warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l), { timeoutMs: 60_000 }),
     },
   });
-  defineFlow(lamp.warming, {});
+  defineFlow(lamp.warming, { signals: { cut: (l) => lamp.off(l) } });
   defineFlow(lamp.on, {});
 
   /** A microphone: open enters live, whose background handler, the test's, answers opened, which takes it to
@@ -136,6 +139,7 @@ describe("declared events", () => {
   function applyAll() {
     const entries: StateFlowLogEntry[] = [];
     const warmUps: Array<() => void> = [];
+    const burnOuts: Array<() => void> = [];
     const answers: Array<() => void> = [];
     const target = {
       room: {
@@ -155,7 +159,11 @@ describe("declared events", () => {
       (sm) => {
         sm.addHandler(
           lamp.on.handlers.heat,
-          (_args, { answer }) => new Promise((resolve) => warmUps.push(() => resolve(answer.warmedUp()))),
+          (_args, { answer }) =>
+            new Promise((resolve) => {
+              warmUps.push(() => resolve(answer.warmedUp()));
+              burnOuts.push(() => resolve(answer.burnt()));
+            }),
         );
         sm.addHandler(
           mic.live.handlers.openTrack,
@@ -164,7 +172,7 @@ describe("declared events", () => {
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
-    return { target, entries, warmUps, answers };
+    return { target, entries, warmUps, burnOuts, answers };
   }
 
   /** Every payload `event` delivers on `target`, with where it was decided, as `<path>: <payload>`. */
@@ -226,8 +234,8 @@ describe("declared events", () => {
       });
     });
 
-    it("a commit made while a lock is being taken is told at that lock's release, not at once", async () => {
-      const { target, warmUps } = applyAll();
+    it("a declared transition's end that commits while a lock is being taken is told at once, and that lock's release tells nothing more", async () => {
+      const { target, entries, warmUps } = applyAll();
       const lit = heard(target, lamp.events.variant);
       dispatch(target, warm());
       await tick();
@@ -238,14 +246,17 @@ describe("declared events", () => {
       const send = await taking;
       await tick();
       expect(String(stateVar(target.lamp))).toBe("lamp.on");
-      expect(lit).toEqual(['lamp: "lamp.warming"']);
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
 
       await send[Symbol.asyncDispose]();
       await tick();
-      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
+      expect(entries.map((entry) => [entry.transition, entry.events.length])).toEqual([
+        ["temp", 1],
+        ["final", 1],
+      ]);
     });
 
-    it("a declared transition's temp step under a held lock is told as the wait starts, in the temp's entry; its end at the lock's release", async () => {
+    it("under a held lock, a declared transition's temp step is told as its wait starts and its end as it commits, each in its own entry; the release tells nothing", async () => {
       const { target, entries, warmUps } = applyAll();
       const lit = heard(target, lamp.events.variant);
       const send = await lock(target);
@@ -257,16 +268,130 @@ describe("declared events", () => {
       warmUps[0]();
       await warming.done();
       await tick();
-      expect(lit).toEqual(['lamp: "lamp.warming"']);
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
 
       await send[Symbol.asyncDispose]();
       await tick();
-      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
       expect(entries.map((entry) => [entry.signal, entry.transition, entry.events.length])).toEqual([
         [String(warm()), "temp", 1],
-        [String(warm()), "final", 0],
-        ["release", undefined, 1],
+        [String(warm()), "final", 1],
       ]);
+    });
+
+    it("a declared transition's failed end under a held lock is told as it commits too", async () => {
+      const { target, burnOuts } = applyAll();
+      const lit = heard(target, lamp.events.variant);
+      const send = await lock(target);
+      const warming = send(warm());
+      await tick();
+      burnOuts[0]();
+      await warming.done();
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.off"']);
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("a declared transition whose temp step a handler refuses commits its failed state, which is told as it commits too", async () => {
+      // A kiln whose fire declares a transition through the temp firing, whose enter handler the test makes refuse.
+      const fire = defineSignal("fire");
+      const kiln = defineState<{ n: number }>()
+        .name("kiln")
+        .signals({ fire })
+        .variant("cold", { initial: true })
+        .variant("firing", {
+          transitional: true,
+          handlers: { ignite: { on: "enter", args: () => ({}), outcomes: { wet: rejected() } } },
+        })
+        .variant("hot", { async: true })
+        .variant("cracked")
+        .events({ variant: entered })
+        .build();
+      defineFlow(kiln.cold, {
+        signals: { fire: (k) => StateResult.transition(kiln.hot(k), kiln.firing(k), kiln.cracked(k)) },
+      });
+      const target = { kiln: { n: 0 } };
+      const entries: StateFlowLogEntry[] = [];
+      applyFlow(
+        target,
+        [kiln],
+        (sm) => sm.addHandler(kiln.firing.handlers.ignite, (_args, { answer }) => answer.wet()),
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      const state = heard(target, kiln.events.variant);
+      const send = await lock(target);
+      send(fire());
+      await tick();
+      expect(state).toEqual(['kiln: "kiln.cracked"']);
+      expect(entries.map((entry) => [entry.transition, entry.events.length])).toEqual([["failed", 1]]);
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("an accepted abort's step under a held lock is told as it commits: it is where the aborted transition ended", async () => {
+      const { target, warmUps } = applyAll();
+      const lit = heard(target, lamp.events.variant);
+      const send = await lock(target);
+      void send(warm());
+      await tick();
+      const cutting = send(cut(), { abort: true });
+      // The abort waits for the aborted work, which settles here.
+      warmUps[0]();
+      await cutting.done();
+      await tick();
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.off"']);
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("decides a transition's end before the work's commit delegate runs, so what the delegate starts is heard after the end", async () => {
+      const order: string[] = [];
+      const target = { lamp: { n: 0 } };
+      let warmUp = () => {};
+      applyFlow(
+        target,
+        [lamp],
+        (sm) => {
+          sm.addHandler(
+            lamp.on.handlers.heat,
+            (_args, { answer }) =>
+              new Promise((resolve) => {
+                const started = () => setTimeout(() => order.push("what the delegate started"), 0);
+                warmUp = () => resolve(answer.warmedUp().onCommit(started));
+              }),
+          );
+        },
+        { logHandlers: [() => {}] },
+      );
+      listen(target, lamp.events.variant, (payload) => order.push(`event ${String(payload)}`));
+      const send = await lock(target);
+      const warming = send(warm());
+      await tick();
+      warmUp();
+      await warming.done();
+      await tick();
+      expect(order).toEqual(["event lamp.warming", "event lamp.on", "what the delegate started"]);
+      await send[Symbol.asyncDispose]();
+    });
+
+    it("a commit made while a lock is being taken that is no step of a transition is told at that lock's release", async () => {
+      const { target, warmUps, answers } = applyAll();
+      const variants = heard(target, mic.events.variant);
+      dispatch(target, open());
+      dispatch(target, warm());
+      // The answer waits behind the pending transition.
+      answers[0]();
+      await tick();
+      expect(variants).toEqual(['mic: "mic.live"']);
+
+      const taking = lock(target);
+      // The lamp's end, then the answer's step, both while the lock is being taken.
+      warmUps[0]();
+      const send = await taking;
+      await tick();
+      expect(String(stateVar(target.mic))).toBe("mic.streaming");
+      expect(variants).toEqual(['mic: "mic.live"']);
+
+      await send[Symbol.asyncDispose]();
+      await tick();
+      expect(variants).toEqual(['mic: "mic.live"', 'mic: "mic.streaming"']);
     });
 
     it("a delivery point that finds nothing changed decides nothing: no top-level event runs, and a release writes no entry", async () => {
@@ -369,10 +494,9 @@ describe("declared events", () => {
         "mic.live.openTrack:opened",
         "release",
       ]);
-      expect(entries[4].events).toEqual([
-        { event: "lamp.variant", stateName: "lamp" },
-        { event: "mic.variant", stateName: "mic" },
-      ]);
+      // The lamp's end told its own event as it committed; the answer folded after it, so the release tells the rest.
+      expect(entries[2].events).toEqual([{ event: "lamp.variant", stateName: "lamp" }]);
+      expect(entries[4].events).toEqual([{ event: "mic.variant", stateName: "mic" }]);
     });
 
     it("folded while another holder holds the lock, it is told at the release of the lock the engine takes for it, after the holder's release", async () => {

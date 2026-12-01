@@ -101,8 +101,8 @@ export type FlowTapStep = {
   /** The declared events this step decided as a delivery point (see `.events()` of the state builder): the log entry's
    * own objects, `event` the event's id and `stateName` the node's path as the log names it, with `error` where the
    * builder threw. Empty for a step committed under a lock, whose release decides them: a release is no step, so its
-   * events reach the log and the listeners but no tap. A declared transition's temp step under a lock is a delivery
-   * point of its own and carries its events. */
+   * events reach the log and the listeners but no tap. Under a lock, a declared transition's temp step and the step
+   * that ends it are delivery points of their own and carry their events. */
   events: ReadonlyArray<{ event: string; stateName: string; error?: string }>;
   /** The calls of the works that had not settled when this step ended their transition, by its timeout or another
    * work's refusal, or dropped it, in an accepted abort: the call objects their late answers are told to `handled`

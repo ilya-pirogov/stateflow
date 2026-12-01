@@ -44,8 +44,8 @@ const mediaFacts = {
 Playback runs from loading to the end. Two variants are transitional: `loading` and `starting` hold the player only while a declared transition's work runs. Two are asynchronous: `ready` and `playing` are entered only at the end of a declared transition, once the element did its work. Each variant declares the handlers that touch the element: `ready`'s `loadMedia` answers the duration the element reports, and its `startTicker` the ticker that reports progress while media is attached, in a `DisposableBox` that the engine disposes once a committed step drops it.
 
 ```typescript
-// The variants in which the player has media. starting is one: a play sent under the load's lock commits starting at
-// its temp step, the first delivery point after the load, so ready is never seen there.
+// The variants in which the player has media. starting is one: play's temp step is a delivery point, so the
+// application sees starting between ready and playing.
 const withMedia = ["ready", "starting", "playing", "paused"] as const;
 
 const playbackState = defineState<{
@@ -117,8 +117,8 @@ const playbackState = defineState<{
     return s.playbackRate === 1 ? base : `${base} @${s.playbackRate}x`;
   })
   // An event is decided at each delivery point (a lock's release, a commit made with no lock held, a transition's temp
-  // step) from the states before and after it, so each is written on what holds at a point, never on a variant entered
-  // and left between two of them.
+  // step and its end) from the states before and after it, so each is written on what holds at a point, never on a
+  // variant entered and left between two of them.
   .events({
     /** The player has media where it had none; `duration` is in seconds. */
     loaded: (before, after) =>

@@ -541,7 +541,7 @@ While a transition is pending, the lock holder's other sends queue behind it and
 
 ## Events
 
-A state's events are decided when the lock is released, or at once after a commit made with no lock held, and delivered on later turns of the flow's timers. `settled(target)` resolves once every delivery set so far has run, the deliveries their commits set in turn included, and once the locks they asked for have been served. It takes the lock itself, so a test awaits it after releasing its own lock. `recordEvents` of the tools gives the payloads in the order delivered, as the microphone's logic test above shows; `listen` serves a case that needs its own listener:
+A state's events are decided when the lock is released, at a declared transition's temp step and end, or at once after a commit made with no lock held, and delivered on later turns of the flow's timers. `settled(target)` resolves once every delivery set so far has run, the deliveries their commits set in turn included, and once the locks they asked for have been served. It takes the lock itself, so a test awaits it after releasing its own lock. `recordEvents` of the tools gives the payloads in the order delivered, as the microphone's logic test above shows; `listen` serves a case that needs its own listener:
 
 ```typescript
 import { describe, expect, test } from "vitest";

@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still checks the final result. An expected kind the send's own result does not have throws at the call, where it
   threw at `done()`, or never when `done()` was not called. A kind only the final result has is expected on it:
   `(await result.done()).expect(...)`.
+- Under a lock, the step that ends a declared transition (its next state, its failed state or an accepted abort's
+  step) is a delivery point of declared events, as its temp step is: listeners hear where the work ended without
+  waiting for the lock's release. Its events are in that step's log entry, so a release with nothing left to tell
+  writes no `release` entry. They are decided before the step's commit delegates run. A listener of such an event may
+  now run while the lock is still held: one that sends takes the lock, since a bare `dispatch()` throws (SF018).
 
 ### Added
 

@@ -1,8 +1,8 @@
 /**
  * The declared events (see `.events()` of the state builder), decided at a delivery point (a lock's release, a commit
- * made while no lock is held or being taken, a temp step), the release's log entry, and the listeners. step.ts calls
- * tellCommit after a commit and flow.ts tellRelease at a lock's release; both diff the states with prepareStep
- * (plan.ts), and a release writes its entry with finishEntry (run.ts).
+ * made while no lock is held or being taken, a declared transition's temp step and the step that ends it), the
+ * release's log entry, and the listeners. step.ts calls tellCommit after a commit and flow.ts tellRelease at a lock's
+ * release; both diff the states with prepareStep (plan.ts), and a release writes its entry with finishEntry (run.ts).
  *
  * Its words, defined at the top of index.ts: a step, the temp step, the lock, a delivery point.
  */
@@ -143,25 +143,29 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
 
 /**
  * Tells the declared events of a step's commit when the commit is a delivery point (see tellEvents), and returns them
- * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff, and `tempStep` says
- * its dispatch declared transitions:
+ * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff, and
+ * `ofTransition` says it is a step of a declared transition: its temp step, or the step that ends it (its next state,
+ * its failed state, whichever handler refused, or an accepted abort's step):
  * - with no lock held or being taken (see StateFlowMeta.lockHolder), every commit is a delivery point;
- * - under a lock, a temp step is one too, since the lock's release waits for its transitions and the application must
- *   see the temp while their work runs; the commits the lock made before it are not told yet;
+ * - under a lock, a step of a declared transition is one too. The lock's release waits for its transitions, so the
+ *   application must see the temp state while their work runs, and where the work ended before the holder's next send
+ *   changes it;
  * - any other commit under a lock is told at that lock's release (see tellRelease).
  */
 export function tellCommit(
   meta: StateFlowMeta,
   committed: FlowSnapshot,
   changes: readonly StateChange[],
-  tempStep: boolean,
+  ofTransition: boolean,
 ): StateFlowLogEntry["events"] {
   if (meta.lockHolder === null) {
     // The step's own diff is the diff from the states last told, since with no lock every commit before it was told at
     // once or at its lock's release; diffing them again costs about 3 % of "sync reducer dispatch" in state.bench.ts.
     return tellEvents(meta, committed, changes);
   }
-  return tempStep ? tellEvents(meta, committed, prepareStep(meta, meta.statesAtLastDelivery, committed).changes) : [];
+  return ofTransition
+    ? tellEvents(meta, committed, prepareStep(meta, meta.statesAtLastDelivery, committed).changes)
+    : [];
 }
 
 /** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,

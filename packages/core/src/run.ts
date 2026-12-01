@@ -41,7 +41,8 @@ export type DispatchRun = {
    * that dispatch declares keep them. Empty on any other run. */
   aborted: readonly Transition[];
   /** The works of the transition whose end, or whose drop by an accepted abort, this run's entry writes; absent on
-   * any other run. finish tells the taps those still unsettled. */
+   * any other run. finish tells the taps those still unsettled, and commitStep (step.ts) reads from it that an
+   * accepted abort's step ends a transition. */
   works?: readonly WorkCall[];
   /** The changes the run's step committed, as the engine commits them; unset while nothing committed. */
   changes?: readonly StateChange[];

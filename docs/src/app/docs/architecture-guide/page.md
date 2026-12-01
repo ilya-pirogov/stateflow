@@ -356,7 +356,7 @@ sm.addHandler(playerState.playing.handlers.loadPending, ({ url }, { answer }) =>
 | Tell the world that a state was entered | a handler `on: "commit"` | right after the commit; cannot refuse |
 | Wait for the world on entry, holding the lock | an `{ async: true }` variant, entered by `StateResult.transition(next, temp, failed)`; the work is its handlers `on: "transition"` | temp at once; next or failed when the work settles or times out |
 | Wait for the world with the lock free | a handler `on: "background"` | once the variant was entered; its answer is a step of its own |
-| Tell the application what changed | an event the state declares, heard with `listen()` | a later timer turn after the lock's release |
+| Tell the application what changed | an event the state declares, heard with `listen()` | a later timer turn after a [delivery point](/docs/api-reference#events) |
 | See every change | `subscribeFlow()` | a timer turn per change |
 | Report something the world did | a fact, sent through the lock by whoever hears it | in order, under the lock |
 | Follow up on another target | `lock(otherTarget)` and `send` | in order, under that target's lock |
@@ -569,7 +569,7 @@ A state that the application must hear declares its events, as `connectionState`
 
 ## Performance
 
-- **Tell narrowly.** An event's builder returns a payload only for the changes the application needs, so a listener runs only for those; a release tells once for all the commits made under its lock.
+- **Tell narrowly.** An event's builder returns a payload only for the changes the application needs, so a listener runs only for those; a release tells once for all the commits made under its lock since the last delivery point.
 - **Count equal answers as no change.** With `equalAnswers: "value"` in the flow's config, a row's answer of its node's variant with equal props counts as the node's instance, so no handler runs and nothing commits there; the price is a walk of the props for such answers.
 - **Run an update handler only for what it applies.** Its builder returns only what the handler reads, so a step that changes other props runs nothing.
 - **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry.
