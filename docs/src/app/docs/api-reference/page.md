@@ -1967,8 +1967,8 @@ a lock's release writes for the events it decided. A declared transition writes 
 `transition: "temp"`, `"final"` or `"failed"`; an accepted abort's entry carries `aborted`, the paths of the nodes whose
 transitions it aborted. An entry of `handlerResults` has the `type` `enter`, `exit`, `update`, `call`, `commit` (a
 commit handler, or a commit delegate's throw) or `transition`. `events` lists the events the entry's delivery point
-decided. Handler results, state changes and events name a nested node by its path, as `media.producers[cam]`. See [State
-visibility](/docs/state-visibility#entry-structure) for the full structure.
+decided. Handler results, state changes and events name a nested node by its path, as `media.producers[cam]`. See
+[State visibility](/docs/state-visibility#entry-structure) for the full structure.
 
 ```typescript {% shorthand=true %}
 function addGlobalLogHandler(handler: StateFlowLogHandler): () => void; // every flow's entries; returns the removal
