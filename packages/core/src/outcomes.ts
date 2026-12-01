@@ -14,6 +14,7 @@
  * disposeFlow (SF042) and a Box's deref (SF001) throw.
  */
 import type { ReducerContext } from "./signal";
+import { ROW } from "./symbols";
 import { checkTimeout, StateFlowError } from "./utils";
 
 /** What an outcome says of the world: it now matches the state (ok), there was nothing to do (ignored), or it refused. */
@@ -28,7 +29,7 @@ declare const SPEC: unique symbol;
 const DELEGATES = Symbol("DELEGATES");
 
 /**
- * One declared outcome: its kind, its reason, and in its type the data it carries, `undefined` for none.
+ * One declared outcome: its kind, its reason, in its type the data it carries, `undefined` for none, and `.row()`.
  * - The reason is what the outcome means, written once in the declaration.
  * - Every answer of the outcome carries it, as the message of the handler's result and the `reason` of its records.
  * - What varies from one answer to the next is its data.
@@ -43,6 +44,26 @@ export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
    * ways, so a spec with data stays assignable to the bare OutcomeSpec.
    */
   stringRepr?(data: D): string;
+  /**
+   * Returns a frozen copy of this declaration carrying `row`, what a state does with this outcome. The declaration is
+   * unchanged, so one shared by several handlers takes a different row in each.
+   */
+  row(row: (state: unknown, data: D, ctx: ReducerContext) => unknown): OutcomeWithRow<K, D>;
+}
+
+/** A declared outcome with its row, as `.row()` makes it. */
+interface OutcomeWithRow<K extends OutcomeKind, D> extends Omit<OutcomeSpec<K, D>, "row"> {
+  [ROW](state: unknown, data: D, ctx: ReducerContext): unknown;
+}
+
+/**
+ * The frozen declaration of `fields`, with its `row` method (see OutcomeSpec.row). The method is not enumerable, so a
+ * declaration's keys, and what compares it by them, stay its fields. A cast through unknown: TypeScript does not take
+ * `fields` and a `row` for `S`.
+ */
+function declaration<S extends OutcomeSpec>(fields: Omit<S, "row">): S {
+  const row = (fn: unknown) => Object.freeze({ ...fields, [ROW]: fn });
+  return Object.freeze(Object.defineProperty({ ...fields }, "row", { value: row })) as unknown as S;
 }
 
 /**
@@ -54,12 +75,12 @@ export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
 export function ok(reason?: string): OutcomeSpec<"ok", undefined>;
 export function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>;
 export function ok(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"ok"> {
-  return Object.freeze({ kind: "ok", reason, stringRepr });
+  return declaration({ kind: "ok", reason, stringRepr });
 }
 
 /** An outcome of kind ignored: the handler did nothing, and refuses nothing. `reason` says what the outcome means. */
 export function ignored(reason?: string): OutcomeSpec<"ignored", undefined> {
-  return Object.freeze({ kind: "ignored", reason });
+  return declaration({ kind: "ignored", reason });
 }
 
 /** An outcome of kind rejected: the world refused. `D`, an object, is what the state needs to know of the refusal;
@@ -70,7 +91,7 @@ export function rejected<D extends object>(
   stringRepr?: (data: D) => string,
 ): OutcomeSpec<"rejected", D>;
 export function rejected(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"rejected"> {
-  return Object.freeze({ kind: "rejected", reason, stringRepr });
+  return declaration({ kind: "rejected", reason, stringRepr });
 }
 
 /** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). */
@@ -89,7 +110,7 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
  */
 export function timedOut(ms: number): TimedOutSpec {
   checkTimeout("timedOut", ms);
-  return Object.freeze({ kind: "rejected", reason: undefined, timeoutMs: ms });
+  return declaration<TimedOutSpec>({ kind: "rejected", reason: undefined, timeoutMs: ms });
 }
 
 /**
@@ -221,14 +242,15 @@ export interface PassedByCaller<A extends object> {
 
 /**
  * What a call declares as its `args`: `args: passedByCaller<{ ws: Socket }>()`. A call's arguments are not built from
- * the node's instance. The row that answers `StateResult.call(ref, args)` passes them, typed `A`.
+ * the node's instance. The row that answers `StateResult.call(name, args)` passes them, typed `A`.
  */
 export function passedByCaller<A extends object>(): PassedByCaller<A> {
   return Object.freeze({}) as PassedByCaller<A>;
 }
 
 /**
- * A call: a handler that a row asks for instead of a change, by answering `StateResult.call(ref, args)`. The engine
+ * A call: a handler that a row asks for instead of a change, by answering `StateResult.call(name, args)` (or `ref` in
+ * place of `name`). The engine
  * runs it in runMoment (step.ts).
  * - It runs only in that row's step, after its enter handlers (see StateResult.call).
  * - It has no builder: the row passes its arguments (see {@link passedByCaller}).

@@ -76,8 +76,8 @@ export interface DeclaredTransition {
 
 /** @internal What a row's StateResult.call asks for. */
 export interface AskedCall {
-  /** The call handler to run. */
-  handler: HandlerRef;
+  /** The call handler to run: its name among the handlers of the row's variant, or its ref. */
+  handler: string | HandlerRef;
   /** Its arguments, as the row passed them. */
   args: object;
 }
@@ -469,19 +469,34 @@ export abstract class Result {
 }
 
 // Type-only key: no object holds it at run time.
-declare const CALL_ID: unique symbol;
+declare const CALL: unique symbol;
+
+/**
+ * The call a row asks for (see {@link StateResult.call}): the call handler `N`, its name or its ref, and `A`, the
+ * arguments it passes. Type-only. Bare `CallOf` (its defaults) is any call.
+ */
+export interface CallOf<N extends string | HandlerRef = string | HandlerRef, A extends object = any> {
+  readonly handler: N;
+  readonly args: A;
+  /**
+   * The arguments' names, of every member when `A` is a union (the conditional distributes over it; `keyof` of a
+   * union gives only the names its members share). An object type admits more properties than it names, so a call
+   * that passes an argument its handler does not declare fits `args`, but not the declared names.
+   */
+  readonly argNames: A extends unknown ? keyof A : never;
+}
 
 /**
  * What a row returns. A row may also return props or an instance bare:
  * - an instance is the same as `StateResult.ok(instance)`;
  * - props have no other way in, since ok and transition take instances only.
- * `TCallId` is set on a {@link StateResult.call} only: the id of the handler it asks for. So a row's return type admits
- * the calls of its own variant only.
+ * `TCall` is set on a {@link StateResult.call} only: the call it asks for. So a row's return type admits the calls of
+ * its own variant only, with their declared arguments.
  */
-export class StateResult<TCallId extends string = never> extends Result {
-  // Type-only: the id of the call handler this result asks for. Public, because a private member loses its type in the
-  // emitted declarations.
-  declare readonly [CALL_ID]?: TCallId;
+export class StateResult<TCall extends CallOf = never> extends Result {
+  // Type-only: the call this result asks for. Public, because a private member loses its type in the emitted
+  // declarations.
+  declare readonly [CALL]?: TCall;
 
   // The row's decision; null for ignored, rejected, error and a call.
   readonly #decision: Decision | null;
@@ -628,8 +643,9 @@ export class StateResult<TCallId extends string = never> extends Result {
   }
 
   /**
-   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}) runs in the
-   * step with `args`.
+   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}), named or
+   * by its ref, runs in the step with `args`.
+   * - The name and the arguments are checked where the row's return type is, against the calls of the row's variant.
    * - It runs after the step's enter handlers, with the step's AbortSignal, in the order the rows answered.
    * - Its outcome is recorded and logged, and folds nowhere: a call's outcomes carry no data.
    * - A rejected outcome refuses the step, as an enter handler's does.
@@ -639,10 +655,15 @@ export class StateResult<TCallId extends string = never> extends Result {
    *
    * @example
    * ```ts
+   * // sendPing is a call handler of the row's own variant
+   * keepaliveDue: (s) => StateResult.call("sendPing", { ws: s.ws }),
+   * // the same call by its ref
    * keepaliveDue: (s) => StateResult.call(socket.live.handlers.sendPing, { ws: s.ws }),
    * ```
    */
-  static call<R extends HandlerRef<string, CallSpec>>(handler: R, args: ArgsOf<R>): StateResult<R["id"]> {
+  static call<R extends HandlerRef<string, CallSpec>>(handler: R, args: ArgsOf<R>): StateResult<CallOf<R, ArgsOf<R>>>;
+  static call<N extends string, A extends object>(handler: N, args: A): StateResult<CallOf<N, A>>;
+  static call(handler: string | HandlerRef, args: object): StateResult<CallOf> {
     return new StateResult(ResultKind.OK, "", null, { handler, args });
   }
 

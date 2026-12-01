@@ -18,6 +18,7 @@
  * ```
  */
 
+import type { CallOf } from "./result";
 import type { InstanceOf, ReducerReturn, StateInstance } from "./state";
 import { MESSAGE_KIND } from "./symbols";
 import { type Infer, serializeDebug } from "./utils";
@@ -174,13 +175,13 @@ export interface ReducerContext<TDefs = any> {
 }
 
 /** A signal reducer: what `state`, the instance the signal reaches (typed as its props), becomes, or the call of its
- * variant it asks for, one of `TCallId` (see StateResult.call). */
-export type SignalReducer<TProps = unknown, TArgs = unknown, TDefs = any, TCallId extends string = never> = (
+ * variant it asks for, one of `TCall` (see StateResult.call). */
+export type SignalReducer<TProps = unknown, TArgs = unknown, TDefs = any, TCall extends CallOf = never> = (
   state: TProps,
   signal: TArgs,
   ctx: ReducerContext<TDefs>,
-) => ReducerReturn<TProps, TCallId>;
+) => ReducerReturn<TProps, TCall>;
 
-export type SignalReducers<TProps, TSignals, TDefs = any, TCallId extends string = never> = Partial<{
-  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs, TCallId>;
+export type SignalReducers<TProps, TSignals, TDefs = any, TCall extends CallOf = never> = Partial<{
+  readonly [K in keyof TSignals]: SignalReducer<TProps, Infer<TSignals[K]>, TDefs, TCall>;
 }>;

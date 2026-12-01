@@ -43,6 +43,8 @@ export const FAILURE = Symbol("FAILURE");
 export const HOLDS = Symbol.for("HOLDS");
 /** On a definition: the builders of its declared events, by name (see `.events()`). */
 export const EVENTS = Symbol.for("EVENTS");
+/** On an outcome's declaration: its row (see OutcomeSpec.row). */
+export const ROW = Symbol.for("ROW");
 /** On a variant: the declarations of its handlers, by name (see `handlers` in the options of a variant). */
 export const HANDLERS = Symbol.for("HANDLERS");
 /** On an Items: its brand, by which the engine finds the nested states a prop holds by key. */

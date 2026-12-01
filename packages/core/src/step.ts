@@ -422,15 +422,15 @@ function runMoment(
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
-    // Only the call moment's calls carry `asked` (see Step.call): the one handler each runs, with the arguments its
-    // reducer passed, when it has an implementation.
+    // Only the call moment's calls carry `asked` (see Step.call): the one handler each runs, named or by its ref, with
+    // the arguments its reducer passed, when it has an implementation.
     const { asked } = call;
     const handlers = declaredFor(meta, variant, kind, call.name).filter(
-      (declared) => asked === undefined || declared.ref === asked.handler,
+      (declared) => asked === undefined || asked.handler === declared.name || asked.handler === declared.ref,
     );
     for (const declared of handlers) {
       const { ref } = declared;
-      const name = ref.id;
+      const { id } = ref;
       let answered: unknown;
       let result: Result;
       try {
@@ -444,24 +444,24 @@ function runMoment(
           continue;
         }
         answered = callDeclared(declared, args, stepSignal);
-        result = stepResult(answered, name);
+        result = stepResult(answered, id);
       } catch (err) {
         // Verdict.error gives any thrown value a string form, so logging the result cannot throw.
         result = Verdict.error(err);
       }
-      collector.logHandler(call.name, kind, name, result);
+      collector.logHandler(call.name, kind, id, result);
       taps.size > 0 && tellTaps(meta, (tap) => tap.handled(target, kind, call, result));
       run.outcomes.push(...stepRecords(ref, call, answered as Outcome | typeof noOutcome, result));
       if (result instanceof HandlerResult) {
         if (result.named !== null) {
           outcomesWithData.push({ call, name: result.named.name, data: result.named.data });
         }
-        delegates.push(...result.delegates.map((delegate) => ({ call, name, delegate })));
+        delegates.push(...result.delegates.map((delegate) => ({ call, name: id, delegate })));
       }
 
       // Tagged so that, when this result refuses the step, the dispatch's result names its handler and the node.
       // A copy is tagged: the handler's own result may be a constant that other handlers return too.
-      results.push(result.copy().withHandlerName(name).withStateUpdating(`${kind} ${call.name}`));
+      results.push(result.copy().withHandlerName(id).withStateUpdating(`${kind} ${call.name}`));
     }
   }
   const failures = results.filter((result) => result.in(ResultKind.Rejected, ResultKind.Error));

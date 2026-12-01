@@ -15,7 +15,8 @@
  * openStream (gotStream and gotFallbackStream with data, nothingAsked ignored, refused rejected with data), an update
  * handler, applyEnabled (applied, noStream and ended, none of them with data), and a call, resetCanceller.
  */
-import type { CallSpec, DataOf, HandlerRef } from "./outcomes";
+import type { ArgsOf, CallSpec, DataOf, HandlerRef } from "./outcomes";
+import type { CallOf } from "./result";
 import type { ReducerContext, SignalReducers } from "./signal";
 import type { FailureData, NoHandlers, ReducerReturn, StateInstance, StateVariant } from "./state";
 import type { DEF, FACTS, FAILURE, HANDLERS } from "./symbols";
@@ -29,8 +30,8 @@ import type { Infer } from "./utils";
  * Example: for live, `outcomes` is required, since openStream's gotStream carries data.
  */
 export type Rows<V> = {
-  readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallIdsOf<V>>;
-  readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>, CallIdsOf<V>>;
+  readonly signals?: SignalReducers<Infer<V>, ExtractSignals<V>, DefsOf<V>, CallsOfVariant<V>>;
+  readonly facts?: SignalReducers<Infer<V>, FactsOf<V>, DefsOf<V>, CallsOfVariant<V>>;
 } & ([RequiredOutcomeRows<V>] extends [never]
   ? { readonly outcomes?: OutcomeRows<V> }
   : { readonly outcomes: OutcomeRows<V> });
@@ -90,7 +91,7 @@ type BackgroundRow<V, TData> = (
   state: Infer<V>,
   data: TData,
   ctx: ReducerContext<DefsOf<V>>,
-) => ReducerReturn<Infer<V>, CallIdsOf<V>>;
+) => ReducerReturn<Infer<V>, CallsOfVariant<V>>;
 
 /** The rows of the outcomes of the variant's background handlers: required for an outcome that carries data or
  * refuses (see RowRequired), optional for any other, which changes nothing without one. Example: for live, gotStream,
@@ -155,12 +156,14 @@ type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) exten
 /** The handlers the variant `V` declares, by name. Example: for live, openStream, applyEnabled and resetCanceller. */
 type HandlersOfVariant<V> = V extends { readonly [HANDLERS]: infer H } ? H : NoHandlers;
 
-/** The ids of the call handlers the variant `V` declares: the calls its rows may answer (see StateResult.call). Each
- * is read from the type of the handler's ref, `<state>.<variant>.<name>`. Example: for live,
- * "microphone.live.resetCanceller". */
-type CallIdsOf<V> = V extends { readonly handlers: infer Refs }
+/** The calls the rows of the variant `V` may answer (see StateResult.call): each call handler it declares, by its name
+ * or by its ref, with its declared arguments. Example: for live, resetCanceller as "resetCanceller" and as
+ * `microphone.live.handlers.resetCanceller`, each with `{ stream }`. */
+type CallsOfVariant<V> = V extends { readonly handlers: infer Refs }
   ? {
-      [K in keyof Refs]: Refs[K] extends HandlerRef<infer Id, CallSpec> ? Id : never;
+      [K in keyof Refs]: Refs[K] extends HandlerRef<string, CallSpec>
+        ? CallOf<Refs[K], ArgsOf<Refs[K]>> | CallOf<K & string, ArgsOf<Refs[K]>>
+        : never;
     }[keyof Refs]
   : never;
 

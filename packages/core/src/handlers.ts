@@ -74,9 +74,9 @@ export type Implementations = Map<HandlerRef, Untyped>;
  */
 export type StandIn = (handler: HandlerRef, at: { readonly on: Moment; readonly path: string }) => Untyped;
 
-/** A declared handler of a variant that runs on a target: its ref, its declaration, and what runs for it (the
- * target's stand-in or its implementation). */
-export type Declared = { ref: HandlerRef; spec: HandlerSpec; implementation: Untyped };
+/** A declared handler of a variant that runs on a target: its name among the variant's handlers, its ref, its
+ * declaration, and what runs for it (the target's stand-in or its implementation). */
+export type Declared = { name: string; ref: HandlerRef; spec: HandlerSpec; implementation: Untyped };
 
 /**
  * The declared handlers of `variant` at the moment `on` that run on a target's node at `path` (the path as the log
@@ -103,7 +103,7 @@ export function declaredFor(
       // after a send started a transition or a background run. Its end or its answer has no caller to throw to, so the
       // handler is skipped, and the target's next send throws for it (SF103).
       const nothingSet = implementation === undefined;
-      return nothingSet ? [] : [{ ref, spec, implementation }];
+      return nothingSet ? [] : [{ name, ref, spec, implementation }];
     });
 }
 

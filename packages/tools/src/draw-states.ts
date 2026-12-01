@@ -77,7 +77,7 @@ function isStateResult(type: ts.Type): boolean {
  * What a row whose return type is `returned` may answer, by the types that type may be:
  * - an instance (see isInstance);
  * - props: any other object type, an intersection of them included;
- * - a call: a StateResult whose type argument, `TCallId` of `StateResult<TCallId>` (result.ts), is not never.
+ * - a call: a StateResult whose type argument, `TCall` of `StateResult<TCall>` (result.ts), is not never.
  */
 function answersOf(
   returned: ts.Type,

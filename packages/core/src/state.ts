@@ -15,7 +15,7 @@
 
 import { emptyItems, type Items } from "./collections";
 import type { HandlerRef, HandlerSpec, HandlerSpecs, Moment } from "./outcomes";
-import type { StateResult } from "./result";
+import type { CallOf, StateResult } from "./result";
 import type { Rows } from "./rows";
 import { sealProps } from "./seal-props";
 import type { Message, ReducerContext, SignalReducers } from "./signal";
@@ -59,13 +59,10 @@ export type ArrayToRecord<T extends readonly unknown[]> = {
 };
 
 /**
- * What a signal's row may return: its state's props or an instance of its state, bare, or a StateResult. `TCallId`,
- * the ids of the call handlers of the row's variant, admits a StateResult.call of one of them.
+ * What a signal's row may return: its state's props or an instance of its state, bare, or a StateResult. `TCall`, the
+ * calls of the call handlers of the row's variant, admits a StateResult.call of one of them.
  */
-export type ReducerReturn<TProps, TCallId extends string = never> =
-  | TProps
-  | StateInstance<TProps>
-  | StateResult<TCallId>;
+export type ReducerReturn<TProps, TCall extends CallOf = never> = TProps | StateInstance<TProps> | StateResult<TCall>;
 
 type Parser<T> = (val: object) => T;
 
@@ -303,7 +300,7 @@ export type StateVariant<
     >
   >;
   readonly [ANSWER_ROWS]: Readonly<
-    Partial<Record<string, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => ReducerReturn<TProps, string>>>
+    Partial<Record<string, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => ReducerReturn<TProps, CallOf>>>
   >;
   readonly [IS_INITIAL]: boolean;
   readonly [IS_TRANSITIONAL]: boolean;

@@ -260,6 +260,7 @@ export {
   timedOut,
 } from "./outcomes";
 export {
+  CallOf,
   HandlerResult,
   Result,
   ResultKind,
