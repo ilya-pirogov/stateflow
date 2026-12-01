@@ -7,8 +7,8 @@
  */
 import type { StandIn } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
-import type { HandlerRef, HandlerSpecs } from "./outcomes";
-import type { StateVariant } from "./state";
+import type { HandlerRef } from "./outcomes";
+import { flowsDeclaringHandlers, type StateVariant } from "./state";
 import { DEF, HANDLERS, VARIANT } from "./symbols";
 import { declaredTree } from "./tree";
 import { StateFlowError } from "./utils";
@@ -31,10 +31,12 @@ export function listHandlers(target: object) {
   return [...declaredTree(roots)].flatMap((def) =>
     // A definition's own enumerable values are its variants.
     Object.values(def).flatMap((variant: StateVariant) =>
-      Object.entries(variant[HANDLERS] as HandlerSpecs).map(([name, { on }]) => {
-        const ref = (variant.handlers as Readonly<Record<string, HandlerRef>>)[name];
-        return { variant: String(variant), kind: on, name, set: whatRunsFor(meta, ref) };
-      }),
+      Object.entries(variant[HANDLERS]).map(([name, { ref, spec }]) => ({
+        variant: String(variant),
+        kind: spec.on,
+        name,
+        set: whatRunsFor(meta, ref),
+      })),
     ),
   );
 }
@@ -50,8 +52,8 @@ function whatRunsFor(meta: StateFlowMeta, ref: HandlerRef): "stand-in" | "implem
 /**
  * Throws when a handler the flow of `target` declares has nothing set for it (see listHandlers), naming each; otherwise
  * marks every handler verified set, so later sends skip the check until a stand-in's dispose clears the mark (see
- * replaceHandlers). The check waits for a send, not applyFlow, so a test can build a product as production builds it
- * and replace its handlers before anything runs.
+ * replaceHandlers) or a defineFlow declares handlers (see flowsDeclaringHandlers in state.ts). The check waits for a send, not
+ * applyFlow, so a test can build a product as production builds it and replace its handlers before anything runs.
  */
 export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
   const missing = listHandlers(target).filter(({ set }) => set === null);
@@ -62,7 +64,7 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
       `${meta.name}: no implementation is set for ${names}; register each with addHandler, or replace the handlers with replaceHandlers`,
     );
   }
-  meta.handlersVerifiedSet = true;
+  meta.handlersVerifiedAt = flowsDeclaringHandlers;
 }
 
 /**
@@ -87,7 +89,7 @@ export function replaceHandlers(target: object, standIn: StandIn): Disposable {
     [Symbol.dispose]: () => {
       if (meta.handlersReplacedBy === standIn) {
         meta.handlersReplacedBy = null;
-        meta.handlersVerifiedSet = false;
+        meta.handlersVerifiedAt = -1;
       }
     },
   };

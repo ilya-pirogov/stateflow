@@ -202,6 +202,7 @@ function plannedEnd(t: Transition): { to: FlowSnapshot; planned: PlannedWork[] }
     declaredFor(meta, call.instance[VARIANT], "transition", call.name).map((declared) => ({
       call,
       ref: declared.ref,
+      spec: declared.spec,
       invoke: () => callDeclared(declared, argsOf(declared.spec, call.instance, call, end.to), signal),
     })),
   );

@@ -14,9 +14,9 @@
  */
 
 import { emptyItems, type Items } from "./collections";
-import type { HandlerRef, HandlerSpec, HandlerSpecs, Moment } from "./outcomes";
+import type { HandlerRef, HandlerSpec, HandlerSpecs, Moment, Row } from "./outcomes";
 import type { CallOf, StateResult } from "./result";
-import type { Rows } from "./rows";
+import type { RefOf, RefsInPlaceOrAsConst, Rows } from "./rows";
 import { sealProps } from "./seal-props";
 import type { Message, ReducerContext, SignalReducers } from "./signal";
 import {
@@ -26,6 +26,7 @@ import {
   FACT_REDUCERS,
   FACTS,
   FAILURE,
+  FAILURE_ROW,
   FOLD_ROWS,
   HANDLERS,
   HOLDS,
@@ -37,6 +38,7 @@ import {
   SIGNALS,
   SNAPSHOT,
   STRING_REPR,
+  TAKES,
   VARIANT,
 } from "./symbols";
 import { type Infer, isPlainObject, StateFlowError, serializeDebug } from "./utils";
@@ -74,27 +76,40 @@ type StringRepr<TProps, TVariants extends PropertyKey, TSignals> = (
 export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
 
 /**
- * What led to a failed step, as a row keyed FAILURE gets it. One record serves every kind; the failed step builds it
- * from the refusal (runFailedStep in failed-step.ts). Which fields hold what, by `kind`:
+ * What led to a failed step, as a variant's `failure` row, or its row keyed FAILURE, gets it. One record serves every
+ * kind; the failed step builds it from the refusal (runFailedStep in failed-step.ts). Which fields hold what, by
+ * `kind`:
  *
- * | kind | the failure | reason | error | outcome, data |
- * |---|---|---|---|---|
- * | rejected | the refusal of the step, or of a transition's work or end step, was a Rejected | the rejected outcome's reason, if it declares one | undefined | the name of the rejected outcome that refused and its data |
- * | error | that refusal was an Error: a handler threw, or an outcome did not fold | the error's message | the Error; an AggregateError when two merged | none |
- * | timeout | a transition's work outlasted its timeoutMs | the error's message | the TransitionAborted of kind timeout | none |
- * | aborted | an accepted abort's own step was refused; the failed step ends the aborted transition in its failed state | as for rejected or error, by the refusal | as for rejected or error | as for rejected |
+ * | kind | the failure | reason | error | handler | outcome, data |
+ * |---|---|---|---|---|---|
+ * | rejected | the refusal of the step, or of a transition's work or end step, was a Rejected | the rejected outcome's reason, if it declares one | undefined | the id of the handler whose outcome refused | the name of the rejected outcome that refused and its data |
+ * | error | that refusal was an Error: a handler threw, or an outcome did not fold | the error's message | the Error; an AggregateError when two merged | the id of the handler that threw, if a handler did | none |
+ * | timeout | a transition's work outlasted its timeoutMs | the error's message | the TransitionAborted of kind timeout | none | none |
+ * | aborted | an accepted abort's own step was refused; the failed step ends the aborted transition in its failed state | as for rejected or error, by the refusal | as for rejected or error | as for rejected or error | as for rejected |
  *
- * - Where there is no outcome, the object has no `outcome` and no `data` key, rather than keys set to undefined.
+ * - Where there is no handler or no outcome, the object has no `handler`, `outcome` or `data` key, rather than keys set
+ *   to undefined.
+ * - `handler` tells apart two handlers that declare one outcome name. A row keyed FAILURE gets none: the outcome names
+ *   of the handlers a variant's options declare are unique in a flow.
  * - `data` is a frozen shallow copy; deeper, it is the handler's own object.
- * - Of two refusals that merged, `outcome` and `data` are the earlier Rejected's.
+ * - Of two refusals that merged, `handler`, `outcome` and `data` are the earlier Rejected's.
  */
 export type FailureData = {
   kind: "rejected" | "error" | "timeout" | "aborted";
   reason?: string;
   error?: unknown;
+  handler?: string;
   outcome?: string;
   data?: Readonly<Record<string, unknown>>;
 };
+
+/** A declared handler as its variant keeps it (see HANDLERS in symbols.ts): its ref and its declaration, whose outcomes
+ * carry their rows when defineFlow declared it. */
+type HandlerDeclaration = { readonly ref: HandlerRef; readonly spec: HandlerSpec };
+
+/** One entry of `takes` as a variant keeps it (see TAKES in symbols.ts): the refs `from` returns, and the rows by
+ * outcome name, those given as undefined left out. */
+type TakesEntry = { readonly from: () => readonly HandlerRef[]; readonly rows: Readonly<Record<string, Row>> };
 
 /** The handlers of a variant that declares none. */
 export type NoHandlers = Record<never, never>;
@@ -302,13 +317,18 @@ export type StateVariant<
   readonly [ANSWER_ROWS]: Readonly<
     Partial<Record<string, (state: TProps, data: unknown, ctx: ReducerContext<TDefs>) => ReducerReturn<TProps, CallOf>>>
   >;
+  /** The rows by which it takes other states' outcomes, the entries of `takes` as defineFlow gave them. */
+  readonly [TAKES]: readonly TakesEntry[];
+  /** Its `failure` row, which defineFlow gives; absent when it has none. */
+  readonly [FAILURE_ROW]?: (next: TProps, failure: FailureData, ctx: ReducerContext<TDefs>) => unknown;
   readonly [IS_INITIAL]: boolean;
   readonly [IS_TRANSITIONAL]: boolean;
   readonly [IS_ASYNC]: TAsync;
-  /** The declarations of the handlers the variant declares, by name. */
-  readonly [HANDLERS]: THandlers;
-  /** One ref per handler the variant declares, by name: what code registers the handler's implementation by, and names
-   * the handler by. */
+  /** Its declared handlers by name, each with its ref and its declaration: those of its options, then those its
+   * defineFlow declares. */
+  readonly [HANDLERS]: Readonly<Record<string, HandlerDeclaration>>;
+  /** One ref per handler the variant's options declare, by name: what code registers the handler's implementation by,
+   * and names the handler by. The refs of the handlers defineFlow declares are what it returns. */
   readonly handlers: {
     readonly [K in keyof THandlers & string]: HandlerRef<`${TName}.${TVariant}.${K}`, THandlers[K]>;
   };
@@ -688,11 +708,24 @@ class StateBuilder<
   }
 
   /** The variant `spec` declares, keyed by its name: its factory, which makes its instances, with its marks, its empty
-   * records of rows, its handlers' declarations and their refs. defineFlow fills the records of rows later. */
+   * records of rows, its handlers' declarations and their refs. defineFlow fills the records of rows later, adds the
+   * handlers it declares, and freezes them all. */
   private buildVariant(
     def: StateDefinition<TProps, TVariants, TSignals, TName, TAsync, TDefs, THandlers, TFacts, TEvents>,
     { name: variant, isInitial, isTransitional, isAsync, handlers }: VariantSpec,
   ): [string, StateVariant<TProps, TVariants, TSignals>] {
+    // A ref's declaration is in its type only (see HandlerRef), hence the cast.
+    const refs = Object.fromEntries(
+      Object.keys(handlers).map((handler) => [
+        handler,
+        Object.freeze({ id: `${this.#name}.${variant}.${handler}` }) as HandlerRef,
+      ]),
+    );
+    // No prototype, as the records of rows: a handler named like an Object.prototype member finds only itself.
+    const declarations: Record<string, HandlerDeclaration> = Object.create(null);
+    for (const [handler, spec] of Object.entries(handlers)) {
+      declarations[handler] = Object.freeze({ ref: refs[handler], spec });
+    }
     const fn = Object.defineProperties(
       function stateFactory(props) {
         return makeInstance<TProps, TVariants, TSignals>(fn, props);
@@ -712,23 +745,12 @@ class StateBuilder<
         [FACT_REDUCERS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
         [FOLD_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
         [ANSWER_ROWS]: { value: Object.create(null), enumerable: false, writable: false, configurable: false },
+        [TAKES]: { value: [], enumerable: false, writable: false, configurable: false },
         [IS_INITIAL]: { value: isInitial, enumerable: false, writable: false, configurable: false },
         [IS_TRANSITIONAL]: { value: isTransitional, enumerable: false, writable: false, configurable: false },
         [IS_ASYNC]: { value: isAsync, enumerable: false, writable: false, configurable: false },
-        [HANDLERS]: { value: Object.freeze({ ...handlers }), enumerable: false, writable: false, configurable: false },
-        handlers: {
-          value: Object.freeze(
-            Object.fromEntries(
-              Object.keys(handlers).map((handler) => [
-                handler,
-                Object.freeze({ id: `${this.#name}.${variant}.${handler}` }),
-              ]),
-            ),
-          ),
-          enumerable: false,
-          writable: false,
-          configurable: false,
-        },
+        [HANDLERS]: { value: declarations, enumerable: false, writable: false, configurable: false },
+        handlers: { value: Object.freeze(refs), enumerable: false, writable: false, configurable: false },
       },
     );
 
@@ -821,9 +843,10 @@ export function getName<T extends StateDefinition>(def: T): ExtractName<T> {
 const outcomeNamesOf = new WeakMap<AnyDefinition, ReadonlySet<string>>();
 
 /**
- * The names of the outcomes that the handlers of `def`'s variants declare, each once. A node of `def`'s state takes no
- * other node's outcome of these names (takeOutcome in reducers.ts, which asks for every node that has a row of the
- * name at every answer).
+ * The names of the outcomes that the handlers of `def`'s variants' options declare, each once. A node of `def`'s state
+ * takes no other node's outcome of these names by a row under `outcomes` (takeOutcome in reducers.ts, which asks for
+ * every node that has a row of the name at every answer). A handler defineFlow declares is left out: every row of its
+ * outcomes names the handler.
  */
 export function declaredOutcomeNames(def: AnyDefinition): ReadonlySet<string> {
   let names = outcomeNamesOf.get(def);
@@ -832,7 +855,7 @@ export function declaredOutcomeNames(def: AnyDefinition): ReadonlySet<string> {
     const variants: StateVariant[] = Object.values(def);
     names = new Set(
       variants.flatMap((variant) =>
-        Object.values(variant[HANDLERS] as HandlerSpecs).flatMap((spec) => Object.keys(spec.outcomes)),
+        Object.keys(variant.handlers).flatMap((name) => Object.keys(variant[HANDLERS][name].spec.outcomes)),
       ),
     );
     outcomeNamesOf.set(def, names);
@@ -942,21 +965,74 @@ export function isIn<I extends StateInstance<any, any, any, any>, N extends Vari
 //#region Rows
 
 /**
- * Gives `variant` its rows, once, as one object of three optional groups (the types: Rows in rows.ts).
+ * How many defineFlow calls have declared handlers so far, in every flow. A target checks again that every declared
+ * handler is set at its next send when this has changed since its last check (see checkHandlersSet in stand-ins.ts): a
+ * defineFlow may run after the target's first send, and a handler it declares there would otherwise be skipped, with
+ * nothing set for it (see declaredFor in handlers.ts). A module that imports it reads the current count: an imported
+ * `let` is a live binding.
+ */
+export let flowsDeclaringHandlers = 0;
+
+/** Whether defineFlow has filled the records of `variant`: it freezes them once filled, and they never change after. */
+export function isFlowDefined(variant: StateVariant): boolean {
+  return Object.isFrozen(variant[SIGNAL_REDUCERS]);
+}
+
+/**
+ * Gives `variant` its rows and its handlers, once, as one object of optional groups (the types: Rows in rows.ts), and
+ * returns the refs of the handlers it declares, by name.
  * - `signals` and `facts`: a row per signal or fact its state takes, which decides what the node becomes (see
  *   {@link ReducerReturn}).
- * - `outcomes`, a row per outcome name:
+ * - `handlers`: the variant's handlers, each `{ on, args, outcomes }`: when it runs (see each member of HandlerSpec),
+ *   how its arguments are built, and what it may answer, each outcome with its row (`ok<D>("...").row(fn)`) where its
+ *   moment gives it one:
+ *   - an ok outcome with data of an enter, update or transition handler: the row folds the data into the node. Each
+ *     such outcome needs one.
+ *   - an outcome of a background handler: the row decides the outcome's step, as a signal's row does. One with data
+ *     and a refusal need one.
+ *   Each handler's ref, `<state>.<variant>.<name>`, is what StateManager.addHandler registers its implementation by.
+ *   A variant whose options declare handlers declares none here: one of the same name would take that one's place.
+ * - `takes`: entries `{ from: () => [refs], rows }`, by which the variant takes other states' outcomes: a row per
+ *   outcome name, which takes that outcome of each handler `from` returns. A row may name a handler of a state the
+ *   flow never holds: it is accepted and never runs.
+ * - `failure`: the row that takes what led to a failed step (see {@link FailureData}).
+ * - `outcomes`, a row per outcome name, for a variant whose options declare its handlers:
  *   - an ok outcome with data of the variant's enter, update or transition handler: the row folds the data into the
  *     node. Each such outcome needs one.
  *   - an outcome of its background handler: the row decides the outcome's step, as a signal's row does.
  *   - a name the variant does not declare: the row takes another state's outcome of that name.
- *   - FAILURE: the row takes what led to a failed step (see {@link FailureData}).
+ *   - FAILURE: the row takes what led to a failed step.
  * - A row given as undefined is no row.
+ *
+ * @example ```ts
+ * export const lampOn = defineFlow(lamp.on, {
+ *   signals: { switchOff: (l) => lamp.off(l) },
+ *   handlers: {
+ *     shine: {
+ *       on: "enter",
+ *       args: (l) => ({ level: l.level }),
+ *       outcomes: { lit: ok<{ watts: number }>("the bulb lit").row((l, { watts }) => ({ ...l, watts })) },
+ *     },
+ *   },
+ * });
+ * defineFlow(meter.idle, {
+ *   takes: [{ from: () => [lampOn.shine], rows: { lit: (m, { watts }) => ({ ...m, watts }) } }],
+ * });
+ * ```
+ *
+ * The return type is written out member by member, so a product's declarations show each ref with its id and its
+ * declaration, and no row.
  *
  * @throws StateFlowError SF093 when the variant has its rows already
  */
-export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): void {
-  if (Object.isFrozen(variant[SIGNAL_REDUCERS])) {
+export function defineFlow<
+  V extends StateVariant,
+  // Its constraint keeps each `on` its literal; its default, for a flow that declares no handler, leaves its rows no
+  // call to ask for.
+  H extends Readonly<Record<string, { readonly on: Moment }>> = NoHandlers,
+  T extends readonly RefsInPlaceOrAsConst[] = [],
+>(variant: V, rows: Rows<V, H, T>): { readonly [N in keyof H & string]: RefOf<V, N, H[N]> } {
+  if (isFlowDefined(variant)) {
     throw new StateFlowError("SF093", `Flow is already defined: ${String(variant)}`);
   }
   // A message reaches a variant's rows by its name alone, a signal's and a fact's alike, so a name has one row: one
@@ -972,7 +1048,9 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
   //   returns the node in its variant, with the outcome's data folded in.
   // - ANSWER_ROWS: every other row. It decides a step, as a signal's row does.
   // No name needs both: a state that declares a name takes no other node's outcome of it (takeOutcome in reducers.ts).
-  const stepOutcomeNames = Object.values(variant[HANDLERS] as HandlerSpecs)
+  // The rows under `outcomes` are those of the handlers the variant's options declare, whose refs `handlers` holds.
+  const stepOutcomeNames = Object.keys(variant.handlers)
+    .map((name) => variant[HANDLERS][name].spec)
     .filter(({ on }) => on === "enter" || on === "update" || on === "transition")
     .flatMap((spec) => Object.keys(spec.outcomes));
   const outcomeRows = definedRows(rows.outcomes ?? {});
@@ -980,11 +1058,69 @@ export function defineFlow<V extends StateVariant>(variant: V, rows: Rows<V>): v
     const isFoldRow = name === FAILURE || stepOutcomeNames.includes(name as string);
     Object.assign(isFoldRow ? variant[FOLD_ROWS] : variant[ANSWER_ROWS], { [name]: outcomeRows[name] });
   }
-  Object.freeze(variant[SIGNAL_REDUCERS]);
-  Object.freeze(variant[FACT_REDUCERS]);
-  Object.freeze(variant[FOLD_ROWS]);
-  Object.freeze(variant[ANSWER_ROWS]);
+
+  // The handlers it declares, each with its ref; their outcomes carry their rows (see OutcomeSpec.row).
+  const declared = Object.entries((rows.handlers ?? {}) as HandlerSpecs);
+  // A ref's declaration is in its type only (see HandlerRef), hence the cast.
+  const refs = Object.fromEntries(
+    declared.map(([name]) => [name, Object.freeze({ id: `${String(variant)}.${name}` }) as HandlerRef]),
+  );
+  for (const [name, spec] of declared) {
+    Object.assign(variant[HANDLERS], { [name]: Object.freeze({ ref: refs[name], spec }) });
+  }
+  if (declared.length > 0) {
+    flowsDeclaringHandlers += 1;
+  }
+  const takes = (rows.takes ?? []) as readonly TakesEntry[];
+  (variant[TAKES] as TakesEntry[]).push(
+    ...takes.map((entry) => ({ from: entry.from, rows: definedRows(entry.rows) as TakesEntry["rows"] })),
+  );
+  if (rows.failure !== undefined) {
+    Object.defineProperty(variant, FAILURE_ROW, { value: rows.failure, enumerable: false, writable: false });
+  }
+
+  for (const record of [SIGNAL_REDUCERS, FACT_REDUCERS, FOLD_ROWS, ANSWER_ROWS, HANDLERS, TAKES] as const) {
+    Object.freeze(variant[record]);
+  }
+  return Object.freeze(refs) as { readonly [N in keyof H & string]: RefOf<V, N, H[N]> };
 }
+
+/**
+ * The rows that `variant` has by its `takes`, one per ref an entry's `from` returns and outcome name it has a row for:
+ * `handler` is the ref's id, `name` the outcome's. Each `from` runs here, so every state file has loaded by then.
+ * - Kept for a variant whose records defineFlow has filled (see isFlowDefined), so each `from` runs and the check
+ *   below scans once per variant, not at each walk of each target's tree (see reducersOf in reducers.ts). applyFlow
+ *   asks for every variant its flow holds, so a `from` that throws and SF105 surface there; for a variant whose
+ *   defineFlow runs later, at the first send that walks it.
+ * - For a variant whose defineFlow has not run, none, and nothing is kept.
+ *
+ * @throws StateFlowError SF105 when `takes` lists one handler's outcome twice: the type of `takes` checks each entry
+ *   alone, and an entry's refs one by one.
+ */
+export function takenRowsOf(variant: StateVariant): readonly TakenRow[] {
+  const kept = takenRows.get(variant);
+  if (kept !== undefined) {
+    return kept;
+  }
+  const taken = variant[TAKES].flatMap(({ from, rows }) =>
+    from().flatMap((ref) => Object.entries(rows).map(([name, row]) => ({ handler: ref.id, name, row }))),
+  );
+  const keys = taken.map(({ handler, name }) => `${handler}:${name}`);
+  const repeated = keys.find((key, i) => keys.indexOf(key) !== i);
+  if (repeated !== undefined) {
+    throw new StateFlowError("SF105", `${String(variant)}: takes ${repeated} twice`);
+  }
+  if (isFlowDefined(variant)) {
+    takenRows.set(variant, taken);
+  }
+  return taken;
+}
+
+/** A row by which a variant takes the outcome `name` of the handler whose id is `handler` (see takenRowsOf). */
+type TakenRow = { readonly handler: string; readonly name: string; readonly row: Row };
+
+/** The rows each filled variant takes (see takenRowsOf). A WeakMap, so it holds no variant alive. */
+const takenRows = new WeakMap<StateVariant, readonly TakenRow[]>();
 
 /**
  * `rows` without the names whose row is undefined. defineFlow takes undefined under a name without a cast, and it

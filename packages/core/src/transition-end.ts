@@ -14,7 +14,7 @@ import { stepRecords } from "./handler-calls";
 import { ResultCollector } from "./log-entry";
 import { prepareSnapshot, type StateFlowMeta } from "./meta";
 import { answerOutcomes } from "./outcome-answers";
-import type { noOutcome, Outcome, OutcomeRecord } from "./outcomes";
+import { type noOutcome, type Outcome, type OutcomeRecord, rowOf } from "./outcomes";
 import { findFaceBoxError, prepareStep, type Step } from "./plan";
 import { fold, type OutcomeWithData } from "./reducers";
 import { HandlerResult, type Result, Verdict } from "./result";
@@ -255,13 +255,16 @@ function workRecords(
   );
 }
 
-/** The outcomes with data among the results `works` settled to, in their order, each with its work's call. */
+/** The outcomes with data among the results `works` settled to, in their order, each with its work's call and its
+ * declaration's row. */
 export function workResults(works: readonly WorkCall[]): OutcomeWithData[] {
-  return works.flatMap(({ call, result }) =>
-    result instanceof HandlerResult && result.named !== null
-      ? [{ call, name: result.named.name, data: result.named.data }]
-      : [],
-  );
+  return works.flatMap(({ call, ref, spec, result }) => {
+    if (!(result instanceof HandlerResult) || result.named === null) {
+      return [];
+    }
+    const { name, data } = result.named;
+    return [{ call, handler: ref.id, name, data, row: rowOf(spec.outcomes[name]) }];
+  });
 }
 
 /**

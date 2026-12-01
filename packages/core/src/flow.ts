@@ -46,10 +46,12 @@ import {
   type AnyDefinition,
   type ArrayToRecord,
   declaredOutcomeNames,
+  flowsDeclaringHandlers,
   getInitialState,
   getName,
   isStateDef,
   type StateDefinition,
+  takenRowsOf,
 } from "./state";
 import { DEF, HOLDS, VARIANT } from "./symbols";
 import { endPendingAtDispose } from "./transition-end";
@@ -80,6 +82,8 @@ import { StateFlowError, TransitionAborted } from "./utils";
  *   - SF014: two definitions declare outcomes of one name, and no `.holds()` entry lists both. They are the definitions
  *     of the initial instances and those their `.holds()` declare, at any depth (see claimOutcomeNames). It is checked
  *     once every state passed the checks above, since an entry of any of them may list the pair.
+ *   - SF105: a variant of those definitions takes one handler's outcome twice under `takes` (see takenRowsOf in
+ *     state.ts). What a `from` of `takes` throws is thrown here too.
  *
  * @example
  * ```ts
@@ -137,7 +141,15 @@ export function applyFlow<TStates extends Array<object>>(
     roots.push(initial[VARIANT][DEF]);
     Object.defineProperty(target, name, { value: initial });
   }
-  claimOutcomeNames(declaredTree(roots));
+  const held = declaredTree(roots);
+  claimOutcomeNames(held);
+  // A definition's own enumerable values are its variants. Each variant's defineFlow has run by now, unless it runs
+  // later: a `from` that throws and two rows of one handler's outcome surface here.
+  for (const def of held) {
+    for (const variant of Object.values(def)) {
+      takenRowsOf(variant);
+    }
+  }
 
   const logHandlers = config.logHandlers?.length ? config.logHandlers : [consoleLogHandler];
   const flowName = String(Symbol.toStringTag in target ? target[Symbol.toStringTag] : target.constructor.name);
@@ -150,7 +162,7 @@ export function applyFlow<TStates extends Array<object>>(
     byValue: config.equalAnswers === "value",
     implementations,
     handlersReplacedBy: null,
-    handlersVerifiedSet: false,
+    handlersVerifiedAt: -1,
     backgroundRuns: new Map(),
     logHandlers,
     states: states as StateDefinition[],
@@ -488,7 +500,8 @@ function dispatchNow(
   // does so before the check.
   const run = newRun(target, meta, signal, options, lockId);
   const committed = prepareSnapshot(target, meta);
-  if (!meta.handlersVerifiedSet) {
+  // An imported `let` is live: this reads the count as it is now.
+  if (meta.handlersVerifiedAt !== flowsDeclaringHandlers) {
     checkHandlersSet(target, meta);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);

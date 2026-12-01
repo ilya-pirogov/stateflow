@@ -15,7 +15,7 @@
  * - An accepted abort ends it in endAborted, and disposeFlow (flow.ts) in endPendingAtDispose, both in
  *   transition-end.ts. When an accepted abort commits the failed state: see completeAbort in abort.ts.
  */
-import type { HandlerRef, noOutcome, Outcome } from "./outcomes";
+import type { HandlerRef, HandlerSpec, noOutcome, Outcome } from "./outcomes";
 import type { DeclaredAnswer } from "./reducers";
 import type { Result } from "./result";
 import type { DispatchRun } from "./run";
@@ -57,12 +57,14 @@ export type Transition = {
 export type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | typeof noOutcome | null };
 
 /**
- * A transition handler as the work calls it, on the node of `call`. The id of `ref` names it in the log. `invoke`
- * calls it on the snapshot planned for the end, with the transition's signal (see plannedEnd in transition-start.ts).
+ * A transition handler as the work calls it, on the node of `call`. The id of `ref` names it in the log; `spec`, its
+ * declaration, gives the row that folds its answer. `invoke` calls it on the snapshot planned for the end, with the
+ * transition's signal (see plannedEnd in transition-start.ts).
  */
 export type PlannedWork = {
   call: HandlerCall;
   ref: HandlerRef;
+  spec: HandlerSpec;
   invoke: () => unknown;
 };
 

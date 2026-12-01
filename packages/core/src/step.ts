@@ -24,7 +24,7 @@ import { declaredFor, stepResult } from "./handlers";
 import type { ResultCollector } from "./log-entry";
 import type { FlowChange, StateFlowMeta } from "./meta";
 import { answerOutcomes } from "./outcome-answers";
-import { checkedOutcome, isNoOutcome, type noOutcome, type Outcome } from "./outcomes";
+import { checkedOutcome, isNoOutcome, type noOutcome, type Outcome, rowOf } from "./outcomes";
 import { prepareStep, type Step } from "./plan";
 import { type DeclaredAnswer, fold, type OutcomeToFold, type OutcomeWithData } from "./reducers";
 import { type AskedCall, HandlerResult, mergeResults, type Result, ResultKind, Verdict } from "./result";
@@ -399,7 +399,7 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
  * variant's declared handlers of the moment in the order it declares them (see {@link declaredFor}). The contract of
  * each moment is at its type (EnterSpec to CallSpec in outcomes.ts).
  * - Each result is logged, and its outcome recorded in `run.outcomes`.
- * - The outcomes with data go to `outcomesWithData`, in the order of the calls.
+ * - The outcomes with data go to `outcomesWithData`, in the order of the calls, each with its declaration's row.
  * - The commit delegates the outcomes carry, whatever their kind, go to `round.delegates`, in the order of the calls.
  *
  * @returns The merge of the failures among the results, in their order, which refuses the step; null when none failed.
@@ -454,7 +454,8 @@ function runMoment(
       run.outcomes.push(...stepRecords(ref, call, answered as Outcome | typeof noOutcome, result));
       if (result instanceof HandlerResult) {
         if (result.named !== null) {
-          outcomesWithData.push({ call, name: result.named.name, data: result.named.data });
+          const { name, data } = result.named;
+          outcomesWithData.push({ call, handler: id, name, data, row: rowOf(declared.spec.outcomes[name]) });
         }
         delegates.push(...result.delegates.map((delegate) => ({ call, name: id, delegate })));
       }

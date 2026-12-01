@@ -97,9 +97,10 @@ export type StateFlowMeta = {
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
   handlersReplacedBy: StandIn | null;
-  /** Whether a send found every declared handler set (see checkHandlersSet in stand-ins.ts). A stand-in's dispose
-   * clears it. */
-  handlersVerifiedSet: boolean;
+  /** The count of defineFlow calls that had declared handlers (flowsDeclaringHandlers in state.ts) when a send last found
+   * every declared handler set (see checkHandlersSet in stand-ins.ts); -1 before that, and after a stand-in's
+   * dispose. */
+  handlersVerifiedAt: number;
   /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
    * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
    * ends unanswered. */

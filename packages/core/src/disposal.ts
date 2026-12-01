@@ -26,7 +26,7 @@ export const disposedValues = new WeakSet<object>();
 export function disposeCarried(
   meta: StateFlowMeta,
   dropped: readonly FlowSnapshot[],
-  outcomesWithData: readonly OutcomeWithData[],
+  outcomesWithData: readonly Pick<OutcomeWithData, "call" | "name" | "data">[],
   kept: FlowSnapshot,
 ): void {
   if (madeDisposableBoxes === 0) {

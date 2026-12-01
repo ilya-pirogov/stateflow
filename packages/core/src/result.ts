@@ -312,6 +312,12 @@ export abstract class Result {
     return this.#outcomeName;
   }
 
+  /** @internal The id of the handler whose result this is (see withHandlerName); null when none is named. A merge
+   * keeps the winner's. */
+  get handlerName(): string | null {
+    return this.#context.handler;
+  }
+
   /**
    * Throws unless the result's kind is one of `kinds`; returns the result. It checks what is known when it is called,
    * and done() checks what comes later:

@@ -1,9 +1,11 @@
 /**
  * Declared handlers and their outcomes; examples/microphone shows both sides.
- * - A variant declares its handlers by name (see `handlers` in the options of a variant): when each runs, how its
- *   arguments are built, and the outcomes it may answer, each a kind with the type of the data it carries.
- * - Code names a declared handler by its {@link HandlerRef}, `state.variant.handlers.<name>`. applyFlow's setup
- *   registers its implementation by that ref (see StateManager.addHandler).
+ * - A variant's handlers are declared by name, in its defineFlow (see `handlers` in Rows, rows.ts) or in the options
+ *   of the variant: when each runs, how its arguments are built, and the outcomes it may answer, each a kind with the
+ *   type of the data it carries and, in defineFlow, its row.
+ * - Code names a declared handler by its {@link HandlerRef}: what defineFlow returns under its name, or
+ *   `state.variant.handlers.<name>`. applyFlow's setup registers its implementation by that ref (see
+ *   StateManager.addHandler).
  * - The implementation answers through one factory per declared outcome (see {@link Answers}).
  *
  * Its words, defined at the top of index.ts: a target, a state, a variant, an instance, a node, a snapshot, a row,
@@ -28,13 +30,9 @@ declare const SPEC: unique symbol;
 // answer factory made: checkedOutcome refuses any other value (SF053).
 const DELEGATES = Symbol("DELEGATES");
 
-/**
- * One declared outcome: its kind, its reason, in its type the data it carries, `undefined` for none, and `.row()`.
- * - The reason is what the outcome means, written once in the declaration.
- * - Every answer of the outcome carries it, as the message of the handler's result and the `reason` of its records.
- * - What varies from one answer to the next is its data.
- */
-export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
+/** What every declared outcome has, with its row or without: its kind, its reason, and in its type the data it
+ * carries. */
+interface OutcomeFields<K extends OutcomeKind, D> {
   readonly kind: K;
   readonly reason: string | undefined;
   readonly [DATA]?: D;
@@ -44,16 +42,59 @@ export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
    * ways, so a spec with data stays assignable to the bare OutcomeSpec.
    */
   stringRepr?(data: D): string;
+}
+
+/**
+ * One declared outcome: its kind, its reason, in its type the data it carries, `undefined` for none, and `.row()`.
+ * - The reason is what the outcome means, written once in the declaration.
+ * - Every answer of the outcome carries it, as the message of the handler's result and the `reason` of its records.
+ * - What varies from one answer to the next is its data.
+ */
+export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> extends OutcomeFields<K, D> {
   /**
    * Returns a frozen copy of this declaration carrying `row`, what a state does with this outcome. The declaration is
    * unchanged, so one shared by several handlers takes a different row in each.
+   * - `P`, the row's place, comes from where the outcome is written in defineFlow: the variant's props, the flow's
+   *   definitions its ctx reads, and what the row may return (see RowPlace). So the row's parameters need no
+   *   annotation.
+   * - `R` is what the row returns, kept so that defineFlow checks a call it asks for against the calls it declares.
    */
-  row(row: (state: unknown, data: D, ctx: ReducerContext) => unknown): OutcomeWithRow<K, D>;
+  row<P extends RowPlace, R extends P["returns"]>(
+    row: (state: P["state"], data: D, ctx: ReducerContext<P["defs"]>) => R,
+  ): OutcomeWithRow<K, D, P, R>;
 }
 
-/** A declared outcome with its row, as `.row()` makes it. */
-interface OutcomeWithRow<K extends OutcomeKind, D> extends Omit<OutcomeSpec<K, D>, "row"> {
-  [ROW](state: unknown, data: D, ctx: ReducerContext): unknown;
+/**
+ * Where a row of an outcome stands, which defineFlow gives by the outcome's place: the variant's props (`state`), the
+ * flow's definitions its ctx reads (`defs`), and what the row may return (`returns`). The entry does not export it:
+ * outside defineFlow a row has no place.
+ */
+export interface RowPlace<State = unknown, Defs = any, Returns = unknown> {
+  readonly state: State;
+  readonly defs: Defs;
+  readonly returns: Returns;
+}
+
+/** A declared outcome with its row, as `.row()` makes it. The entry does not export it, as RowPlace is not. */
+export interface OutcomeWithRow<
+  K extends OutcomeKind = OutcomeKind,
+  D = unknown,
+  P extends RowPlace = RowPlace,
+  R = unknown,
+> extends OutcomeFields<K, D> {
+  /**
+   * The row. A method, not a property of function type: TypeScript compares a method's parameters both ways, so a row
+   * of `{ stream }` fits where a row of any data (`object`) is asked for, and a row of no data (`undefined`) does not.
+   */
+  [ROW](state: P["state"], data: D, ctx: ReducerContext<P["defs"]>): R;
+}
+
+/** A row as the engine runs it, whatever the declaration it was typed by. */
+export type Row = (state: any, data: any, ctx: ReducerContext) => unknown;
+
+/** @internal The row the declaration `outcome` carries (see OutcomeSpec.row); undefined for one written bare. */
+export function rowOf(outcome: OutcomeSpec): Row | undefined {
+  return (outcome as Partial<Record<typeof ROW, Row>>)[ROW];
 }
 
 /**
@@ -94,9 +135,13 @@ export function rejected(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]
   return declaration({ kind: "rejected", reason, stringRepr });
 }
 
-/** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). */
+/** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). Its
+ * row keeps its `timeoutMs`. */
 export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
   readonly timeoutMs: number;
+  row<P extends RowPlace, R extends P["returns"]>(
+    row: (state: P["state"], data: undefined, ctx: ReducerContext<P["defs"]>) => R,
+  ): OutcomeWithRow<"rejected", undefined, P, R> & { readonly timeoutMs: number };
 }
 
 /**
@@ -230,7 +275,7 @@ export interface KeyContext {
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
 
 /** The outcome `O`, except a timedOut, which the engine answers for a background handler only. */
-type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
+export type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
 
 // Type-only key: no object holds it at run time.
 declare const BY_CALLER: unique symbol;
@@ -279,12 +324,13 @@ export type Moment = HandlerSpec["on"];
 /** A variant's declared handlers, by name. */
 export type HandlerSpecs = Readonly<Record<string, HandlerSpec>>;
 
-/** A declared handler as code names it, `state.variant.handlers.<name>`; its id is `<state>.<variant>.<name>`. */
+/** A declared handler as code names it: what defineFlow returns under its name, or `state.variant.handlers.<name>`.
+ * Its id is `<state>.<variant>.<name>`. */
 export interface HandlerRef<Id extends string = string, S extends HandlerSpec = HandlerSpec> {
   readonly id: Id;
   /** Type-only: the declaration, which types the handler's implementation and its records. No object holds it at run
-   * time, and no code outside this module can name its key. So only a ref from a variant's `handlers` has it, and a
-   * ref written out by hand does not compile. */
+   * time, and no code outside this module can name its key. So only a ref defineFlow or a variant's `handlers` gives
+   * has it, and a ref written out by hand does not compile. */
   readonly [SPEC]: S;
 }
 
@@ -293,8 +339,8 @@ export type SpecOf<R> = R extends HandlerRef<string, infer S> ? S : never;
 type IdOf<R> = R extends HandlerRef<infer Id, HandlerSpec> ? Id : never;
 type OutcomesOf<R> = SpecOf<R>["outcomes"];
 
-/** The data an outcome declared as `O` carries, `undefined` for none. */
-export type DataOf<O> = O extends OutcomeSpec<OutcomeKind, infer D> ? D : never;
+/** The data an outcome declared as `O`, with its row or without, carries, `undefined` for none. */
+export type DataOf<O> = O extends OutcomeFields<OutcomeKind, infer D> ? D : never;
 
 /**
  * The data of the outcome named `N` of the declared handler `R`, `undefined` for none. For a union of handlers, `N` is

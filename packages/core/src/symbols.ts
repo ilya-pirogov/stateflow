@@ -45,8 +45,15 @@ export const HOLDS = Symbol.for("HOLDS");
 export const EVENTS = Symbol.for("EVENTS");
 /** On an outcome's declaration: its row (see OutcomeSpec.row). */
 export const ROW = Symbol.for("ROW");
-/** On a variant: the declarations of its handlers, by name (see `handlers` in the options of a variant). */
+/** On a variant: its declared handlers, by name, each with its ref and its declaration: those `handlers` in the
+ * options of a variant declares, and those its defineFlow declares. */
 export const HANDLERS = Symbol.for("HANDLERS");
+/** On a variant: the entries of `takes` its defineFlow gives, as written: the rows by which it takes other states'
+ * outcomes (see takenRowsOf in state.ts). */
+export const TAKES = Symbol.for("TAKES");
+/** On a variant: its `failure` row, which defineFlow gives: what the variant keeps of a failed step it is entered or
+ * updated by. Absent when it has none. */
+export const FAILURE_ROW = Symbol.for("FAILURE_ROW");
 /** On an Items: its brand, by which the engine finds the nested states a prop holds by key. */
 export const ITEMS = Symbol.for("ITEMS");
 /** On a reducer's ctx: the frozen snapshot the reducer reads, so a definition called on ctx reads that snapshot. */

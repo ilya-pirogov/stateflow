@@ -478,5 +478,10 @@
     "message": "the step did not settle within 100 rounds; its last round ran <each handler on its node>",
     "cause": "The outcomes that a step's handlers answered kept changing what other handlers' builders read, or their own, as a row that changes on every answer what its handler's builder reads (a list it appends to, a counter) does: each round's folds ran another round of handlers, and the step was still not settled after 100 rounds. Outside a failed step nothing commits; a failed step commits what its last round left, with this error.",
     "fix": "Make the rows of those outcomes write values that settle, so a handler's next answer folds an equal value, or keep the value a row writes out of the builders that run on it."
+  },
+  "SF105": {
+    "message": "<variant>: takes <handler id>:<outcome> twice",
+    "cause": "The variant's takes lists one handler's outcome twice: two entries list the handler and each has a row for the outcome, or one entry's from lists the handler twice. Nothing says which row decides.",
+    "fix": "List the handler once, in one entry's from, or drop the outcome from the rows of every other entry that lists it."
   }
 }

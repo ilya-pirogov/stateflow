@@ -16,6 +16,7 @@
  */
 import { isBox } from "./box";
 import { FrozenMap, FrozenSet, type Items, keyString } from "./collections";
+import { type Row, rowOf } from "./outcomes";
 import { runInReducer } from "./reducer-scope";
 import {
   type Decision,
@@ -32,9 +33,11 @@ import {
   declaredOutcomeNames,
   type FlowSnapshot,
   getName,
+  isFlowDefined,
   isState,
   type StateDefinition,
   type StateInstance,
+  takenRowsOf,
 } from "./state";
 import {
   ANSWER_ROWS,
@@ -42,6 +45,7 @@ import {
   FACT_REDUCERS,
   type FAILURE,
   FOLD_ROWS,
+  HANDLERS,
   SIGNAL_REDUCERS,
   SNAPSHOT,
   VARIANT,
@@ -212,21 +216,23 @@ export function reduceBackgroundAnswer(
 }
 
 /**
- * Runs the row of `outcome`'s name that each node of `snapshot` has (see {@link reducersOf}), as a signal's reducers
- * run (see {@link reduce}), with the outcome's data in the place of the signal. The node at `outcome.call` answered it.
+ * Runs the rows of `outcome` that the nodes of `snapshot` have (see {@link reducersOf}), as a signal's reducers run
+ * (see {@link reduce}), with the outcome's data in the place of the signal. The node at `outcome.call` answered it.
  * - The node for which `takesByOwnRow` holds takes it by its own row, which decides as a signal's row does, not held
  *   to a next only. It holds for the answering node of a background outcome (see reduceBackgroundAnswer), and for no
  *   node in a step, where that node folds it (see reduceOutcomeInStep).
- * - No other node of a state that declares the name takes it.
- * - Every node of a state that does not declare the name decides a next only. A transition, a failed state or a call
- *   is an Error (see asNextOnly).
+ * - A row tied to a handler (see Reducible.tiedTo) runs for that handler's outcome only. One declared with the handler
+ *   runs at the answering node only.
+ * - A row under `outcomes` takes the outcome by its name. No node of a state that declares the name takes another
+ *   node's outcome by it.
+ * - Every other row decides a next only. A transition, a failed state or a call is an Error (see asNextOnly).
  *
  * @returns The answers as a reduction, and the results of the rows that decided nothing, unmerged.
  */
 function takeOutcome(
   states: readonly StateDefinition[],
   snapshot: FlowSnapshot,
-  { name, data }: OutcomeWithData,
+  { handler, name, data }: OutcomeWithData,
   known: Map<string, TreeReducers>,
   byValue: boolean,
   takesByOwnRow: (path: Path) => boolean,
@@ -237,12 +243,18 @@ function takeOutcome(
   for (const def of states) {
     const state = getName(def);
     for (const reducible of reducersOf(known, snapshot[state], state).outcomes[name] ?? []) {
-      const { instance, path } = reducible;
-      const byOwnRow = takesByOwnRow(path);
-      // An outcome belongs to the node whose handler answered it. A row of its name in a state that declares the name
-      // is the row of that state's own outcome: such a state is the answering node's, or another that one `.holds()`
-      // entry lists with it (claimOutcomeNames in flow.ts).
-      if (!byOwnRow && declaredOutcomeNames(instance[VARIANT][DEF]).has(name)) {
+      const { instance, path, tiedTo } = reducible;
+      const byOwnRow = tiedTo === undefined ? takesByOwnRow(path) : tiedTo.declaredWithHandler;
+      if (tiedTo === undefined) {
+        // An outcome belongs to the node whose handler answered it. A row of its name in a state that declares the
+        // name is the row of that state's own outcome: such a state is the answering node's, or another that one
+        // `.holds()` entry lists with it (claimOutcomeNames in flow.ts).
+        if (!byOwnRow && declaredOutcomeNames(instance[VARIANT][DEF]).has(name)) {
+          continue;
+        }
+      } else if (tiedTo.handler !== handler || (tiedTo.declaredWithHandler && !takesByOwnRow(path))) {
+        // A row tied to a handler takes that handler's outcome only. One declared with the handler runs at the
+        // answering node only: the other nodes of its variant did not answer.
         continue;
       }
       const where = () => `${pathName(path)}: the row ${name} of ${String(instance[VARIANT])}`;
@@ -307,6 +319,14 @@ type Reducible = {
   parent: StateInstance | undefined;
   /** The node's key in its parent's Items, undefined at the top level and for a single nested state: ctx.key. */
   key: unknown;
+  /**
+   * For a row that takes the outcome of one handler only, that handler's id, and `declaredWithHandler`:
+   * - true for the row a background handler's outcome carries in its declaration: the answering node's own row, which
+   *   decides as a signal's row does;
+   * - false for a row under `takes`, another node's, which decides a next only.
+   * Undefined for a signal's row and for a row under `outcomes`, which takes an outcome by its name alone.
+   */
+  tiedTo?: { handler: string; declaredWithHandler: boolean };
 };
 
 /**
@@ -323,7 +343,8 @@ export type TreeReducers = {
   unfilledRecords: readonly object[];
   /** The rows of signals and facts, by message name: the engine reduces a fact as a signal. */
   signals: Record<string, Reducible[]>;
-  /** The rows that decide a step by an outcome, by outcome name (ANSWER_ROWS in symbols.ts). */
+  /** The rows that decide a step by an outcome, by outcome name: under `outcomes` (ANSWER_ROWS in symbols.ts), of the
+   * variant's own background handlers' outcomes, and under `takes` (see Reducible.tiedTo). */
   outcomes: Record<string, Reducible[]>;
 };
 
@@ -345,13 +366,29 @@ function reducersOf(known: Map<string, TreeReducers>, top: StateInstance, state:
   const visit = (instance: StateInstance, path: Path, parent: StateInstance | undefined, key: unknown): void => {
     const variant = instance[VARIANT];
     // Each record once, so a variant that many nodes share is checked once per dispatch.
-    if (!Object.isFrozen(variant[SIGNAL_REDUCERS]) && !unfilledRecords.includes(variant[SIGNAL_REDUCERS])) {
+    if (!isFlowDefined(variant) && !unfilledRecords.includes(variant[SIGNAL_REDUCERS])) {
       unfilledRecords.push(variant[SIGNAL_REDUCERS]);
     }
     const node = { instance, path, parent, key };
     addReducers(signals, variant[SIGNAL_REDUCERS], node);
     addReducers(signals, variant[FACT_REDUCERS], node);
     addReducers(outcomes, variant[ANSWER_ROWS], node);
+    for (const { ref, spec } of Object.values(variant[HANDLERS])) {
+      if (spec.on !== "background") {
+        continue;
+      }
+      for (const [name, declared] of Object.entries(spec.outcomes)) {
+        const row = rowOf(declared);
+        if (row !== undefined) {
+          outcomes[name] ??= [];
+          outcomes[name].push({ ...node, reducer: row, tiedTo: { handler: ref.id, declaredWithHandler: true } });
+        }
+      }
+    }
+    for (const { handler, name, row } of takenRowsOf(variant)) {
+      outcomes[name] ??= [];
+      outcomes[name].push({ ...node, reducer: row, tiedTo: { handler, declaredWithHandler: false } });
+    }
     for (const position of childPositions(instance)) {
       visit(valueAt(instance, position) as StateInstance, below(path, position), instance, positionKey(position));
     }
@@ -604,22 +641,25 @@ function sameData(a: unknown, b: unknown): boolean {
 }
 
 /**
- * An outcome to fold into the node at `call.path` by its variant's row `name`: an ok outcome with data that an enter,
- * update or transition handler of that call answered, or FAILURE, which the engine gives a node the failed step enters
- * or updates.
+ * An outcome to fold into the node at `call.path`: an ok outcome with data that an enter, update or transition handler
+ * of that call answered, or FAILURE, what led to a failed step, which the engine gives a node that step enters or
+ * updates. Its row is `row`, or its variant's row `name` under `outcomes` (FAILURE's under `[FAILURE]`) when it has
+ * none.
  */
 export type OutcomeToFold = {
   /** The handler call whose node takes the outcome. */
   call: HandlerCall;
-  /** The name of the row that folds it. */
+  /** The outcome's name, or FAILURE. */
   name: string | typeof FAILURE;
   /** The data the row gets. */
   data: unknown;
+  /** The row that folds it: its declaration's (see OutcomeSpec.row), or the variant's `failure` row. */
+  row?: Row;
 };
 
-/** An ok outcome with data that an enter, update or transition handler answered: an outcome to fold, under its
- * name. */
-export type OutcomeWithData = OutcomeToFold & { name: string };
+/** An outcome with data that a handler answered, under its name, with the id of the handler that answered it, by
+ * which other states' rows under `takes` take it: an ok outcome to fold, or a background handler's answer. */
+export type OutcomeWithData = OutcomeToFold & { name: string; handler: string };
 
 /** What {@link fold} gives back. */
 export type FoldOutput = {
@@ -663,22 +703,22 @@ export function fold(
 }
 
 /**
- * The node at `call.path` in `snapshot` with the outcome folded in by its variant's row `name`. The row runs in reducer
- * scope with the node, the data, and a ctx that reads `snapshot` (the snapshot the step prepared, as folded so far)
- * and carries the node's key as ctx.key. An Error, the step's failure, when:
- * - the variant has no row of that name;
+ * The node at `call.path` in `snapshot` with the outcome folded in by its row (see OutcomeToFold). The row runs in
+ * reducer scope with the node, the data, and a ctx that reads `snapshot` (the snapshot the step prepared, as folded so
+ * far) and carries the node's key as ctx.key. An Error, the step's failure, when:
+ * - the outcome has no row;
  * - the row throws, a parser's throw on its props included;
  * - it returns neither props nor an instance of the node's variant;
  * - its return changes a nested state, which changes only through a step, whose handlers run;
  * - in a keyed set, its return changes the element's key.
  */
-function foldOne(snapshot: FlowSnapshot, { call, name, data }: OutcomeToFold): StateInstance | Result {
+function foldOne(snapshot: FlowSnapshot, { call, name, data, row }: OutcomeToFold): StateInstance | Result {
   const cur = instanceAt(snapshot, call.path) as StateInstance;
   const variant = cur[VARIANT];
   // How messages name the reducer: FAILURE is a symbol, whose string form would read Symbol(FAILURE).
   const label = typeof name === "string" ? name : "FAILURE";
   const where = `${call.name}: the row ${label} of ${String(variant)}`;
-  const reducer = variant[FOLD_ROWS][name];
+  const reducer = row ?? variant[FOLD_ROWS][name];
   if (reducer === undefined) {
     return Verdict.error(new StateFlowError("SF062", `${call.name}: ${String(variant)} has no row for ${label}`));
   }

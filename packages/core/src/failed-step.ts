@@ -16,7 +16,7 @@ import { mergeResults, type Result, ResultKind, Verdict } from "./result";
 import type { DispatchRun } from "./run";
 import type { FailureData, StateInstance } from "./state";
 import { type RefusedStep, runStep } from "./step";
-import { FAILURE, FOLD_ROWS, VARIANT } from "./symbols";
+import { FAILURE, FAILURE_ROW, FOLD_ROWS, VARIANT } from "./symbols";
 import { instanceAt, originOf } from "./tree";
 import { StateFlowError } from "./utils";
 
@@ -65,9 +65,10 @@ export function runFailedStep(
     disposeCarried(run.meta, snapshotsToSweep, outcomesToSweep, step.from);
     return mergeResults([refusal]);
   }
-  // One object for every reducer that gets it, frozen, so no reducer changes what the next one reads. The refusal's
-  // data is copied and frozen as a signal's payload is, so props that keep it do not freeze the handler's object.
-  const data: FailureData = Object.freeze({
+  // What every row of a failure gets, one object for each of its two forms (see failureOutcomes), frozen, so no row
+  // changes what the next one reads. The refusal's data is copied and frozen as a signal's payload is, so props that
+  // keep it do not freeze the handler's object.
+  const forFailureKey: FailureData = Object.freeze({
     kind: failureKind ?? (refusal.kind === ResultKind.Rejected ? "rejected" : "error"),
     // A refusal is a Rejected, which holds a message, or an Error, which holds an error. A Result gives null for what
     // it does not hold, and `?? undefined` turns a null error into undefined: `error` is always a key.
@@ -76,9 +77,11 @@ export function runFailedStep(
     ...(refusal.outcomeName === undefined ? {} : { outcome: refusal.outcomeName }),
     ...(refusal.data === undefined ? {} : { data: Object.freeze({ ...refusal.data }) }),
   });
+  const forFailureRow: FailureData =
+    refusal.handlerName === null ? forFailureKey : Object.freeze({ ...forFailureKey, handler: refusal.handlerName });
   const { refusal: ownRefusal } = runStep(run, step, {
     kind: "failed",
-    failuresToFold: failureOutcomes(step, data),
+    failuresToFold: failureOutcomes(step, { forFailureRow, forFailureKey }),
     outcomesToSweep,
     snapshotsToSweep,
   });
@@ -95,18 +98,30 @@ export function runFailedStep(
 }
 
 /**
- * FAILURE, with `data`, as an outcome to fold for each node whose variant has a row for it and that the failed step
- * `step` enters or replaces, in the order of the step's calls, updates before enters. Every such node lies inside a
- * failed state that a reducer declared.
+ * FAILURE as an outcome to fold for each node whose variant has a row for it, its `failure` row or else its row keyed
+ * FAILURE, and that the failed step `step` enters or replaces, in the order of the step's calls, updates before enters.
+ * Every such node lies inside a failed state that a reducer declared.
+ * - A `failure` row gets `forFailureRow`, which names the handler whose refusal failed the step: handlers that
+ *   defineFlow declares may share an outcome name, so `outcome` alone does not tell whose it was.
+ * - A row keyed FAILURE gets `forFailureKey`, without it: the outcome names of the handlers a variant's options declare
+ *   are unique in a flow (SF014, SF097), so `outcome` tells the handler.
  */
-function failureOutcomes(step: Step, data: FailureData): OutcomeToFold[] {
+function failureOutcomes(
+  step: Step,
+  { forFailureRow, forFailureKey }: { forFailureRow: FailureData; forFailureKey: FailureData },
+): OutcomeToFold[] {
   // An update call's node was either replaced by a failed state or only rebuilt around one below it. A replaced node
   // has a new origin, and a rebuilt one keeps its origin (see originOf in tree.ts). An update call's node is there
   // before the step too, so `step.from` holds it.
   const replaced = step.update.filter(
     (call) => originOf(call.instance) !== originOf(instanceAt(step.from, call.path) as StateInstance),
   );
-  return [...replaced, ...step.enter].flatMap((call) =>
-    FAILURE in call.instance[VARIANT][FOLD_ROWS] ? [{ call, name: FAILURE, data }] : [],
-  );
+  return [...replaced, ...step.enter].flatMap((call) => {
+    const variant = call.instance[VARIANT];
+    const row = variant[FAILURE_ROW];
+    if (row !== undefined) {
+      return [{ call, name: FAILURE, data: forFailureRow, row }];
+    }
+    return FAILURE in variant[FOLD_ROWS] ? [{ call, name: FAILURE, data: forFailureKey }] : [];
+  });
 }

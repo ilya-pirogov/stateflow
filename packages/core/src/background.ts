@@ -19,7 +19,6 @@ import {
   type BackgroundSpec,
   checkedOutcome,
   type HandlerRef,
-  type HandlerSpecs,
   isNoOutcome,
   type noOutcome,
   type Outcome,
@@ -81,7 +80,7 @@ type AnswerMessage = OutcomeMessage & { readonly [ANSWER]: { backgroundRun: Back
 export function endLeftBackgroundRuns(meta: StateFlowMeta, done: Step): void {
   for (const call of done.exit) {
     const variant = call.instance[VARIANT];
-    for (const ref of Object.values(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
+    for (const { ref } of Object.values(variant[HANDLERS])) {
       const backgroundRun = meta.backgroundRuns.get(backgroundRunKey(call, ref));
       if (backgroundRun !== undefined) {
         const reason = `${call.name} left ${String(variant)}; its background handler ${ref.id} is dropped`;
@@ -101,12 +100,10 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
   const { meta } = run;
   for (const call of done.update) {
     const variant = call.instance[VARIANT];
-    const specs = variant[HANDLERS] as HandlerSpecs;
     // Every declared handler, not declaredFor's list: that leaves out one with nothing set, whose background run must
     // end too.
-    for (const [name, ref] of Object.entries(variant.handlers as Readonly<Record<string, HandlerRef>>)) {
+    for (const { ref, spec } of Object.values(variant[HANDLERS])) {
       const backgroundRun = meta.backgroundRuns.get(backgroundRunKey(call, ref));
-      const spec = specs[name];
       // A background run still running last saw the node as it is where the step started. No committed step since its
       // start changed its arguments, or the background run would have restarted then.
       if (
@@ -338,7 +335,7 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
     const dropped = `${name} came after its background handler's run ended; the answer is dropped`;
     return finish(run, committed, Verdict.ignored("SF095", dropped));
   }
-  const taken = { call: backgroundRun.call, name: outcome.name, data: outcome.data };
+  const taken = { call: backgroundRun.call, handler: backgroundRun.ref.id, name: outcome.name, data: outcome.data };
   const reduction = reduceBackgroundAnswer(meta.states, committed, taken, name, meta.reducers, meta.byValue);
   // The rows' own refusal or Ignored is the result: nothing is planned and no step runs.
   if (reduction instanceof Result) {
