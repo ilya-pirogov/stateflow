@@ -155,7 +155,7 @@ describe("facts", () => {
 
     expect(entries.map((entry) => [entry.signal, entry.messageKind])).toEqual([
       ["open{}", "signal"],
-      ["mic.live.openTrack:gotTrack", "outcome"],
+      ["mic.live.openTrack:gotTrack{label=usb}", "outcome"],
       ["trackEnded{reason=unplugged}", "fact"],
     ]);
   });

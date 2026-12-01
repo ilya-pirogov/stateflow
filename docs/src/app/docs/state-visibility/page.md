@@ -39,7 +39,7 @@ String(connectionState.connecting({ url: "wss://api.example.com", attempts: 2, l
 // "connection.connecting(wss://api.example.com (attempts: 2))"
 ```
 
-An instance prints as `<state>.<variant>(<string form>)`, its variant as `<state>.<variant>` (`String(stateVar(instance))`), a message as `<name>{<payload>}`, and a background handler's answer as `<handler id>:<outcome>`.
+An instance prints as `<state>.<variant>(<string form>)`, its variant as `<state>.<variant>` (`String(stateVar(instance))`), a message as `<name>{<payload>}`, and a background handler's answer as `<handler id>:<outcome>{<data>}`, or `<handler id>:<outcome>` when its outcome carries no data.
 
 ### The Default Serializer
 

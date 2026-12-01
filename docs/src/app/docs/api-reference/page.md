@@ -194,10 +194,10 @@ built, and what it may answer.
 
 ```typescript {% shorthand=true %}
 function ok(reason?: string): OutcomeSpec<"ok", undefined>
-function ok<D extends object>(reason?: string): OutcomeSpec<"ok", D>
+function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>
 function ignored(reason?: string): OutcomeSpec<"ignored", undefined>
 function rejected(reason?: string): OutcomeSpec<"rejected", undefined>
-function rejected<D extends object>(reason?: string): OutcomeSpec<"rejected", D>
+function rejected<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"rejected", D>
 function timedOut(ms: number): TimedOutSpec
 function passedByCaller<A extends object>(): PassedByCaller<A>
 ```
@@ -207,6 +207,9 @@ function passedByCaller<A extends object>(): PassedByCaller<A>
 means, written once: every answer of it carries it, as the message of the handler's result and the `reason` of its
 records; what varies from one answer to the next is its data. One kind may have several outcomes:
 `ok<{ stream: Stream }>("got a stream")` and `ok<{ stream: Stream }>("got the default stream")`.
+An outcome with data may take the data's string form as its second argument, `({ stream }) => stream.id`: the log
+line of a background handler's answer prints it after the answer's name, `<handler id>:<outcome>{<data>}`;
+`serializeDebug` by default. A form that throws is the answer's Error.
 
 **Arguments.** `args(instance, ctx)` builds what the implementation gets from the node's instance and a row's `ctx`
 (see [Rows](#rows)), in row scope: it reads its instance and the snapshot, and `Box.deref()` throws there. An update
@@ -257,8 +260,8 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
   handler's are; when they differ, or the builder throws, the run is aborted, its late answer dropped, and it starts
   again with the new ones if the handler still has an implementation or a stand-in. Once it answered or threw, it
   does not start again until the node leaves the variant and enters it again. A step that leaves the variant aborts
-  it for good, and so does `disposeFlow`. An answer is a message of kind `outcome`, `<handler id>:<outcome>`: a step
-  of its own, decided by the variant's row of its name and by other states' rows of that name (see
+  it for good, and so does `disposeFlow`. An answer is a message of kind `outcome` named `<handler id>:<outcome>`: a
+  step of its own, decided by the variant's row of its name and by other states' rows of that name (see
   [Outcome rows](#outcome-rows)). Nothing starts for an initial or a `start` instance, which no step entered.
 - `timedOut(ms)`, among a background handler's outcomes, is answered by the engine when the handler has not answered
   within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal aborts with a
@@ -1958,14 +1961,14 @@ For annotations: `StateDefinition`, `StateVariant`, `StateInstance`, `InstanceOf
 ## Log Entries
 
 Each step writes one log entry (`StateFlowLogEntry`) to the flow's log handlers, and a refused or ignored dispatch
-writes one too. `messageKind` names what sent the step's message: `signal`, `fact`, `outcome` (a background
-handler's answer, as `<handler id>:<outcome>`), or `release`, the entry a lock's release writes for the events it
-decided. A declared transition writes one entry per commit, marked `transition: "temp"`, `"final"` or `"failed"`; an
-accepted abort's entry carries `aborted`, the paths of the nodes whose transitions it aborted. An entry of
-`handlerResults` has the `type` `enter`, `exit`, `update`, `call`, `commit` (a commit handler, or a commit delegate's throw) or `transition`.
-`events` lists the events the entry's delivery point decided. Handler results, state changes and events name a nested
-node by its path, as `media.producers[cam]`. See [State visibility](/docs/state-visibility#entry-structure) for the
-full structure.
+writes one too. `messageKind` names what sent the step's message: `signal`, `fact`, `outcome` (a background handler's
+answer, as `<handler id>:<outcome>{<data>}`, or its bare name when its outcome carries no data), or `release`, the entry
+a lock's release writes for the events it decided. A declared transition writes one entry per commit, marked
+`transition: "temp"`, `"final"` or `"failed"`; an accepted abort's entry carries `aborted`, the paths of the nodes whose
+transitions it aborted. An entry of `handlerResults` has the `type` `enter`, `exit`, `update`, `call`, `commit` (a
+commit handler, or a commit delegate's throw) or `transition`. `events` lists the events the entry's delivery point
+decided. Handler results, state changes and events name a nested node by its path, as `media.producers[cam]`. See [State
+visibility](/docs/state-visibility#entry-structure) for the full structure.
 
 ```typescript {% shorthand=true %}
 function addGlobalLogHandler(handler: StateFlowLogHandler): () => void; // every flow's entries; returns the removal

@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waiting for the lock's release. Its events are in that step's log entry, so a release with nothing left to tell
   writes no `release` entry. They are decided before the step's commit delegates run. A listener of such an event may
   now run while the lock is still held: one that sends takes the lock, since a bare `dispatch()` throws (SF018).
+- A background handler's answer whose outcome carries data prints as `<handler id>:<outcome>{<data>}` wherever its
+  message is printed: the log entry's `signal` and `message`, `FlowChange.signal`, and the text of `expect()`'s
+  error. One without data, and the answer's name (its string tag, SF064, the tools), are unchanged.
 
 ### Added
 
@@ -43,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every state passed `applyFlow`'s other checks, since an entry of any of them may list the pair). A node
   of a state that declares a name takes no other node's outcome of it; a state that declares none of that name takes
   whichever answered. The walk answers such outcomes with one sample of the name.
+- `ok<D>(reason, stringRepr)` and `rejected<D>(reason, stringRepr)`: the string form of an outcome's data in the log
+  line of a background handler's answer, as `defineSignal`'s `stringRepr` is its payload's; `serializeDebug` by
+  default. Only an outcome with data takes one.
 - `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
 - The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the
   union of theirs. A row that takes another state's outcome annotates its data with it, and stops compiling when the

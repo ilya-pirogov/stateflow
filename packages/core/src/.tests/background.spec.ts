@@ -75,7 +75,8 @@ describe("a background handler, which does not hold the lock", () => {
             on: "background",
             args: (m) => ({ constraints: m.constraints }),
             outcomes: {
-              gotTrack: ok<{ track: DisposableBox<Track> }>(),
+              // The data's string form: a box's own prints a number that counts the boxes made before.
+              gotTrack: ok<{ track: DisposableBox<Track> }>(undefined, () => "a track"),
               nothingAsked: ignored("no audio"),
               alreadyOpen: ignored(),
               refused: rejected<{ name: string }>(),
@@ -310,7 +311,7 @@ describe("a background handler, which does not hold the lock", () => {
       ]);
       await tick();
       // The answer's step is an entry of its own, named by the handler and the outcome.
-      expect(entries.map((entry) => entry.signal)).toEqual([String(open()), "mic.live.openTrack:gotTrack"]);
+      expect(entries.map((entry) => entry.signal)).toEqual([String(open()), "mic.live.openTrack:gotTrack{a track}"]);
     });
 
     it("done()'s kind merges the kind of the answer's step: a row that refuses makes it Rejected, with the outcome's reason in its record", async () => {
@@ -389,6 +390,96 @@ describe("a background handler, which does not hold the lock", () => {
     });
   });
 
+  describe("the answer's log line", () => {
+    it("an answer's line carries its data after its name, in the default form or the one its outcome declares, as a signal's line carries its payload", async () => {
+      const mic = defineMic();
+      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.refused({ name: "NotAllowed" }));
+
+      await dispatch(target, open()).done();
+      await tick();
+
+      expect(entries[1].signal).toBe("mic.live.openTrack:refused{name=NotAllowed}");
+
+      const withForm = applyMic(mic, async (_args, { answer }) =>
+        answer.gotTrack({ track: DisposableBox.of(new Track()) }),
+      );
+      await dispatch(withForm.target, open()).done();
+      await tick();
+      expect(withForm.entries[1].signal).toBe("mic.live.openTrack:gotTrack{a track}");
+    });
+
+    it("an answer whose outcome carries no data keeps the bare name as its line", async () => {
+      const mic = defineMic();
+      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.nothingAsked());
+
+      await dispatch(target, open()).done();
+      await tick();
+
+      expect(entries[1].signal).toBe("mic.live.openTrack:nothingAsked");
+    });
+
+    it("an outcome's string form that throws is the answer's Error, and the background run is over: a later change of its arguments starts no handler", async () => {
+      const mic = defineState<Props>()
+        .name("mic")
+        .signals({ open, constrain })
+        .variant("off", { initial: true })
+        .variant("live", {
+          handlers: {
+            openTrack: {
+              on: "background",
+              args: (m) => ({ constraints: m.constraints }),
+              outcomes: {
+                gotLabel: ok<{ label: string }>(undefined, () => {
+                  throw new Error("no form");
+                }),
+              },
+            },
+          },
+        })
+        .build();
+      defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
+      defineFlow(mic.live, {
+        signals: { constrain: (m, { constraints }) => ({ ...m, constraints }) },
+        outcomes: { gotLabel: (m, { label }) => ({ ...m, label }) },
+      });
+      let calls = 0;
+      const target = { mic: blank };
+      applyFlow(target, [mic], (sm) =>
+        sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => {
+          calls += 1;
+          return answer.gotLabel({ label: "headset" });
+        }),
+      );
+
+      const done = await dispatch(target, open()).done();
+      expect(done.kind).toBe(ResultKind.Error);
+      expect(done.error?.message).toBe("no form");
+      expect(target.mic.label).toBe("");
+
+      await dispatch(target, constrain({ constraints: "other" })).done();
+      expect(calls).toBe(1);
+    });
+
+    it("the answer keeps its name: the message a tap is told is named by the handler and the outcome alone", async () => {
+      const mic = defineMic();
+      const box = DisposableBox.of(new Track());
+      const { target } = applyMic(mic, async (_args, { answer }) => answer.gotTrack({ track: box }));
+      const told: string[] = [];
+      const removeTap = addFlowTap({
+        dispatched(_target, signal) {
+          told.push(signal[Symbol.toStringTag]);
+        },
+        handled() {},
+        ended() {},
+      });
+
+      await dispatch(target, open()).done();
+      removeTap();
+
+      expect(told).toEqual(["open", "mic.live.openTrack:gotTrack"]);
+    });
+  });
+
   describe("the lock", () => {
     it("the lock is free while the background handler runs: another lock's signal is taken by the variant", async () => {
       const mic = defineMic();
@@ -437,7 +528,7 @@ describe("a background handler, which does not hold the lock", () => {
           [String(open()), undefined],
           [String(warm()), "temp"],
           ...warmUps.map(() => [String(warm()), "final"]),
-          ["mic.live.openTrack:gotTrack", undefined],
+          ["mic.live.openTrack:gotTrack{a track}", undefined],
         ]);
       }
     });
@@ -492,7 +583,7 @@ describe("a background handler, which does not hold the lock", () => {
         String(open()),
         String(relabel({ label: "holder" })),
         String(relabel({ label: "queued" })),
-        "mic.live.openTrack:gotTrack",
+        "mic.live.openTrack:gotTrack{a track}",
       ]);
     });
 
@@ -546,7 +637,7 @@ describe("a background handler, which does not hold the lock", () => {
           String(warm()),
           ...warmUps.map(() => String(warm())),
           String(relabel({ label: "taken" })),
-          "mic.live.openTrack:gotTrack",
+          "mic.live.openTrack:gotTrack{a track}",
         ]);
       }
     });
@@ -693,7 +784,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(variantOf(target.mic)).toBe("mic.off");
       expect(track.disposed).toBe(1);
       expect(entries.at(-1)).toMatchObject({
-        signal: "mic.live.openTrack:gotTrack",
+        signal: "mic.live.openTrack:gotTrack{a track}",
         finalResult:
           "Ignored: mic.live.openTrack:gotTrack came after its background handler's run ended; the answer is dropped",
         finalResultData: { kind: "Ignored", code: "SF095" },
@@ -817,7 +908,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(entries.map((entry) => entry.signal)).toEqual([
         String(open()),
         String(constrain({ constraints: "hd" })),
-        "mic.live.openTrack:gotTrack",
+        "mic.live.openTrack:gotTrack{a track}",
       ]);
     });
 
@@ -987,8 +1078,8 @@ describe("a background handler, which does not hold the lock", () => {
           ...warmUps.map(() => [String(warm()), null]),
           [String(relabel({ label: "queued" })), null],
           [String(constrain({ constraints: "hd" })), null],
-          ["mic.live.openTrack:gotTrack", "SF095"],
-          ["mic.live.openTrack:gotTrack", null],
+          ["mic.live.openTrack:gotTrack{a track}", "SF095"],
+          ["mic.live.openTrack:gotTrack{a track}", null],
         ]);
       }
     });
@@ -1385,7 +1476,7 @@ describe("a background handler, which does not hold the lock", () => {
             moves ? ["mic.streaming", "mic.live", "meter.busy(n=0)"] : ["mic.live", "mic.live", "meter.idle(n=0)"],
           );
           expect(entries.at(-1), `${count} ${moves}`).toMatchObject({
-            signal: "mic.live.openTrack:gotTrack",
+            signal: "mic.live.openTrack:gotTrack{a track}",
             finalResultData: { code: moves ? null : "SF056" },
           });
         }
@@ -1759,7 +1850,7 @@ describe("a background handler, which does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent; and for OutcomeData, a member the data lacks, a name the handler does not declare, a member only one handler of a union carries, or a name only one declares", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent; a string form that reads what the data lacks; and for OutcomeData, a member the data lacks, a name the handler does not declare, a member only one handler of a union carries, or a name only one declares", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/background-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);

@@ -37,17 +37,24 @@ export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> {
   readonly kind: K;
   readonly reason: string | undefined;
   readonly [DATA]?: D;
+  /**
+   * The string form of the data in the log line of a background handler's answer, `<handler id>:<outcome>{<data>}`;
+   * serializeDebug by default. A method, not a property of function type: TypeScript checks a method's parameter both
+   * ways, so a spec with data stays assignable to the bare OutcomeSpec.
+   */
+  stringRepr?(data: D): string;
 }
 
 /**
  * An outcome of kind ok: the world now matches the state. `D`, an object, is what the state takes from it; `reason` is
- * what the outcome means. Two overloads, so `ok()` carries no data wherever it is written: a single generic signature
- * would infer `D` from the type the call is assigned to.
+ * what the outcome means; `stringRepr` is the data's string form in the log (see OutcomeSpec.stringRepr).
+ * - Two overloads, so `ok()` carries no data wherever it is written: a single generic signature would infer `D` from
+ *   the type the call is assigned to.
  */
 export function ok(reason?: string): OutcomeSpec<"ok", undefined>;
-export function ok<D extends object>(reason?: string): OutcomeSpec<"ok", D>;
-export function ok(reason?: string): OutcomeSpec<"ok"> {
-  return Object.freeze({ kind: "ok", reason });
+export function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>;
+export function ok(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"ok"> {
+  return Object.freeze({ kind: "ok", reason, stringRepr });
 }
 
 /** An outcome of kind ignored: the handler did nothing, and refuses nothing. `reason` says what the outcome means. */
@@ -56,11 +63,14 @@ export function ignored(reason?: string): OutcomeSpec<"ignored", undefined> {
 }
 
 /** An outcome of kind rejected: the world refused. `D`, an object, is what the state needs to know of the refusal;
- * `reason` is what the outcome means (see ok for the overloads). */
+ * `reason` and `stringRepr` are as ok's (see ok for the overloads). */
 export function rejected(reason?: string): OutcomeSpec<"rejected", undefined>;
-export function rejected<D extends object>(reason?: string): OutcomeSpec<"rejected", D>;
-export function rejected(reason?: string): OutcomeSpec<"rejected"> {
-  return Object.freeze({ kind: "rejected", reason });
+export function rejected<D extends object>(
+  reason?: string,
+  stringRepr?: (data: D) => string,
+): OutcomeSpec<"rejected", D>;
+export function rejected(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"rejected"> {
+  return Object.freeze({ kind: "rejected", reason, stringRepr });
 }
 
 /** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). */

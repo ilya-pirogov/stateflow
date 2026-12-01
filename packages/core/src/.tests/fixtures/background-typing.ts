@@ -111,3 +111,6 @@ const latch = defineState<{ n: number }>().name("latch");
 latch.variant("a", { handlers: { h: { on: "background", args: (_l, { key }) => ({ key }), outcomes: { o: ok() } } } });
 latch.variant("b", { handlers: { h: { on: "background", args: (_l, c) => ({ x: c.read("mic") }), outcomes: {} } } }); // EXPECT ERROR
 latch.variant("c", { handlers: { h: { on: "background", args: (_l, ctx) => ({ x: ctx.parent }), outcomes: {} } } }); // EXPECT ERROR
+
+// The string form an outcome declares for its data reads only the declared data.
+export const misread = ok<{ n: number }>("counted", (data) => String(data.m)); // EXPECT ERROR
