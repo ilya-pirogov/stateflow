@@ -37,7 +37,7 @@ account.profile.name; // "Bob"
 
 ### 2. Explicit Feedback
 
-Every send returns a `Result`: `OK`, `Ignored`, `Rejected`, `Error`, or `InTransition` while a declared transition runs, with the records of the outcomes its handlers answered. `expect(...kinds)` names the kinds the caller accepts and throws a `StateFlowError` for any other; on a pending result it applies to the outcome, at `done()`.
+Every send returns a `Result`: `OK`, `Ignored`, `Rejected`, `Error`, or `InTransition` while a declared transition runs, with the records of the outcomes its handlers answered. `expect(...kinds)` names the kinds the caller accepts and throws a `StateFlowError` for any other; on an `InTransition` result it applies to the outcome, at `done()`.
 
 ```typescript
 const userSignals = { login: defineSignal<{ email: string; password: string }>("login") };
@@ -140,7 +140,7 @@ A caller takes the target's lock and sends through it. Locks are served in the o
 } // the lock is released at the end of the scope, once no transition is pending
 ```
 
-- **`expect()` is applied at `done()`** on a pending result, so a send that may declare a transition chains `.done()`: `await send(signal).expect(...).done()`.
+- **`expect()` is applied at `done()`** on an `InTransition` result, so a send that may declare a transition chains `.done()`: `await send(signal).expect(...).done()`.
 - **`dispatch` sends without a lock.** It throws under a held lock or a pending transition, and serves what a lock cannot do: a synchronous teardown, a send before any lock exists, and the abort of a transition that another caller's lock holds (`{ abort: true }` skips the lock).
 - **A follow-up on the same target belongs to the same step:** every state a message concerns has its own row for it, a parent decides its nested states, and an entry that waits for the world is a declared transition or a background handler. A follow-up on another target takes that target's lock.
 
