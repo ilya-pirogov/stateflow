@@ -618,7 +618,7 @@ describe("declared events", () => {
       expect(lines).toContain("\tevent lamp.broken threw Error: no payload");
     });
 
-    it("a listener disposed after its payload was decided, or removed by disposeFlow, gets nothing; a listener's throw goes to console.error and the next listener still gets the payload", async () => {
+    it("a listener disposed after its payload was decided gets nothing; a listener's throw goes to console.error and the next listener still gets the payload", async () => {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       const { target } = applyAll();
       const kept: string[] = [];
@@ -635,11 +635,6 @@ describe("declared events", () => {
       expect(kept).toEqual(["kept 1"]);
       expect(disposed).toEqual([]);
       expect(error).toHaveBeenCalledWith("[SF/Object] a listener of room.renamedAll threw:", expect.any(Error));
-
-      dispatch(target, renameAll());
-      disposeFlow(target);
-      await tick();
-      expect(kept).toEqual(["kept 1"]);
     });
 
     it("each listen() registers on its own: a function listened to twice hears each payload twice, and disposing one registration keeps the other", async () => {

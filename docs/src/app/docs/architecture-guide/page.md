@@ -485,7 +485,7 @@ With a `DisposableBox`, the engine does both. An exit handler runs in every step
 
 ### Disposal
 
-`disposeFlow(target)` tears the flow down: no exit handler runs, every `DisposableBox` the final states hold is disposed, a pending transition ends with an Error and its work's signal aborts (kind `disposed`), every background handler is aborted, its send's `done()` getting a record of kind `dropped`, and from then on every send answers `Rejected`, whatever its lock: one taken before, one still waiting, or one asked for afterwards. It removes the event listeners too, and `settled(target)` then waits for the deliveries set before it:
+`disposeFlow(target)` tears the flow down: no exit handler runs, every `DisposableBox` the final states hold is disposed, a pending transition ends with an Error and its work's signal aborts (kind `disposed`), every background handler is aborted, its send's `done()` getting a record of kind `dropped`, and from then on every send answers `Rejected`, whatever its lock: one taken before, one still waiting, or one asked for afterwards. A payload decided before it still reaches its listeners, and `settled(target)` waits for those deliveries:
 
 ```typescript
 class VideoPlayerApplication implements AsyncDisposable {
@@ -495,19 +495,17 @@ class VideoPlayerApplication implements AsyncDisposable {
     socket: null,
     reason: null,
   });
-  readonly #lost: Disposable;
 
   constructor() {
     applyFlow(this, [connectionState], (sm) => {
       // the handlers of the connection, as above
     });
-    this.#lost = listen(this, connectionState.events.lost, ({ reason }) => console.warn("connection lost:", reason));
+    listen(this, connectionState.events.lost, ({ reason }) => console.warn("connection lost:", reason));
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
-    this.#lost[Symbol.dispose]();
     disposeFlow(this); // closes the socket, which a DisposableBox holds
-    await settled(this);
+    await settled(this); // a `lost` decided before has been heard
   }
 }
 

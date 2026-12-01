@@ -128,7 +128,7 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
     meta.timers.setTimeout(() => {
       meta.deliveriesWaiting -= 1;
 
-      // Its disposer and disposeFlow take it off.
+      // Its disposer takes it off.
       if (!meta.listeners.get(event)?.has(listener)) {
         return;
       }
@@ -184,9 +184,9 @@ export function tellRelease(target: object, meta: StateFlowMeta): void {
 /**
  * Listens to a declared event of the target's flow (see `.events()` of the state builder): each payload the engine
  * decides for `event` reaches `listener` on a later turn of the flow's timers, with the path of the node it was decided
- * for, as the log names it, and the node's key. Only while the listener is registered: once the returned Disposable or
- * disposeFlow removed it, a payload decided before does not reach it. A throw from the listener goes to console.error.
- * Await settled(target) after releasing your lock to have every payload delivered.
+ * for, as the log names it, and the node's key. Only while the listener is registered: once the returned Disposable
+ * removed it, a payload decided before does not reach it. A throw from the listener goes to console.error. Await
+ * settled(target) after releasing your lock to have every payload delivered.
  *
  * @throws StateFlowError when the target is no flow, or its flow is disposed
  *

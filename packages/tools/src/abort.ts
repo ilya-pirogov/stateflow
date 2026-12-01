@@ -108,9 +108,10 @@ async function abortAt<W extends object>(world: W, run: (world: W) => Promise<un
  * not a function of `world` itself (`world.api.use`); a handler acting otherwise on another kind of abort; an abort
  * listener that starts work in the world, whose later call of the wrapper throws outside any handler.
  * Counted though the handler started nothing: a release it makes through the wrapper after the wait, in reply to the
- * abort, which the check cannot tell from a use; and the dispose of a box its late result holds, which the engine
- * disposes as that result settles, when that dispose calls the wrapper. A held wait the world never settles keeps the
- * check waiting.
+ * abort, which the check cannot tell from a use; the dispose of a box its late result holds, which the engine
+ * disposes as that result settles, when that dispose calls the wrapper; and a call of the wrapper by a listener or a
+ * subscriber, for a delivery set before the dispose that reaches it after. A held wait the world never settles keeps
+ * the check waiting.
  */
 export async function checkAbort<W extends object>(world: W, run: (world: W) => Promise<unknown>) {
   for (let wait = 1; ; wait++) {

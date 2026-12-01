@@ -125,7 +125,6 @@ describe("settled", () => {
   it("after disposeFlow the deliveries set before it have run, and settled resolves without taking the lock", async () => {
     const target = new Target();
     applyFlow(target, [cnt], () => {});
-    // disposeFlow drops a listener's pending payload, so a subscriber stands for a delivery that still arrives.
     const seen: string[] = [];
     subscribeFlow(target, (change) => seen.push(String(change.next)));
 

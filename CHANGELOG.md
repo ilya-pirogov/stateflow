@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A declared event's payload decided before `disposeFlow` reaches its listeners, as an event due before it fired in
+  2.0. 2.1.0 dropped it.
 - Tools: the package's source type-checks in a product that sets `noUncheckedIndexedAccess`. The package is published
   as TypeScript source, so a product's compiler checks it with the product's own options.
 

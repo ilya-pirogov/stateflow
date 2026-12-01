@@ -545,7 +545,7 @@ export async function sync(target: object): Promise<void> {
  * @example
  * ```ts
  * disposeFlow(player);
- * await settled(player); // the events of the last commits have fired
+ * await settled(player); // every payload decided before has reached its listeners
  * ```
  */
 export async function settled(target: object): Promise<void> {
@@ -611,8 +611,8 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
 }
 
 /**
- * Tears a flow down: removes its handlers, its events' listeners and its state properties, then disposes every
- * DisposableBox the final states hold (see DisposableBox).
+ * Tears a flow down: removes its handlers and its state properties, then disposes every DisposableBox the final states
+ * hold (see DisposableBox).
  *
  * A pending declared transition ends with no further commit:
  * - Its `done()` resolves to an Error. Each of its declared transition handlers gives a record of kind error in it,
@@ -631,6 +631,8 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
  * - every lock() still waiting, or called afterwards, resolves to such a sender (see lock);
  * - a second disposeFlow does nothing, so a listener of the work's signal may dispose its own target;
  * - settled waits for the deliveries set before, which still run: an event's and a subscriber's arrive;
+ * - a lock held or being taken at the dispose tells nothing at its release: the events that commits left for it are
+ *   never decided;
  * - every other call on the target throws a StateFlowError "<name> is disposed".
  *
  * @param target - Object initialized with {@link applyFlow}
@@ -666,7 +668,6 @@ export function disposeFlow(target: object): void {
   meta.implementations.clear();
   meta.handlersReplacedBy = null;
   meta.reducers.clear();
-  meta.listeners.clear();
   const final = prepareSnapshot(target, meta);
   for (const state of meta.states) {
     Reflect.deleteProperty(target, state[Symbol.toStringTag]);

@@ -828,9 +828,9 @@ function listen<P>(
   new one began: the old state's events get `(old, undefined)`, then the new one's `(undefined, next)`. No builder gets
   an instance of another state.
 - A payload reaches each listener on a later turn of the flow's timers, with the node's path, as the log names it, and
-  its key, while the listener is registered: once its Disposable or `disposeFlow` removed it, a payload decided before
-  does not reach it. A throw from a builder is listed in the log entry and delivers nothing; a throw from a listener
-  goes to `console.error`. Nothing an event does can break a commit.
+  its key, while the listener is registered: once its Disposable removed it, a payload decided before does not reach
+  it. A throw from a builder is listed in the log entry and delivers nothing; a throw from a listener goes to
+  `console.error`. Nothing an event does can break a commit.
 - A commit's events are in the log entry of the step that decided them; a lock's release that decided any writes an
   entry of its own, whose message is `release`.
 - A step that is a delivery point decides its events before its commit delegates run, so what a delegate starts is
@@ -1208,18 +1208,19 @@ Tears a flow down.
 function disposeFlow(target: object): void
 ```
 
-It removes the flow's implementations, stand-in, event listeners and subscribers and its state properties, then
-disposes every [DisposableBox](#disposable-box) the final states hold. No handler runs, so no exit handler runs. A
-pending declared transition ends with no further commit: its `done()` resolves to an Error, in which each of its
-transition handlers gives a record of kind `error` carrying a `TransitionAborted` of kind `disposed`; so do the
-`done()` of an abort waiting for its work and of every signal queued behind it, and the work's signal aborts last;
-the boxes of its next and of its work's outcomes are disposed then, or as a later answer settles. Every running
-background handler is aborted the same way: the `done()` of the send that started it gets a record of kind `dropped`,
-and its late answer is dropped, with its boxes. From then on every send answers `Rejected` `<name> is disposed`,
-whatever its lock, one taken before included, and every `lock()` still waiting, or called afterwards, gets such a
-sender (see [lock](#lock)). Every other call on the target afterwards throws a `StateFlowError`
-`<name> is disposed [SF008] <fix>`, except [settled](#settled) and `disposeFlow`: a second call does nothing, so a
-listener of the work's signal may dispose its own target. The deliveries set before it still run.
+It removes the flow's implementations, stand-in and state properties, then disposes every
+[DisposableBox](#disposable-box) the final states hold. No handler runs, so no exit handler runs. A pending declared
+transition ends with no further commit: its `done()` resolves to an Error, in which each of its transition handlers
+gives a record of kind `error` carrying a `TransitionAborted` of kind `disposed`; so do the `done()` of an abort waiting
+for its work and of every signal queued behind it, and the work's signal aborts last; the boxes of its next and of its
+work's outcomes are disposed then, or as a later answer settles. Every running background handler is aborted the same
+way: the `done()` of the send that started it gets a record of kind `dropped`, and its late answer is dropped, with its
+boxes. From then on every send answers `Rejected` `<name> is disposed`, whatever its lock, one taken before included,
+and every `lock()` still waiting, or called afterwards, gets such a sender (see [lock](#lock)). Every other call on the
+target afterwards throws a `StateFlowError` `<name> is disposed [SF008] <fix>`, except [settled](#settled) and
+`disposeFlow`: a second call does nothing, so a listener of the work's signal may dispose its own target. The deliveries
+set before it still run. A lock held or being taken at the dispose tells nothing at its release: the events that commits
+left for it are never decided.
 
 `disposeFlow` throws inside a row, inside the target's own step, and for a target that was never applied.
 
