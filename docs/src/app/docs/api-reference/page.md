@@ -2214,11 +2214,22 @@ interface WalkSamples {
 `walk` drives `subject` with every declared handler of its objects standing in: breadth first to `options.depth`
 moves, then `options.runs` random runs of `options.runLength` moves from the first state; it stops at the first
 failure. The moves from a state: the subject's actions; each fact that a variant of its states has a row for, told
-with its sample, except a fact an action is named after; and, while a background handler's call is open, each of its
-outcomes that its own variant, or a state that does not declare that name, has a row for, answered with its sample, a
-timedOut by moving the clock to it. Every other declared handler does nothing (`noOutcome`), and an object whose build
-gives it dummies keeps them. Before the first step it reads the definitions and throws naming each fact and background
-outcome it moves by that `samples` has no sample for; `undefined` is the sample of one that carries nothing. A sample
+with its sample, except a fact an action is named after; and, while a call the walk holds is open, each outcome it
+moves by, answered with its sample:
+
+- every outcome a transition handler declares: its kind ends the transition at its next or its failed state, whatever
+  rows exist;
+- each outcome of a background handler that its own variant, or a state that does not declare that name, has a row
+  for, a timedOut by moving the clock to it.
+
+The walk holds the call of each such handler whether its own stand-in left it open or the object's dummies did: an
+object whose build gives it dummies keeps them. A dummy the build scripts answers by its script and gives no move, and
+a call the subject's own code resolves through `pending` gives no move afterwards. A held call the engine aborts (an
+accepted abort, a timeout, the node leaving the variant) the walk answers at once, and the engine drops that answer.
+Every other declared handler does nothing (`noOutcome`), or what the build's dummies make it do: under the walk's own
+stand-in a transition handler that declares no outcome answers at once, and an unscripted dummy of one leaves its call
+open. Before the first step it reads the definitions and throws naming each fact and outcome it moves by that
+`samples` has no sample for, a scripted handler's too; `undefined` is the sample of one that carries nothing. A sample
 is given by name, so states that one prop may hold and that share an outcome's name are answered with one sample.
 
 Each step builds a new object from the states it starts from, on a `TestClock` of its own, and checks, naming the
@@ -2227,8 +2238,10 @@ first that fails: "settles" (every action ended and `settled()` resolved, unless
 fact changes nothing", then each invariant by its name. A throw outside the actions fails as "nothing throws outside
 the action". `failure.path` is the moves from the first state; breadth first, a shortest one. `walkPath(subject, path)`
 runs that path alone and fails alike. Limits: time and timers do not carry from a step to the next; a boxed value is
-one value for every object started from a state that holds it; a running action is told by its name alone; and while a
-call is open the "settles" check waits for the next state at rest.
+one value for every object started from a state that holds it; a running action is told by its name alone; while a
+call is open the "settles" check waits for the next state at rest; and while a transition's call is held, an action
+that sends waits for the lock and counts as running, so each further one makes a new state: a build that scripts the
+transition's handler keeps such a walk finite.
 
 ### checkPurity
 

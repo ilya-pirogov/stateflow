@@ -2,7 +2,7 @@
  * The walk: it takes every move from each state it reaches, breadth first and then at random, and checks each step.
  * - a move (walk-types.ts): one of the subject's actions, a fact the walk sends with its sample, or an answer to a held
  *   call;
- * - a held call (held-calls.ts): a background handler's call that the walk holds open until a move answers it;
+ * - a held call: see held-calls.ts;
  * - at rest: a target with no action running, no call open and no transition pending.
  */
 import { declaredOutcomeNames, declaredTree, defineFact, listStates } from "@state-flow/core";
@@ -11,6 +11,7 @@ import { answerMoves, heldCallKey } from "./held-calls";
 import { inertPayload } from "./inert-boxes";
 import { printStates, statesOf } from "./print";
 import { type Route, run } from "./reach";
+import { answersLater } from "./stand-ins";
 import type { ListedOutcome, Move, Observed, WalkAction, WalkSamples, WalkSubject } from "./walk-types";
 
 /** The first check that failed and the moves from the first state that make it fail. */
@@ -24,8 +25,10 @@ interface Listed {
   /** The facts each variant has a row for, except those an action is named after, by its id "<state>.<variant>". */
   facts: Map<string, string[]>;
   /**
-   * The outcomes the walk answers each background handler with, by its id: those its own variant, or a state that
-   * declares no outcome of the name, has a row for, the rows the engine runs for it. One that has none is not here.
+   * The outcomes the walk answers each waiting handler with, by its id. One that has none is not here.
+   * - a transition handler: every outcome it declares;
+   * - a background handler: those its own variant, or a state that declares no outcome of the name, has a row for, the
+   *   rows the engine runs for it.
    */
   outcomes: Map<string, ListedOutcome[]>;
 }
@@ -62,9 +65,13 @@ function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): L
         [own, ...variants.filter(({ state }) => !declares.get(state)?.has(name))].some(({ outcomeRows }) =>
           outcomeRows.includes(name),
         );
+      // A transition handler answers with every outcome it declares: its kind ends the transition, whatever rows
+      // exist. A background handler answers with those a row takes.
       return own.handlers
-        .filter(({ on }) => on === "background")
-        .map(({ id, outcomes }) => [id, outcomes.filter(({ name }) => taken(name))] as const);
+        .filter(({ on }) => answersLater(on))
+        .map(
+          ({ id, on, outcomes }) => [id, outcomes.filter(({ name }) => on === "transition" || taken(name))] as const,
+        );
     })
     .filter(([, answered]) => answered.length > 0);
   const facts = variants.map(({ id, facts }) => [id, facts.filter((fact) => !Object.hasOwn(actions, fact))] as const);
@@ -127,9 +134,9 @@ function firstFailure<T extends object>(
   { object, begun, open, failed }: Observed<T>,
   path: string[],
 ): WalkFailure | null {
-  // Every action ended and `settled()` resolved, unless a background call the walk answers is open, for which an
-  // action may wait. A call the dummies leave open keeps its transition pending and fails here, unless its timeout
-  // falls within `stepTime`.
+  // Every action ended and `settled()` resolved, unless a call the walk holds is open, for which an action may wait. A
+  // call the dummies leave open that the walk does not hold, of a handler with no outcome to move by, keeps its
+  // transition pending and fails here, unless its timeout falls within `stepTime`.
   if (open.length === 0 && !begun.every(({ ended }) => ended)) {
     return { check: "settles", path };
   }
@@ -190,8 +197,8 @@ function reachedState<T extends object>(
     // - the subject's actions, in the order of Object.keys;
     // - each fact that a variant of its states has a row for, nested states' included, once, named by the fact's name
     //   and sent with its sample, except a fact an action is named after;
-    // - while a background handler's call is open, each outcome of it that its own variant or another state has a row
-    //   for, named "<handler id>:<outcome> at <node path>", a timedOut taken by moving the clock to it.
+    // - while a held call is open, each outcome the walk answers its handler with (see Listed), named
+    //   "<handler id>:<outcome> at <node path>", a timedOut taken by moving the clock to it.
     moves: [
       ...Object.entries(subject.actions),
       ...factMoves(object, listed, subject.samples),
@@ -245,8 +252,10 @@ function mulberry32(seed: number): () => number {
 /**
  * Walks `subject` with every declared handler of its objects standing in (see holdOn): breadth first to
  * `options.depth` moves, then `options.runs` random runs of `options.runLength` moves each from the first state. It
- * stops at the first failure; each step is checked as firstFailure says. A handler no move answers does nothing
- * (noOutcome), unless the build gives the object dummies. `walkPath(subject, failure.path)` fails alike.
+ * stops at the first failure; each step is checked as firstFailure says. It holds the call of each transition or
+ * background handler it moves by, whether its own stand-in or the object's dummies left it open. A dummy the build
+ * scripts answers by its script. Every other handler does nothing (noOutcome), or what the build's dummies do.
+ * `walkPath(subject, failure.path)` fails alike.
  *
  * Not seen:
  * - time and timers do not carry from a step to the next;
@@ -255,8 +264,8 @@ function mulberry32(seed: number): () => number {
  * - a running action is known by its name alone, so states whose running actions share their names count as one;
  * - while a call is open, the "settles" check waits for the next state at rest.
  *
- * @throws Error before the first step, naming each fact and background outcome it moves by that `subject.samples`
- *   has no sample for, even when the build's dummies answer no call with them
+ * @throws Error before the first step, naming each fact and outcome it moves by that `subject.samples` has no sample
+ *   for, even when the build's dummies script the handler
  */
 export async function walk<T extends object>(
   subject: WalkSubject<T>,

@@ -31,6 +31,16 @@ export const subject = {
     },
     close: { fact: () => defineSignal("close")() },
   },
+  // What the walk answers the transition handlers with.
+  samples: {
+    facts: {},
+    outcomes: {
+      loaded: { manifest: { url: "a", tracks: [] } },
+      noManifest: undefined,
+      opened: { socket: Box.of({ close() {} }) },
+      created: { producer: Box.of({ close() {}, pause() {}, resume() {} }) },
+    },
+  },
   invariants: {},
   stepTime: 0,
 };

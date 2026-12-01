@@ -250,6 +250,15 @@ it("walks the examples' session, whose producers are an Items of nested states, 
     build(flow) {
       const session = { media: { transport: transport.closed({ socket: null }), producers: producer.items() } };
       applyFlow(session, [media], () => {}, flow);
+      // Scripted, so the walk holds no call and reaches a fixed point. While a transition's call is held, each fact
+      // sent waits for the lock and runs, and a state's key counts each running action: the states would not end.
+      const world = dummies(session);
+      world.answer(transport.open.handlers.connect, (_args, answer) =>
+        answer.opened({ socket: Box.of({ close() {} }) }),
+      );
+      world.answer(producer.active.handlers.produce, (_args, answer) =>
+        answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
+      );
       return session;
     },
     definitions: [media],
@@ -265,6 +274,7 @@ it("walks the examples' session, whose producers are an Items of nested states, 
       },
       close: { fact: () => close() },
     },
+    samples: { facts: {}, outcomes: { opened: { socket: Box.of({}) }, created: { producer: Box.of({}) } } },
     invariants: { "no producer while idle": (s) => stateVar(s.media) === media.active || s.media.producers.size === 0 },
     stepTime: 0,
   };
@@ -414,7 +424,9 @@ it("runs a boxed value's method that reads a private field of its class, the sam
   };
   expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, states: 3 });
 });
-// A link whose go declares a transition into up, within the default 500 ms; its connect is the world.
+// A link whose go declares a transition into up, within the default 500 ms; its connect is the world. connect declares
+// no outcome: a dummy left open with nothing to move by keeps its transition pending, a world that never answers. With
+// an outcome, the walk would hold the call and answer it.
 const go = defineSignal("go");
 const link = defineState<{ n: number }>()
   .name("link")
@@ -423,7 +435,7 @@ const link = defineState<{ n: number }>()
   .variant("connecting", { transitional: true })
   .variant("up", {
     async: true,
-    handlers: { connect: { on: "transition", args: () => ({}), outcomes: { connected: ok() } } },
+    handlers: { connect: { on: "transition", args: () => ({}), outcomes: {} } },
   })
   .build();
 defineFlow(link.down, { signals: { go: (l) => StateResult.transition(link.up(l), link.connecting(l), link.down(l)) } });
@@ -498,15 +510,16 @@ it("stands in for every declared handler of the objects it builds: no implementa
         },
       },
     },
+    samples: { facts: {}, outcomes: { did: undefined } },
     invariants: {},
     stepTime: 0,
   };
-  // idle, then done, once the work's stand-in answered
-  expect(await walk(subject, bfs(2))).toMatchObject({ failure: null, states: 2 });
+  // idle; waiting with go running, once and twice; done, once the walk answered the work's held call
+  expect(await walk(subject, bfs(2))).toMatchObject({ failure: null, states: 4 });
   expect(world).toEqual([]);
 });
 
-it("answers the handlers its subject scripts through dummies: a scripted answer folds, an open call does not settle", async () => {
+it("answers the handlers its subject scripts through dummies: a scripted answer folds, and an unscripted call is the walk's to answer with its sample", async () => {
   const go = defineSignal("go");
   const job = defineState<{ n: number }>()
     .name("job")
@@ -539,11 +552,13 @@ it("answers the handlers its subject scripts through dummies: a scripted answer 
         },
       },
     },
+    samples: { facts: {}, outcomes: { did: { v: 7 } } },
     invariants: { "done holds the work's answer": (t) => String(stateVar(t.job)) !== "job.done" || t.job.n === 7 },
     stepTime: 0,
   });
   expect(await walk(subjectOf(true), bfs(2))).toMatchObject({ failure: null, states: 2 });
-  expect(await walk(subjectOf(false), bfs(2))).toMatchObject({ failure: { check: "settles", path: ["go"] } });
+  // idle; waiting with go running, once and twice; done with the sample's 7
+  expect(await walk(subjectOf(false), bfs(2))).toMatchObject({ failure: null, states: 4 });
 });
 
 // A task whose failed end reads the refusal's data, which a refusal with no data lacks, and whose poke is a muted
@@ -580,6 +595,7 @@ it("sees a reducer that throws on a dummy's refusal, and a muted dispatch whose 
       return target;
     },
     definitions: [task],
+    samples: { facts: {}, outcomes: { refused: undefined } },
     actions: {
       run: {
         call: async (t) => {
@@ -640,11 +656,14 @@ const lampSamples = {
   facts: { mains: { volts: 230 }, fitted: { fit: { bulb: standInBox<object>("bulb") } } },
   outcomes: { lit: { lumens: 800 }, burnt: undefined },
 };
-function lampSubject(samples: WalkSamples | undefined): WalkSubject<{ lamp: Infer<typeof lamp> }> {
+function lampSubject(samples: WalkSamples | undefined, withDummies = false): WalkSubject<{ lamp: Infer<typeof lamp> }> {
   return {
     build(flow) {
       const target = { lamp: { volts: 0, lumens: 0, bulb: null } };
       applyFlow(target, [lamp], () => {}, { ...flow, equalAnswers: "value" });
+      if (withDummies) {
+        dummies(target);
+      }
       return target;
     },
     definitions: [lamp],
@@ -978,4 +997,242 @@ it("answers no background outcome that only another state declaring its name has
   };
   // The first state, the empty panel, and the panel with the meter.
   expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, fixedPoint: true, states: 2 });
+});
+
+it("on dummies, moves by each outcome of an unscripted background handler that a row takes, as with no stand-in", async () => {
+  // The same steps as with no stand-in: the walk holds the call the dummy leaves open.
+  expect(await walk(lampSubject(lampSamples, true), bfs(2))).toMatchObject({ failure: null, steps: 10 });
+  const subject = lampSubject(lampSamples, true);
+  subject.invariants = { "never broken": (t) => String(stateVar(t.lamp)) !== "lamp.broken" };
+  expect((await walk(subject, bfs(3))).failure).toEqual({
+    check: "never broken",
+    path: ["plug", "lamp.warming.warm:burnt at lamp"],
+  });
+});
+
+// A phone whose dial declares a transition into connected. Its call, the transition handler, is the world: answered
+// puts in the line, busy ends the transition in its failed state, hungUp. hangUp, sent as an abort, ends the dialing.
+const dial = defineSignal("dial");
+const hangUp = defineSignal("hangUp");
+const phone = defineState<{ line: number }>()
+  .name("phone")
+  .signals({ dial, hangUp })
+  .variant("idle", { initial: true })
+  .variant("dialing", { transitional: true })
+  .variant("connected", {
+    async: true,
+    handlers: {
+      call: { on: "transition", args: () => ({}), outcomes: { answered: ok<{ line: number }>(), busy: rejected() } },
+    },
+  })
+  .variant("hungUp")
+  .build();
+defineFlow(phone.idle, {
+  signals: { dial: (p) => StateResult.transition(phone.connected(p), phone.dialing(p), phone.hungUp(p)) },
+});
+defineFlow(phone.dialing, { signals: { hangUp: (p) => phone.idle(p) } });
+defineFlow(phone.connected, { outcomes: { answered: (p, { line }) => ({ ...p, line }) } });
+const phoneSamples = { facts: {}, outcomes: { answered: { line: 7 }, busy: undefined } };
+/**
+ * A subject of the phone: with no stand-in of its own ("none"), on its dummies ("dummies"), or on dummies that script
+ * call to answer line 3 ("scripted").
+ */
+function phoneSubject(
+  world: "none" | "dummies" | "scripted",
+  samples: WalkSamples = phoneSamples,
+): WalkSubject<{ phone: Infer<typeof phone> }> {
+  return {
+    build(flow) {
+      const target = { phone: { line: 0 } };
+      applyFlow(target, [phone], () => {}, flow);
+      if (world !== "none") {
+        const stub = dummies(target);
+        if (world === "scripted") {
+          stub.answer(phone.connected.handlers.call, (_args, answer) => answer.answered({ line: 3 }));
+        }
+      }
+      return target;
+    },
+    definitions: [phone],
+    actions: {
+      dial: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(dial()).done();
+        },
+      },
+    },
+    samples,
+    invariants: {},
+    stepTime: 0,
+  };
+}
+/** An invariant that fails once the phone is in `variant`. */
+const never = (variant: string) => ({
+  [`never ${variant}`]: (t: { phone: Infer<typeof phone> }) => String(stateVar(t.phone)) !== `phone.${variant}`,
+});
+/** Checks that a walk of the phone on `world` reaches the pending transition and each of its ends, by these paths. */
+async function expectEachEnd(world: "none" | "dummies"): Promise<void> {
+  for (const [variant, path] of [
+    ["dialing", ["dial"]],
+    ["connected", ["dial", "phone.connected.call:answered at phone"]],
+    ["hungUp", ["dial", "phone.connected.call:busy at phone"]],
+  ] as const) {
+    const subject = { ...phoneSubject(world), invariants: never(variant) };
+    expect((await walk(subject, bfs(2))).failure, variant).toEqual({ check: `never ${variant}`, path });
+  }
+}
+
+it("holds a transition handler's call and moves by each outcome it declares: the transition pending, its next state by ok and its failed state by rejected", async () => {
+  await expectEachEnd("none");
+});
+
+it("on dummies, holds the call of an unscripted transition handler as with no stand-in", async () => {
+  await expectEachEnd("dummies");
+});
+
+it("reaches a transition's timeout by the clock, as before: a step whose stepTime passes it ends the transition in its failed state", async () => {
+  for (const world of ["none", "dummies"] as const) {
+    // A transition's timeout is 500 ms unless its row says otherwise.
+    const subject = { ...phoneSubject(world), stepTime: 500, invariants: never("hungUp") };
+    expect((await walk(subject, bfs(2))).failure, world).toEqual({ check: "never hungUp", path: ["dial"] });
+    // idle and hungUp: the timeout aborted the held call, so no answer move is left.
+    expect(await walk({ ...subject, invariants: {} }, bfs(3)), world).toMatchObject({
+      failure: null,
+      fixedPoint: true,
+      states: 2,
+    });
+  }
+});
+
+it("ends an accepted abort of a held transition within its step: the walk answers an aborted call, as a handler that stops on its AbortSignal", async () => {
+  for (const world of ["none", "dummies"] as const) {
+    const subject = phoneSubject(world);
+    subject.actions["hang up"] = { call: (t) => dispatch(t, hangUp(), { abort: true }).done() };
+    expect((await walk(subject, bfs(3))).failure, world).toBeNull();
+  }
+});
+
+it("answers a transition handler's ok outcome with its sample, which its row folds, and refuses to start without it, naming the outcome", async () => {
+  const subject = {
+    ...phoneSubject("none"),
+    invariants: { "the line is never 7": (t: { phone: { line: number } }) => t.phone.line !== 7 },
+  };
+  expect((await walk(subject, bfs(2))).failure).toEqual({
+    check: "the line is never 7",
+    path: ["dial", "phone.connected.call:answered at phone"],
+  });
+  let builds = 0;
+  const unsampled = phoneSubject("none", { facts: {}, outcomes: { busy: undefined } });
+  const build = unsampled.build;
+  unsampled.build = (flow) => {
+    builds += 1;
+    return build(flow);
+  };
+  await expect(walk(unsampled, bfs(2))).rejects.toThrow(/^walk: the subject gives no sample for the outcome answered$/);
+  expect(builds).toBe(0);
+});
+
+it("gives no move for a waiting handler its dummies script: it answers by its script", async () => {
+  // idle, then connected on line 3 at once; dial from connected changes nothing.
+  expect(await walk(phoneSubject("scripted"), bfs(3))).toMatchObject({
+    failure: null,
+    fixedPoint: true,
+    states: 2,
+    steps: 3,
+  });
+});
+
+it("on dummies, sees an enter handler's scripted data in the state and moves by an unscripted background handler's outcomes in one walk", async () => {
+  // An oven: entering baking lights its lamp, which the dummies script, and bakes in the background, which they do not.
+  const start = defineSignal("start");
+  const oven = defineState<{ watts: number }>()
+    .name("oven")
+    .signals({ start })
+    .variant("off", { initial: true })
+    .variant("baking", {
+      handlers: {
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok<{ watts: number }>() } },
+        bake: { on: "background", args: () => ({}), outcomes: { baked: ok() } },
+      },
+    })
+    .variant("done")
+    .build();
+  defineFlow(oven.off, { signals: { start: (o) => oven.baking(o) } });
+  defineFlow(oven.baking, { outcomes: { lit: (o, { watts }) => ({ ...o, watts }), baked: (o) => oven.done(o) } });
+  const subject: WalkSubject<{ oven: Infer<typeof oven> }> = {
+    build(flow) {
+      const target = { oven: { watts: 0 } };
+      applyFlow(target, [oven], () => {}, flow);
+      dummies(target).answer(oven.baking.handlers.light, (_args, answer) => answer.lit({ watts: 900 }));
+      return target;
+    },
+    definitions: [oven],
+    actions: {
+      // done() waits for the fold of bake: awaited with the lock released.
+      start: {
+        call: async (t) => {
+          const send = await lock(t);
+          const done = send(start()).done();
+          await send[Symbol.asyncDispose]();
+          await done;
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: { baked: undefined } },
+    invariants: {
+      "a baking oven holds the scripted watts": (t) =>
+        String(stateVar(t.oven)) !== "oven.baking" || t.oven.watts === 900,
+      "never done": (t) => String(stateVar(t.oven)) !== "oven.done",
+    },
+    stepTime: 0,
+  };
+  expect((await walk(subject, bfs(3))).failure).toEqual({
+    check: "never done",
+    path: ["start", "oven.baking.bake:baked at oven"],
+  });
+});
+
+it("while a transition's call is held, counts the action that sent as running in the state's key and ends it after the answer move, so the check settles does not fail meanwhile", async () => {
+  // idle; dialing with dial running; dialing with dial running twice, the second waiting for the lock; connected and
+  // hungUp, each at rest once the answer ended both dials.
+  expect(await walk(phoneSubject("none"), bfs(2))).toMatchObject({ failure: null, states: 5 });
+  expect((await walk(phoneSubject("none"), bfs(4))).failure).toBeNull();
+});
+
+it("answers at once a transition handler that declares no outcome, as before: the walk holds no call of it", async () => {
+  const go = defineSignal("go");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", { async: true, handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } } })
+    .build();
+  defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  const subject: WalkSubject<{ job: Infer<typeof job> }> = {
+    build(flow) {
+      const target = { job: { n: 0 } };
+      applyFlow(target, [job], () => {}, flow);
+      return target;
+    },
+    definitions: [job],
+    actions: {
+      go: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(go()).done();
+        },
+      },
+    },
+    invariants: { "never done": (t) => String(stateVar(t.job)) !== "job.done" },
+    stepTime: 0,
+  };
+  expect((await walk(subject, bfs(2))).failure).toEqual({ check: "never done", path: ["go"] });
+});
+
+it("runs a path through a transition's answer move alone, and fails alike", async () => {
+  const subject = { ...phoneSubject("none"), invariants: never("hungUp") };
+  const { failure } = await walk(subject, bfs(2));
+  expect(await walkPath(subject, ["dial", "phone.connected.call:busy at phone"])).toEqual(failure);
 });

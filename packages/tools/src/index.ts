@@ -9,8 +9,8 @@
  *   scripts it.
  * - fake value: what a DisposableBox holds in place of a world object a test does not have (standInBox, replay).
  * - telling: one time something is told to a tap (a dispatch, a step's end).
- * - held call: a background handler's call that a tool's stand-in leaves open, to answer it from a move of the walk or
- *   a step of a record (held-calls.ts, HeldCall).
+ * - held call: a transition or a background handler's call that the walk holds open, to answer it from a move, or a
+ *   background handler's that replay holds, to answer it from a step of a record (held-calls.ts, HeldCall).
  * - at rest: a target with no action running, no call open and no transition pending.
  * The engine's words (target, node, row, fold, moment, step and the engine's own) are defined at the top of the core's
  * src/index.ts.

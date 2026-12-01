@@ -62,7 +62,7 @@ function startAction<T extends object>(
 
 /**
  * Runs a step along `route`: a new object started from its rest states (see inertStates), on a TestClock of its own,
- * takes its moves in order, the clock advanced `subject.stepTime` ms after each. A background handler that `outcomes`
+ * takes its moves in order, the clock advanced `subject.stepTime` ms after each. A waiting handler that `outcomes`
  * lists by its id holds its call (see holdOn). What it sets up to stand in and to listen stays in `scope` until the
  * step is checked: an invariant runs the object's own code, which may send, and the object's handlers must still be
  * stood in for then.
@@ -120,6 +120,5 @@ export async function run<T extends object>(
     }
     await clock.advance(subject.stepTime);
   }
-  const open = [...held.values()].filter(({ signal }) => !signal.aborted);
-  return { object, begun, open, failed: failed.has(object) };
+  return { object, begun, open: [...held.values()], failed: failed.has(object) };
 }

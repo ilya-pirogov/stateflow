@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `listStates()` lists `holds` as a list of state names by prop, `{ driver: ["webrtc", "hls"] }`, where it gave one
   name. `flowReport` writes a `holds` line per listed state, and `drawStates` names them in one line,
   `holds webrtc or hls in driver`.
+- Tools: `walk` moves by a transition handler's outcomes. It holds the handler's call open and offers each outcome
+  the handler declares as a move, `<handler id>:<outcome> at <node path>`, so it reaches the transition pending and
+  each of its ends, the failed state included. Each of those outcomes needs a sample in `samples`, or the walk refuses
+  to start. A walk over a flow with a declared transition therefore takes more states. A held call that the engine
+  aborts is answered at once, so an accepted abort of a pending transition ends within its step.
 
 ### Added
 
@@ -25,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a state that declares a name takes no other node's outcome of it; a state that declares none of that name takes
   whichever answered. The walk answers such outcomes with one sample of the name.
 - `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
+- Tools: `walk` on dummies. A call that a target's dummies leave open, of an unscripted transition or background
+  handler the walk moves by, is held by the walk and answered by its moves, as on a target with no stand-in. A scripted
+  handler answers by its script and gives no move; a call the test resolves through `pending` gives none afterwards.
 
 ### Fixed
 

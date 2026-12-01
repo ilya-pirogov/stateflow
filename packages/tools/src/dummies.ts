@@ -11,6 +11,7 @@ import {
   noOutcome,
   replaceHandlers,
 } from "@state-flow/core";
+import { holdCall } from "./held-calls";
 import { answersLater, type Factories } from "./stand-ins";
 
 /** The arguments an implementation of `R` gets. */
@@ -20,10 +21,7 @@ type AnswerOf<R extends HandlerRef> = Awaited<ReturnType<Implementation<R>>>;
 /** A script as the dummies keep it, whatever the declaration it was typed by. */
 type Script = (args: object, answer: Factories) => unknown;
 
-/**
- * One call of a transition or a background handler that has not been answered. Unlike a held call (held-calls.ts),
- * it may be a transition handler's, and the test answers it.
- */
+/** One call of a transition or a background handler that has not been answered. */
 interface OpenCall<R extends HandlerRef> {
   readonly args: ArgsOf<R>;
   /**
@@ -44,7 +42,7 @@ interface OpenCall<R extends HandlerRef> {
  * - Unscripted, at a moment that answers at once (enter, update, exit, call, commit), a dummy does nothing: the step
  *   goes on, and its result records no outcome of the handler (see noOutcome).
  * - Unscripted, at a moment that waits (transition, background), it leaves its call open until the test resolves it
- *   (`pending`).
+ *   (`pending`), or a walk answers it: by a move, or at once when the engine aborts it.
  * - Scripted, at either, it answers what the script picks, at once.
  * - A script that throws is a handler that threw. The engine checks an answer as it checks an implementation's.
  */
@@ -77,7 +75,7 @@ export function dummies(target: object): Dummies {
   const called = new Map<string, object[]>();
   // Each open call, oldest first, with its handler's id; resolving a call deletes it.
   const open = new Map<OpenCall<HandlerRef>, string>();
-  const standIns = replaceHandlers(target, (handler, { on }) => (args, tools) => {
+  const standIns = replaceHandlers(target, (handler, { on, path }) => (args, tools) => {
     const { answer } = tools as { readonly answer: Factories };
     called.set(handler.id, [...(called.get(handler.id) ?? []), args]);
     const script = scripts.get(handler.id);
@@ -88,12 +86,14 @@ export function dummies(target: object): Dummies {
       return Promise.resolve(script(args, answer));
     }
     return new Promise((settle) => {
+      // A walk may hold the call too (see holdCall). The first answer, the test's or a move's, ends it for both.
+      const answerCall = holdCall(target, handler.id, path, tools, (answered) => {
+        open.delete(call);
+        settle(answered);
+      });
       const call: OpenCall<HandlerRef> = {
         args,
-        resolve: (pick) => {
-          open.delete(call);
-          settle(pick(answer as Answers<HandlerRef>));
-        },
+        resolve: (pick) => answerCall(pick(answer as Answers<HandlerRef>)),
       };
       open.set(call, handler.id);
     });

@@ -1,9 +1,7 @@
 /**
  * What the tools that stand in for a target's declared handlers share.
  * - a stand-in: what the engine runs in place of every declared handler's implementation on one target while
- *   replaceHandlers keeps it in force;
- * - a held call (held-calls.ts, HeldCall): the walk's and the replay's, a background handler's call held open for an
- *   answer from a move or a record.
+ *   replaceHandlers keeps it in force.
  */
 import { addFlowTap, listHandlers, type Moment, noOutcome, replaceHandlers } from "@state-flow/core";
 

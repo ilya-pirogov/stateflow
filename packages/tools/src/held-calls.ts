@@ -1,17 +1,18 @@
 /**
- * The walk's stand-ins and the calls they hold. A held call is a background handler's call that the walk leaves open
- * until a move answers it, with one of the outcomes a row takes; every other declared handler's stand-in does nothing.
+ * The walk's stand-ins and the calls they hold. A held call is a waiting handler's call (a transition or a background
+ * handler's) that the walk leaves open until a move answers it, with one of the outcomes it moves by. The walk holds it
+ * whoever left it open: its own stand-in, or a target's dummies (dummies.ts), through holdCall. Every other declared
+ * handler's stand-in does nothing.
  */
-import { replaceHandlers } from "@state-flow/core";
+import { noOutcome, replaceHandlers } from "@state-flow/core";
 import { advanceUntil, type TestClock } from "./clock";
 import { inertPayload } from "./inert-boxes";
 import { type Factories, hasStandIn, nothingFor } from "./stand-ins";
 import type { Answer, ListedOutcome, Move, WalkSamples } from "./walk-types";
 
 /**
- * A background handler's call that the walk or replay holds open, to answer it from its own moves or record: its answer
- * factories, its AbortSignal, which tells when the engine ended it, and `settle`, which answers it. Unlike a dummy's
- * OpenCall (dummies.ts), it is a background handler's only, and the tool answers it, not the test.
+ * A waiting handler's call that the walk or replay holds open, to answer it from its own moves or record: its answer
+ * factories, its AbortSignal, which tells when the engine ended it, and `settle`, which answers it.
  */
 export interface HeldCall {
   readonly answer: Factories;
@@ -19,7 +20,7 @@ export interface HeldCall {
   readonly settle: (answered: unknown) => void;
 }
 
-/** A background handler's call that the walk holds open on the node `path` until a move answers it with one of
+/** A waiting handler's call that the walk holds open on the node `path` until a move answers it with one of
  * `outcomes`. */
 export interface WalkCall extends HeldCall {
   handler: string;
@@ -47,40 +48,80 @@ export function answerMoves(call: WalkCall): Array<[string, Answer]> {
   });
 }
 
+/** What a step of the walk holds, shared by every target it walks: the outcomes it moves by, by handler id, and its
+ * held calls. */
+interface Holding {
+  outcomes: ReadonlyMap<string, ListedOutcome[]>;
+  held: Map<string, WalkCall>;
+}
+
+/** By target, what the step that walked it last holds (holdOn records it). */
+const holdings = new WeakMap<object, Holding>();
+
 /**
- * Stands in for every declared handler of `target` (see replaceHandlers): a background handler that `outcomes` lists,
- * by its id, holds its call in `held`, under its key (see heldCallKey); every other one does nothing (see
- * nothingFor). Returns what ends it; or undefined, changing nothing, when a stand-in is in force on `target` already
- * (see hasStandIn): the subject's dummies, or this step's own stand-in, set when the build sent to the object.
+ * Makes a held call of a waiting handler's call on `target` when the step holds its outcomes there, as holdOn recorded
+ * for `target` in this step. `tools` is what the engine gave the call, `settle` what answers it. Returns what answers
+ * the call from then on: `settle`, after the walk lets go of the call, so a call answered from either side gives no
+ * move afterwards. Returns `settle` itself when the walk holds no call of the handler.
+ */
+export function holdCall(
+  target: object,
+  handler: string,
+  path: string,
+  tools: object,
+  settle: (answered: unknown) => void,
+): (answered: unknown) => void {
+  const holding = holdings.get(target);
+  const outcomes = holding?.outcomes.get(handler);
+  if (holding === undefined || outcomes === undefined) {
+    return settle;
+  }
+  const key = heldCallKey(handler, path);
+  // A cast: the engine gives a transition and a background handler both.
+  const { answer, signal } = tools as { readonly answer: Factories; readonly signal: AbortSignal };
+  const call: WalkCall = {
+    handler,
+    path,
+    outcomes,
+    answer,
+    signal,
+    settle: (answered) => {
+      // A later call of the handler on the node may hold the key by now: a background handler restarted.
+      if (holding.held.get(key) === call) {
+        holding.held.delete(key);
+      }
+      settle(answered);
+    },
+  };
+  holding.held.set(key, call);
+  // The engine aborts a call whose answer it no longer takes, and an accepted abort waits for a transition's work until
+  // its timeout. So the walk answers an aborted call at once, as a handler that stops on its AbortSignal.
+  signal.addEventListener("abort", () => call.settle(noOutcome));
+  return call.settle;
+}
+
+/**
+ * Records for `target` that this step holds the calls of the waiting handlers `outcomes` lists by id, in `held` under
+ * their keys (see holdCall, heldCallKey). Then stands in for every declared handler of `target` (see replaceHandlers):
+ * a listed handler's stand-in leaves its call open for holdCall, every other one does nothing (see nothingFor). Returns
+ * what ends the stand-in. When a stand-in is in force on `target` already (see hasStandIn), it sets none and returns
+ * undefined: the subject's dummies hold their calls through holdCall, and a stand-in the subject set itself never
+ * calls holdCall, so it gives the walk no call.
  */
 export function holdOn(
   target: object,
   outcomes: ReadonlyMap<string, ListedOutcome[]>,
   held: Map<string, WalkCall>,
 ): Disposable | undefined {
+  holdings.set(target, { outcomes, held });
   if (hasStandIn(target)) {
     return undefined;
   }
-  return replaceHandlers(target, (handler, { on, path }) => {
-    const answered = outcomes.get(handler.id);
-    if (answered === undefined) {
-      return nothingFor(on);
-    }
-    return (_args, tools) => {
-      // A cast: only a background handler has outcomes listed, and the engine gives it both.
-      const { answer, signal } = tools as { readonly answer: Factories; readonly signal: AbortSignal };
-      return new Promise((settle) =>
-        held.set(heldCallKey(handler.id, path), {
-          handler: handler.id,
-          path,
-          outcomes: answered,
-          answer,
-          signal,
-          settle,
-        }),
-      );
-    };
-  });
+  return replaceHandlers(target, (handler, { on, path }) =>
+    outcomes.has(handler.id)
+      ? (_args, tools) => new Promise((settle) => holdCall(target, handler.id, path, tools, settle))
+      : nothingFor(on),
+  );
 }
 
 /**
@@ -96,9 +137,8 @@ export async function answerHeld(
   samples: WalkSamples | undefined,
 ): Promise<void> {
   // A cast: a move names a call open where the move was taken, and the same moves from the same start leave the same
-  // calls open.
+  // calls open. Answered or aborted, the call leaves `held` by itself (see holdCall).
   const call = held.get(answers) as WalkCall;
-  held.delete(answers);
   if (outcome.timeoutMs === undefined) {
     // A cast: a move answers with an outcome its call's handler declares, so the call has that factory.
     call.settle((call.answer[outcome.name] as Factories[string])(inertPayload(samples?.outcomes[outcome.name])));

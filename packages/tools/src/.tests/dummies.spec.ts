@@ -5,15 +5,17 @@ import {
   defineSignal,
   defineState,
   dispatch,
+  type InstanceOf,
   ignored,
   isIn,
+  lock,
   ok,
   ResultKind,
   rejected,
   StateResult,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
-import { dummies, standInBox, TestClock } from "..";
+import { type Dummies, dummies, standInBox, TestClock, type WalkSubject, walk } from "..";
 
 /**
  * The dummies of a target: one for every handler its flow declares, so a product written before its handlers runs on
@@ -191,6 +193,69 @@ describe("dummies", () => {
     }
 
     expect(() => dispatch(k, signals.dropLid())).toThrow("[SF103]");
+  });
+
+  /**
+   * A walk of the kettle on its dummies, whose actions are "switch on", which sends boil under the lock, and those
+   * `actions` adds, each given the kettle's dummies.
+   */
+  function kettleWalk(
+    actions: Record<string, (world: Dummies) => unknown>,
+    invariant: (k: { kettle: InstanceOf<typeof kettle> }, world: Dummies) => boolean,
+  ): WalkSubject<{ kettle: InstanceOf<typeof kettle> }> {
+    const worlds = new WeakMap<object, Dummies>();
+    const worldOf = (k: object) => worlds.get(k) as Dummies;
+    return {
+      build(flow) {
+        const target = { kettle: kettle.cold({ temp: 20, lid: null }) };
+        applyFlow(target, [kettle], () => {}, { ...flow, logHandlers: [() => {}] });
+        worlds.set(target, dummies(target));
+        return target;
+      },
+      definitions: [kettle],
+      actions: {
+        "switch on": {
+          call: async (k) => {
+            await using send = await lock(k);
+            await send(signals.boil()).done();
+          },
+        },
+        ...Object.fromEntries(Object.entries(actions).map(([name, act]) => [name, { call: (k) => act(worldOf(k)) }])),
+      },
+      samples: { facts: {}, outcomes: { boiled: { temp: 100 }, dry: undefined, cooled: { temp: 30 } } },
+      invariants: { invariant: (k) => invariant(k, worldOf(k)) },
+      stepTime: 0,
+    };
+  }
+  const walkTo = (depth: number) => ({ depth, runs: 0, runLength: 0, seed: 1 });
+
+  it("a call a walk holds stays listed under pending until the walk answers it", async () => {
+    // boil's call is open while heating, cool's while hot: one each, and none elsewhere.
+    const listed = (k: { kettle: InstanceOf<typeof kettle> }, world: Dummies) => {
+      const openBoils = isIn(k.kettle, "heating") ? 1 : 0;
+      const openCools = isIn(k.kettle, "hot") ? 1 : 0;
+      return world.pending(boil).length === openBoils && world.pending(cool).length === openCools;
+    };
+    expect(await walk(kettleWalk({}, listed), walkTo(3))).toMatchObject({ failure: null });
+  });
+
+  it("a call the subject resolves through pending gives the walk no move afterwards", async () => {
+    // The 17 steps:
+    // - the first;
+    // - from cold: "switch on" and "boil to 90";
+    // - from heating with "switch on" running, once and twice: "switch on", "boil to 90", boiled and dry;
+    // - from hot at 100 and at 90, with cool open: "switch on", "boil to 90" and cooled.
+    // Were boil's call still held at 90, its answers would add moves.
+    const boilTo90 = (world: Dummies) => world.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 90 }));
+    expect(
+      await walk(
+        kettleWalk({ "boil to 90": boilTo90 }, () => true),
+        walkTo(3),
+      ),
+    ).toMatchObject({
+      failure: null,
+      steps: 17,
+    });
   });
 
   it("standInBox stands for a world object a state holds and counts how often the engine disposed it", () => {
