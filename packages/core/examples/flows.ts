@@ -18,7 +18,13 @@ export const subject = {
   },
   definitions,
   actions: {
-    open: { fact: () => defineSignal("open")() },
+    // Opening is a command: told again after an attempt that failed, it starts again, so it is a call that sends once.
+    open: {
+      call: async (target: object) => {
+        await using send = await lock(target);
+        await send(defineSignal("open")()).done();
+      },
+    },
     "add cam": {
       fact: () => defineSignal<Record<string, unknown>>("addProducer")({ key: "cam", track: Box.of({ id: "cam" }) }),
     },

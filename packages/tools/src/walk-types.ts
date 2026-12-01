@@ -22,7 +22,9 @@ export type WalkAction<T> =
   | { call(object: T): unknown; stale?: never }
   | { fact(object: T): Signal | null; stale?: boolean };
 
-/** An outcome the walk answers a waiting handler with, as listStates lists it: a timedOut with its deadline. */
+/** An outcome the walk answers a waiting handler with, as listStates lists it: a timedOut with its deadline. Also the
+ * walk's own entry for a transition's deadline (see deadline in walk.ts). The walk reads only whether `timeoutMs` is
+ * there. */
 export type ListedOutcome = { name: string; timeoutMs?: number };
 
 /** A move that answers the held call whose key is `answers` (see heldCallKey) with `outcome`. */

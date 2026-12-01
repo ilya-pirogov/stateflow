@@ -26,7 +26,8 @@ interface Listed {
   facts: Map<string, string[]>;
   /**
    * The outcomes the walk answers each waiting handler with, by its id. One that has none is not here.
-   * - a transition handler: every outcome it declares;
+   * - a transition handler: every outcome it declares, and the silence that lasts to its transition's deadline (see
+   *   deadline);
    * - a background handler: those its own variant, or a state that declares no outcome of the name, has a row for, the
    *   rows the engine runs for it.
    */
@@ -50,6 +51,14 @@ interface Reached<T> extends Route<T> {
  */
 const firstStepNoOp: Route<never> = { restStates: {}, replayMoves: [["", { call() {} }]] };
 
+/**
+ * The walk's own entry among a transition handler's outcomes: the world stays silent until the transition's deadline,
+ * where the engine ends the call. A row gives that deadline when it declares the transition, so no definition lists
+ * it: the entry has no time to give, and the walk reads only that `timeoutMs` is there (see answerHeld). Each handler
+ * of one transition whose call is held offers it, and they take the same step.
+ */
+const deadline: ListedOutcome = { name: "(deadline)", timeoutMs: Number.POSITIVE_INFINITY };
+
 /** What the walk takes from the subject's definitions (see listStates and Listed). */
 function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): Listed {
   const variants = listStates(definitions).flatMap((state) =>
@@ -70,16 +79,19 @@ function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): L
       return own.handlers
         .filter(({ on }) => answersLater(on))
         .map(
-          ({ id, on, outcomes }) => [id, outcomes.filter(({ name }) => on === "transition" || taken(name))] as const,
+          ({ id, on, outcomes }) =>
+            [id, on, outcomes.filter(({ name }) => on === "transition" || taken(name))] as const,
         );
     })
-    .filter(([, answered]) => answered.length > 0);
+    .filter(([, , answered]) => answered.length > 0)
+    .map(([id, on, answered]) => [id, on === "transition" ? [...answered, deadline] : answered] as const);
   const facts = variants.map(({ id, facts }) => [id, facts.filter((fact) => !Object.hasOwn(actions, fact))] as const);
   return { facts: new Map(facts), outcomes: new Map(outcomes) };
 }
 
 /**
- * Checks that `samples` has a sample for each fact and each outcome of `listed`, a timedOut apart.
+ * Checks that `samples` has a sample for each fact and each outcome of `listed`, a timedOut and a transition's
+ * deadline apart.
  * @throws Error naming each one it has none for
  */
 function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcomes: {} }): void {
@@ -167,7 +179,9 @@ function firstFailure<T extends object>(
  * no call is open and every action ended (see "settles").
  */
 function keyOf<T extends object>({ object, begun, open }: Observed<T>): string {
-  const running = begun.filter(({ ended }) => !ended).map(({ name }) => name);
+  // Each name once, in the order the actions started: while a held transition keeps the lock, an action sent again
+  // waits behind the first, and a key that counted each would tell no end of states apart.
+  const running = [...new Set(begun.filter(({ ended }) => !ended).map(({ name }) => name))];
   return JSON.stringify([printStates(object), open.map(({ handler, path }) => heldCallKey(handler, path)), running]);
 }
 
@@ -261,7 +275,8 @@ function mulberry32(seed: number): () => number {
  * - time and timers do not carry from a step to the next;
  * - a boxed value is one value for every object started from a state that holds it. An action that changes it
  *   changes it for all, so its path may not fail alone. The engine never disposes it;
- * - a running action is known by its name alone, so states whose running actions share their names count as one;
+ * - a running action is known by its name alone, once however often it runs, so states whose running actions share
+ *   their names count as one;
  * - while a call is open, the "settles" check waits for the next state at rest.
  *
  * @throws Error before the first step, naming each fact and outcome it moves by that `subject.samples` has no sample

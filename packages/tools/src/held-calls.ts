@@ -126,9 +126,9 @@ export function holdOn(
 
 /**
  * Takes an answer move: answers its held call with its outcome, the outcome's sample as its data (see inertPayload).
- * The engine answers a timedOut itself, on the background handler's own timer. So for one, it advances `clock` from
- * one timer to the next until the engine has answered. Each earlier timer of the object runs on the way, another
- * handler's deadline included.
+ * The engine answers a timedOut itself, on the background handler's own timer, and ends a transition handler's call at
+ * the transition's deadline. So for either, it advances `clock` from one timer to the next until the engine has ended
+ * the call. Each earlier timer of the object runs on the way, another handler's deadline included.
  */
 export async function answerHeld(
   { answers, outcome }: Answer,

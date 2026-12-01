@@ -16,7 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the handler declares as a move, `<handler id>:<outcome> at <node path>`, so it reaches the transition pending and
   each of its ends, the failed state included. Each of those outcomes needs a sample in `samples`, or the walk refuses
   to start. A walk over a flow with a declared transition therefore takes more states. A held call that the engine
-  aborts is answered at once, so an accepted abort of a pending transition ends within its step.
+  aborts is answered at once, so an accepted abort of a pending transition ends within its step. One more move per
+  held call of a transition handler, `<handler id>:(deadline) at <node path>`, moves the clock to the transition's
+  deadline, so one walk reaches the timeout end too. A signal sent as a fact that starts a transition again after a
+  failed attempt now fails "a repeated or stale fact changes nothing": send it from a call.
+- Tools: the key of a walked state names a running action once, however often it runs. An action sent again behind a
+  held transition's lock no longer makes a new state each time, so such a walk reaches a fixed point.
 - On a send that waits only for background handlers, `expect()` now checks the send's own kind at once, and `done()`
   still checks the final result. An expected kind the send's own result does not have throws at the call, where it
   threw at `done()`, or never when `done()` was not called. A kind only the final result has is expected on it:

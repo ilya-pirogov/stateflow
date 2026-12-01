@@ -2231,6 +2231,9 @@ moves by, answered with its sample:
 
 - every outcome a transition handler declares: its kind ends the transition at its next or its failed state, whatever
   rows exist;
+- for a transition handler that declares an outcome, the silence that lasts to the transition's deadline,
+  `<handler id>:(deadline) at <node path>`, taken by moving the clock until the engine ends the call, with no sample;
+  each earlier timer of the object runs on the way;
 - each outcome of a background handler that its own variant, or a state that does not declare that name, has a row
   for, a timedOut by moving the clock to it.
 
@@ -2250,10 +2253,12 @@ first that fails: "settles" (every action ended and `settled()` resolved, unless
 fact changes nothing", then each invariant by its name. A throw outside the actions fails as "nothing throws outside
 the action". `failure.path` is the moves from the first state; breadth first, a shortest one. `walkPath(subject, path)`
 runs that path alone and fails alike. Limits: time and timers do not carry from a step to the next; a boxed value is
-one value for every object started from a state that holds it; a running action is told by its name alone; while a
-call is open the "settles" check waits for the next state at rest; and while a transition's call is held, an action
-that sends waits for the lock and counts as running, so each further one makes a new state: a build that scripts the
-transition's handler keeps such a walk finite.
+one value for every object started from a state that holds it; a running action is told by its name alone, once
+however often it runs (while a transition's call is held, an action that sends waits for the lock and counts as
+running); and while a call is open the "settles" check waits for the next state at rest.
+
+A signal that starts a transition again after a failed attempt (a refusal, or the deadline) fails "a repeated or
+stale fact changes nothing" when sent as a fact: send it from a call.
 
 ### checkPurity
 

@@ -250,20 +250,17 @@ it("walks the examples' session, whose producers are an Items of nested states, 
     build(flow) {
       const session = { media: { transport: transport.closed({ socket: null }), producers: producer.items() } };
       applyFlow(session, [media], () => {}, flow);
-      // Scripted, so the walk holds no call and reaches a fixed point. While a transition's call is held, each fact
-      // sent waits for the lock and runs, and a state's key counts each running action: the states would not end.
-      const world = dummies(session);
-      world.answer(transport.open.handlers.connect, (_args, answer) =>
-        answer.opened({ socket: Box.of({ close() {} }) }),
-      );
-      world.answer(producer.active.handlers.produce, (_args, answer) =>
-        answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
-      );
       return session;
     },
     definitions: [media],
     actions: {
-      open: { fact: () => open() },
+      // told again after an attempt that failed, an opening starts again: a command, sent once from a call
+      open: {
+        call: async (s) => {
+          await using send = await lock(s);
+          await send(open()).done();
+        },
+      },
       "add cam": { fact: () => addProducer({ key: "cam", track: Box.of({ id: "cam" }) }) },
       // told again, a removal commits a new collection: a command, sent once from a call
       "remove cam": {
@@ -278,8 +275,10 @@ it("walks the examples' session, whose producers are an Items of nested states, 
     invariants: { "no producer while idle": (s) => stateVar(s.media) === media.active || s.media.producers.size === 0 },
     stepTime: 0,
   };
-  // idle, active with no producer, active with cam
-  expect(await walk(subject, bfs(6))).toMatchObject({ failure: null, fixedPoint: true, states: 3 });
+  // Four states at rest: idle, active with no producer, active with cam, and active with cam failed by its deadline.
+  // The other 43 have a call held (the transport's opening, a producer's creation), each with the actions that wait
+  // behind it, by name. The farthest is 7 moves from the first.
+  expect(await walk(subject, bfs(8))).toMatchObject({ failure: null, fixedPoint: true, states: 47 });
 });
 
 // A list of tracks: a keyed set of nested states, each holding the world's source in a DisposableBox, which its parser
@@ -514,8 +513,8 @@ it("stands in for every declared handler of the objects it builds: no implementa
     invariants: {},
     stepTime: 0,
   };
-  // idle; waiting with go running, once and twice; done, once the walk answered the work's held call
-  expect(await walk(subject, bfs(2))).toMatchObject({ failure: null, states: 4 });
+  // idle; waiting with go running, once however often go was sent; done, once the walk answered the work's held call
+  expect(await walk(subject, bfs(2))).toMatchObject({ failure: null, states: 3 });
   expect(world).toEqual([]);
 });
 
@@ -557,8 +556,8 @@ it("answers the handlers its subject scripts through dummies: a scripted answer 
     stepTime: 0,
   });
   expect(await walk(subjectOf(true), bfs(2))).toMatchObject({ failure: null, states: 2 });
-  // idle; waiting with go running, once and twice; done with the sample's 7
-  expect(await walk(subjectOf(false), bfs(2))).toMatchObject({ failure: null, states: 4 });
+  // idle; waiting with go running, once however often go was sent; done with the sample's 7
+  expect(await walk(subjectOf(false), bfs(2))).toMatchObject({ failure: null, states: 3 });
 });
 
 // A task whose failed end reads the refusal's data, which a refusal with no data lacks, and whose poke is a muted
@@ -1105,6 +1104,14 @@ it("reaches a transition's timeout by the clock, as before: a step whose stepTim
   }
 });
 
+it("moves by the silence that lasts to a held transition's deadline: the clock ends the transition in its failed state", async () => {
+  const silent = ["dial", "phone.connected.call:(deadline) at phone"];
+  for (const world of ["none", "dummies"] as const) {
+    const subject = { ...phoneSubject(world), invariants: never("hungUp") };
+    expect(await walkPath(subject, silent), world).toEqual({ check: "never hungUp", path: silent });
+  }
+});
+
 it("ends an accepted abort of a held transition within its step: the walk answers an aborted call, as a handler that stops on its AbortSignal", async () => {
   for (const world of ["none", "dummies"] as const) {
     const subject = phoneSubject(world);
@@ -1193,11 +1200,12 @@ it("on dummies, sees an enter handler's scripted data in the state and moves by 
   });
 });
 
-it("while a transition's call is held, counts the action that sent as running in the state's key and ends it after the answer move, so the check settles does not fail meanwhile", async () => {
-  // idle; dialing with dial running; dialing with dial running twice, the second waiting for the lock; connected and
-  // hungUp, each at rest once the answer ended both dials.
-  expect(await walk(phoneSubject("none"), bfs(2))).toMatchObject({ failure: null, states: 5 });
-  expect((await walk(phoneSubject("none"), bfs(4))).failure).toBeNull();
+it("while a transition's call is held, counts the action that sent as running in the state's key, once however often it was sent, and ends it after the answer move, so the check settles does not fail meanwhile", async () => {
+  // idle; dialing with dial running, the same state when dial is sent again and waits for the lock; connected and
+  // hungUp, each at rest once the call's end ended every dial.
+  expect(await walk(phoneSubject("none"), bfs(2))).toMatchObject({ failure: null, states: 4 });
+  // Sent again and again behind the held call, dial reaches no new state: the walk ends.
+  expect(await walk(phoneSubject("none"), bfs(6))).toMatchObject({ failure: null, fixedPoint: true, states: 4 });
 });
 
 it("answers at once a transition handler that declares no outcome, as before: the walk holds no call of it", async () => {

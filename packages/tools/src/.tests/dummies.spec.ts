@@ -240,10 +240,10 @@ describe("dummies", () => {
   });
 
   it("a call the subject resolves through pending gives the walk no move afterwards", async () => {
-    // The 17 steps:
+    // The 14 steps:
     // - the first;
     // - from cold: "switch on" and "boil to 90";
-    // - from heating with "switch on" running, once and twice: "switch on", "boil to 90", boiled and dry;
+    // - from heating with "switch on" running: "switch on", "boil to 90", boiled, dry and the silence to the deadline;
     // - from hot at 100 and at 90, with cool open: "switch on", "boil to 90" and cooled.
     // Were boil's call still held at 90, its answers would add moves.
     const boilTo90 = (world: Dummies) => world.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 90 }));
@@ -254,7 +254,7 @@ describe("dummies", () => {
       ),
     ).toMatchObject({
       failure: null,
-      steps: 17,
+      steps: 14,
     });
   });
 
