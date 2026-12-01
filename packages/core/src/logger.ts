@@ -43,9 +43,9 @@ export interface StateFlowLogEntry {
   // entry that ends the transition: the Result it settled to, "unsettled at timeout", "unsettled at failure" (another
   // handler of the work refused first), or, in an accepted abort's entry, "dropped after abort: <result>" or "dropped
   // after abort: unsettled". A "commit" handler result is that of a commit handler: "OK" when it returned, the error
-  // when it threw; or the error a commit delegate threw (see DelegatingOutcome.onCommit), named by the exit, update,
-  // enter or transition handler that returned it. A "call" handler result is that of a call a reducer asked for (see
-  // StateResult.call): the outcome it answered, as `OK(pinged)`, or its Error.
+  // when it threw; or the error a commit delegate threw (see DelegatingOutcome.onCommit), named by the handler that
+  // returned it. A "call" handler result is that of a call a reducer asked for (see StateResult.call): the outcome it
+  // answered, as `OK(pinged)`, or its Error.
   handlerResults: Array<{
     type: "enter" | "exit" | "update" | "commit" | "transition" | "call";
     handlerName: string;

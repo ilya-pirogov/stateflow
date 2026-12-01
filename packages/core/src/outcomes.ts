@@ -232,7 +232,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
  * runs it in runMoment (step.ts).
  * - It runs only in that row's step, after its enter handlers (see StateResult.call).
  * - It has no builder: the row passes its arguments (see {@link passedByCaller}).
- * - Its outcomes carry no data, so it folds nothing into the state and leaves nothing to release.
+ * - Its outcomes carry no data, so it folds nothing into the state.
  */
 export interface CallSpec {
   readonly on: "call";
@@ -298,8 +298,9 @@ export interface Outcome<Id extends string = string, Name extends string = strin
   readonly reason: string | undefined;
 }
 
-/** An outcome of a handler whose outcome may leave work to a commit: an exit, update or enter handler, which runs
- * before its step's commit, or a transition handler, whose delegates run when its transition's end step commits. */
+/** An outcome of a handler whose outcome may leave work to a commit: an exit, update, enter or call handler, which
+ * runs before its step's commit, or a transition handler, whose delegates run when its transition's end step
+ * commits. */
 export interface DelegatingOutcome<Id extends string = string, Name extends string = string> extends Outcome<Id, Name> {
   /**
    * This outcome with `delegates` added after the ones it carries. A handler that replaces a resource releases the old
@@ -340,7 +341,7 @@ export type Answers<R extends HandlerRef> = {
  *   own.
  */
 type AnswerMade<R, N extends string> =
-  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "transition" }
+  SpecOf<R> extends { readonly on: "exit" | "update" | "enter" | "call" | "transition" }
     ? DelegatingOutcome<IdOf<R>, N>
     : Outcome<IdOf<R>, N>;
 

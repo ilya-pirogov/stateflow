@@ -213,6 +213,35 @@ describe("the call", () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);
   });
 
+  it("a call's outcome carries commit delegates: they run once its step commits, in the order of the calls, and a step that another call refuses drops them", () => {
+    const bell = defineCaller("bell");
+    const room = defineState<{ bells: Items<typeof bell> }>()
+      .name("room")
+      .holds({ bells: bell })
+      .variant("quiet", { initial: true })
+      .build();
+    defineFlow(room.quiet, { outcomes: { [FAILURE]: (r) => r } });
+    const bells = bell
+      .items()
+      .with("a", bell.live({ id: "a" }))
+      .with("b", bell.live({ id: "b" }));
+    const target = { room: { bells } };
+    const ran: string[] = [];
+    let bRefuses = true;
+    apply(target, [room], (sm) => {
+      sm.addHandler(bell.live.handlers.beep, ({ id }, { answer }) =>
+        id === "b" && bRefuses ? answer.refused() : answer.beeped().onCommit(() => ran.push(id)),
+      );
+    });
+
+    expect(dispatch(target, tick()).kind).toBe(ResultKind.Rejected);
+    expect(ran).toEqual([]);
+
+    bRefuses = false;
+    expect(dispatch(target, tick()).kind).toBe(ResultKind.OK);
+    expect(ran).toEqual(["a", "b"]);
+  });
+
   it("a row of another state's outcome that answers a call is an Error that refuses the step (SF056)", () => {
     const lamp = defineLamp();
     const socket = defineState<{ id: string }>()

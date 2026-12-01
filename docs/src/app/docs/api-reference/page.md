@@ -227,7 +227,7 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
 | `update` | inside a step that gives the node another instance of the variant, only when its arguments changed; entering the variant is no update | refuses the step | an ok outcome's folds into the node |
 | `exit` | inside a step that leaves the variant at a node, before the commit, with the instance left | refuses the step | none: the node holds no instance of the variant to fold into |
 | `commit` | right after a step that entered the variant committed | cannot declare one: only `ok` or `ignored`, without data | none |
-| `call` | inside the step of a row that answered `StateResult.call`, after the enter handlers | refuses the step | none: it folds nothing and leaves nothing to release |
+| `call` | inside the step of a row that answered `StateResult.call`, after the enter handlers | refuses the step | none: it folds nothing |
 | `transition` | as the work of a declared transition whose next enters the variant (`async: true`), after its temp step committed; the transition holds the lock until its end | ends the transition in its failed | an ok outcome's folds into next at the end |
 | `background` | once a step that entered the variant committed, with the lock free; the node keeps taking messages | its row decides, in a step of its own | its row takes it, in a step of its own |
 
@@ -1712,7 +1712,7 @@ applyFlow(tab, [page], (sm) => {
 
 ### Commit delegates
 
-An outcome of an exit, update, enter or transition handler carries commit delegates: `answer.<outcome>(data)
+An outcome of an exit, update, enter, call or transition handler carries commit delegates: `answer.<outcome>(data)
 .onCommit(...delegates)` returns the outcome with `delegates` added after the ones it carries. When the step whose
 handler answered it commits, the engine calls them right after the commit, before the commit handlers, in the order of
 the handler calls. A step that does not commit drops them. So a handler that replaces a resource releases the old one

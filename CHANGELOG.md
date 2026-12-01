@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line of a background handler's answer, as `defineSignal`'s `stringRepr` is its payload's; `serializeDebug` by
   default. Only an outcome with data takes one.
 - `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
+- A call handler's answer takes commit delegates, `answer.<outcome>().onCommit(fn)`, as an exit, update, enter or
+  transition handler's does.
 - The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the
   union of theirs. A row that takes another state's outcome annotates its data with it, and stops compiling when the
   declaration drops the name or the data the row reads.

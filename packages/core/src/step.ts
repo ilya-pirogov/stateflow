@@ -55,8 +55,8 @@ export type RefusedStep = {
  */
 type Stepped = { to: FlowSnapshot; refusal: Result | null } | ({ to: null } & RefusedStep);
 
-/** A commit delegate (see DelegatingOutcome.onCommit), with the exit, update, enter or transition call and the name of
- * the handler whose result carried it. The log entry of its throw names them. */
+/** A commit delegate (see DelegatingOutcome.onCommit), with the call of the handler whose result carried it and that
+ * handler's name. The log entry of its throw names them. */
 type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
 
 /**
