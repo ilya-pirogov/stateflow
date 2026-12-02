@@ -1207,6 +1207,61 @@ it("answers a transition handler's ok outcome with its sample, which its row fol
   expect(builds).toBe(0);
 });
 
+it("answers a bare outcome that shares its name with one that carries data with no data", async () => {
+  const go = defineSignal("go");
+  const job = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go })
+    .variant("idle", { initial: true })
+    .variant("waiting", { transitional: true })
+    .variant("done", { async: true })
+    .build();
+  defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  defineFlow(job.done, {
+    handlers: {
+      work: {
+        on: "transition",
+        args: () => ({}),
+        outcomes: { did: ok<{ v: number }>().row((s, { v }) => ({ ...s, n: v })) },
+      },
+    },
+  });
+  const switchOn = defineSignal("switchOn");
+  const lamp = defineState<{ n: number }>()
+    .name("lamp")
+    .signals({ switchOn })
+    .variant("off", { initial: true })
+    .variant("warming", { transitional: true })
+    .variant("lit", { async: true })
+    .build();
+  defineFlow(lamp.off, {
+    signals: { switchOn: (l) => StateResult.transition(lamp.lit(l), lamp.warming(l), lamp.off(l)) },
+  });
+  defineFlow(lamp.lit, { handlers: { warm: { on: "transition", args: () => ({}), outcomes: { did: ok() } } } });
+  const sendAndWait = (signal: Signal) => async (t: object) => {
+    await using send = await lock(t);
+    await send(signal).done();
+  };
+  const subject: WalkSubject<{ job: Infer<typeof job>; lamp: Infer<typeof lamp> }> = {
+    build(flow) {
+      const target = { job: { n: 0 }, lamp: { n: 0 } };
+      applyFlow(target, [job, lamp], () => {}, flow);
+      return target;
+    },
+    definitions: [job, lamp],
+    actions: { go: { call: sendAndWait(go()) }, "switch on": { call: sendAndWait(switchOn()) } },
+    samples: { facts: {}, outcomes: { did: { v: 7 } } },
+    invariants: {},
+    stepTime: 0,
+  };
+  expect((await walk(subject, bfs(3))).failure).toBeNull();
+  subject.invariants = { "the job never holds 7": (t) => t.job.n !== 7 };
+  expect((await walk(subject, bfs(3))).failure).toEqual({
+    check: "the job never holds 7",
+    path: ["go", "job.done.work:did at job"],
+  });
+});
+
 it("gives no move for a waiting handler its dummies script: it answers by its script", async () => {
   // idle, then connected on line 3 at once; dial from connected changes nothing.
   expect(await walk(phoneSubject("scripted"), bfs(3))).toMatchObject({

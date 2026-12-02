@@ -125,10 +125,20 @@ export function holdOn(
 }
 
 /**
- * Takes an answer move: answers its held call with its outcome, the outcome's sample as its data (see inertPayload).
- * The engine answers a timedOut itself, on the background handler's own timer, and ends a transition handler's call at
- * the transition's deadline. So for either, it advances `clock` from one timer to the next until the engine has ended
- * the call. Each earlier timer of the object runs on the way, another handler's deadline included.
+ * Whether `outcome` carries data, which the walk answers with the sample of its name. The listing holds no data type, so
+ * this reads the declaration's kind and row: an ok outcome declared with data has a row at every moment, and a `takes`
+ * row reads only what that declaration carries; a refusal may carry data with no row, for the failed step's `failure`
+ * row. An ignored outcome carries none. answerHeld settles a timedOut and a transition's deadline before asking.
+ */
+function carriesData({ kind, row }: ListedOutcome): boolean {
+  return kind === "rejected" || (kind === "ok" && row === true);
+}
+
+/**
+ * Takes an answer move: answers its held call with its outcome, with the outcome's sample when it carries data (see
+ * carriesData, inertPayload). The engine answers a timedOut itself, on the background handler's own timer, and ends a transition handler's call at the transition's deadline. So for either, it advances `clock` from
+ * one timer to the next until the engine has ended the call. Each earlier timer of the object runs on the way, another
+ * handler's deadline included.
  */
 export async function answerHeld(
   { answers, outcome }: Answer,
@@ -140,8 +150,9 @@ export async function answerHeld(
   // calls open. Answered or aborted, the call leaves `held` by itself (see holdCall).
   const call = held.get(answers) as WalkCall;
   if (outcome.timeoutMs === undefined) {
+    const data = carriesData(outcome) ? inertPayload(samples?.outcomes[outcome.name]) : undefined;
     // A cast: a move answers with an outcome its call's handler declares, so the call has that factory.
-    call.settle((call.answer[outcome.name] as Factories[string])(inertPayload(samples?.outcomes[outcome.name])));
+    call.settle((call.answer[outcome.name] as Factories[string])(data));
     return;
   }
   await advanceUntil(clock, () => call.signal.aborted);

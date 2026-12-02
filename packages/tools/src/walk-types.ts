@@ -22,10 +22,16 @@ export type WalkAction<T> =
   | { call(object: T): unknown; stale?: never }
   | { fact(object: T): Signal | null; stale?: boolean };
 
-/** An outcome the walk answers a waiting handler with, as listStates lists it: a timedOut with its deadline. Also the
- * walk's own entry for a transition's deadline (see deadline in walk.ts). The walk reads only whether `timeoutMs` is
- * there. */
-export type ListedOutcome = { name: string; timeoutMs?: number };
+/** An outcome of a handler as listStates lists it. */
+type DeclaredOutcome = ReturnType<
+  typeof listStates
+>[number]["variants"][number]["handlers"][number]["outcomes"][number];
+
+/** An outcome the walk answers a waiting handler with, as listStates lists it: its kind, whether its declaration
+ * carries a row, and a timedOut's deadline. Also the walk's own entry for a transition's deadline (see deadline in
+ * walk.ts), which is no declared outcome, so it has no kind and no row. The walk reads whether `timeoutMs` is there,
+ * and from `kind` and `row` whether the outcome carries data (see carriesData in held-calls.ts). */
+export type ListedOutcome = { name: string; timeoutMs?: number } & Partial<Pick<DeclaredOutcome, "kind" | "row">>;
 
 /** A move that answers the held call whose key is `answers` (see heldCallKey) with `outcome`. */
 export type Answer = { answers: string; outcome: ListedOutcome };
@@ -38,6 +44,10 @@ export type Move<T> = WalkAction<T> | Answer;
  * - one per fact that a variant of the definitions has a row for;
  * - one per outcome of a transition handler;
  * - one per outcome of a background handler that its own variant or another state has a row for.
+ *
+ * One sample per outcome name: the walk gives it to each outcome of that name it answers that carries data (see
+ * carriesData in held-calls.ts), and answers the others with none. Handlers that declare one name with different data share its
+ * sample, so it must fit each of them.
  *
  * None is needed for a fact an action is named after, nor for a timedOut: the walk advances the clock to it. The walk
  * refuses to start while one is missing. It checks them before its first build, so it cannot tell which handlers the
