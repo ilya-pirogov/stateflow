@@ -22,7 +22,7 @@ import {
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import { media, producer, transport } from "../../../core/examples/examples";
-import { microphoneSignals, microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
+import { microphoneSignals, microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { dummies, standInBox, type TestClock, type WalkSamples, type WalkSubject, walk, walkPath } from "..";
 import { meterState } from "./microphone-meter";
 

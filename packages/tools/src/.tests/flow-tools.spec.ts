@@ -27,7 +27,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { Player, recordingWorld, Session } from "../../../core/examples/examples";
 import { definitions, subject } from "../../../core/examples/flows";
-import { microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
+import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { dryRun, dummies, flowReport, handlersOff, printStates, recordSessions, reportChanges, TestClock } from "..";
 import { compareJson } from "../compare";
 import { meterState } from "./microphone-meter";

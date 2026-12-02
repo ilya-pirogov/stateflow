@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { microphoneState } from "../../../core/src/.tests/fixtures/microphone-flow";
+import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { checkOutcomes } from "../check-outcomes.ts";
 import { gate, yard } from "./check-outcomes-gate";
 
@@ -386,8 +386,8 @@ export function setup(sm: StateManager) {
   });
 
   it("reads a handler declared in defineFlow by the ref defineFlow returned: the outcomes its implementation does not answer, and each outcome of the flow's handlers that no implement call registers", () => {
-    // The checked program reads the fixture through this file.
-    const microphone = `export { microphoneLive } from "${fileURLToPath(new URL("../../../core/src/.tests/fixtures/microphone-flow", import.meta.url))}";
+    // The checked program reads the example's microphone through this file.
+    const microphone = `export { microphoneLive } from "${fileURLToPath(new URL("../../../core/examples/microphone/microphone.state", import.meta.url))}";
 `;
     const setup = `import type { StateManager } from "@state-flow/core";
 import { microphoneLive } from "./microphone";

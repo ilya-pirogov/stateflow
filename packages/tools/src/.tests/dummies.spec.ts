@@ -20,7 +20,7 @@ import {
   microphoneSignals,
   microphoneState,
   type OpenStream,
-} from "../../../core/src/.tests/fixtures/microphone-flow";
+} from "../../../core/examples/microphone/microphone.state";
 import { type Dummies, dummies, standInBox, TestClock, type WalkSubject, walk } from "..";
 
 /**

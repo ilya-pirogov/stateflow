@@ -2,7 +2,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-
+import {
+  type AudioTrack,
+  microphoneLive,
+  microphoneSignals,
+  microphoneState,
+  OpenStream,
+} from "../../examples/microphone/microphone.state";
 import {
   applyFlow,
   DisposableBox,
@@ -25,13 +31,6 @@ import {
   stateVar,
 } from "..";
 import errorCodes from "../error-codes.json";
-import {
-  type AudioTrack,
-  microphoneLive,
-  microphoneSignals,
-  microphoneState,
-  OpenStream,
-} from "./fixtures/microphone-flow";
 
 /**
  * A variant's handlers declared in its defineFlow: each handler with its moment, its arguments and its outcomes, each
@@ -637,6 +636,7 @@ describe("handlers declared in defineFlow", () => {
       const made: Track = {
         enabled: true,
         readyState: "live",
+        onended: null,
         stop: () => {},
         resets: 0,
         echoCanceller: canceller
