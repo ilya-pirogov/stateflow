@@ -25,20 +25,7 @@ describe("MockStateFlowLogger", () => {
     .name("test")
     .signals(signals)
     .variant("initial", { initial: true })
-    .variant("active", {
-      handlers: {
-        checkCount: {
-          on: "enter",
-          args: (state) => ({ count: state.count }),
-          outcomes: { fine: ok(), tooHigh: rejected("count too high") },
-        },
-        noteUpdate: {
-          on: "update",
-          args: (state) => ({ count: state.count }),
-          outcomes: { nothing: ignored("noting to do") },
-        },
-      },
-    })
+    .variant("active")
     .build();
 
   defineFlow(testState.initial, {
@@ -48,19 +35,29 @@ describe("MockStateFlowLogger", () => {
     },
   });
 
-  defineFlow(testState.active, {
+  const testActive = defineFlow(testState.active, {
     signals: {
       next: (state, signal) => ({ count: state.count + signal.value }),
       reset: () => testState.initial({ count: 0 }),
+    },
+    handlers: {
+      checkCount: {
+        on: "enter",
+        args: (state) => ({ count: state.count }),
+        outcomes: { fine: ok(), tooHigh: rejected("count too high") },
+      },
+      noteUpdate: {
+        on: "update",
+        args: (state) => ({ count: state.count }),
+        outcomes: { nothing: ignored("noting to do") },
+      },
     },
   });
 
   /** Registers active's handlers: checkCount refuses a count above 10, noteUpdate has nothing to do. */
   function register(sm: StateManager): void {
-    sm.addHandler(testState.active.handlers.checkCount, ({ count }, { answer }) =>
-      count > 10 ? answer.tooHigh() : answer.fine(),
-    );
-    sm.addHandler(testState.active.handlers.noteUpdate, (_args, { answer }) => answer.nothing());
+    sm.addHandler(testActive.checkCount, ({ count }, { answer }) => (count > 10 ? answer.tooHigh() : answer.fine()));
+    sm.addHandler(testActive.noteUpdate, (_args, { answer }) => answer.nothing());
   }
 
   let context: { test: { count: number } };

@@ -37,10 +37,7 @@ describe("addFlowTap", () => {
     .variant("off", { initial: true })
     .variant("on")
     .variant("busy")
-    .variant("ready", {
-      async: true,
-      handlers: { prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok() } } },
-    })
+    .variant("ready", { async: true })
     .variant("failed")
     .build();
   defineFlow(light.off, {
@@ -54,7 +51,10 @@ describe("addFlowTap", () => {
   defineFlow(light.on, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
   // An abort of the transition, sent while busy, goes back to off.
   defineFlow(light.busy, { signals: { bump: (s) => light.off(s), toggle: (s) => light.on(s) } });
-  defineFlow(light.ready, { signals: { toggle: (s) => light.on(s) } });
+  const lightReady = defineFlow(light.ready, {
+    signals: { toggle: (s) => light.on(s) },
+    handlers: { prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok() } } },
+  });
 
   /**
    * A light that also declares the enter handler `light` on `on` and the enter handler `note` on `failed`. Named light
@@ -65,17 +65,10 @@ describe("addFlowTap", () => {
     .name("light")
     .signals({ toggle, bump, start })
     .variant("off", { initial: true })
-    .variant("on", {
-      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } } },
-    })
+    .variant("on")
     .variant("busy")
-    .variant("ready", {
-      async: true,
-      handlers: {
-        prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok(), unprepared: rejected("no") } },
-      },
-    })
-    .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
+    .variant("ready", { async: true })
+    .variant("failed")
     .build();
   defineFlow(handled.off, {
     signals: {
@@ -83,8 +76,19 @@ describe("addFlowTap", () => {
       start: (s) => StateResult.transition(handled.ready({ n: s.n + 1 }), handled.busy(s), handled.failed(s)),
     },
   });
+  const handledOn = defineFlow(handled.on, {
+    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } } },
+  });
+  const handledReady = defineFlow(handled.ready, {
+    handlers: {
+      prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok(), unprepared: rejected("no") } },
+    },
+  });
+  const handledFailed = defineFlow(handled.failed, {
+    handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } },
+  });
 
-  type PrepareRef = typeof light.ready.handlers.prepare;
+  type PrepareRef = typeof lightReady.prepare;
   /** An implementation of prepare, the whole work of light's transition, as addHandler takes it: one that answers by a
    * promise. */
   type Prepare = (
@@ -108,7 +112,7 @@ describe("addFlowTap", () => {
   /** A target of light, with `prepare` as its work: by default one that never answers, for a case that starts none. */
   function make(prepare: Prepare = () => new Promise(() => {})): Target {
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(light.ready.handlers.prepare, prepare));
+    applyFlow(target, [light], (sm) => sm.addHandler(lightReady.prepare, prepare));
     return target as unknown as Target;
   }
 
@@ -116,9 +120,9 @@ describe("addFlowTap", () => {
   function makeHandled(lightAnswer: "lit" | "dark", prepareAnswer: "prepared" | "unprepared" = "prepared"): Target {
     const target = { light: { n: 0 } };
     applyFlow(target, [handled], (sm) => {
-      sm.addHandler(handled.on.handlers.light, (_args, { answer }) => answer[lightAnswer]());
-      sm.addHandler(handled.ready.handlers.prepare, async (_args, { answer }) => answer[prepareAnswer]());
-      sm.addHandler(handled.failed.handlers.note, (_args, { answer }) => answer.noted());
+      sm.addHandler(handledOn.light, (_args, { answer }) => answer[lightAnswer]());
+      sm.addHandler(handledReady.prepare, async (_args, { answer }) => answer[prepareAnswer]());
+      sm.addHandler(handledFailed.note, (_args, { answer }) => answer.noted());
     });
     return target as unknown as Target;
   }

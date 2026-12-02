@@ -31,14 +31,14 @@ describe("FlowChange.dispatchOrder", () => {
     .signals({ start })
     .variant("idle", { initial: true })
     .variant("running")
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-    })
+    .variant("done", { async: true })
     .variant("failed")
     .build();
   defineFlow(job.idle, {
     signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
+  });
+  const jobDone = defineFlow(job.done, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
   });
 
   // subscribeFlow delivers on a 0 ms timer and log entries on a microtask, so one timer turn brings both.
@@ -84,14 +84,9 @@ describe("FlowChange.dispatchOrder", () => {
   it("a declared transition's temp step and end carry the numbers of their own entries, the end's a later one", async () => {
     const entries: StateFlowLogEntry[] = [];
     const target = { job: { n: 0 } };
-    applyFlow(
-      target,
-      [job],
-      (sm) => sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.worked()),
-      {
-        logHandlers: [(entry) => entries.push(entry)],
-      },
-    );
+    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, async (_args, { answer }) => answer.worked()), {
+      logHandlers: [(entry) => entries.push(entry)],
+    });
     const changes: FlowChange[] = [];
     using _sub = subscribeFlow(target, (change) => changes.push(change));
 

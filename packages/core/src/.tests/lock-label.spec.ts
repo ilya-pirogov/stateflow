@@ -30,10 +30,7 @@ describe("lock(target, label) — grouped logging", () => {
     .variant("idle", { initial: true })
     .variant("active")
     .variant("loading")
-    .variant("loaded", {
-      async: true,
-      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
-    })
+    .variant("loaded", { async: true })
     .variant("failed")
     .build();
 
@@ -52,6 +49,9 @@ describe("lock(target, label) — grouped logging", () => {
     },
   });
   defineFlow(s.loading, {});
+  const lblLoaded = defineFlow(s.loaded, {
+    handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
+  });
 
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -86,7 +86,7 @@ describe("lock(target, label) — grouped logging", () => {
       app,
       [s],
       (sm) => {
-        sm.addHandler(s.loaded.handlers.fetch, async (_args, { answer }) => {
+        sm.addHandler(lblLoaded.fetch, async (_args, { answer }) => {
           await Promise.resolve();
           return answer.fetched();
         });

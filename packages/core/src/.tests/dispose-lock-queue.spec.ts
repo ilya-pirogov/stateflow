@@ -31,10 +31,7 @@ describe("disposeFlow and the lock queue", () => {
     .signals(signals)
     .variant("idle", { initial: true })
     .variant("loading")
-    .variant("loaded", {
-      async: true,
-      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
-    })
+    .variant("loaded", { async: true })
     .build();
   defineFlow(s.idle, {
     signals: {
@@ -42,12 +39,14 @@ describe("disposeFlow and the lock queue", () => {
       load: (state) => StateResult.transition(s.loaded(state), s.loading(state), s.idle(state)),
     },
   });
-  defineFlow(s.loaded, { signals: { go: (state) => ({ n: state.n + 1 }) } });
+  const dqLoaded = defineFlow(s.loaded, {
+    signals: { go: (state) => ({ n: state.n + 1 }) },
+    handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
+  });
 
   /** The setup of every target here but the one that lets its load end: loaded's transition handler fetch, which the
    * first send checks is set even when nothing loads, never answers. */
-  const fetchNever = (sm: StateManager): void =>
-    sm.addHandler(s.loaded.handlers.fetch, () => new Promise<never>(() => {}));
+  const fetchNever = (sm: StateManager): void => sm.addHandler(dqLoaded.fetch, () => new Promise<never>(() => {}));
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -123,7 +122,7 @@ describe("disposeFlow and the lock queue", () => {
       endWork = resolve;
     });
     applyFlow(player, [s], (sm) => {
-      sm.addHandler(s.loaded.handlers.fetch, async (_args, { answer }) => {
+      sm.addHandler(dqLoaded.fetch, async (_args, { answer }) => {
         await ended;
         return answer.fetched();
       });

@@ -43,13 +43,13 @@ describe("settled", () => {
     .signals(signals)
     .variant("idle", { initial: true })
     .variant("loading")
-    .variant("loaded", {
-      async: true,
-      handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
-    })
+    .variant("loaded", { async: true })
     .build();
   defineFlow(job.idle, {
     signals: { load: (s) => StateResult.transition(job.loaded(s), job.loading(s), job.idle(s)) },
+  });
+  const jobLoaded = defineFlow(job.loaded, {
+    handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { fetched: ok() } } },
   });
 
   class Target {
@@ -154,7 +154,7 @@ describe("settled", () => {
     // A bare dispatch starts a transition no lock holds; the lock settled takes waits for it to end.
     const loading = { job: {} };
     applyFlow(loading, [job], (sm) => {
-      sm.addHandler(job.loaded.handlers.fetch, () => new Promise(() => {}));
+      sm.addHandler(jobLoaded.fetch, () => new Promise(() => {}));
     });
     dispatch(loading, signals.load());
 

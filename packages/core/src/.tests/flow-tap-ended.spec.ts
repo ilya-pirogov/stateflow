@@ -65,10 +65,7 @@ describe("FlowTap.ended", () => {
     .signals({ go, start, slow, back })
     .variant("off", { initial: true })
     .variant("busy")
-    .variant("ready", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-    })
+    .variant("ready", { async: true })
     .variant("failed")
     .build();
   defineFlow(worked.off, {
@@ -80,6 +77,9 @@ describe("FlowTap.ended", () => {
   });
   // As job's busy: back aborts the transition, and an abort with go is refused.
   defineFlow(worked.busy, { signals: { back: (s) => worked.off(s) } });
+  const workedReady = defineFlow(worked.ready, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+  });
 
   /**
    * A job that declares the enter handler `light` and the commit handler `show` on `on`, and the enter handler `note`
@@ -90,19 +90,23 @@ describe("FlowTap.ended", () => {
     .name("job")
     .signals({ go, risky })
     .variant("off", { initial: true })
-    .variant("on", {
-      handlers: {
-        light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } },
-        show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
-      },
-    })
-    .variant("failed", { handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } } })
+    .variant("on")
+    .variant("failed")
     .build();
   defineFlow(handled.off, {
     signals: {
       go: (s) => handled.on({ n: s.n + 1 }),
       risky: (s) => StateResult.ok(handled.on({ n: s.n + 1 }), handled.failed(s)),
     },
+  });
+  const handledOn = defineFlow(handled.on, {
+    handlers: {
+      light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } },
+      show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
+    },
+  });
+  const handledFailed = defineFlow(handled.failed, {
+    handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } },
   });
 
   type Target = { job: StateInstance<{ n: number }> };
@@ -113,7 +117,7 @@ describe("FlowTap.ended", () => {
     return target as unknown as Target;
   }
 
-  type WorkRef = typeof worked.ready.handlers.work;
+  type WorkRef = typeof workedReady.work;
   /** An implementation of work, the whole work of worked's transition, as addHandler takes it: one that answers by a
    * promise. */
   type Work = (args: object, tools: { answer: Answers<WorkRef>; signal: AbortSignal }) => Promise<AnswerOf<WorkRef>>;
@@ -121,11 +125,11 @@ describe("FlowTap.ended", () => {
   /** A target of worked, with `work` as its work. */
   function makeWorked(work: Work): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [worked], (sm) => sm.addHandler(worked.ready.handlers.work, work));
+    applyFlow(target, [worked], (sm) => sm.addHandler(workedReady.work, work));
     return target as unknown as Target;
   }
 
-  type LightRef = typeof handled.on.handlers.light;
+  type LightRef = typeof handledOn.light;
   /**
    * A target of handled, with `light` as its enter handler light, an enter handler as addHandler takes it: one that
    * answers at once. Its commit handler show calls `onShow`, and its note answers noted.
@@ -136,12 +140,12 @@ describe("FlowTap.ended", () => {
   ): Target {
     const target = { job: { n: 0 } };
     applyFlow(target, [handled], (sm) => {
-      sm.addHandler(handled.on.handlers.light, light);
-      sm.addHandler(handled.on.handlers.show, (_args, { answer }) => {
+      sm.addHandler(handledOn.light, light);
+      sm.addHandler(handledOn.show, (_args, { answer }) => {
         onShow();
         return answer.shown();
       });
-      sm.addHandler(handled.failed.handlers.note, (_args, { answer }) => answer.noted());
+      sm.addHandler(handledFailed.note, (_args, { answer }) => answer.noted());
     });
     return target as unknown as Target;
   }
@@ -353,13 +357,7 @@ describe("FlowTap.ended", () => {
       .signals({ start })
       .variant("off", { initial: true })
       .variant("busy")
-      .variant("ready", {
-        async: true,
-        handlers: {
-          check: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } },
-          work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
-        },
-      })
+      .variant("ready", { async: true })
       .variant("failed")
       .build();
     defineFlow(checked.off, {
@@ -367,12 +365,18 @@ describe("FlowTap.ended", () => {
         start: (s) => StateResult.transition(checked.ready({ n: s.n + 1 }), checked.busy(s), checked.failed(s)),
       },
     });
+    const checkedReady = defineFlow(checked.ready, {
+      handlers: {
+        check: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } },
+        work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
+      },
+    });
     let settle: () => void = () => {};
     const target = { job: { n: 0 } };
     applyFlow(target, [checked], (sm) => {
-      sm.addHandler(checked.ready.handlers.check, async (_args, { answer }) => answer.refused());
+      sm.addHandler(checkedReady.check, async (_args, { answer }) => answer.refused());
       sm.addHandler(
-        checked.ready.handlers.work,
+        checkedReady.work,
         (_args, { answer }) => new Promise((resolve) => (settle = () => resolve(answer.worked()))),
       );
     });
@@ -461,10 +465,7 @@ describe("FlowTap.ended", () => {
       .signals({ start, again })
       .variant("off", { initial: true })
       .variant("busy")
-      .variant("ready", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("ready", { async: true })
       .variant("retrying")
       .variant("done", { async: true })
       .variant("failed")
@@ -476,10 +477,13 @@ describe("FlowTap.ended", () => {
     defineFlow(retried.busy, {
       signals: { again: (s) => StateResult.transition(retried.done(s), retried.retrying(s), retried.failed(s)) },
     });
+    const retriedReady = defineFlow(retried.ready, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     const target = { job: { n: 0 } };
     applyFlow(target, [retried], (sm) =>
       sm.addHandler(
-        retried.ready.handlers.work,
+        retriedReady.work,
         (_args, { signal }) =>
           new Promise<never>((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -661,10 +665,7 @@ describe("FlowTap.ended", () => {
       .signals({ slow, back, bad })
       .variant("off", { initial: true })
       .variant("busy")
-      .variant("ready", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("ready", { async: true })
       .variant("failed")
       .variant("t", { transitional: true })
       .stringRepr((s) => {
@@ -687,8 +688,11 @@ describe("FlowTap.ended", () => {
         },
       },
     });
+    const stReady = defineFlow(st.ready, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     const holder = { st: { n: 0 } };
-    applyFlow(holder, [st], (sm) => sm.addHandler(st.ready.handlers.work, () => new Promise(() => {})));
+    applyFlow(holder, [st], (sm) => sm.addHandler(stReady.work, () => new Promise(() => {})));
     dispatch(holder, slow());
     const accepted = dispatch(holder, back(), { abort: true });
     const lines = tapLines();

@@ -116,16 +116,8 @@ describe("State Flow System", () => {
       testState = defineState<{ counter: number }>()
         .name("test")
         .signals(signals)
-        .variant("initial", {
-          initial: true,
-          handlers: { left: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
-        })
-        .variant("running", {
-          handlers: {
-            entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } },
-            updated: { on: "update", args: (s) => ({ counter: s.counter }), outcomes: { updated: ok() } },
-          },
-        })
+        .variant("initial", { initial: true })
+        .variant("running")
         .build();
 
       context = {
@@ -136,24 +128,29 @@ describe("State Flow System", () => {
       exitSpy = vi.fn((_args: unknown, { answer }: any) => answer.left());
       updateSpy = vi.fn((_args: unknown, { answer }: any) => answer.updated());
 
-      defineFlow(testState.initial, {
+      const testInitial = defineFlow(testState.initial, {
         signals: {
           next: (state: any, signal: any) => testState.running({ counter: signal.value }),
           reset: () => testState.initial({ counter: 0 }),
         },
+        handlers: { left: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
       });
 
-      defineFlow(testState.running, {
+      const testRunning = defineFlow(testState.running, {
         signals: {
           next: (state: any, signal: any) => ({ counter: state.counter + signal.value }),
           reset: () => testState.initial({ counter: 0 }),
         },
+        handlers: {
+          entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } },
+          updated: { on: "update", args: (s: any) => ({ counter: s.counter }), outcomes: { updated: ok() } },
+        },
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testState.running.handlers.entered, enterSpy);
-        sm.addHandler(testState.initial.handlers.left, exitSpy);
-        sm.addHandler(testState.running.handlers.updated, updateSpy);
+        sm.addHandler(testRunning.entered, enterSpy);
+        sm.addHandler(testInitial.left, exitSpy);
+        sm.addHandler(testRunning.updated, updateSpy);
       });
     });
 
@@ -201,10 +198,7 @@ describe("State Flow System", () => {
         .signals(signals)
         .variant("idle", { initial: true })
         .variant("loading")
-        .variant("done", {
-          async: true,
-          handlers: { work: { on: "transition", args: (s) => ({ delay: s.delay }), outcomes: { worked: ok() } } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
 
@@ -224,8 +218,12 @@ describe("State Flow System", () => {
         },
       });
 
+      const testDone = defineFlow(testState.done, {
+        handlers: { work: { on: "transition", args: (s: any) => ({ delay: s.delay }), outcomes: { worked: ok() } } },
+      });
+
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testState.done.handlers.work, async ({ delay }: any, { answer }: any) => {
+        sm.addHandler(testDone.work, async ({ delay }: any, { answer }: any) => {
           await new Promise((resolve) => setTimeout(resolve, delay));
           return answer.worked();
         });
@@ -509,10 +507,7 @@ describe("State Flow System", () => {
         .signals(signals)
         .variant("idle", { initial: true })
         .variant("loading")
-        .variant("loaded", {
-          async: true,
-          handlers: { load: { on: "transition", args: (s) => ({ delay: s.delay }), outcomes: { loaded: ok() } } },
-        })
+        .variant("loaded", { async: true })
         .variant("failed")
         .build();
 
@@ -529,8 +524,12 @@ describe("State Flow System", () => {
         },
       });
 
+      const testLoaded = defineFlow(testState.loaded, {
+        handlers: { load: { on: "transition", args: (s: any) => ({ delay: s.delay }), outcomes: { loaded: ok() } } },
+      });
+
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testState.loaded.handlers.load, async ({ delay }: any, { answer }: any) => {
+        sm.addHandler(testLoaded.load, async ({ delay }: any, { answer }: any) => {
           await new Promise((resolve) => setTimeout(resolve, delay));
           return answer.loaded();
         });
