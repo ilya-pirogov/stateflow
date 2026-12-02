@@ -79,12 +79,7 @@ describe("FlowConfig.timers", () => {
     .signals({ start, stop, tick })
     .variant("idle", { initial: true })
     .variant("running", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: {
-        work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no route") } },
-      },
-    })
+    .variant("done", { async: true })
     .variant("failed")
     .variant("stopped")
     // The n a commit gave the job, when it changed it.
@@ -97,16 +92,21 @@ describe("FlowConfig.timers", () => {
     },
   });
   defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
+  const jobDone = defineFlow(job.done, {
+    handlers: {
+      work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no route") } },
+    },
+  });
 
   type Target = { job: StateInstance<{ n: number }> };
-  type WorkRef = typeof job.done.handlers.work;
+  type WorkRef = typeof jobDone.work;
   /** An implementation of done's transition handler work, the whole work of the transition. */
   type Work = (args: object, tools: { answer: Answers<WorkRef>; signal: AbortSignal }) => Promise<AnswerOf<WorkRef>>;
 
   /** A target on `timers` whose transition into done has `work` as its work. */
   function make(timers: FlowConfig["timers"], work: Work): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addHandler(job.done.handlers.work, work), { timers });
+    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, work), { timers });
     return target as unknown as Target;
   }
 
@@ -230,18 +230,14 @@ describe("FlowConfig.timers", () => {
   it("one abort of two transitions moves both deadlines to its wait before it aborts either signal, so a timer that falls due in one work's abort listener ends no transition", async () => {
     vi.useFakeTimers();
     const clock = new ManualClock();
-    /** A job like `job`, named `name`, whose transition into done times out after 100 ms. */
+    /** A job like `job`, named `name`, whose transition into done times out after 100 ms, and its work's ref. */
     function twin(name: string) {
       const state = defineState<{ n: number }>()
         .name(name)
         .signals({ start, stop })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          // No outcome: its work never answers, and a flow allows one outcome of a name.
-          handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .variant("stopped")
         .build();
@@ -251,10 +247,14 @@ describe("FlowConfig.timers", () => {
         },
       });
       defineFlow(state.running, { signals: { stop: (s) => state.stopped(s) } });
-      return state;
+      // No outcome: its work never answers.
+      const { work } = defineFlow(state.done, {
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } },
+      });
+      return { state, work };
     }
-    const a = twin("a");
-    const b = twin("b");
+    const { state: a, work: aWork } = twin("a");
+    const { state: b, work: bWork } = twin("b");
     // Whichever signal aborts first, its listener runs the clock past both deadlines.
     const work = (_args: object, { signal: s }: { signal: AbortSignal }) => {
       s.addEventListener("abort", () => clock.advance(100));
@@ -265,8 +265,8 @@ describe("FlowConfig.timers", () => {
       target,
       [a, b],
       (sm) => {
-        sm.addHandler(a.done.handlers.work, work);
-        sm.addHandler(b.done.handlers.work, work);
+        sm.addHandler(aWork, work);
+        sm.addHandler(bWork, work);
       },
       { timers: clock },
     );
@@ -284,23 +284,26 @@ describe("FlowConfig.timers", () => {
 
   it("disposeFlow takes every pending transition off the pending list before the flow's timers clear the first timer, so a send from clearTimeout finds none pending", () => {
     const poke = defineSignal("poke");
-    /** A job named `name` whose transition into done never ends on its own. */
+    /** A job named `name` whose transition into done never ends on its own, and its work's ref. */
     function pendingJob(name: string) {
       const state = defineState<{ n: number }>()
         .name(name)
         .signals({ start, poke })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", { async: true, handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } } })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(state.idle, {
         signals: { start: (s) => StateResult.transition(state.done(s), state.running(s), state.failed(s)) },
       });
-      return state;
+      const { work } = defineFlow(state.done, {
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } },
+      });
+      return { state, work };
     }
-    const a = pendingJob("a");
-    const b = pendingJob("b");
+    const { state: a, work: aWork } = pendingJob("a");
+    const { state: b, work: bWork } = pendingJob("b");
     const target = { a: { n: 0 }, b: { n: 0 } };
     const seen: Array<string | null> = [];
     // The flow's clearTimeout is the application's code, and it sends to the target being disposed.
@@ -318,8 +321,8 @@ describe("FlowConfig.timers", () => {
       target,
       [a, b],
       (sm) => {
-        sm.addHandler(a.done.handlers.work, () => new Promise<never>(() => {}));
-        sm.addHandler(b.done.handlers.work, () => new Promise<never>(() => {}));
+        sm.addHandler(aWork, () => new Promise<never>(() => {}));
+        sm.addHandler(bWork, () => new Promise<never>(() => {}));
       },
       { timers: new SendingClock() },
     );

@@ -33,10 +33,7 @@ describe("transitions declared in one dispatch", () => {
   const reset = defineSignal("reset");
   const poke = defineSignal("poke");
 
-  /**
-   * The transition handler `work` of each worker's done (see defineWorker). Every state of a flow with a row of an
-   * outcome's name takes that outcome, so one definition of a flow declares a name: each worker's are its own.
-   */
+  /** The transition handler `work` of each worker's done (see defineWorker). */
   const works = {
     job: {
       on: "transition",
@@ -56,7 +53,8 @@ describe("transitions declared in one dispatch", () => {
 
   /**
    * A fresh state `name` whose idle declares done (n + 1) through running, a transitional temp, with failed; done's
-   * transition handler is `works[name]`.
+   * transition handler is `works[name]`, and done and failed take reset back to idle. Returns the state and the ref of
+   * done's handler.
    */
   function defineWorker<N extends keyof typeof works>(name: N, options?: TransitionOptions) {
     const worker = defineState<{ n: number }>()
@@ -65,7 +63,7 @@ describe("transitions declared in one dispatch", () => {
       .variant("idle", { initial: true })
       .variant("running", { transitional: true })
       .variant("retrying", { transitional: true })
-      .variant("done", { async: true, handlers: { work: works[name] } })
+      .variant("done", { async: true })
       .variant("failed")
       .variant("stopped")
       .build();
@@ -74,8 +72,12 @@ describe("transitions declared in one dispatch", () => {
         start: (s) => StateResult.transition(worker.done({ n: s.n + 1 }), worker.running(s), worker.failed(s), options),
       },
     });
+    const { work } = defineFlow(worker.done, {
+      signals: { reset: () => worker.idle({ n: 0 }) },
+      handlers: { work: works[name] },
+    });
     defineFlow(worker.failed, { signals: { reset: () => worker.idle({ n: 0 }) } });
-    return worker;
+    return { worker, work };
   }
 
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -114,16 +116,16 @@ describe("transitions declared in one dispatch", () => {
 
   describe("each transition ends on its own", () => {
     it("two states' transitions commit their temps in one step; each ends in an entry of its own when its own work answered, in the order they answered; done() resolves once both ended, to the merge of their ends", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       const entries: StateFlowLogEntry[] = [];
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(job.done.handlers.work, settling(20, "jobDone"));
-          sm.addHandler(aux.done.handlers.work, settling(10, "auxDone"));
+          sm.addHandler(jobWork, settling(20, "jobDone"));
+          sm.addHandler(auxWork, settling(10, "auxDone"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -188,17 +190,17 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("a work that refuses ends its own transition at once in its failed and aborts its own signal; the other runs on to its next, and done() is the merge, the refusal", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       const signals: Record<string, AbortSignal> = {};
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(job.done.handlers.work, async (_args, { answer, signal }) => {
+        sm.addHandler(jobWork, async (_args, { answer, signal }) => {
           signals.job = signal;
           await sleep(5);
           return answer.jobRefused();
         });
-        sm.addHandler(aux.done.handlers.work, async (args, tools) => {
+        sm.addHandler(auxWork, async (args, tools) => {
           signals.aux = tools.signal;
           return settling(20, "auxDone")(args, tools);
         });
@@ -215,12 +217,12 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("each transition times out at its own deadline, in its failed, with an Error whose code is SF035; the other is still pending then", async () => {
-      const job = defineWorker("job", { timeoutMs: 100 });
-      const aux = defineWorker("aux", { timeoutMs: 200 });
+      const { worker: job, work: jobWork } = defineWorker("job", { timeoutMs: 100 });
+      const { worker: aux, work: auxWork } = defineWorker("aux", { timeoutMs: 200 });
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(job.done.handlers.work, settling(1000, "jobDone"));
-        sm.addHandler(aux.done.handlers.work, settling(1000, "auxDone"));
+        sm.addHandler(jobWork, settling(1000, "jobDone"));
+        sm.addHandler(auxWork, settling(1000, "auxDone"));
       });
 
       const r = dispatch(target, start());
@@ -243,9 +245,10 @@ describe("transitions declared in one dispatch", () => {
           .signals({ start })
           .variant("idle", { initial: true })
           .variant("creating", { transitional: true })
-          .variant("active", { async: true, handlers: { work: createWork } })
+          .variant("active", { async: true })
           .variant("failed")
           .build();
+        const producerActive = defineFlow(producer.active, { handlers: { work: createWork } });
         defineFlow(producer.idle, {
           signals: {
             start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
@@ -257,8 +260,9 @@ describe("transitions declared in one dispatch", () => {
           .signals({ start })
           .variant("idle", { initial: true })
           .variant("joining", { transitional: true })
-          .variant("live", { async: true, handlers: { work: joinWork } })
+          .variant("live", { async: true })
           .build();
+        const mediaLive = defineFlow(media.live, { handlers: { work: joinWork } });
         // Each end keeps the producer, whose own reducer declares the other transition.
         defineFlow(media.idle, {
           signals: {
@@ -271,8 +275,8 @@ describe("transitions declared in one dispatch", () => {
           target,
           [media],
           (sm) => {
-            sm.addHandler(producer.active.handlers.work, settling(first === "child" ? 10 : 20, "created"));
-            sm.addHandler(media.live.handlers.work, settling(first === "child" ? 20 : 10, "joined"));
+            sm.addHandler(producerActive.work, settling(first === "child" ? 10 : 20, "created"));
+            sm.addHandler(mediaLive.work, settling(first === "child" ? 20 : 10, "joined"));
           },
           { logHandlers: [(entry) => entries.push(entry)] },
         );
@@ -326,12 +330,12 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("joining", { transitional: true })
-        .variant("live", {
-          async: true,
-          // Its arguments are built from the node in the end's target, as the work starts.
-          handlers: { work: { on: "transition", args: (m) => ({ entered: String(m) }), outcomes: { joined: ok() } } },
-        })
+        .variant("live", { async: true })
         .build();
+      const mediaLive = defineFlow(media.live, {
+        // Its arguments are built from the node in the end's target, as the work starts.
+        handlers: { work: { on: "transition", args: (m) => ({ entered: String(m) }), outcomes: { joined: ok() } } },
+      });
       defineFlow(media.idle, {
         signals: {
           start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
@@ -340,7 +344,7 @@ describe("transitions declared in one dispatch", () => {
       const target = { media: { producer: producer.idle({ id: "cam" }) } };
       const targets: string[] = [];
       applyFlow(target, [media], (sm) => {
-        sm.addHandler(media.live.handlers.work, async ({ entered }, { answer }) => {
+        sm.addHandler(mediaLive.work, async ({ entered }, { answer }) => {
           targets.push(entered);
           return answer.joined();
         });
@@ -379,8 +383,9 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("joining", { transitional: true })
-        .variant("live", { async: true, handlers: { work: joinWork } })
+        .variant("live", { async: true })
         .build();
+      const workingMediaLive = defineFlow(workingMedia.live, { handlers: { work: joinWork } });
       defineFlow(workingMedia.idle, {
         signals: {
           start: (m) => StateResult.transition(workingMedia.live(m), workingMedia.joining(m), workingMedia.idle(m)),
@@ -389,7 +394,7 @@ describe("transitions declared in one dispatch", () => {
       const childEnds = { media: { producer: workFreeProducer.idle({ id: "cam" }) } };
       let joins = 0;
       applyFlow(childEnds, [workingMedia], (sm) => {
-        sm.addHandler(workingMedia.live.handlers.work, async (args, tools) => {
+        sm.addHandler(workingMediaLive.work, async (args, tools) => {
           joins += 1;
           return settling(10, "joined")(args, tools);
         });
@@ -401,9 +406,10 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("creating", { transitional: true })
-        .variant("active", { async: true, handlers: { work: createWork } })
+        .variant("active", { async: true })
         .variant("failed")
         .build();
+      const workingProducerActive = defineFlow(workingProducer.active, { handlers: { work: createWork } });
       defineFlow(workingProducer.idle, {
         signals: {
           start: (p) =>
@@ -427,7 +433,7 @@ describe("transitions declared in one dispatch", () => {
       const parentEnds = { media: { producer: workingProducer.idle({ id: "cam" }) } };
       let creates = 0;
       applyFlow(parentEnds, [workFreeMedia], (sm) => {
-        sm.addHandler(workingProducer.active.handlers.work, async (args, tools) => {
+        sm.addHandler(workingProducerActive.work, async (args, tools) => {
           creates += 1;
           return settling(10, "created")(args, tools);
         });
@@ -453,10 +459,7 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          handlers: { work: { on: "transition", args: () => ({}), outcomes: { made: ok<{ n: number }>() } } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(job.idle, {
@@ -464,17 +467,25 @@ describe("transitions declared in one dispatch", () => {
           start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
         },
       });
-      defineFlow(job.done, { outcomes: { made: (s, { n }) => ({ ...s, n }) } });
-      const aux = defineWorker("aux");
+      const jobDone = defineFlow(job.done, {
+        handlers: {
+          work: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { made: ok<{ n: number }>().row((s, { n }) => ({ ...s, n })) },
+          },
+        },
+      });
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       // aux's temp takes job's result by moving aux elsewhere, while aux's own transition is pending.
-      defineFlow(aux.running, { outcomes: { made: (s) => aux.stopped(s) } });
+      defineFlow(aux.running, { takes: [{ from: () => [jobDone.work], rows: { made: (s) => aux.stopped(s) } }] });
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(jobDone.work, async (_args, { answer }) => {
           await sleep(5);
           return answer.made({ n: 7 });
         });
-        sm.addHandler(aux.done.handlers.work, settling(20, "auxDone"));
+        sm.addHandler(auxWork, settling(20, "auxDone"));
       });
 
       const r = dispatch(target, start());
@@ -494,8 +505,8 @@ describe("transitions declared in one dispatch", () => {
 
   describe("the abort", () => {
     it("answered by one of two temps, it ends that transition only: its work's signal aborts, the abort's step commits once that work settled, and the other runs on to its own end", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
       const signals: Record<string, AbortSignal> = {};
       const entries: StateFlowLogEntry[] = [];
@@ -504,11 +515,11 @@ describe("transitions declared in one dispatch", () => {
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(job.done.handlers.work, async (args, tools) => {
+          sm.addHandler(jobWork, async (args, tools) => {
             signals.job = tools.signal;
             return settling(1000, "jobDone")(args, tools);
           });
-          sm.addHandler(aux.done.handlers.work, async (args, tools) => {
+          sm.addHandler(auxWork, async (args, tools) => {
             signals.aux = tools.signal;
             return settling(20, "auxDone")(args, tools);
           });
@@ -538,8 +549,8 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("answered by both temps, it ends both, and its entry lists both paths in pre-order", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
       defineFlow(aux.running, { signals: { stop: (s) => aux.stopped(s) } });
       const entries: StateFlowLogEntry[] = [];
@@ -548,8 +559,8 @@ describe("transitions declared in one dispatch", () => {
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(job.done.handlers.work, settling(1000, "jobDone"));
-          sm.addHandler(aux.done.handlers.work, settling(1000, "auxDone"));
+          sm.addHandler(jobWork, settling(1000, "jobDone"));
+          sm.addHandler(auxWork, settling(1000, "auxDone"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -573,10 +584,11 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start, stop })
         .variant("idle", { initial: true })
         .variant("creating", { transitional: true })
-        .variant("active", { async: true, handlers: { work: createWork } })
+        .variant("active", { async: true })
         .variant("failed")
         .variant("closed")
         .build();
+      const producerActive = defineFlow(producer.active, { handlers: { work: createWork } });
       defineFlow(producer.idle, {
         signals: {
           start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
@@ -589,8 +601,9 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("joining", { transitional: true })
-        .variant("live", { async: true, handlers: { work: joinWork } })
+        .variant("live", { async: true })
         .build();
+      const mediaLive = defineFlow(media.live, { handlers: { work: joinWork } });
       defineFlow(media.idle, {
         signals: {
           start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
@@ -602,8 +615,8 @@ describe("transitions declared in one dispatch", () => {
         target,
         [media],
         (sm) => {
-          sm.addHandler(media.live.handlers.work, settling(20, "joined"));
-          sm.addHandler(producer.active.handlers.work, settling(1000, "created"));
+          sm.addHandler(mediaLive.work, settling(20, "joined"));
+          sm.addHandler(producerActive.work, settling(1000, "created"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -624,8 +637,8 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("answered by no pending node, it is refused (SF098) and every transition continues", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       const lamp = defineState<{ n: number }>()
         .name("lamp")
         .signals({ poke })
@@ -635,8 +648,8 @@ describe("transitions declared in one dispatch", () => {
       defineFlow(lamp.on, { signals: { poke: (s) => lamp.off(s) } });
       const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, aux, lamp], (sm) => {
-        sm.addHandler(job.done.handlers.work, settling(10, "jobDone"));
-        sm.addHandler(aux.done.handlers.work, settling(10, "auxDone"));
+        sm.addHandler(jobWork, settling(10, "jobDone"));
+        sm.addHandler(auxWork, settling(10, "auxDone"));
       });
       const send = await lock(target);
       const original = send(start());
@@ -655,16 +668,17 @@ describe("transitions declared in one dispatch", () => {
 
     it("whose answer replaces the node of a pending transition, it ends that transition too, as it ends a single one whose node a parent's answer replaces", async () => {
       for (const withJob of [false, true]) {
-        const job = defineWorker("job");
+        const { worker: job, work: jobWork } = defineWorker("job");
         defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
         const producer = defineState<{ id: string }>()
           .name("producer")
           .signals({ start })
           .variant("idle", { initial: true })
           .variant("creating", { transitional: true })
-          .variant("active", { async: true, handlers: { work: createWork } })
+          .variant("active", { async: true })
           .variant("failed")
           .build();
+        const producerActive = defineFlow(producer.active, { handlers: { work: createWork } });
         defineFlow(producer.idle, {
           signals: {
             start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
@@ -685,8 +699,8 @@ describe("transitions declared in one dispatch", () => {
           target,
           [job, media],
           (sm) => {
-            sm.addHandler(job.done.handlers.work, settling(10, "jobDone"));
-            sm.addHandler(producer.active.handlers.work, settling(10, "created"));
+            sm.addHandler(jobWork, settling(10, "jobDone"));
+            sm.addHandler(producerActive.work, settling(10, "created"));
           },
           {
             logHandlers: [(entry) => entries.push(entry)],
@@ -709,17 +723,14 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("while it waits, an end of a transition it leaves pending may not decide a node its answers decide: that end is refused (SF099) and goes to its failed, and the abort's step then commits as planned", async () => {
-      const job = defineWorker("job");
+      const { worker: job, work: jobWork } = defineWorker("job");
       defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
       const aux = defineState<{ n: number }>()
         .name("aux")
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          handlers: { work: { on: "transition", args: () => ({}), outcomes: { made: ok<{ n: number }>() } } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(aux.idle, {
@@ -727,7 +738,15 @@ describe("transitions declared in one dispatch", () => {
           start: (s) => StateResult.transition(aux.done(s), aux.running(s), aux.failed(s)),
         },
       });
-      defineFlow(aux.done, { outcomes: { made: (s, { n }) => ({ ...s, n }) } });
+      const auxDone = defineFlow(aux.done, {
+        handlers: {
+          work: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { made: ok<{ n: number }>().row((s, { n }) => ({ ...s, n })) },
+          },
+        },
+      });
       const lamp = defineState<{ n: number }>()
         .name("lamp")
         .signals({ stop })
@@ -736,15 +755,18 @@ describe("transitions declared in one dispatch", () => {
         .variant("off")
         .build();
       // The abort turns the lamp off; aux's result would dim it.
-      defineFlow(lamp.on, { signals: { stop: (s) => lamp.off(s) }, outcomes: { made: (s) => lamp.dim(s) } });
+      defineFlow(lamp.on, {
+        signals: { stop: (s) => lamp.off(s) },
+        takes: [{ from: () => [auxDone.work], rows: { made: (s) => lamp.dim(s) } }],
+      });
       const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, aux, lamp], (sm) => {
         // Settles OK whatever its signal does.
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(jobWork, async (_args, { answer }) => {
           await sleep(100);
           return answer.jobDone();
         });
-        sm.addHandler(aux.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(auxDone.work, async (_args, { answer }) => {
           await sleep(10);
           return answer.made({ n: 7 });
         });
@@ -768,8 +790,8 @@ describe("transitions declared in one dispatch", () => {
     });
 
     it("whose rows declare a transition: it joins the transitions still pending, the abort's done() resolves to its end, and the holder's release and sync() wait for every one of them", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       defineFlow(job.running, {
         signals: {
           retry: (s) => StateResult.transition(job.done({ n: s.n + 10 }), job.retrying(s), job.failed(s)),
@@ -778,10 +800,8 @@ describe("transitions declared in one dispatch", () => {
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
         // The retry's work, into done(n=10), takes 30 ms; the first, into done(n=1), honours the abort.
-        sm.addHandler(job.done.handlers.work, async (args, tools) =>
-          settling(args.n === 10 ? 30 : 1000, "jobDone")(args, tools),
-        );
-        sm.addHandler(aux.done.handlers.work, settling(50, "auxDone"));
+        sm.addHandler(jobWork, async (args, tools) => settling(args.n === 10 ? 30 : 1000, "jobDone")(args, tools));
+        sm.addHandler(auxWork, settling(50, "auxDone"));
       });
       const holder = await lock(target);
       const original = holder(start());
@@ -814,9 +834,10 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start })
         .variant("idle", { initial: true })
         .variant("creating", { transitional: true })
-        .variant("active", { async: true, handlers: { work: createWork } })
+        .variant("active", { async: true })
         .variant("failed")
         .build();
+      const producerActive = defineFlow(producer.active, { handlers: { work: createWork } });
       defineFlow(producer.idle, {
         signals: {
           start: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
@@ -828,8 +849,9 @@ describe("transitions declared in one dispatch", () => {
         .signals({ start, stop })
         .variant("idle", { initial: true })
         .variant("joining", { transitional: true })
-        .variant("live", { async: true, handlers: { work: joinWork } })
+        .variant("live", { async: true })
         .build();
+      const mediaLive = defineFlow(media.live, { handlers: { work: joinWork } });
       defineFlow(media.idle, {
         signals: {
           start: (m) => StateResult.transition(media.live(m), media.joining(m), media.idle(m)),
@@ -840,11 +862,11 @@ describe("transitions declared in one dispatch", () => {
       const target = { media: { producer: producer.idle({ id: "cam" }) } };
       applyFlow(target, [media], (sm) => {
         // Settles OK whatever its signal does.
-        sm.addHandler(media.live.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(mediaLive.work, async (_args, { answer }) => {
           await sleep(100);
           return answer.joined();
         });
-        sm.addHandler(producer.active.handlers.work, settling(10, "created"));
+        sm.addHandler(producerActive.work, settling(10, "created"));
       });
       const send = await lock(target);
       const original = send(start());
@@ -871,14 +893,12 @@ describe("transitions declared in one dispatch", () => {
 
   describe("the lock", () => {
     it("its release waits for the last end, and the sends queued meanwhile are reduced in order after it", async () => {
-      const job = defineWorker("job");
-      const aux = defineWorker("aux");
-      defineFlow(job.done, { signals: { reset: () => job.idle({ n: 0 }) } });
-      defineFlow(aux.done, { signals: { reset: () => aux.idle({ n: 0 }) } });
+      const { worker: job, work: jobWork } = defineWorker("job");
+      const { worker: aux, work: auxWork } = defineWorker("aux");
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(job.done.handlers.work, settling(20, "jobDone"));
-        sm.addHandler(aux.done.handlers.work, settling(10, "auxDone"));
+        sm.addHandler(jobWork, settling(20, "jobDone"));
+        sm.addHandler(auxWork, settling(10, "auxDone"));
       });
       const send = await lock(target);
       send(start());

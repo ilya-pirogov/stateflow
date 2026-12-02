@@ -48,21 +48,7 @@ describe("expect() on async dispatch transitions", () => {
       .signals(signals)
       .variant("idle", { initial: true })
       .variant("loading")
-      .variant("loaded", {
-        async: true,
-        handlers: {
-          work: {
-            on: "transition",
-            args: () => ({}),
-            outcomes: {
-              worked: ok(),
-              refused: rejected("nope"),
-              skipped: ignored("skipped"),
-              expected: rejected("expected"),
-            },
-          },
-        },
-      })
+      .variant("loaded", { async: true })
       .variant("failed")
       .build();
 
@@ -76,9 +62,23 @@ describe("expect() on async dispatch transitions", () => {
           }),
       },
     });
+    const { work } = defineFlow(testState.loaded, {
+      handlers: {
+        work: {
+          on: "transition",
+          args: () => ({}),
+          outcomes: {
+            worked: ok(),
+            refused: rejected("nope"),
+            skipped: ignored("skipped"),
+            expected: rejected("expected"),
+          },
+        },
+      },
+    });
 
     applyFlow(context, [testState], (sm) => {
-      sm.addHandler(testState.loaded.handlers.work, async (_args, { answer }) => answer[outcome]());
+      sm.addHandler(work, async (_args, { answer }) => answer[outcome]());
     });
 
     return { context, signals };
@@ -152,32 +152,28 @@ describe("expect() on async dispatch transitions", () => {
       .name("job")
       .signals({ go })
       .variant("idle", { initial: true })
-      .variant("busy", {
-        handlers: {
-          run: {
-            on: "background",
-            args: () => ({}),
-            outcomes: { finished: ok(), refused: rejected(), broken: ok() },
-          },
-        },
-      })
+      .variant("busy")
       .variant("done")
       .build();
     defineFlow(job.idle, { signals: { go: (j) => job.busy(j) } });
-    defineFlow(job.busy, {
-      outcomes: {
-        finished: (j) => job.done(j),
-        refused: () => StateResult.rejected("not now"),
-        broken: () => {
-          throw new Error("the row broke");
+    const { run } = defineFlow(job.busy, {
+      handlers: {
+        run: {
+          on: "background",
+          args: () => ({}),
+          outcomes: {
+            finished: ok().row((j) => job.done(j)),
+            refused: rejected().row(() => StateResult.rejected("not now")),
+            broken: ok().row(() => {
+              throw new Error("the row broke");
+            }),
+          },
         },
       },
     });
     defineFlow(job.done, {});
     const context = { job: { n: 0 } };
-    applyFlow(context, [job], (sm) =>
-      sm.addHandler(job.busy.handlers.run, async (_args, { answer }) => answer[outcome]()),
-    );
+    applyFlow(context, [job], (sm) => sm.addHandler(run, async (_args, { answer }) => answer[outcome]()));
     return { context, go };
   }
 

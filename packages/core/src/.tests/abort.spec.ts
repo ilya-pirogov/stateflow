@@ -9,7 +9,6 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  FAILURE,
   type InstanceOf,
   type Items,
   isIn,
@@ -29,9 +28,9 @@ import {
   TransitionAborted,
   type TransitionOptions,
 } from "..";
-// Types the package does not export: an implementation's answer, and a variant's `handlers`, which jobShape takes.
 import { madeDisposableBoxes } from "../box";
-import type { AnswerOf, HandlerSpec, HandlerSpecs } from "../outcomes";
+// A type the package does not export: an implementation's answer.
+import type { AnswerOf } from "../outcomes";
 
 /**
  * A transition's work, the declared transition handlers of the variant its end enters, shares one AbortSignal, whose
@@ -60,29 +59,18 @@ describe("abort", () => {
   const crash = defineSignal("crash");
 
   type JobProps = { n: number };
-  type NoHandlers = Record<never, never>;
-  /** The handlers a variant that is not asynchronous may declare: no transition handler. */
-  type StepHandlers = Readonly<
-    Record<string, HandlerSpec<JobProps> & { readonly on: Exclude<HandlerSpec["on"], "transition"> }>
-  >;
 
-  /** A job whose idle, done (asynchronous) and stopped declare the handlers `handlers` gives. */
-  const jobShape = <
-    I extends StepHandlers = NoHandlers,
-    D extends HandlerSpecs = NoHandlers,
-    S extends StepHandlers = NoHandlers,
-  >(
-    handlers: { idle?: I; done?: D; stopped?: S } = {},
-  ) =>
+  /** A job: idle, running and retrying (both transitional), done (asynchronous), failed and stopped, with no flows. */
+  const jobShape = () =>
     defineState<JobProps>()
       .name("job")
       .signals({ start, stop, quit, hold, refuse, noop, keep, retry, reset, poke, redo, deny, crash })
-      .variant("idle", { initial: true, handlers: handlers.idle })
+      .variant("idle", { initial: true })
       .variant("running", { transitional: true })
       .variant("retrying", { transitional: true })
-      .variant("done", { async: true, handlers: handlers.done })
+      .variant("done", { async: true })
       .variant("failed")
-      .variant("stopped", { handlers: handlers.stopped })
+      .variant("stopped")
       .build();
   type JobDef = ReturnType<typeof jobShape>;
 
@@ -103,12 +91,10 @@ describe("abort", () => {
     outcomes: { cannotGoBack: rejected("cannot go back") },
   } as const;
 
-  /** `job`, whose idle declares done through running (transitional), with failed; running's reducers are the abort
-   * cases. */
-  function defineJob<J extends JobDef>(job: J, options?: TransitionOptions): J {
-    // The rows are written on JobDef: defineFlow does not type-check on the variants of a generic J, which differs
-    // from JobDef only in the handlers its variants declare, and no row reads those.
-    const j: JobDef = job;
+  /** A job whose idle declares done through running (transitional), with failed; running's reducers are the abort
+   * cases. The flows of done and stopped, which declare the handlers, are the case's. */
+  function defineJob(options?: TransitionOptions): JobDef {
+    const j = jobShape();
     defineFlow(j.idle, {
       signals: {
         start: (s) => StateResult.transition(j.done({ n: s.n + 1 }), j.running(s), j.failed(s), options),
@@ -133,16 +119,20 @@ describe("abort", () => {
         retry: (s) => StateResult.transition(j.done({ n: s.n + 10 }), j.retrying(s), j.failed(s), options),
       },
     });
-    defineFlow(j.done, { signals: { reset: () => j.idle({ n: 0 }) } });
     defineFlow(j.failed, { signals: { reset: () => j.idle({ n: 0 }) } });
-    defineFlow(j.stopped, { signals: { reset: () => j.idle({ n: 0 }) } });
-    return job;
+    return j;
   }
 
-  /** A job with `work` as done's handler, its flows defined with `options`. */
-  const defineWorkingJob = (options?: TransitionOptions) => defineJob(jobShape({ done: { work } }), options);
+  /** A job with `work` as done's handler and a stopped that takes reset, its flows defined with `options`, and done's
+   * flow, which holds work's ref. */
+  function defineWorkingJob(options?: TransitionOptions) {
+    const job = defineJob(options);
+    const jobDone = defineFlow(job.done, { handlers: { work } });
+    defineFlow(job.stopped, { signals: { reset: () => job.idle({ n: 0 }) } });
+    return { job, jobDone };
+  }
   type WorkingJob = ReturnType<typeof defineWorkingJob>;
-  type WorkRef = WorkingJob["done"]["handlers"]["work"];
+  type WorkRef = WorkingJob["jobDone"]["work"];
   /** An implementation of `work`. */
   type Work = (
     args: { n: number },
@@ -158,8 +148,8 @@ describe("abort", () => {
   }
 
   /** A target whose transition into done has `implementation` as its work. */
-  function makeWithWork(job: WorkingJob, implementation: Work, entries: StateFlowLogEntry[] = []) {
-    return make(job, (sm) => sm.addHandler(job.done.handlers.work, implementation), entries);
+  function makeWithWork({ job, jobDone }: WorkingJob, implementation: Work, entries: StateFlowLogEntry[] = []) {
+    return make(job, (sm) => sm.addHandler(jobDone.work, implementation), entries);
   }
 
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -223,26 +213,23 @@ describe("abort", () => {
         ],
       ];
       for (const [kind, message, end] of ends) {
-        const job = defineJob(
-          jobShape({
-            // Each handler has an outcome of its own name: a variant names each outcome once.
-            done: {
-              first: { on: "transition", args: () => ({}), outcomes: { firstDone: ok() } },
-              second: { on: "transition", args: () => ({}), outcomes: { secondDone: ok() } },
-              refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
-            },
-          }),
-          { timeoutMs: 100 },
-        );
+        const job = defineJob({ timeoutMs: 100 });
+        const jobDone = defineFlow(job.done, {
+          handlers: {
+            first: { on: "transition", args: () => ({}), outcomes: { firstDone: ok() } },
+            second: { on: "transition", args: () => ({}), outcomes: { secondDone: ok() } },
+            refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
+          },
+        });
         const signals: AbortSignal[] = [];
         const t = make(job, (sm) => {
-          for (const handler of [job.done.handlers.first, job.done.handlers.second]) {
+          for (const handler of [jobDone.first, jobDone.second]) {
             sm.addHandler(handler, (_args, { signal }) => {
               signals.push(signal);
               return new Promise<never>(() => {});
             });
           }
-          sm.addHandler(job.done.handlers.refuser, async (_args, { answer }) => {
+          sm.addHandler(jobDone.refuser, async (_args, { answer }) => {
             if (kind !== "failed") {
               return new Promise<never>(() => {});
             }
@@ -268,13 +255,13 @@ describe("abort", () => {
 
   describe("the timeout", () => {
     it("commits failed at once with an Error whose error is the TransitionAborted of kind timeout, then aborts the signal with that reason; the work's late result is dropped with no word", async () => {
-      const job = defineWorkingJob({ timeoutMs: 200 });
+      const working = defineWorkingJob({ timeoutMs: 200 });
       const entries: StateFlowLogEntry[] = [];
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       let workSignal: AbortSignal | undefined;
       let seenAtAbort: string | undefined;
       const t: Target = makeWithWork(
-        job,
+        working,
         async (_args, { answer, signal }) => {
           workSignal = signal;
           signal.addEventListener("abort", () => {
@@ -314,11 +301,11 @@ describe("abort", () => {
       ]);
     });
     it("after a successful end the signal never aborts, and past timeoutMs neither failed commits nor an entry is written; every end clears the engine's timer", async () => {
-      const job = defineWorkingJob({ timeoutMs: 200 });
+      const working = defineWorkingJob({ timeoutMs: 200 });
       const entries: StateFlowLogEntry[] = [];
       let workSignal: AbortSignal | undefined;
       const t = makeWithWork(
-        job,
+        working,
         async (_args, { answer, signal }) => {
           workSignal = signal;
           await sleep(50);
@@ -354,15 +341,14 @@ describe("abort", () => {
 
   describe("failure", () => {
     it("the first handler of the work that refuses ends the transition at once: failed commits, the queue drains, then the signal aborts as failed; the entry lists the other works as settled or unsettled at failure, and a later settle is dropped with no word", async () => {
-      const job = defineJob(
-        jobShape({
-          done: {
-            quick: { on: "transition", args: () => ({}), outcomes: { quickDone: ok() } },
-            refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
-            slow: { on: "transition", args: () => ({}), outcomes: { slowDone: ok() } },
-          },
-        }),
-      );
+      const job = defineJob();
+      const jobDone = defineFlow(job.done, {
+        handlers: {
+          quick: { on: "transition", args: () => ({}), outcomes: { quickDone: ok() } },
+          refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
+          slow: { on: "transition", args: () => ({}), outcomes: { slowDone: ok() } },
+        },
+      });
       const entries: StateFlowLogEntry[] = [];
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       let workSignal: AbortSignal | undefined;
@@ -370,7 +356,7 @@ describe("abort", () => {
       const t: Target = make(
         job,
         (sm) => {
-          sm.addHandler(job.done.handlers.quick, async (_args, { answer, signal }) => {
+          sm.addHandler(jobDone.quick, async (_args, { answer, signal }) => {
             workSignal = signal;
             signal.addEventListener("abort", () => {
               seenAtAbort = String(t.job);
@@ -378,12 +364,12 @@ describe("abort", () => {
             await sleep(5);
             return answer.quickDone();
           });
-          sm.addHandler(job.done.handlers.refuser, async (_args, { answer }) => {
+          sm.addHandler(jobDone.refuser, async (_args, { answer }) => {
             await sleep(10);
             return answer.refused();
           });
           // Ignores the signal and settles long after the failure.
-          sm.addHandler(job.done.handlers.slow, async (_args, { answer }) => {
+          sm.addHandler(jobDone.slow, async (_args, { answer }) => {
             await sleep(50);
             return answer.slowDone();
           });
@@ -428,21 +414,20 @@ describe("abort", () => {
     });
 
     it("a declared handler that settles to a throw rolls the transition back at once, without waiting for the others", async () => {
-      const job = defineJob(
-        jobShape({
-          done: {
-            waits: { on: "transition", args: () => ({}), outcomes: { waited: ok() } },
-            work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
-          },
-        }),
-      );
+      const job = defineJob();
+      const jobDone = defineFlow(job.done, {
+        handlers: {
+          waits: { on: "transition", args: () => ({}), outcomes: { waited: ok() } },
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
+        },
+      });
       let workSignal: AbortSignal | undefined;
       const t = make(job, (sm) => {
-        sm.addHandler(job.done.handlers.waits, (_args, { signal }) => {
+        sm.addHandler(jobDone.waits, (_args, { signal }) => {
           workSignal = signal;
           return new Promise<never>(() => {});
         });
-        sm.addHandler(job.done.handlers.work, async () => {
+        sm.addHandler(jobDone.work, async () => {
           throw new Error("boom");
         });
       });
@@ -475,38 +460,40 @@ describe("abort", () => {
         .signals({ start, reset })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          handlers: {
-            work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), loaded: ok<{ n: number }>() } },
-            attach: { on: "enter", args: () => ({}), outcomes: { refused: rejected("cannot attach") } },
-          },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
       });
       defineFlow(job.failed, { signals: { reset: () => job.idle({ n: 0 }) } });
-      defineFlow(job.done, {
-        outcomes: {
-          loaded: () => {
-            throw new Error("fold boom");
+      const jobDone = defineFlow(job.done, {
+        handlers: {
+          work: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: {
+              worked: ok(),
+              loaded: ok<{ n: number }>().row(() => {
+                throw new Error("fold boom");
+              }),
+            },
           },
+          attach: { on: "enter", args: () => ({}), outcomes: { refused: rejected("cannot attach") } },
         },
       });
       let workSignal: AbortSignal | undefined;
       let seenAtAbort: string | undefined;
       const t = { job: { n: 0 } };
       applyFlow(t, [job], (sm) => {
-        sm.addHandler(job.done.handlers.work, async (_args, { answer, signal }) => {
+        sm.addHandler(jobDone.work, async (_args, { answer, signal }) => {
           workSignal = signal;
           signal.addEventListener("abort", () => {
             seenAtAbort = String(t.job);
           });
           return how === "fold" ? answer.loaded({ n: 1 }) : answer.worked();
         });
-        sm.addHandler(job.done.handlers.attach, (_args, { answer }) => answer.refused());
+        sm.addHandler(jobDone.attach, (_args, { answer }) => answer.refused());
       });
       const send = await lock(t);
 
@@ -525,9 +512,9 @@ describe("abort", () => {
 
   describe("acceptance", () => {
     it("send(s, { abort: true }): the signal aborts, the abort's step commits once the work settled, the original done() is Rejected 'aborted by s', the abort's done() is its step's result, and the abort's entry lists the work as dropped", async () => {
-      const job = defineWorkingJob();
+      const working = defineWorkingJob();
       const entries: StateFlowLogEntry[] = [];
-      const t = makeWithWork(job, honouring, entries);
+      const t = makeWithWork(working, honouring, entries);
       const send = await lock(t);
       const original = send(start());
       expect(original.kind).toBe(ResultKind.InTransition);
@@ -562,8 +549,8 @@ describe("abort", () => {
     });
 
     it("dispatch(t, s, { abort: true }) aborts while another caller holds the lock", async () => {
-      const job = defineWorkingJob();
-      const t = makeWithWork(job, honouring);
+      const working = defineWorkingJob();
+      const t = makeWithWork(working, honouring);
       const holder = await lock(t);
       expect(holder(start()).kind).toBe(ResultKind.InTransition);
 
@@ -578,7 +565,8 @@ describe("abort", () => {
 
     it("the reducers run on the committed snapshot, which holds temp: running, or the node's own instance kept as temp", async () => {
       for (const withTemp of [true, false]) {
-        const job = jobShape({ done: { work } });
+        const job = jobShape();
+        const jobDone = defineFlow(job.done, { handlers: { work } });
         defineFlow(job.idle, {
           signals: {
             start: (s, _signal, ctx) =>
@@ -587,7 +575,7 @@ describe("abort", () => {
           },
         });
         defineFlow(job.running, { signals: { stop: () => job.stopped({ n: 2 }) } });
-        const t = makeWithWork(job, honouring);
+        const t = makeWithWork({ job, jobDone }, honouring);
         const holder = await lock(t);
         holder(start());
 
@@ -601,9 +589,9 @@ describe("abort", () => {
     });
 
     it("refused, the transition continues: reducers that change nothing give Rejected, reducers that refuse their refusal, and an answer that would leave a transitional variant an Error; a second abort during the first is Rejected", async () => {
-      const job = defineWorkingJob();
+      const working = defineWorkingJob();
       let workSignal: AbortSignal | undefined;
-      const t = makeWithWork(job, async (_args, { answer, signal }) => {
+      const t = makeWithWork(working, async (_args, { answer, signal }) => {
         workSignal = signal;
         await abortableSleep(100, signal);
         return answer.worked();
@@ -649,12 +637,12 @@ describe("abort", () => {
     });
 
     it("the wait ends when the work settles, and no later than what is left of the timeout; what the work gives after that is dropped and reported on the console, with no entry", async () => {
-      const job = defineWorkingJob({ timeoutMs: 300 });
+      const working = defineWorkingJob({ timeoutMs: 300 });
       const entries: StateFlowLogEntry[] = [];
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       // Ignores its signal.
       const t = makeWithWork(
-        job,
+        working,
         async (_args, { answer }) => {
           await sleep(1000);
           return answer.worked();
@@ -696,8 +684,8 @@ describe("abort", () => {
     });
 
     it("sends queued behind the transition are reduced in order after an accepted abort's step", async () => {
-      const job = defineWorkingJob();
-      const t = makeWithWork(job, honouring);
+      const working = defineWorkingJob();
+      const t = makeWithWork(working, honouring);
       const send = await lock(t);
       expect(send(start()).kind).toBe(ResultKind.InTransition);
       // Reduced from stopped, the abort's state: reset moves job to idle, then poke bumps it. In the other
@@ -721,7 +709,7 @@ describe("abort", () => {
         .signals({ start, stop, poke })
         .variant("idle", { initial: true })
         .variant("running")
-        .variant("done", { async: true, handlers: { work } })
+        .variant("done", { async: true })
         .variant("failed")
         .variant("stopped")
         .stringRepr((s) => {
@@ -735,9 +723,10 @@ describe("abort", () => {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)) },
       });
       defineFlow(job.running, { signals: { stop: () => job.stopped({ n: 13 }) } });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addHandler(job.done.handlers.work, (_args, { answer, signal }) => honour(signal, answer.worked)),
+        sm.addHandler(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked)),
       );
       const send = await lock(target);
       const original = send(start());
@@ -757,10 +746,10 @@ describe("abort", () => {
     });
 
     it("an aborting reducer that declares a new transition starts it, and the holder's dispose and sync() wait for its end", async () => {
-      const job = defineWorkingJob();
+      const working = defineWorkingJob();
       const entries: StateFlowLogEntry[] = [];
       const t: Target = makeWithWork(
-        job,
+        working,
         async (_args, { answer, signal }) => {
           // The retry's work, from retrying, takes 100 ms; the first, from running, honours the abort.
           if (String(t.job).startsWith("job.retrying")) {
@@ -805,7 +794,8 @@ describe("abort", () => {
 
     it("an aborting reducer whose transition keeps the committed temp as its own temp is accepted: its temp step changes nothing and writes the abort's entry, after the dropped work, and its end writes one of its own", async () => {
       for (const outcome of ["OK", "Rejected: no"] as const) {
-        const job = jobShape({ done: { work } });
+        const job = jobShape();
+        const jobDone = defineFlow(job.done, { handlers: { work } });
         defineFlow(job.idle, {
           signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)) },
         });
@@ -817,7 +807,7 @@ describe("abort", () => {
         });
         const entries: StateFlowLogEntry[] = [];
         const t = makeWithWork(
-          job,
+          { job, jobDone },
           async ({ n }, { answer, signal }) => {
             // The start's work honours the abort; the redo's settles after 10 ms.
             if (n === 1) {
@@ -859,7 +849,7 @@ describe("abort", () => {
     });
 
     it("with nothing pending: send dispatches as usual; dispatch too with a free lock, and Rejected under a held lock", async () => {
-      const job = defineJob(jobShape());
+      const job = defineJob();
       const t = make(job, () => {});
       {
         await using send = await lock(t);
@@ -881,7 +871,9 @@ describe("abort", () => {
 
   describe("a refused abort step", () => {
     it("whose failed face keeps the transitional temp: the aborted transition ends in its failed in the same step and entry, and the abort's other failed states commit with it", async () => {
-      const job = defineJob(jobShape({ done: { work }, stopped: { refuseStop } }));
+      const job = defineJob();
+      const jobDone = defineFlow(job.done, { handlers: { work } });
+      const jobStopped = defineFlow(job.stopped, { handlers: { refuseStop } });
       const lamp = defineState<{ n: number }>()
         .name("lamp")
         .signals({ stop })
@@ -896,8 +888,8 @@ describe("abort", () => {
         target,
         [job, lamp],
         (sm) => {
-          sm.addHandler(job.done.handlers.work, honouring);
-          sm.addHandler(job.stopped.handlers.refuseStop, (_args, { answer }) => answer.cannotStop());
+          sm.addHandler(jobDone.work, honouring);
+          sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -922,21 +914,23 @@ describe("abort", () => {
       expect(entries[1].finalStates).toEqual({ job: "job.failed(n=0)", lamp: "lamp.broken(n=0)" });
     });
 
-    it("ends the aborted transition in its failed and the abort's answers in theirs, which FAILURE gives the refusal of the abort's step as their reason", async () => {
+    it("ends the aborted transition in its failed and the abort's answers in theirs, whose failure rows get the refusal of the abort's step as their reason", async () => {
       const job = defineState<{ n: number; reason?: string }>()
         .name("job")
         .signals({ start, stop })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", { async: true, handlers: { work } })
+        .variant("done", { async: true })
         .variant("failed")
-        .variant("stopped", { handlers: { refuseStop } })
+        .variant("stopped")
         .build();
       defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)) },
       });
       defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
-      defineFlow(job.failed, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason }) } });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
+      const jobStopped = defineFlow(job.stopped, { handlers: { refuseStop } });
+      defineFlow(job.failed, { failure: (s, { reason }) => ({ ...s, reason }) });
       const lamp = defineState<{ n: number; reason?: string }>()
         .name("lamp")
         .signals({ stop })
@@ -945,11 +939,11 @@ describe("abort", () => {
         .variant("broken")
         .build();
       defineFlow(lamp.on, { signals: { stop: (s) => StateResult.ok(lamp.off(s), lamp.broken(s)) } });
-      defineFlow(lamp.broken, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason }) } });
+      defineFlow(lamp.broken, { failure: (s, { reason }) => ({ ...s, reason }) });
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(job.done.handlers.work, (_args, { answer, signal }) => honour(signal, answer.worked));
-        sm.addHandler(job.stopped.handlers.refuseStop, (_args, { answer }) => answer.cannotStop());
+        sm.addHandler(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked));
+        sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job>; lamp: InstanceOf<typeof lamp> };
       const send = await lock(target);
@@ -964,7 +958,7 @@ describe("abort", () => {
       await send[Symbol.asyncDispose]();
     });
 
-    /** A lamp that stop switches off, going to broken when its step is refused; broken records its FAILURE data. */
+    /** A lamp that stop switches off, going to broken when its step is refused; broken records its failure data. */
     function defineLamp(seen: Array<[string, unknown]>) {
       const lamp = defineState<{ n: number }>()
         .name("lamp")
@@ -975,11 +969,9 @@ describe("abort", () => {
         .build();
       defineFlow(lamp.on, { signals: { stop: (s) => StateResult.ok(lamp.off(s), lamp.broken(s)) } });
       defineFlow(lamp.broken, {
-        outcomes: {
-          [FAILURE]: (s, failure) => {
-            seen.push(["lamp", failure]);
-            return s;
-          },
+        failure: (s, failure) => {
+          seen.push(["lamp", failure]);
+          return s;
         },
       });
       return lamp;
@@ -989,26 +981,26 @@ describe("abort", () => {
     it.each([
       ["a Rejected", "refused", undefined, "cannotStop"],
       ["a throw", "throws", stopBoom, undefined],
-    ] as const)("refused by %s while the temp is transitional and the abort's answer there names no failed: FAILURE is of kind aborted for every node the step enters, the aborted transition's failed and the abort's answers' alike, with the refusal's reason, error and outcome", async (_what, refuse, error, outcome) => {
+    ] as const)("refused by %s while the temp is transitional and the abort's answer there names no failed: the failure row's data is of kind aborted for every node the step enters, the aborted transition's failed and the abort's answers' alike, with the refusal's reason, error, outcome and handler", async (_what, refuse, error, outcome) => {
       const seen: Array<[string, unknown]> = [];
-      const job = jobShape({ done: { work }, stopped: { refuseStop } });
+      const job = jobShape();
       defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)) },
       });
       defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
+      const jobStopped = defineFlow(job.stopped, { handlers: { refuseStop } });
       defineFlow(job.failed, {
-        outcomes: {
-          [FAILURE]: (s, failure) => {
-            seen.push(["job", failure]);
-            return s;
-          },
+        failure: (s, failure) => {
+          seen.push(["job", failure]);
+          return s;
         },
       });
       const lamp = defineLamp(seen);
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(job.done.handlers.work, honouring);
-        sm.addHandler(job.stopped.handlers.refuseStop, (_args, { answer }) => {
+        sm.addHandler(jobDone.work, honouring);
+        sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => {
           if (refuse === "throws") {
             throw stopBoom;
           }
@@ -1023,7 +1015,7 @@ describe("abort", () => {
       await aborting.done();
 
       expect([String(target.job), String(target.lamp)]).toEqual(["job.failed(n=0)", "lamp.broken(n=0)"]);
-      const data = { kind: "aborted", reason: "cannot stop", error, outcome };
+      const data = { kind: "aborted", reason: "cannot stop", error, outcome, handler: "job.stopped.refuseStop" };
       expect(seen).toEqual([
         ["job", data],
         ["lamp", data],
@@ -1033,18 +1025,20 @@ describe("abort", () => {
       await send[Symbol.asyncDispose]();
     });
 
-    it("refused while the temp is an ordinary variant, which stays: the step ends no transition, so FAILURE gives the abort's answers the refusal's own kind", async () => {
+    it("refused while the temp is an ordinary variant, which stays: the step ends no transition, so the failure rows of the abort's answers get the refusal's own kind", async () => {
       const seen: Array<[string, unknown]> = [];
-      const job = jobShape({ idle: { refuseGoingBack }, done: { work } });
-      defineFlow(job.idle, {
+      const job = jobShape();
+      const jobIdle = defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.stopped(s), job.failed(s)) },
+        handlers: { refuseGoingBack },
       });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
       defineFlow(job.stopped, { signals: { stop: (s) => job.idle({ n: s.n + 5 }) } });
       const lamp = defineLamp(seen);
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(job.done.handlers.work, honouring);
-        sm.addHandler(job.idle.handlers.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.addHandler(jobDone.work, honouring);
+        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const send = await lock(target);
       const original = send(start());
@@ -1056,17 +1050,28 @@ describe("abort", () => {
       expect((await original.done()).message).toBe("aborted by stop");
       expect([String(target.job), String(target.lamp)]).toEqual(["job.stopped(n=0)", "lamp.broken(n=0)"]);
       expect(seen).toEqual([
-        ["lamp", { kind: "rejected", reason: "cannot go back", error: undefined, outcome: "cannotGoBack" }],
+        [
+          "lamp",
+          {
+            kind: "rejected",
+            reason: "cannot go back",
+            error: undefined,
+            outcome: "cannotGoBack",
+            handler: "job.idle.refuseGoingBack",
+          },
+        ],
       ]);
       await send[Symbol.asyncDispose]();
     });
 
     it("whose temp is an ordinary variant: the temp may stay, and nothing is pending", async () => {
-      const job = jobShape({ idle: { refuseGoingBack }, done: { work } });
+      const job = jobShape();
       // A temp of the ordinary stopped, so a refused abort may leave the node there.
-      defineFlow(job.idle, {
+      const jobIdle = defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.stopped(s), job.failed(s)) },
+        handlers: { refuseGoingBack },
       });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
       defineFlow(job.stopped, {
         signals: {
           stop: (s) => job.idle({ n: s.n + 5 }),
@@ -1076,8 +1081,8 @@ describe("abort", () => {
       });
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(job.done.handlers.work, honouring);
-        sm.addHandler(job.idle.handlers.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.addHandler(jobDone.work, honouring);
+        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const typed = target as unknown as Target;
       const send = await lock(target);
@@ -1096,34 +1101,33 @@ describe("abort", () => {
     });
 
     it("whose failed is the temp as it committed: the failed step gives it no call, so the temp stays with the exit the refused step ran done, and nothing is pending", async () => {
-      const job = jobShape({
-        idle: { refuseGoingBack },
-        done: { work },
-        stopped: {
-          arrive: { on: "enter", args: (s: JobProps) => ({ s }), outcomes: { arrived: ok() } },
-          leave: { on: "exit", args: (s: JobProps) => ({ s }), outcomes: { left: ok() } },
-        },
-      });
-      defineFlow(job.idle, {
+      const job = jobShape();
+      const jobIdle = defineFlow(job.idle, {
         signals: { start: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.stopped(s), job.failed(s)) },
+        handlers: { refuseGoingBack },
       });
+      const jobDone = defineFlow(job.done, { handlers: { work } });
       // The abort's failed is the node's own instance, the temp: the failed step keeps it.
-      defineFlow(job.stopped, {
+      const jobStopped = defineFlow(job.stopped, {
         signals: { stop: (s, _signal, ctx) => StateResult.ok(job.idle({ n: s.n + 5 }), job(ctx)) },
+        handlers: {
+          arrive: { on: "enter", args: (s) => ({ s }), outcomes: { arrived: ok() } },
+          leave: { on: "exit", args: (s) => ({ s }), outcomes: { left: ok() } },
+        },
       });
       const calls: string[] = [];
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(job.done.handlers.work, honouring);
-        sm.addHandler(job.stopped.handlers.arrive, ({ s }, { answer }) => {
+        sm.addHandler(jobDone.work, honouring);
+        sm.addHandler(jobStopped.arrive, ({ s }, { answer }) => {
           calls.push(`enter ${String(s)}`);
           return answer.arrived();
         });
-        sm.addHandler(job.stopped.handlers.leave, ({ s }, { answer }) => {
+        sm.addHandler(jobStopped.leave, ({ s }, { answer }) => {
           calls.push(`exit ${String(s)}`);
           return answer.left();
         });
-        sm.addHandler(job.idle.handlers.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const send = await lock(target);
       send(start());
@@ -1140,7 +1144,9 @@ describe("abort", () => {
     });
 
     it("whose failed face keeps the temp of a transition that itself aborted another: that transition ends in its failed, and the one it aborted in turn is left alone", async () => {
-      const job = jobShape({ done: { work }, stopped: { refuseStop } });
+      const job = jobShape();
+      const jobDone = defineFlow(job.done, { handlers: { work } });
+      const jobStopped = defineFlow(job.stopped, { handlers: { refuseStop } });
       // start's failed (n=1) would commit only if the failed end of start, the transition retry aborted, were reached.
       defineFlow(job.idle, {
         signals: {
@@ -1157,8 +1163,8 @@ describe("abort", () => {
       const t = make(
         job,
         (sm) => {
-          sm.addHandler(job.done.handlers.work, honouring);
-          sm.addHandler(job.stopped.handlers.refuseStop, (_args, { answer }) => answer.cannotStop());
+          sm.addHandler(jobDone.work, honouring);
+          sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
         },
         entries,
       );
@@ -1193,13 +1199,13 @@ describe("abort", () => {
           .signals({ close })
           .variant("idle", { initial: true })
           .variant("creating", { transitional: true })
-          .variant("active", {
-            async: true,
-            handlers: { create: { on: "transition", args: () => ({}), outcomes: { created: ok() } } },
-          })
+          .variant("active", { async: true })
           .variant("closed")
           .variant("failed")
           .build();
+        const producerActive = defineFlow(producer.active, {
+          handlers: { create: { on: "transition", args: () => ({}), outcomes: { created: ok() } } },
+        });
         defineFlow(producer.creating, {
           signals: {
             close: (p) =>
@@ -1212,16 +1218,11 @@ describe("abort", () => {
           .name("media")
           .holds({ producer })
           .signals({ add, close })
-          .variant("idle", {
-            initial: true,
-            handlers: {
-              refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
-            },
-          })
+          .variant("idle", { initial: true })
           .variant("active")
           .variant("broken")
           .build();
-        defineFlow(media.idle, {
+        const mediaIdle = defineFlow(media.idle, {
           signals: {
             add: (m) =>
               StateResult.transition(
@@ -1230,17 +1231,20 @@ describe("abort", () => {
                 media.idle(m),
               ),
           },
+          handlers: {
+            refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
+          },
         });
         // Both keep the producer, whose own reducer answers too.
         defineFlow(media.active, { signals: { close: (m) => StateResult.ok(media.idle(m), media.broken(m)) } });
         let workSignal: AbortSignal | undefined;
         const target = { media: { producer: producer.idle({ id: "cam" }) } };
         applyFlow(target, [media], (sm) => {
-          sm.addHandler(producer.active.handlers.create, (_args, { answer, signal }) => {
+          sm.addHandler(producerActive.create, (_args, { answer, signal }) => {
             workSignal = signal;
             return honour(signal, answer.created);
           });
-          sm.addHandler(media.idle.handlers.refuseClose, (_args, { answer }) => answer.cannotClose());
+          sm.addHandler(mediaIdle.refuseClose, (_args, { answer }) => answer.cannotClose());
         });
         const typed = target as unknown as { media: InstanceOf<typeof media> };
         const send = await lock(target);
@@ -1279,12 +1283,12 @@ describe("abort", () => {
         .signals({ create })
         .variant("idle", { initial: true })
         .variant("creating", { transitional: true })
-        .variant("active", {
-          async: true,
-          handlers: { create: { on: "transition", args: () => ({}), outcomes: { created: ok() } } },
-        })
+        .variant("active", { async: true })
         .variant("failed")
         .build();
+      const producerActive = defineFlow(producer.active, {
+        handlers: { create: { on: "transition", args: () => ({}), outcomes: { created: ok() } } },
+      });
       defineFlow(producer.idle, {
         signals: {
           create: (p) => StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p)),
@@ -1295,13 +1299,14 @@ describe("abort", () => {
         .holds({ producers: producer })
         .signals({ close })
         .variant("active", { initial: true })
-        .variant("closed", {
-          handlers: {
-            refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
-          },
-        })
+        .variant("closed")
         .variant("broken")
         .build();
+      const mediaClosed = defineFlow(media.closed, {
+        handlers: {
+          refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
+        },
+      });
       // The producer's own row does not answer close: the parent's answer ends its transition.
       defineFlow(media.active, {
         signals: {
@@ -1324,8 +1329,8 @@ describe("abort", () => {
       try {
         const target = { media: { producers: producer.items().with("cam", producer.idle({ id: "cam" })) } };
         applyFlow(target, [media], (sm) => {
-          sm.addHandler(producer.active.handlers.create, (_args, { answer, signal }) => honour(signal, answer.created));
-          sm.addHandler(media.closed.handlers.refuseClose, (_args, { answer }) => answer.cannotClose());
+          sm.addHandler(producerActive.create, (_args, { answer, signal }) => honour(signal, answer.created));
+          sm.addHandler(mediaClosed.refuseClose, (_args, { answer }) => answer.cannotClose());
         });
         const typed = target as unknown as { media: InstanceOf<typeof media> };
         const send = await lock(target);
@@ -1350,9 +1355,9 @@ describe("abort", () => {
 
   describe("dropped work", () => {
     it("a work the abort waits for, with the flow disposed during that wait: nothing is reported when it settles", async () => {
-      const job = defineWorkingJob({ timeoutMs: 300 });
+      const working = defineWorkingJob({ timeoutMs: 300 });
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      const t = makeWithWork(job, async (_args, { answer }) => {
+      const t = makeWithWork(working, async (_args, { answer }) => {
         await sleep(1000);
         return answer.worked();
       });
@@ -1368,11 +1373,11 @@ describe("abort", () => {
     });
 
     it("a work that settles after disposeFlow is dropped with no word", async () => {
-      const job = defineWorkingJob();
+      const working = defineWorkingJob();
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       const entries: StateFlowLogEntry[] = [];
       const t = makeWithWork(
-        job,
+        working,
         async (_args, { answer }) => {
           await sleep(100);
           return answer.worked();
@@ -1410,12 +1415,12 @@ describe("abort", () => {
     };
 
     it("during the work: nothing more commits or is logged, done() is an Error, queued sends are Errors, and the signal aborts last with 'flow disposed'", async () => {
-      const job = defineWorkingJob();
+      const working = defineWorkingJob();
       const entries: StateFlowLogEntry[] = [];
       let workSignal: AbortSignal | undefined;
       let tornDownAtAbort: boolean | undefined;
       const t: Target = makeWithWork(
-        job,
+        working,
         async (_args, { answer, signal }) => {
           workSignal = signal;
           signal.addEventListener("abort", () => {
@@ -1456,10 +1461,10 @@ describe("abort", () => {
     });
 
     it("during an abort's wait: the wait ends at once, no step runs, the signal keeps 'aborted by', and both done() resolve to the dispose's Errors", async () => {
-      const job = defineWorkingJob({ timeoutMs: 5000 });
+      const working = defineWorkingJob({ timeoutMs: 5000 });
       let workSignal: AbortSignal | undefined;
       // Ignores its signal and never settles, so only the dispose can end the abort's wait before the deadline.
-      const t = makeWithWork(job, (_args, { signal }) => {
+      const t = makeWithWork(working, (_args, { signal }) => {
         workSignal = signal;
         return new Promise<never>(() => {});
       });
@@ -1500,8 +1505,8 @@ describe("abort", () => {
 
     it("a listener of the signal that disposes the target again meets a no-op; one of a timed-out work runs after failed committed and the queue drained", async () => {
       let seen: string | undefined;
-      const job = defineWorkingJob({ timeoutMs: 100 });
-      const t: Target = makeWithWork(job, async (_args, { answer, signal }) => {
+      const working = defineWorkingJob({ timeoutMs: 100 });
+      const t: Target = makeWithWork(working, async (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => {
           seen = String(t.job);
         });
@@ -1521,8 +1526,8 @@ describe("abort", () => {
 
       // What the listener's disposeFlow did: "not called" until it runs, then null when it returned, or its throw.
       let secondDispose: unknown = "not called";
-      const job2 = defineWorkingJob();
-      const t2: Target = makeWithWork(job2, async (_args, { answer, signal }) => {
+      const working2 = defineWorkingJob();
+      const t2: Target = makeWithWork(working2, async (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => {
           try {
             disposeFlow(t2);

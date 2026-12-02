@@ -9,7 +9,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type FailureData,
   type Items,
   ignored,
@@ -26,9 +25,9 @@ import {
 /**
  * Declared transition handlers: a handler `on: "transition"` of an asynchronous variant is part of the work of a
  * declared transition whose end enters that variant. Its ok outcome with data folds into its node at the transition's
- * end, by the variant's row of its name, and every other state with a row of that name takes it in that end step; a
- * rejected outcome ends the transition in its failed, whose FAILURE gets its name and its data; an ignored outcome, or
- * an ok one without data, folds nothing. Every case runs with one transition and with two in one dispatch: the jobs of
+ * end, by the row on its declaration, and every other state that takes it under `takes` takes it in that end step; a
+ * rejected outcome ends the transition in its failed, whose `failure` row gets its name and its data; an ignored
+ * outcome, or an ok one without data, folds nothing. Every case runs with one transition and with two in one dispatch: the jobs of
  * a desk, one per key, each declare a transition to ready when start reaches them. Definitions are made inside each
  * test, because defineFlow binds once per variant.
  */
@@ -43,9 +42,10 @@ describe("declared transition handlers", () => {
 
   /**
    * A desk of jobs and a panel. Start takes a job from idle through loading, transitional, to ready, asynchronous, or
-   * to failed, within 100 ms; stop, as an abort, takes loading back to idle. ready declares the transition handlers
-   * load and probe, and show, an enter handler of its end step; its row folds load's loaded. The panel takes loaded,
-   * and records in `taken` any skipped or refused that reached it. `failures` collects what failed's FAILURE row gets.
+   * to failed, within 100 ms; stop, as an abort, takes loading back to idle. ready's flow declares the transition
+   * handlers load and probe, and show, an enter handler of its end step; the row of load's loaded folds it. The panel
+   * takes loaded, and records in `taken` any skipped or refused that reached it. `failures` collects what failed's
+   * `failure` row gets. Returns the states and ready's flow, which holds the handlers' refs.
    */
   function defineDesk(failures: FailureData[] = [], taken: string[] = []) {
     const job = defineState<JobProps>()
@@ -53,35 +53,7 @@ describe("declared transition handlers", () => {
       .signals({ start, stop })
       .variant("idle", { initial: true })
       .variant("loading", { transitional: true })
-      .variant("ready", {
-        async: true,
-        handlers: {
-          load: {
-            on: "transition",
-            args: (j, ctx) => ({
-              url: j.url,
-              key: ctx.key as string,
-              entered: String(stateVar(j)),
-              // The node as its parent holds it in the snapshot the builder reads.
-              inParent: String(
-                stateVar((ctx.parent as unknown as { jobs: { get(key: unknown): object } }).jobs.get(ctx.key)),
-              ),
-            }),
-            outcomes: {
-              loaded: ok<{ size: number }>(),
-              cached: ok("from the cache"),
-              skipped: ignored("nothing new"),
-              refused: rejected<{ status: number }>("busy"),
-            },
-          },
-          probe: { on: "transition", args: () => ({}), outcomes: { probed: ok(), lost: rejected() } },
-          show: {
-            on: "enter",
-            args: (j, ctx) => ({ size: j.size, key: ctx.key as string }),
-            outcomes: { shown: ok(), blocked: rejected() },
-          },
-        },
-      })
+      .variant("ready", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, {
@@ -90,13 +62,38 @@ describe("declared transition handlers", () => {
       },
     });
     defineFlow(job.loading, { signals: { stop: (j) => job.idle(j) } });
-    defineFlow(job.ready, { outcomes: { loaded: (j, { size }) => ({ ...j, size }) } });
-    defineFlow(job.failed, {
-      outcomes: {
-        [FAILURE]: (j, failure) => {
-          failures.push(failure);
-          return j;
+    const jobReady = defineFlow(job.ready, {
+      handlers: {
+        load: {
+          on: "transition",
+          args: (j, ctx) => ({
+            url: j.url,
+            key: ctx.key as string,
+            entered: String(stateVar(j)),
+            // The node as its parent holds it in the snapshot the builder reads.
+            inParent: String(
+              stateVar((ctx.parent as unknown as { jobs: { get(key: unknown): object } }).jobs.get(ctx.key)),
+            ),
+          }),
+          outcomes: {
+            loaded: ok<{ size: number }>().row((j, { size }) => ({ ...j, size })),
+            cached: ok("from the cache"),
+            skipped: ignored("nothing new"),
+            refused: rejected<{ status: number }>("busy"),
+          },
         },
+        probe: { on: "transition", args: () => ({}), outcomes: { probed: ok(), lost: rejected() } },
+        show: {
+          on: "enter",
+          args: (j, ctx) => ({ size: j.size, key: ctx.key as string }),
+          outcomes: { shown: ok(), blocked: rejected() },
+        },
+      },
+    });
+    defineFlow(job.failed, {
+      failure: (j, failure) => {
+        failures.push(failure);
+        return j;
       },
     });
     const desk = defineState<{ jobs: Items<typeof job> }>()
@@ -112,19 +109,25 @@ describe("declared transition handlers", () => {
       .variant("shown", { initial: true })
       .build();
     defineFlow(panel.shown, {
-      outcomes: {
-        loaded: (p, { size }: { size: number }) => ({ ...p, sizes: [...p.sizes, size] }),
-        skipped: (p) => {
-          taken.push("skipped");
-          return p;
+      takes: [
+        {
+          from: () => [jobReady.load],
+          // Cast: the type of `takes` refuses rows of skipped and refused, which the engine does not hand on.
+          rows: {
+            loaded: (p: { sizes: number[] }, { size }: { size: number }) => ({ ...p, sizes: [...p.sizes, size] }),
+            skipped: (p: { sizes: number[] }) => {
+              taken.push("skipped");
+              return p;
+            },
+            refused: (p: { sizes: number[] }) => {
+              taken.push("refused");
+              return p;
+            },
+          } as never,
         },
-        refused: (p) => {
-          taken.push("refused");
-          return p;
-        },
-      },
+      ],
     });
-    return { job, desk, panel };
+    return { job, desk, panel, jobReady };
   }
   type Desk = ReturnType<typeof defineDesk>;
 
@@ -174,17 +177,17 @@ describe("declared transition handlers", () => {
         const calls: unknown[] = [];
         const signals: AbortSignal[] = [];
         const { target } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, async (args, { answer, signal }) => {
+          sm.addHandler(flow.jobReady.load, async (args, { answer, signal }) => {
             calls.push(["declared", args]);
             signals.push(signal);
             return answer.cached();
           });
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer, signal }) => {
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer, signal }) => {
             calls.push(["probe"]);
             signals.push(signal);
             return answer.probed();
           });
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -205,19 +208,19 @@ describe("declared transition handlers", () => {
   });
 
   describe("an ok outcome", () => {
-    it("with data, it folds into its node at its transition's end by the variant's row of its name, so the end step's enter handlers see it, and every other state with a row of its name takes it in that end step", async () => {
+    it("with data, it folds into its node at its transition's end by the row on its declaration, so the end step's enter handlers see it, and every other state that takes it takes it in that end step", async () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const shown: unknown[] = [];
         const { target, entries, sizes } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
             answerAfter(delay(key), signal, () => answer.loaded({ size: sizeOf(key) })),
           );
-          sm.addHandler(flow.job.ready.handlers.show, (args, { answer }) => {
+          sm.addHandler(flow.jobReady.show, (args, { answer }) => {
             shown.push(args);
             return answer.shown();
           });
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
         });
 
         const r = dispatch(target, start());
@@ -243,11 +246,11 @@ describe("declared transition handlers", () => {
           const taken: string[] = [];
           const flow = defineDesk([], taken);
           const { target, entries, variants, sizes } = applyDesk(flow, keys, (sm) => {
-            sm.addHandler(flow.job.ready.handlers.load, async (_args, { answer }) =>
+            sm.addHandler(flow.jobReady.load, async (_args, { answer }) =>
               answered === "cached" ? answer.cached() : answer.skipped(),
             );
-            sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-            sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+            sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+            sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
           });
 
           expect((await dispatch(target, start()).done()).kind, `${keys} ${answered}`).toBe(ResultKind.OK);
@@ -272,21 +275,21 @@ describe("declared transition handlers", () => {
   });
 
   describe("a rejected outcome", () => {
-    it("ends its own transition at once in its failed, whose FAILURE row gets kind rejected, the outcome's name, its reason and its data, and reaches no other state; another transition of the dispatch goes on to its next", async () => {
+    it("ends its own transition at once in its failed, whose failure row gets kind rejected, the outcome's name, its reason, its data and the handler's id, and reaches no other state; another transition of the dispatch goes on to its next", async () => {
       for (const keys of TRANSITIONS) {
         const failures: FailureData[] = [];
         const taken: string[] = [];
         const flow = defineDesk(failures, taken);
         const signals: Record<string, AbortSignal> = {};
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) => {
+          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) => {
             signals[key] = signal;
             return key === "a"
               ? answerAfter(5, signal, () => answer.refused({ status: 503 }))
               : answerAfter(20, signal, () => answer.loaded({ size: 2 }));
           });
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -295,7 +298,14 @@ describe("declared transition handlers", () => {
         expect(variants(), String(keys)).toEqual(["job.failed", "job.loading"].slice(0, keys.length));
         expect((signals.a.reason as TransitionAborted).kind, String(keys)).toBe("failed");
         expect(failures, String(keys)).toEqual([
-          { kind: "rejected", reason: "busy", error: undefined, outcome: "refused", data: { status: 503 } },
+          {
+            kind: "rejected",
+            reason: "busy",
+            error: undefined,
+            outcome: "refused",
+            data: { status: 503 },
+            handler: "job.ready.load",
+          },
         ]);
         await vi.advanceTimersByTimeAsync(15);
         expect(variants(), String(keys)).toEqual(["job.failed", "job.ready"].slice(0, keys.length));
@@ -312,13 +322,13 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const { target } = applyDesk(flow, keys, (sm) => {
           // b answers first.
-          sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
             key === "a"
               ? answerAfter(20, signal, () => answer.loaded({ size: 1 }))
               : answerAfter(10, signal, () => answer.cached()),
           );
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -356,11 +366,11 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, async (_args, { answer }) => answer.cached());
-          sm.addHandler(flow.job.ready.handlers.probe, (_args, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, async (_args, { answer }) => answer.cached());
+          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) =>
             answerAfter(1000, signal, () => answer.probed()),
           );
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -386,14 +396,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const signals: AbortSignal[] = [];
         const { target } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, (_args, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, (_args, { answer, signal }) =>
             answerAfter(5, signal, () => answer.refused({ status: 500 })),
           );
-          sm.addHandler(flow.job.ready.handlers.probe, (_args, { answer, signal }) => {
+          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) => {
             signals.push(signal);
             return answerAfter(1000, signal, () => answer.probed());
           });
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -410,7 +420,7 @@ describe("declared transition handlers", () => {
           ]),
         );
         expect(
-          done.outcomesOf(flow.job.ready.handlers.probe).map(({ data }) => data),
+          done.outcomesOf(flow.jobReady.probe).map(({ data }) => data),
           String(keys),
         ).toEqual(signals.map((signal) => signal.reason));
         expect((signals[0].reason as TransitionAborted).kind, String(keys)).toBe("failed");
@@ -421,11 +431,11 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, sizes } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, async (_args, { answer }) => answer.loaded({ size: 7 }));
-          sm.addHandler(flow.job.ready.handlers.probe, (_args, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, async (_args, { answer }) => answer.loaded({ size: 7 }));
+          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) =>
             answerAfter(5, signal, () => answer.lost()),
           );
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -449,11 +459,11 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, (_args, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, (_args, { answer, signal }) =>
             answerAfter(1000, signal, () => answer.cached()),
           );
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -483,14 +493,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const ran: string[] = [];
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, async ({ key }, { answer }) =>
+          sm.addHandler(flow.jobReady.load, async ({ key }, { answer }) =>
             answer.cached().onCommit(() => ran.push(`load ${key}`)),
           );
           // b's end step is refused, so it goes to its failed and its delegates are dropped.
-          sm.addHandler(flow.job.ready.handlers.show, ({ key }, { answer }) =>
+          sm.addHandler(flow.jobReady.show, ({ key }, { answer }) =>
             key === "b" ? answer.blocked() : answer.shown().onCommit(() => ran.push(`show ${key}`)),
           );
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
         });
 
         await dispatch(target, start()).done();
@@ -506,11 +516,11 @@ describe("declared transition handlers", () => {
       for (const first of ["a", "b"] as const) {
         const flow = defineDesk();
         const { target, variants, sizes } = applyDesk(flow, ["a", "b"], (sm) => {
-          sm.addHandler(flow.job.ready.handlers.load, ({ key }, { answer, signal }) =>
+          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
             answerAfter(key === first ? 10 : 20, signal, () => answer.loaded({ size: sizeOf(key) })),
           );
-          sm.addHandler(flow.job.ready.handlers.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.job.ready.handlers.show, (_args, { answer }) => answer.shown());
+          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
