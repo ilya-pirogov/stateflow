@@ -213,7 +213,10 @@ take one, and what it does, depends on the handler's moment (see [Outcome rows](
 **Arguments.** `args` builds what the implementation gets, in row scope: `Box.deref()` throws there. Its first
 parameter is the node's instance; its second depends on the moment:
 - an enter, update, exit, commit or transition handler's builder gets a row's `ctx` (see [Rows](#rows)), so it may
-  read the snapshot;
+  read the snapshot. An exit handler's reads the one its node is leaving: the other states, the node's parent and its
+  key as they stood beside the instance it gets, even where the same step changes or removes them. A commit handler's
+  reads what the step committed, a transition handler's what its transition's end prepared, and the others what the
+  step's round prepared;
 - a background handler's gets `{ key }`, the node's key in its parent's `Items`, and no other state: it reads the node
   alone, the states it holds included.
 

@@ -27,8 +27,10 @@ import { above, type HandlerCall, instanceAt } from "./tree";
 
 /**
  * The arguments the builder of `spec`, a handler that runs in a step, makes from `instance`, an instance of the node of
- * `call`, and from a reducer's ctx on `snapshot`: the node's parent there, and its key. The builder runs in reducer
- * scope, so it reads the instance and the snapshot and nothing else, as a reducer does. A throw goes to the caller.
+ * `call`, and from a reducer's ctx on `snapshot`: the node's parent there, and its key. `snapshot` is the one
+ * `instance` stands in: for an exit handler the one the node leaves (see runMoment in step.ts). The builder runs in
+ * reducer scope, so it reads the instance and the snapshot and nothing else, as a reducer does. A throw goes to the
+ * caller.
  */
 export function argsOf(spec: HandlerSpec, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
   const parentPath = above(call.path);

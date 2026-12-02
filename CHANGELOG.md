@@ -77,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the node only for the handler can go, and the builder reads it directly. A builder that throws now refuses
   every step, not only one that changes its node, and a failed step commits with its Error: read a value another state
   may not hold as nullable. A background handler's builder still gets `{ key }`.
+- An exit handler's builder reads the states its node is leaving. It got the instance left but a `ctx` on the states
+  the step went to, so a node that left in the step in which another state dropped a value it used read that value as
+  dropped. Now `ctx.read` and `ctx.parent` give them as they stood beside the instance, so a box another state drops
+  in that step reaches the exit handler, still usable.
 
 ### Added
 

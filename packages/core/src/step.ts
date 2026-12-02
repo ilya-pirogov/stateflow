@@ -11,10 +11,11 @@
  * A step settles in the round that changes nothing. It works with three snapshots:
  * - stepStart: what the step started from. The other states' rows that answer an outcome run on it, and the commit is
  *   the diff from it.
- * - lastRoundSeen: what the round before ran its handlers on; stepStart in the first round. An update handler runs
- *   only when its arguments, built on it and on prepared, differ.
- * - prepared: what this round prepared, frozen. Its handlers' arguments are built from it, and its outcomes fold into
- *   it.
+ * - lastRoundSeen: what the round before ran its handlers on; stepStart in the first round. The nodes this round exits
+ *   stand in it, so their exit handlers' arguments are built from it. An update handler runs only when its arguments,
+ *   built on it and on prepared, differ.
+ * - prepared: what this round prepared, frozen. Its other handlers' arguments are built from it, and its outcomes fold
+ *   into it.
  */
 import { endLeftBackgroundRuns, restartChangedBackgroundRuns, startEnteredBackgroundRuns } from "./background";
 import { disposeCarried } from "./disposal";
@@ -397,9 +398,10 @@ function logChanges(collector: ResultCollector, changes: StateChange[]): void {
 }
 
 /**
- * Runs every handler of the moment `kind` of `round` on its prepared snapshot: for each call in its order, its
- * variant's declared handlers of the moment in the order it declares them (see {@link declaredFor}). The contract of
- * each moment is at its type (EnterSpec to CallSpec in outcomes.ts).
+ * Runs every handler of the moment `kind` of `round` on its prepared snapshot, an exit handler on lastRoundSeen, the
+ * one its node leaves (see the module's header): for each call in its order, its variant's declared handlers of the
+ * moment in the order it declares them (see {@link declaredFor}). The contract of each moment is at its type
+ * (EnterSpec to CallSpec in outcomes.ts).
  * - Each result is logged, and its outcome recorded in `run.outcomes`.
  * - The outcomes with data go to `outcomesWithData`, in the order of the calls, each with its declaration's row.
  * - The commit delegates the outcomes carry, whatever their kind, go to `round.delegates`, in the order of the calls.
@@ -421,6 +423,9 @@ function runMoment(
 
   // An exit handler releases and makes nothing, so it gets no signal; the others get the step's (see Implementation).
   const stepSignal = kind === "exit" ? undefined : signal;
+  // An exit handler's builder reads the snapshot its node is leaving, so the other states it reads agree with the
+  // instance it gets; the others read what the round prepared.
+  const built = kind === "exit" ? lastRoundSeen : prepared;
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
@@ -436,7 +441,7 @@ function runMoment(
       let answered: unknown;
       let result: Result;
       try {
-        const args = asked?.args ?? argsOf(declared.spec, call.instance, call, prepared);
+        const args = asked?.args ?? argsOf(declared.spec, call.instance, call, built);
         // An update handler runs only when its arguments changed since lastRoundSeen, so what a fold, or a change of
         // another state its builder reads, changed counts. Otherwise it is not called, logged or recorded.
         if (

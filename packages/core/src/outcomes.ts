@@ -197,7 +197,8 @@ export interface UpdateSpec {
 /**
  * An exit handler. The engine runs it in runMoment (step.ts).
  * - It runs inside a step that leaves the variant at a node, before the commit.
- * - Its builder gets the instance left and a row's ctx.
+ * - Its builder gets the instance left and a row's ctx on the snapshot the node leaves: the other states and its
+ *   parent as they stood beside that instance.
  * - A rejected outcome refuses the step. The failed step's `failure` row gets its name and its data.
  * - An ok outcome carries no data: the node keeps no instance of the variant to fold it into.
  * - It gets no signal: it only releases, so a step that does not commit leaves it nothing to undo.
