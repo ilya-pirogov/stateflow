@@ -69,32 +69,29 @@ describe("the list of effects", () => {
 for (const onEnter of []) world.wrong();
 function onEnter(): void;
 function onEnter() { world.right(); this.world.light(); }
-sm.addHandler(s.a.handlers.light, onEnter);`;
-    expect(listEffects("a.ts", text, ["world", "this.world"])).toEqual([
-      "s.a.handlers.light: world.right this.world.light",
-    ]);
+sm.addHandler(sA.light, onEnter);`;
+    expect(listEffects("a.ts", text, ["world", "this.world"])).toEqual(["sA.light: world.right this.world.light"]);
   });
 
   it("follows an implementation given by name, lists every world named, and writes each handler as its registration does", () => {
     const text = `
-import { playerState } from "./states";
-const track = defineState<{ url: string }>().name("track").variant("on", { initial: true }).build();
-const { announce } = track.on.handlers;
+import { playerReady, track, trackOn } from "./states";
+const { announce } = trackOn;
 function start() { device.start(); }
 const stop = () => device?.stop();
 applyFlow(this, [track], (sm) => {
-  sm.addHandler(track.on.handlers.start, start);
-  sm.addHandler(track.on.handlers.stop, stop);
-  sm.addHandler(playerState.ready.handlers.light, (_args, { answer }) => { world.light(false); return answer.lit(); });
+  sm.addHandler(trackOn.start, start);
+  sm.addHandler(trackOn.stop, stop);
+  sm.addHandler(playerReady.light, (_args, { answer }) => { world.light(false); return answer.lit(); });
   sm.addHandler(announce, this.announce.bind(this));
-  sm.addHandler(track.on.handlers.load, async function load({ url }) { await device.load(url); world.notify(device.name); return other.load(); });
+  sm.addHandler(trackOn.load, async function load({ url }) { await device.load(url); world.notify(device.name); return other.load(); });
 });`;
     expect(listEffects("a.ts", text, ["world", "device"])).toEqual([
-      "track.on.handlers.start: device.start",
-      "track.on.handlers.stop: device.stop",
-      "playerState.ready.handlers.light: world.light",
+      "trackOn.start: device.start",
+      "trackOn.stop: device.stop",
+      "playerReady.light: world.light",
       "announce:",
-      "track.on.handlers.load: device.load world.notify device.name",
+      "trackOn.load: device.load world.notify device.name",
     ]);
   });
 });
@@ -102,8 +99,8 @@ applyFlow(this, [track], (sm) => {
 describe("the command", () => {
   const dir = mkdtempSync(join(tmpdir(), "effects-"));
   const [out, a, b] = [join(dir, "effects.txt"), join(dir, "a.ts"), join(dir, "b.ts")];
-  writeFileSync(a, "sm.addHandler(track.on.handlers.light, () => world.light(true));\n");
-  writeFileSync(b, "sm.addHandler(track.on.handlers.stop, () => device.stop());\n");
+  writeFileSync(a, "sm.addHandler(trackOn.light, () => world.light(true));\n");
+  writeFileSync(b, "sm.addHandler(trackOn.stop, () => device.stop());\n");
   const command = fileURLToPath(new URL("../list-effects.ts", import.meta.url));
   const run = (...args: string[]) => execFileSync(process.execPath, [command, ...args], { encoding: "utf8" });
 
@@ -112,9 +109,7 @@ describe("the command", () => {
     "writes every file's lines sorted, and with --check fails on a stale list",
     () => {
       run("--world", "world", "--world", "device", "--out", out, b, a);
-      expect(readFileSync(out, "utf8")).toBe(
-        "track.on.handlers.light: world.light\ntrack.on.handlers.stop: device.stop\n",
-      );
+      expect(readFileSync(out, "utf8")).toBe("trackOn.light: world.light\ntrackOn.stop: device.stop\n");
       expect(run("--check", "--world", "world", "--world", "device", "--out", out, a, b)).toBe("");
       expect(() => run("--check", "--world", "world", "--out", out, a, b)).toThrow(
         expect.objectContaining({

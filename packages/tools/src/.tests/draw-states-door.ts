@@ -41,13 +41,8 @@ export const door = defineState<{ bolt: InstanceOf<typeof latch>; kicks: number 
   .holds({ bolt: latch })
   .variant("shut", { initial: true })
   .variant("opening", { transitional: true })
-  .variant("open", {
-    async: true,
-    handlers: { swing: { on: "transition", args: () => ({}), outcomes: { swung: ok(), stuck: rejected() } } },
-  })
-  .variant("jammed", {
-    handlers: { listen: { on: "background", args: () => ({}), outcomes: { heard: ok(), late: timedOut(500) } } },
-  })
+  .variant("open", { async: true })
+  .variant("jammed")
   .events({ opened: (before, after) => (isIn(after, "open") && !isIn(before, "open") ? {} : undefined) })
   .build();
 
@@ -62,11 +57,18 @@ defineFlow(door.shut, {
 defineFlow(door.open, {
   // When the step into shut is refused, the door jams.
   signals: { close: (d) => StateResult.ok(door.shut(d), door.jammed(d)), kick: (d) => ({ ...d, kicks: d.kicks + 1 }) },
+  handlers: { swing: { on: "transition", args: () => ({}), outcomes: { swung: ok(), stuck: rejected() } } },
 });
 
 defineFlow(door.jammed, {
   signals: { kick: (d) => (d.kicks > 2 ? door.shut(d) : { ...d, kicks: d.kicks + 1 }) },
-  outcomes: { heard: (d) => door.shut(d), late: (d) => ({ ...d }) },
+  handlers: {
+    listen: {
+      on: "background",
+      args: () => ({}),
+      outcomes: { heard: ok().row((d) => door.shut(d)), late: timedOut(500).row((d) => ({ ...d })) },
+    },
+  },
 });
 
 const shopDoor = defineState<{ kicks: number }>()

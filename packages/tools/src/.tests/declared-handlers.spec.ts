@@ -22,19 +22,19 @@ describe("tools on a flow that declares its handlers", () => {
     .name("ticker")
     .signals({ start })
     .variant("off", { initial: true })
-    .variant("on", {
-      handlers: {
-        show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
-        watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } },
-      },
-    })
+    .variant("on")
     .build();
   defineFlow(ticker.off, { signals: { start: (t) => ticker.on(t) } });
-  defineFlow(ticker.on, {});
+  const tickerOn = defineFlow(ticker.on, {
+    handlers: {
+      show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
+      watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } },
+    },
+  });
 
   const setup = (sm: StateManager) => {
-    sm.addHandler(ticker.on.handlers.show, (_args, { answer }) => answer.shown());
-    sm.addHandler(ticker.on.handlers.watch, () => new Promise<never>(() => {}));
+    sm.addHandler(tickerOn.show, (_args, { answer }) => answer.shown());
+    sm.addHandler(tickerOn.watch, () => new Promise<never>(() => {}));
   };
   const build = (flow: FlowConfig) => {
     const target = { ticker: { n: 0 } };

@@ -28,10 +28,7 @@ it("send resolves with the end, a refusal included, once the deliveries ran; on 
     .signals(signals)
     .variant("idle", { initial: true })
     .variant("waiting", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
-    })
+    .variant("done", { async: true })
     .events({ job: (_before, after) => String(stateVar(after)) })
     .build();
   defineFlow(job.idle, {
@@ -40,6 +37,7 @@ it("send resolves with the end, a refusal included, once the deliveries ran; on 
       stop: () => StateResult.rejected("nothing to stop"),
     },
   });
+  defineFlow(job.done, { handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } } });
   const clock = new TestClock();
   const target = { job: { n: 0 } };
   applyFlow(target, [job], () => {}, { timers: clock });
@@ -100,9 +98,10 @@ it("dryRun asks a product that has no implementation of its declared handlers ye
     .name("lamp")
     .signals({ flick })
     .variant("off", { initial: true })
-    .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
+    .variant("on")
     .build();
   defineFlow(lamp.off, { signals: { flick: (s) => lamp.on(s) } });
+  defineFlow(lamp.on, { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } });
   const build = (flow: FlowConfig) => {
     const target = { lamp: { n: 0 } };
     applyFlow(target, [lamp], () => {}, { ...flow, logHandlers: [() => {}] });

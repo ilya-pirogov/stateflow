@@ -43,19 +43,22 @@ function lampWithWorld() {
     .name("lamp")
     .signals({ toggle })
     .variant("off", { initial: true })
-    .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
+    .variant("on")
     .build();
   defineFlow(lamp.off, { signals: { toggle: (s) => lamp.on(s) } });
-  defineFlow(lamp.on, { signals: { toggle: (s) => lamp.off(s) } });
+  const lampOn = defineFlow(lamp.on, {
+    signals: { toggle: (s) => lamp.off(s) },
+    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+  });
   const world: string[] = [];
   const target = { lamp: { n: 0 } };
   applyFlow(target, [lamp], (sm) =>
-    sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
+    sm.addHandler(lampOn.light, (_args, { answer }) => {
       world.push("light on");
       return answer.lit();
     }),
   );
-  return { lamp, target, toggle, world };
+  return { lampOn, target, toggle, world };
 }
 
 it("a nested handlersOff scope's end keeps handlers off until the outer scope ends", async () => {
@@ -102,7 +105,7 @@ it("ending a handlersOff scope twice changes nothing: the outer scope and later 
   expect(world).toEqual(["light on"]);
 });
 it("handlersOff keeps a target's own stand-in: its dummies answer inside the scope and stay in force after it", async () => {
-  const { lamp, target, toggle, world } = lampWithWorld();
+  const { lampOn, target, toggle, world } = lampWithWorld();
   using stub = dummies(target);
   {
     using _off = handlersOff();
@@ -112,7 +115,7 @@ it("handlersOff keeps a target's own stand-in: its dummies answer inside the sco
   await using send = await lock(target);
   await send(toggle()).done(); // off
   await send(toggle()).done(); // on
-  expect([stub.calls(lamp.on.handlers.light).length, world]).toEqual([2, []]);
+  expect([stub.calls(lampOn.light).length, world]).toEqual([2, []]);
 });
 it("a dryRun inside handlersOff leaves its stand-ins: a target both send to runs no implementation after it", async () => {
   const { target, toggle, world } = lampWithWorld();
@@ -132,16 +135,16 @@ it("under handlersOff a declared transition's work answers noOutcome, so it ends
     .signals({ go })
     .variant("idle", { initial: true })
     .variant("waiting", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
-    })
+    .variant("done", { async: true })
     .build();
   defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  const jobDone = defineFlow(job.done, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+  });
   const world: string[] = [];
   const target = { job: { n: 0 } };
   applyFlow(target, [job], (sm) =>
-    sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+    sm.addHandler(jobDone.work, async (_args, { answer }) => {
       world.push("worked");
       return answer.did();
     }),
