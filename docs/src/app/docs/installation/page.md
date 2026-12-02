@@ -187,8 +187,8 @@ for ES2020. A bundler that targets ES2020 or later takes it as it is.
 {% callout type="note" title="Quick Start Checklist" %}
 1. Install the packages
 2. Configure TypeScript 5.6+ with `strict` and `ESNext.Disposable`
-3. Define signals, facts and a state, with the handlers each variant declares and the events it tells
-4. Define each variant's rows with `defineFlow`
+3. Define signals, facts and a state, with the events it tells
+4. Give each variant its rows and declare its handlers with `defineFlow`
 5. Test the logic on the tools' dummies
 6. Put the state on a target with `applyFlow`, and register the real handlers with `addHandler`
 7. Send signals through `lock()`, and listen to the events in the UI

@@ -84,42 +84,46 @@ const link = defineState<{ url: string; conn: DisposableBox<Connection> | null }
   .name("link")
   .signals(linkSignals)
   .variant("down", { initial: true })
-  .variant("up", {
-    handlers: {
-      open: {
-        on: "enter",
-        args: (s) => ({ url: s.url }),
-        outcomes: { connected: ok<{ conn: DisposableBox<Connection> }>("a connection to the url is open") },
-      },
-      reopen: {
-        on: "update",
-        args: (s) => ({ url: s.url }),
-        outcomes: { reconnected: ok<{ conn: DisposableBox<Connection> }>("a connection to the new url is open") },
-      },
-    },
-  })
+  .variant("up")
   .build();
 
 defineFlow(link.down, { signals: { connect: (s, { url }) => link.up({ url, conn: null }) } });
-defineFlow(link.up, {
+const linkUp = defineFlow(link.up, {
   signals: {
     connect: (s, { url }) => ({ ...s, url }),
     // Leaving up drops the connection: the engine disposes it once this step commits.
     drop: (s) => link.down({ ...s, conn: null }),
   },
-  outcomes: {
-    connected: (s, { conn }) => ({ ...s, conn }),
-    reconnected: (s, { conn }) => ({ ...s, conn }),
+  handlers: {
+    open: {
+      on: "enter",
+      args: (s) => ({ url: s.url }),
+      outcomes: {
+        connected: ok<{ conn: DisposableBox<Connection> }>("a connection to the url is open").row((s, { conn }) => ({
+          ...s,
+          conn,
+        })),
+      },
+    },
+    reopen: {
+      on: "update",
+      args: (s) => ({ url: s.url }),
+      outcomes: {
+        reconnected: ok<{ conn: DisposableBox<Connection> }>("a connection to the new url is open").row(
+          (s, { conn }) => ({ ...s, conn }),
+        ),
+      },
+    },
   },
 });
 
 const app = { link: { url: "", conn: null } };
 
 applyFlow(app, [link], (sm) => {
-  sm.addHandler(link.up.handlers.open, ({ url }, { answer }) =>
+  sm.addHandler(linkUp.open, ({ url }, { answer }) =>
     answer.connected({ conn: DisposableBox.of(openConnection(url)) }),
   );
-  sm.addHandler(link.up.handlers.reopen, ({ url }, { answer }) =>
+  sm.addHandler(linkUp.reopen, ({ url }, { answer }) =>
     answer.reconnected({ conn: DisposableBox.of(openConnection(url)) }),
   );
 });
@@ -139,7 +143,7 @@ A step other than a step into failed is refused the same way before its commit, 
 
 ## World values in props
 
-A value the world gives, such as a socket, lives in a prop typed `Box<T> | null` (or `DisposableBox<T> | null`) whose default is `null`. The row that declares the entry builds the instance with the default; the handler that gets the value answers it in an outcome's data; the variant's row of that outcome puts it into props.
+A value the world gives, such as a socket, lives in a prop typed `Box<T> | null` (or `DisposableBox<T> | null`) whose default is `null`. The row that declares the entry builds the instance with the default; the handler that gets the value answers it in an outcome's data, and that outcome's row puts it into props.
 
 ```typescript
 const transportSignals = { open: defineSignal("open"), close: defineSignal("close") };
@@ -149,16 +153,7 @@ const transport = defineState<{ wire: DisposableBox<Connection> | null }>()
   .signals(transportSignals)
   .variant("closed", { initial: true })
   .variant("opening", { transitional: true })
-  .variant("open", {
-    async: true,
-    handlers: {
-      dial: {
-        on: "transition",
-        args: () => ({}),
-        outcomes: { opened: ok<{ wire: DisposableBox<Connection> }>("the connection is open") },
-      },
-    },
-  })
+  .variant("open", { async: true })
   .build();
 
 // The row builds next with the default...
@@ -168,15 +163,23 @@ defineFlow(transport.closed, {
   },
 });
 // ...and the outcome's row fills it. Leaving open drops the connection, which the engine disposes after the commit.
-defineFlow(transport.open, {
+const transportOpen = defineFlow(transport.open, {
   signals: { close: () => transport.closed({ wire: null }) },
-  outcomes: { opened: (t, { wire }) => ({ ...t, wire }) },
+  handlers: {
+    dial: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: {
+        opened: ok<{ wire: DisposableBox<Connection> }>("the connection is open").row((t, { wire }) => ({ ...t, wire })),
+      },
+    },
+  },
 });
 
 const connection = { transport: { wire: null } };
 
 applyFlow(connection, [transport], (sm) => {
-  sm.addHandler(transport.open.handlers.dial, async (_args, { answer, signal }) => {
+  sm.addHandler(transportOpen.dial, async (_args, { answer, signal }) => {
     const wire = await connect({ signal });
     // In a DisposableBox the connection is the engine's: it disposes it at every end that does not commit it, also
     // when this answer settles after the signal aborted.

@@ -331,7 +331,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type FlowConfig,
   type InstanceOf,
   lock,
@@ -364,19 +363,7 @@ export const driverState = defineState<DriverProps>()
   .signals(playerSignals)
   .variant("idle", { initial: true })
   .variant("activating", { transitional: true })
-  .variant("active", {
-    async: true,
-    handlers: {
-      fetchManifest: {
-        on: "transition",
-        args: (d) => ({ url: d.url }),
-        outcomes: { loaded: ok<{ manifest: Manifest }>("the manifest arrived"), noManifest: rejected("no manifest") },
-      },
-      // The end step's enter handlers run after the work's outcome folded, so the manifest is in props.
-      attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok("the media is on") } },
-      detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off") } },
-    },
-  })
+  .variant("active", { async: true })
   .variant("failed")
   .build();
 
@@ -393,30 +380,42 @@ const play = (d: DriverProps, { url }: { url: string }) =>
 
 defineFlow(driverState.idle, { signals: { play } });
 defineFlow(driverState.activating, { signals: { stop: idle } }); // the abort row
-defineFlow(driverState.active, {
+export const driverActive = defineFlow(driverState.active, {
   signals: { stop: idle },
-  outcomes: { loaded: (d, { manifest }) => ({ ...d, manifest }) },
+  handlers: {
+    fetchManifest: {
+      on: "transition",
+      args: (d) => ({ url: d.url }),
+      outcomes: {
+        loaded: ok<{ manifest: Manifest }>("the manifest arrived").row((d, { manifest }) => ({ ...d, manifest })),
+        noManifest: rejected("no manifest"),
+      },
+    },
+    // The end step's enter handlers run after the work's outcome folded, so the manifest is in props.
+    attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok("the media is on") } },
+    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off") } },
+  },
 });
 defineFlow(driverState.failed, {
   signals: { play, stop: idle },
-  outcomes: { [FAILURE]: (d, { reason }) => ({ ...d, reason: reason ?? null }) },
+  failure: (d, { reason }) => ({ ...d, reason: reason ?? null }),
 });
 
 /** The player's handlers on `world`: `new Player(worldHandlers(world))`. */
 export function worldHandlers(world: World) {
   return (sm: StateManager): void => {
-    sm.addHandler(driverState.active.handlers.fetchManifest, async ({ url }, { answer, signal }) => {
+    sm.addHandler(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
       const manifest = await world.fetchManifest(url, { signal });
       signal.throwIfAborted();
       return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
     });
-    sm.addHandler(driverState.active.handlers.attach, ({ manifest }, { answer }) => {
+    sm.addHandler(driverActive.attach, ({ manifest }, { answer }) => {
       if (manifest !== null) {
         world.attach(manifest);
       }
       return answer.attached();
     });
-    sm.addHandler(driverState.active.handlers.detach, (_args, { answer }) => {
+    sm.addHandler(driverActive.detach, (_args, { answer }) => {
       world.detach();
       return answer.detached();
     });
@@ -453,9 +452,9 @@ Every timer of a flow goes through the `timers` of its config: a declared transi
 import { describe, expect, it } from "vitest";
 import { isIn, ResultKind } from "@state-flow/core";
 import { dummies, TestClock } from "@state-flow/tools";
-import { driverState, Player } from "./player";
+import { driverActive, Player } from "./player";
 
-const { fetchManifest, attach } = driverState.active.handlers;
+const { fetchManifest, attach } = driverActive;
 const manifest = { url: "https://example.com/a", tracks: ["video"] };
 
 describe("the player's logic, on its dummies", () => {
@@ -619,7 +618,7 @@ const storeState = defineState<{ items: string[] }>()
   .name("store")
   .signals(storeSignals)
   .variant("ready", { initial: true })
-  .variant("open", { handlers: { openStore: { on: "enter", args: () => ({}), outcomes: { opened: ok() } } } })
+  .variant("open")
   .build();
 
 defineFlow(storeState.ready, {
@@ -630,6 +629,9 @@ defineFlow(storeState.ready, {
     open: (s) => storeState.open(s),
   },
 });
+const storeOpen = defineFlow(storeState.open, {
+  handlers: { openStore: { on: "enter", args: () => ({}), outcomes: { opened: ok() } } },
+});
 
 const nextTimerTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -637,7 +639,7 @@ describe("errors", () => {
   test("a row that throws gives an Error result, and expect() throws with its message", async () => {
     const app = { store: { items: [] as string[] } };
     // Never entered here, but the engine refuses the first send while a declared handler is unset.
-    applyFlow(app, [storeState], (sm) => sm.addHandler(storeState.open.handlers.openStore, (_args, { answer }) => answer.opened()));
+    applyFlow(app, [storeState], (sm) => sm.addHandler(storeOpen.openStore, (_args, { answer }) => answer.opened()));
 
     await using send = await lock(app);
     const result = send(storeSignals.corrupt());
@@ -653,7 +655,7 @@ describe("errors", () => {
       app,
       [storeState],
       (sm) =>
-        sm.addHandler(storeState.open.handlers.openStore, () => {
+        sm.addHandler(storeOpen.openStore, () => {
           throw new Error("disk full");
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -693,14 +695,20 @@ The start writes no log entry, and events compare the first delivery point with 
 
 ## The Tools
 
+`@state-flow/core` lists the definitions as plain data (see [listStates, listHandlers and declaredTree](/docs/api-reference#list-states-list-handlers-and-declared-tree)):
+
+- **`listStates(states)`**: each variant with its handlers, their moments and outcomes, and whether each outcome carries a row (`row`); a variant that takes outcomes of other states (see [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)) also lists them under `takes`, by the handler's id.
+- **`listHandlers(target)`**: each handler of an applied target with what runs for it (`set`): `"implementation"`, `"stand-in"` or `null`.
+
 `@state-flow/tools` reads and runs a product without its real handlers. See [Tools](/docs/api-reference#tools) for each signature.
 
 - **`handlersOff()`**: until the scope ends, every target sent to stands in for its declared handlers, each answering `noOutcome`, so a whole run touches no world. A target that has dummies keeps them, and dummies made after a target's first send in the scope replace its stand-in.
 - **`dryRun(target, signal, build)`**: what a message would do to a target now, without touching it, on a copy `build` makes from the config it is given: the first step's result, whether that step is a declared transition's temp step, the nodes it would commit, the declared handlers it would call, each with its moment as `kind`, and under `events` the declared events it would decide.
-- **`walk(subject, options)`**: drives a product through every action, every fact a current variant has a row for, every outcome a transition handler declares, the silence to its transition's deadline, and every outcome of a background handler that a row takes, breadth first and then at random, checking after each step that it settles, that only refusals are thrown, that no engine Error occurs, that a repeated or stale fact changes nothing and that the subject's invariants hold; it names the shortest path to a failure. It holds those handlers' calls on dummies too: what the build scripts answers by its script, and what it leaves unscripted the walk answers by its moves. Each fact and outcome it moves by needs a sample in the subject, given by name, a transition handler's and a scripted handler's included: states one prop may hold that share an outcome's name share its sample.
+- **`walk(subject, options)`**: drives a product through every action, every fact a current variant has a row for, every outcome a transition handler declares, the silence to its transition's deadline, and every outcome of a background handler that has a row, on its declaration or under a `takes` that names the handler, breadth first and then at random, checking after each step that it settles, that only refusals are thrown, that no engine Error occurs, that a repeated or stale fact changes nothing and that the subject's invariants hold; it names the shortest path to a failure. It holds those handlers' calls on dummies too: what the build scripts answers by its script, and what it leaves unscripted the walk answers by its moves, each named `<handler id>:<outcome> at <node path>`. Each fact and outcome it moves by needs a sample in the subject, given by name, a transition handler's and a scripted handler's included: states one prop may hold that share an outcome's name share its sample.
 - **`checkPurity(run)`**: runs a scenario twice and names the first step whose rows answered differently.
 - **`checkAbort(world, run)`**: checks that the transition handlers a scenario reaches stop using the world once their signal aborts.
 - **`startCoverage(states)`** and **`coverageGate(report, level)`**: what the tests reach of the variants, rows, ends of transitions, refusals of handlers and phases of collections.
+- **`flowReport(states)`**: the model as sorted lines for a checked-in file, so a change of the model shows as its own lines; a row of an outcome is named `<handler id>:<outcome>`, on its declaration or under `takes`, since two handlers may declare outcomes of one name.
 - **`recordSessions()`** and **`replay(record, definitions, build)`**: record a session of every flow of the page, and run it again on new objects, answering each declared handler from the record; the replay lists every difference. A background handler started by a send made inside `build` is not answered from the record. A record holds no key function: when it holds a keyed set, the replay first builds an object with no start to read the key functions of its keyed sets, so that object must hold a keyed set of each such definition in its initial states, or the replay throws naming the definition.
 
 ```typescript
@@ -716,7 +724,7 @@ String(stateVar(idlePlayer.driver)); // "driver.idle"
 Two tools read the source, through the TypeScript program a `tsconfig` names:
 
 - **`checkOutcomes(definitions, { tsconfig })`** lists every outcome the handlers of the definitions and of those they hold declare, except a `timedOut`, that nothing answers. It walks each implementation an `addHandler` call registers and every function of the program's own sources the walked code calls or names, wherever it is declared, and lists beside a missing outcome the calls it could not follow. A call through an alias is read through; one through a `let`, a parameter or a destructured name, which may hold another value, is listed as not followed. A function or a name written in what a local binding holds (an object literal's method, a class's, a function under a cast) counts only once the code names the binding; a member the sources declare, `rules.accept`, is reached by its own name, and a name in a type is no use. A declared handler that no `addHandler` call registers has each of its outcomes listed with `registered` empty, so the check answers for the whole product while its logic runs on dummies. Its limits: an `addHandler` call inside a generic helper is a finding of its own, of kind `unread`, never a pass; an answer factory is told by the type `Answers` of the engine's folder, so a type of the program's own by that name is none; it throws while the program does not compile.
-- **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; a row that can only ignore or refuse draws no arrow, and the arrows from a variant to itself, such as each row that leaves it in place, are one arrow that lists them, since Mermaid draws only one transition from a state to itself. A row it cannot read is listed after the diagram. A row's code is read as `checkOutcomes` reads an implementation: a function is drawn in the role of the call that reaches it, or of the code that names it when the row only names it, wherever it is declared, and one nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
+- **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; an outcome's row, on its declaration or under `takes`, draws one arrow per handler, labelled with the outcome's name; a row that can only ignore or refuse draws no arrow, and the arrows from a variant to itself, such as each row that leaves it in place, are one arrow that lists them, since Mermaid draws only one transition from a state to itself. A row it cannot read is listed after the diagram. A row's code is read as `checkOutcomes` reads an implementation: a function is drawn in the role of the call that reaches it, or of the code that names it when the row only names it, wherever it is declared, and one nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
 
 ```typescript
 import { checkOutcomes, drawStates } from "@state-flow/tools";

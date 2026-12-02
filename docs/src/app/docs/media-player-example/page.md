@@ -3,7 +3,7 @@ title: Media Player Example
 description: Complete implementation of a media player using StateFlow
 ---
 
-A media player built on StateFlow: four states share one set of signals and facts, loading and starting playback are declared transitions, the element's answers reach props as outcomes, a failure's reason arrives through `FAILURE`, and the player's state declares the events the application hears. Every call to the element sits in a declared handler, so the whole player is tested on dummies before its element handlers exist. {% .lead %}
+A media player built on StateFlow: four states share one set of signals and facts, loading and starting playback are declared transitions, the element's answers reach props through their outcomes' rows, a failure's reason arrives through the `failure` row, and the player's state declares the events the application hears. Every call to the element sits in a handler its variant's flow declares, so the whole player is tested on dummies before its element handlers exist. {% .lead %}
 
 ## Signals and Facts
 
@@ -41,7 +41,7 @@ const mediaFacts = {
 
 ### Playback
 
-Playback runs from loading to the end. Two variants are transitional: `loading` and `starting` hold the player only while a declared transition's work runs. Two are asynchronous: `ready` and `playing` are entered only at the end of a declared transition, once the element did its work. Each variant declares the handlers that touch the element: `ready`'s `loadMedia` answers the duration the element reports, and its `startTicker` the ticker that reports progress while media is attached, in a `DisposableBox` that the engine disposes once a committed step drops it.
+Playback runs from loading to the end. Two variants are transitional: `loading` and `starting` hold the player only while a declared transition's work runs. Two are asynchronous: `ready` and `playing` are entered only at the end of a declared transition, once the element did its work. The handlers that touch the element are declared with each variant's rows (see [State Flows](#state-flows)).
 
 ```typescript
 // The variants in which the player has media. starting is one: play's temp step is a delivery point, so the
@@ -60,55 +60,14 @@ const playbackState = defineState<{
   .name("playback")
   .signals(mediaSignals)
   .facts(mediaFacts)
-  .variant("idle", {
-    initial: true,
-    // Not for the initial instance, which no step entered.
-    handlers: { detach: { on: "enter", args: () => ({}), outcomes: { detached: ok("the element holds no media") } } },
-  })
-  .variant("loading", {
-    transitional: true,
-    handlers: {
-      // A temp's commit handler runs before its work, and its exit handler on every end that leaves it.
-      showSpinner: { on: "commit", args: () => ({}), outcomes: { spinning: ok() } },
-      hideSpinner: { on: "exit", args: () => ({}), outcomes: { spinnerHidden: ok() } },
-    },
-  })
-  .variant("ready", {
-    async: true,
-    handlers: {
-      loadMedia: {
-        on: "transition",
-        args: (s) => ({ url: s.mediaUrl }),
-        outcomes: { metadata: ok<{ duration: number }>("the element read the media's metadata") },
-      },
-      startTicker: {
-        on: "enter",
-        args: () => ({}),
-        outcomes: { tracking: ok<{ ticker: DisposableBox<Ticker> }>("the ticker reports progress") },
-      },
-    },
-  })
+  .variant("idle", { initial: true })
+  .variant("loading", { transitional: true })
+  .variant("ready", { async: true })
   .variant("starting", { transitional: true })
-  .variant("playing", {
-    async: true,
-    handlers: {
-      startPlayback: {
-        on: "transition",
-        args: (s) => ({ playbackRate: s.playbackRate }),
-        outcomes: { started: ok("the element plays"), blocked: rejected("the browser refused to play") },
-      },
-      // Each runs only when its own arguments changed.
-      syncElement: {
-        on: "update",
-        args: (s) => ({ position: s.position, playbackRate: s.playbackRate }),
-        outcomes: { synced: ok() },
-      },
-      showStall: { on: "update", args: (s) => ({ stalled: s.stalled }), outcomes: { stallShown: ok() } },
-    },
-  })
-  .variant("paused", { handlers: { pauseElement: { on: "enter", args: () => ({}), outcomes: { halted: ok() } } } })
+  .variant("playing", { async: true })
+  .variant("paused")
   .variant("ended")
-  .variant("error", { handlers: { dropSource: { on: "enter", args: () => ({}), outcomes: { cleared: ok() } } } })
+  .variant("error")
   .stringRepr((s) => {
     const base = `${s.position.toFixed(1)}/${s.duration.toFixed(1)}s`;
     if (s.lastError !== null) {
@@ -138,14 +97,8 @@ const playbackState = defineState<{
 const volumeState = defineState<{ level: number; muted: boolean; previousLevel: number }>()
   .name("volume")
   .signals(mediaSignals)
-  .variant("audible", {
-    initial: true,
-    handlers: {
-      unmuteElement: { on: "enter", args: (s) => ({ level: s.level }), outcomes: { unmuted: ok() } },
-      setElementVolume: { on: "update", args: (s) => ({ level: s.level }), outcomes: { leveled: ok() } },
-    },
-  })
-  .variant("muted", { handlers: { muteElement: { on: "enter", args: () => ({}), outcomes: { silenced: ok() } } } })
+  .variant("audible", { initial: true })
+  .variant("muted")
   .stringRepr((s) => (s.muted ? "muted" : `${Math.round(s.level * 100)}%`))
   .build();
 
@@ -173,7 +126,9 @@ const uiState = defineState<{ seekPreview: number | null }>()
 
 ### Playback
 
-Loading and starting wait for the element, so they are declared transitions into asynchronous variants: the row names next, temp and failed, the engine commits temp at once, and the transition handler of the variant entered does the work (see [The Handlers](#the-handlers)). The work answers an outcome; where the player goes in either case is the row's decision. The reason of a refusal reaches `lastError` through the `[FAILURE]` rows of `error` and `paused`, the two failed states.
+Loading and starting wait for the element, so they are declared transitions into asynchronous variants: the row names next, temp and failed, the engine commits temp at once, and the transition handler of the variant entered does the work (see [The Handlers](#the-handlers)). The work answers an outcome; where the player goes in either case is the row's decision.
+
+Each variant's flow declares the handlers that touch the element: `ready`'s `loadMedia` answers the duration the element reports, and its `startTicker` the ticker that reports progress while media is attached; each outcome's row folds its data into props. The reason of a refusal reaches `lastError` through the `failure` rows of `error` and `paused`, the two failed states.
 
 ```typescript
 type PlaybackProps = Infer<typeof playbackState>;
@@ -192,7 +147,7 @@ const playTransition = (s: PlaybackProps) =>
     { timeoutMs: 5_000 },
   );
 
-// The FAILURE row of paused and error. FailureData is what led to the failed step: its kind, reason and data.
+// The failure row of paused and error. FailureData is what led to the failed step: its kind, reason and data.
 const recordFailure = (s: PlaybackProps, { reason }: FailureData) => ({ ...s, lastError: reason ?? null });
 
 /** A buffer with less than a tenth of its target ahead is starving: the playback and the buffer both read it. */
@@ -213,29 +168,58 @@ const seek = (s: PlaybackProps, { position, preview }: { position: number; previ
   return { ...s, position };
 };
 
-defineFlow(playbackState.idle, {
+const playbackIdle = defineFlow(playbackState.idle, {
   signals: {
     load: (s, { url }) => loadTransition({ ...s, mediaUrl: url, position: 0, duration: 0, lastError: null }),
     play: () => StateResult.rejected("no media loaded"),
     seek: () => StateResult.rejected("no media loaded"),
   },
+  handlers: {
+    // idle is the initial variant: its enter handler does not run for the initial instance, which no step entered.
+    detach: { on: "enter", args: () => ({}), outcomes: { detached: ok("the element holds no media") } },
+  },
 });
 
 // A transitional variant's rows are abort rows: dispatch(player, stop(), { abort: true }) cancels a load.
-defineFlow(playbackState.loading, { signals: { stop } });
+const playbackLoading = defineFlow(playbackState.loading, {
+  signals: { stop },
+  handlers: {
+    // A temp's commit handler runs before its work, and its exit handler on every end that leaves it.
+    showSpinner: { on: "commit", args: () => ({}), outcomes: { spinning: ok() } },
+    hideSpinner: { on: "exit", args: () => ({}), outcomes: { spinnerHidden: ok() } },
+  },
+});
 
-defineFlow(playbackState.ready, {
+const playbackReady = defineFlow(playbackState.ready, {
   signals: { play: (s) => playTransition(s), stop, seek },
-  outcomes: {
-    metadata: (s, { duration }) => ({ ...s, duration }),
-    tracking: (s, { ticker }) => ({ ...s, ticker }),
+  handlers: {
+    loadMedia: {
+      on: "transition",
+      args: (s) => ({ url: s.mediaUrl }),
+      outcomes: {
+        metadata: ok<{ duration: number }>("the element read the media's metadata").row((s, { duration }) => ({
+          ...s,
+          duration,
+        })),
+      },
+    },
+    startTicker: {
+      on: "enter",
+      args: () => ({}),
+      outcomes: {
+        tracking: ok<{ ticker: DisposableBox<Ticker> }>("the ticker reports progress").row((s, { ticker }) => ({
+          ...s,
+          ticker,
+        })),
+      },
+    },
   },
 });
 
 // A pause while the element starts aborts the play: dispatch(player, pause(), { abort: true }).
 defineFlow(playbackState.starting, { signals: { pause: (s) => playbackState.paused(s) } });
 
-defineFlow(playbackState.playing, {
+const playbackPlaying = defineFlow(playbackState.playing, {
   signals: {
     pause: (s) => playbackState.paused({ ...s, stalled: false }),
     stop,
@@ -253,19 +237,35 @@ defineFlow(playbackState.playing, {
       isStarving(health) === s.stalled ? StateResult.ignored("stall unchanged") : { ...s, stalled: isStarving(health) },
     mediaError: (s, { message }) => playbackState.error({ ...s, stalled: false, ticker: null, lastError: message }),
   },
+  handlers: {
+    startPlayback: {
+      on: "transition",
+      args: (s) => ({ playbackRate: s.playbackRate }),
+      outcomes: { started: ok("the element plays"), blocked: rejected("the browser refused to play") },
+    },
+    // Each runs only when its own arguments changed.
+    syncElement: {
+      on: "update",
+      args: (s) => ({ position: s.position, playbackRate: s.playbackRate }),
+      outcomes: { synced: ok() },
+    },
+    showStall: { on: "update", args: (s) => ({ stalled: s.stalled }), outcomes: { stallShown: ok() } },
+  },
 });
 
-defineFlow(playbackState.paused, {
+const playbackPaused = defineFlow(playbackState.paused, {
   signals: { play: (s) => playTransition(s), stop, seek },
-  outcomes: { [FAILURE]: recordFailure },
+  handlers: { pauseElement: { on: "enter", args: () => ({}), outcomes: { halted: ok() } } },
+  failure: recordFailure,
 });
 
-defineFlow(playbackState.error, {
+const playbackError = defineFlow(playbackState.error, {
   signals: {
     retry: (s) => (s.mediaUrl === null ? StateResult.rejected("no media to retry") : loadTransition({ ...s, lastError: null })),
     load: (s, { url }) => loadTransition({ ...s, mediaUrl: url, lastError: null }),
   },
-  outcomes: { [FAILURE]: recordFailure },
+  handlers: { dropSource: { on: "enter", args: () => ({}), outcomes: { cleared: ok() } } },
+  failure: recordFailure,
 });
 
 defineFlow(playbackState.ended, { signals: { stop } });
@@ -300,22 +300,27 @@ defineFlow(bufferState.starving, { facts: { bufferUpdate: bufferRow } });
 ```typescript
 const checkLevel = (level: number) => (level < 0 || level > 1 ? StateResult.rejected("the volume must be between 0 and 1") : null);
 
-defineFlow(volumeState.audible, {
+const volumeAudible = defineFlow(volumeState.audible, {
   signals: {
     setVolume: (s, { level }) =>
       checkLevel(level) ?? { ...s, level, previousLevel: s.level > 0 ? s.level : s.previousLevel },
     mute: (s) => volumeState.muted({ ...s, muted: true, previousLevel: s.level }),
     toggleMute: (s) => volumeState.muted({ ...s, muted: true, previousLevel: s.level }),
   },
+  handlers: {
+    unmuteElement: { on: "enter", args: (s) => ({ level: s.level }), outcomes: { unmuted: ok() } },
+    setElementVolume: { on: "update", args: (s) => ({ level: s.level }), outcomes: { leveled: ok() } },
+  },
 });
 
-defineFlow(volumeState.muted, {
+const volumeMuted = defineFlow(volumeState.muted, {
   signals: {
     unmute: (s) => volumeState.audible({ ...s, muted: false, level: s.previousLevel }),
     toggleMute: (s) => volumeState.audible({ ...s, muted: false, level: s.previousLevel }),
     // A new volume while muted unmutes.
     setVolume: (s, { level }) => checkLevel(level) ?? volumeState.audible({ ...s, muted: false, level }),
   },
+  handlers: { muteElement: { on: "enter", args: () => ({}), outcomes: { silenced: ok() } } },
 });
 
 defineFlow(uiState.hidden, { signals: { showControls: (s) => uiState.visible(s) } });
@@ -366,7 +371,7 @@ class MediaPlayer {
 
 ## The Handlers
 
-Every call to the element is the implementation of a declared handler, registered by its name:
+Every call to the element is the implementation of a declared handler, registered by the ref its flow returns. A flow that declares handlers is kept in a const named `<state><Variant>` (see [defineFlow](/docs/api-reference#define-flow)):
 
 ```typescript
 /** The player's handlers on `element`: `new MediaPlayer(elementHandlers(video))`. */
@@ -374,7 +379,7 @@ function elementHandlers(element: HTMLVideoElement) {
   return (sm: StateManager, player: MediaPlayer): void => {
     // The load's work: it answers the duration; the element's error, the 30 s timeout or a stop's abort commits
     // another state, and waitForEvent rejects on the signal's abort.
-    sm.addHandler(playbackState.ready.handlers.loadMedia, async ({ url }, { answer, signal }) => {
+    sm.addHandler(playbackReady.loadMedia, async ({ url }, { answer, signal }) => {
       element.src = url ?? "";
       element.load();
       await waitForEvent(element, "loadedmetadata", signal);
@@ -383,32 +388,32 @@ function elementHandlers(element: HTMLVideoElement) {
 
     // Entering ready starts the ticker. If the step does not commit, the engine disposes it with the outcome; once
     // committed, it is disposed by the step that drops it: stop, the end, an error.
-    sm.addHandler(playbackState.ready.handlers.startTicker, (_args, { answer }) =>
+    sm.addHandler(playbackReady.startTicker, (_args, { answer }) =>
       answer.tracking({ ticker: DisposableBox.of(new Ticker(element, player)) }),
     );
 
-    sm.addHandler(playbackState.loading.handlers.showSpinner, (_args, { answer }) => {
+    sm.addHandler(playbackLoading.showSpinner, (_args, { answer }) => {
       showLoadingSpinner();
       return answer.spinning();
     });
-    sm.addHandler(playbackState.loading.handlers.hideSpinner, (_args, { answer }) => {
+    sm.addHandler(playbackLoading.hideSpinner, (_args, { answer }) => {
       hideLoadingSpinner();
       return answer.spinnerHidden();
     });
 
-    sm.addHandler(playbackState.idle.handlers.detach, (_args, { answer }) => {
+    sm.addHandler(playbackIdle.detach, (_args, { answer }) => {
       element.removeAttribute("src");
       element.load(); // detaches the old media
       return answer.detached();
     });
-    sm.addHandler(playbackState.error.handlers.dropSource, (_args, { answer }) => {
+    sm.addHandler(playbackError.dropSource, (_args, { answer }) => {
       element.removeAttribute("src");
       return answer.cleared();
     });
 
     // The play's work. play() cannot be cancelled, so the handler pauses the element on every abort: a pause while
     // it is pending, the timeout, a failure. Once playing commits, the signal never aborts.
-    sm.addHandler(playbackState.playing.handlers.startPlayback, async ({ playbackRate }, { answer, signal }) => {
+    sm.addHandler(playbackPlaying.startPlayback, async ({ playbackRate }, { answer, signal }) => {
       signal.addEventListener("abort", () => element.pause(), { once: true });
       try {
         await element.play();
@@ -420,33 +425,33 @@ function elementHandlers(element: HTMLVideoElement) {
       return answer.started();
     });
 
-    sm.addHandler(playbackState.paused.handlers.pauseElement, (_args, { answer }) => {
+    sm.addHandler(playbackPaused.pauseElement, (_args, { answer }) => {
       element.pause();
       return answer.halted();
     });
 
-    sm.addHandler(playbackState.playing.handlers.syncElement, ({ position, playbackRate }, { answer }) => {
+    sm.addHandler(playbackPlaying.syncElement, ({ position, playbackRate }, { answer }) => {
       if (Math.abs(element.currentTime - position) > 0.5) {
         element.currentTime = position;
       }
       element.playbackRate = playbackRate;
       return answer.synced();
     });
-    sm.addHandler(playbackState.playing.handlers.showStall, ({ stalled }, { answer }) => {
+    sm.addHandler(playbackPlaying.showStall, ({ stalled }, { answer }) => {
       setBufferingIndicator(stalled);
       return answer.stallShown();
     });
 
-    sm.addHandler(volumeState.audible.handlers.unmuteElement, ({ level }, { answer }) => {
+    sm.addHandler(volumeAudible.unmuteElement, ({ level }, { answer }) => {
       element.volume = level;
       element.muted = false;
       return answer.unmuted();
     });
-    sm.addHandler(volumeState.audible.handlers.setElementVolume, ({ level }, { answer }) => {
+    sm.addHandler(volumeAudible.setElementVolume, ({ level }, { answer }) => {
       element.volume = level;
       return answer.leveled();
     });
-    sm.addHandler(volumeState.muted.handlers.muteElement, (_args, { answer }) => {
+    sm.addHandler(volumeMuted.muteElement, (_args, { answer }) => {
       element.muted = true;
       return answer.silenced();
     });
@@ -586,8 +591,8 @@ The player's logic is tested before its element handlers exist: the tools' dummi
 import { dummies, recordEvents } from "@state-flow/tools";
 
 describe("media player, on its dummies", () => {
-  const { loadMedia } = playbackState.ready.handlers;
-  const { startPlayback } = playbackState.playing.handlers;
+  const { loadMedia } = playbackReady;
+  const { startPlayback } = playbackPlaying;
 
   it("loads with the duration the element reports, then plays and pauses", async () => {
     const player = new MediaPlayer(() => {});

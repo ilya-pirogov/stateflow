@@ -11,9 +11,9 @@ frozen snapshot. {% .lead %}
 
 - **Every message has a result.** A signal or a fact commits, is ignored, is rejected or fails, and the caller learns
   which; nothing is dropped silently.
-- **One place for each decision.** Rows are pure and synchronous. Each variant declares its handlers, with the
-  arguments each gets and the outcomes each may answer; a handler acts and answers an outcome, and the rows decide
-  what it means.
+- **One place for each decision.** Rows are pure and synchronous. Each variant's `defineFlow` declares its handlers,
+  with the arguments each gets and the outcomes each may answer; a handler acts and answers an outcome, and the rows
+  decide what it means.
 - **The logic first.** The tools' dummies stand in for every declared handler, so a product's whole logic is written
   and tested before any real handler exists.
 - **Immutable snapshots.** Every instance is deep-frozen. A live resource sits in a `Box`, or in a `DisposableBox`
