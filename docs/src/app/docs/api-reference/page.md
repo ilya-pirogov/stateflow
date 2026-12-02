@@ -2067,7 +2067,9 @@ more of the package's types: `HandlerRef` (each ref a flow returns, with its dec
 `CallOf` (in `StateResult<CallOf<...>>`, what an exported function that asks for a call returns), `KeyContext` and
 `EventContext` (the second argument of a background handler's `args` and the third of an event's builder),
 `InstanceBase` (the part of a `StateInstance` that is not its props) and `InVariant` (what `isIn` adds to the type it
-narrows). A type computed from an instance's members, as a spread's is, has the key `VARIANT` written out: a file
+narrows). An exported function that returns an answer names `DelegatingOutcome`, or `Outcome` for the answer of a
+commit or a background handler, which takes no commit delegate; one that returns a send's records,
+`result.outcomesOf(ref)`, names `RecordOf`. A type computed from an instance's members, as a spread's is, has the key `VARIANT` written out: a file
 that exports one imports `VARIANT`.
 
 ## Log Entries

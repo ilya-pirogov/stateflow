@@ -123,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A product that emits declarations compiles a file that exports a state. The entry now exports the types a state's
   inferred type names: `OutcomeSpec`, `TimedOutSpec`, `PassedByCaller`, `KeyContext` and `EventContext`.
   In 2.1.0 the product's compiler refused every exported state (TS2883, TS4023).
+- Such a product also compiles an exported function that returns an answer or a send's records: the entry exports
+  `Outcome`, `DelegatingOutcome` and `RecordOf`.
 - Such a product also compiles an export whose type holds an instance in an intersection, as an instance with more
   members or a schema library's object type has it, or an instance that `isIn` narrowed. Those types wrote out a key
   the file could not name (TS4023); the parts that hold the keys are now the exported types `InstanceBase` and

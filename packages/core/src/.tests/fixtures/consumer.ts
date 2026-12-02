@@ -1,6 +1,7 @@
 // A compile fixture for consumer-declarations.spec.ts, never run: what a product's state file exports, with every
 // kind of handler, a fact's row that asks for a call, events, facts and a nested state.
 import {
+  type Answers,
   defineFact,
   defineFlow,
   defineState,
@@ -9,6 +10,7 @@ import {
   isIn,
   ok,
   passedByCaller,
+  type Result,
   rejected,
   StateResult,
   timedOut,
@@ -67,3 +69,8 @@ export const { moved } = lamp.events;
 // An instance with more members. Its type is an intersection written out, in which the instance's own type has no
 // name left: its members are written one by one.
 export const labelled = Object.assign(bulb.cold({ watts: 40 }), { label: "spare" });
+// What a product's helpers return: an answer a factory made, which takes a commit delegate or, as a commit handler's,
+// takes none, and the records a send kept of a handler. Their types are inferred, so the declarations name them.
+export const heated = (answer: Answers<typeof lampWarming.heat>) => answer.heated();
+export const settled = (answer: Answers<typeof lampOn.settle>) => answer.settled();
+export const heatRecords = (sent: Result) => sent.outcomesOf(lampWarming.heat);
