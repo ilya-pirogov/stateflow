@@ -14,9 +14,9 @@ export class Microphone {
   });
 
   /**
-   * `handlers` registers the microphone's handlers: `microphoneHandlers(browser)` in the app, and in a logic test one
-   * that registers none, whose dummies then stand in for all of them. The handlers get the microphone to send it the
-   * fact streamEnded.
+   * `handlers` registers the microphone's handlers: `microphoneHandlers(browser)` in the app. A logic test registers
+   * none and calls `dummies(mic)` of @state-flow/tools, which stands in for every declared handler and answers what the
+   * test scripts. The handlers get the microphone to send it the fact streamEnded.
    */
   constructor(handlers: (sm: StateManager, mic: Microphone) => void) {
     applyFlow(this, [microphoneState], (sm) => handlers(sm, this));
@@ -24,11 +24,12 @@ export class Microphone {
 
   /**
    * Opens the microphone from `constraints`. Resolves once the browser answered, to the name of openStream's outcome,
-   * or to "dropped" when the app closed the microphone first. Rejects when the microphone is live already, and with
-   * what openStream threw when it threw.
+   * or to "dropped" when the app closed the microphone first. Rejects when the microphone is live already (live
+   * ignores open, and expect(OK) throws on Ignored), and with what openStream threw when it threw.
    */
   async open(constraints: AudioConstraints) {
     const opening = (await this.#send(microphoneSignals.open({ constraints }))).expect(ResultKind.OK);
+    // A list, one record per place in the target that holds the state; the microphone is in one.
     const [opened] = (await opening.done()).outcomesOf(microphoneLive.openStream);
     if (opened.kind === "error") {
       throw opened.data;

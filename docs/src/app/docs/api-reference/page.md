@@ -14,13 +14,20 @@ definitions and functions. Signature blocks give an API's shape in shorthand.
 
 ### Words
 
-- A **message** is what a target takes: a **signal**, which the application sends, a **fact**, which the world
-  reports, or an **outcome** of a background handler, which the engine sends. An outcome of an enter, update or
-  transition handler is no message: it folds inside the step that ran the handler, through the row its declaration
-  carries.
-- A **row** is what a variant does with one message: a pure, synchronous function from the instance to what it
-  becomes. A variant ignores a message it has no row for. The engine's log, its messages and the tools' output call a
-  row a **reducer**.
+- A **message** is what a target takes: a **signal**, what the application asks for; a **fact**, what the world
+  reports; or an **outcome** of a background handler, which the engine sends. The engine takes a fact as it takes a
+  signal, and the log says which it was.
+- A **node** is one place in the target's tree of states: a top-level state, or a nested state that an instance holds
+  (see [Nested states](#nested-states)). A signal or a fact runs the row of every node whose variant has one for it;
+  a background outcome's own row runs at the node whose handler answered. A handler runs for every node in its variant
+  that its moment reaches; a call only at the node whose row asked for it.
+- A **row** is what a variant does with one message or outcome: a pure, synchronous function from the node's instance
+  to what it becomes. A variant ignores a message it has no row for. The engine's log, its messages and the tools'
+  output call a row a **reducer**; these pages call it a row.
+- An outcome of a handler other than a background one is no message. Of an enter, update or transition handler, an ok outcome with data
+  **folds**: its row puts the data into the node, in the step that ran the handler (a transition's, at its end). Their
+  other outcomes, and every outcome of an exit, commit or call handler, have no row (see
+  [Outcome rows](#outcome-rows)).
 - A **step** is one message taken by a target: the rows decide, the handlers that run inside the step run, and what
   the rows decided commits; a step a handler refuses commits nothing, or the failed its row named. The **plan** of a
   step is the states its rows' answers make, which the engine checks against its rules before any handler runs.
@@ -31,7 +38,7 @@ definitions and functions. Signature blocks give an API's shape in shorthand.
 ### defineSignal and defineFact
 
 Create the factory of a message: a signal, what the application asks for, or a fact, what the world reports. The
-engine makes, sends and reduces both alike; the log names the kind.
+engine makes, sends and takes both alike; the log names the kind.
 
 ```typescript {% shorthand=true %}
 function defineSignal<TArgs extends Record<string, unknown> | void = void>(
@@ -198,11 +205,15 @@ line of a background handler's answer prints it after the answer's name, `<handl
 declaration, `ok<D>("...").row((state, data, ctx) => ...)`; which outcomes take one, and what it does, depends on the
 handler's moment (see [Outcome rows](#outcome-rows)).
 
-**Arguments.** `args(instance, ctx)` builds what the implementation gets from the node's instance and a row's `ctx`
-(see [Rows](#rows)), in row scope: it reads its instance and the snapshot, and `Box.deref()` throws there. An update
-or a background handler's builder is `args(instance, { key })` instead: it gets the node's key in its parent's
-`Items` and no other state, so it reads the node alone, the states it holds included. A builder that throws is the
-handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
+**Arguments.** `args` builds what the implementation gets, in row scope: `Box.deref()` throws there. Its first
+parameter is the node's instance; its second depends on the moment:
+- an enter, exit, commit or transition handler's builder gets a row's `ctx` (see [Rows](#rows)), so it may read the
+  snapshot;
+- an update or a background handler's gets `{ key }`, the node's key in its parent's `Items`, and no other state: it
+  reads the node alone, the states it holds included.
+
+A builder that reads only the instance, `(s) => ({ url: s.url })`, is written the same at every moment. A builder that
+throws is the handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
 `args: passedByCaller<A>()`; a call that takes nothing declares `passedByCaller<Record<string, never>>()` (see
 [StateResult.call](#state-result-call)).
 
@@ -222,20 +233,25 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
   instance before differ. The new instance is a row's, or the engine's rebuild of the node around a nested state that
   changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance before
   cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
-  `equalAnswers: "value"` compares props: a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`), a Box by `===` on the
-  value it wraps, so two boxes of `NaN` differ, a `FrozenSet` by its elements, a `FrozenMap` by its keys and equal
-  values, an array or a plain record key by key, anything else only when it is the same object (a nested state's
-  instance, an `Items`, a `Map`, a `Set`, a class instance). So a fresh object of equal values is no change.
+  `equalAnswers: "value"` compares props, so a fresh object of equal values is no change:
+  - a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`);
+  - a Box by `===` on the value it wraps, so two boxes of `NaN` differ;
+  - a `FrozenSet` by its elements, and a `FrozenMap` by its keys and equal values;
+  - an array or a plain record key by key;
+  - anything else only when it is the same object: a nested state's instance, an `Items`, a `Map`, a `Set`, a class
+    instance.
 - A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
   one the code that changed the other state sends under the same lock.
-- An outcome's fold is a change as a row's answer is: what it puts into a node or below it runs, in a further round
-  of the same step, every update handler of that node and the nodes above it whose arguments it changed, the handler
-  that answered included when its own builder reads what its row wrote, and restarts a running background handler
-  whose arguments it changed. The step commits once a round folds nothing and no other state answers; one still not
-  settled after 100 rounds, as when a row changes on every answer what its handler's builder reads (a list it appends
-  to, a counter), is refused with SF104 (a failed step commits with that error). When another state takes the outcome
-  of a handler whose builder reads what its own row writes, the handler's second answer would decide that state twice
-  and the step is refused (SF030): keep what the row writes out of the arguments.
+- An outcome's fold is a change, as a row's answer is. What it puts into a node or below it runs, in a further round
+  of the same step, every update handler of that node and of the nodes above it whose arguments it changed. That
+  includes the handler that answered, when its own builder reads what its row wrote. The fold also restarts a running
+  background handler whose arguments it changed.
+- The step commits once a round folds nothing and no other state answers. A step still not settled after 100 rounds
+  is refused with SF104, and a failed step commits with that error. That happens when a row changes on every answer
+  what its handler's builder reads: a list it appends to, a counter.
+- When another state takes the outcome of a handler whose builder reads what its own row writes, the handler's second
+  answer would decide that state twice, and the step is refused (SF030): keep what the row writes out of the
+  arguments.
 - An ok outcome with data of an **enter**, **update** or **transition** handler folds through its row (see
   [Outcome rows](#outcome-rows)), and the states whose `takes` name its handler take it in the same step (see
   [Outcomes of other states](#outcomes-of-other-states)). A rejected one refuses the step: the failed step's `failure`
@@ -243,19 +259,21 @@ handler's Error. A call's arguments are not built: the row that asks for it pass
   ignored outcome of these handlers.
 - A **commit** handler cannot refuse its step: its outcome is logged, a throw is logged as its Error, and a promise
   it returns is not awaited.
-- A **background** handler runs once per entry. A step that gives its node another instance of the variant, a row's
-  or the engine's rebuild, keeps it running while its builder makes the same arguments, compared as an update
-  handler's are; when they differ, or the builder throws, the run is aborted, its late answer dropped, and it starts
-  again with the new ones if the handler still has an implementation or a stand-in. Once it answered or threw, it
-  does not start again until the node leaves the variant and enters it again. A step that leaves the variant aborts
-  it for good, and so does `disposeFlow`. An answer is a message of kind `outcome` named `<handler id>:<outcome>`: a
-  step of its own, decided by its row and by the rows of the states that take it (see [Outcome rows](#outcome-rows)).
-  Nothing starts for an initial or a `start` instance, which no step entered.
+- A **background** handler runs once per entry. Nothing starts for an initial or a `start` instance, which no step
+  entered.
+  - A step that gives its node another instance of the variant, a row's or the engine's rebuild, keeps it running
+    while its builder makes the same arguments, compared as an update handler's are.
+  - When they differ, or the builder throws, the run is aborted and its late answer dropped. It starts again with the
+    new arguments if the handler still has an implementation or a stand-in.
+  - Once it answered or threw, it does not start again until the node leaves the variant and enters it again.
+  - A step that leaves the variant aborts it for good, and so does `disposeFlow`.
+  - An answer is a message of kind `outcome` named `<handler id>:<outcome>`: a step of its own, decided by its row and
+    by the rows of the states that take it (see [Outcome rows](#outcome-rows)).
 - `timedOut(ms)`, among a background handler's outcomes, is answered by the engine when the handler has not answered
   within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal aborts with a
   `TransitionAborted` of kind `timeout`. It is of kind rejected, carries no data and declares no reason. Only the first
   timedOut of a handler is answered; the implementation has no factory for it. `ms` takes what a transition's
-  `timeoutMs` takes, above 0 and at most 2147483647, or `timedOut` throws (SF076); among the outcomes of a handler
+  `timeoutMs` takes, above 0 and at most 2147483647, or `timedOut` throws (SF076). Among the outcomes of a handler
   that is not a background one, it does not compile.
 
 Each handler of a variant runs for every node of the target's tree in that variant, in the order its `defineFlow`
@@ -531,7 +549,7 @@ different row in each. Which outcomes take a row, by the handler's moment:
 |---|---|---|---|
 | `enter`, `update`, `transition` | an ok outcome with data | no other outcome | folds the data into the node, in the handler's step |
 | `background` | an outcome with data, and a rejected one | every other outcome | decides the outcome's step, as a signal's row does |
-| `exit`, `commit`, `call` | no outcome | no outcome | none: the outcome folds nowhere |
+| `exit`, `commit`, `call` | no outcome | no outcome | none: their outcomes fold nowhere. An exit's or a call's rejected outcome refuses the step; an exit's may carry data, which the `failure` row gets |
 
 A missing row and a row where none may stand do not compile, and the error stands at the outcome. Until it is fixed,
 the refs the flow returns lose their types, so the code that names them reports errors of its own: fix the state file
@@ -541,14 +559,15 @@ first.
   the instance the handler entered or updated (a transition's next, before its end step). Folds happen after the
   step's enter handlers, in the order the handlers answered, the update handlers' first; the handlers saw the instance
   as the row declared it, and the commit, the commit handlers and the events see it folded. `ctx` reads the step's
-  target as folded so far. In a step into failed, the `failure` row folds first. A fold that cannot happen refuses the
+  target as folded so far. In a step into failed, the `failure` row runs first. A fold that cannot happen refuses the
   step as a handler's refusal does (see [Failed](#failed)): a row that returns another variant, throws, returns a
   promise or changes a nested state.
 - **A background outcome's row** decides the outcome's step at the node whose handler answered, as a signal's row
   does: it may move the node, declare a transition or ask for a call of its own flow (see
-  [StateResult.call](#state-result-call)). A rejected outcome refuses nothing by itself: its row says what it means.
-  Without a row, an ok or ignored outcome changes nothing at its node; when no state takes it either, its step is
-  Ignored.
+  [StateResult.call](#state-result-call)). The outcome's kind does not decide the step: it is the kind of the
+  outcome's record. So a rejected outcome refuses nothing by itself, and an ignored one may move the node: the row
+  says what each means. Without a row, an ok or ignored outcome changes nothing at its node; when no state takes it
+  either, its step is Ignored.
 
 #### Outcomes of other states
 
@@ -565,14 +584,16 @@ declarations, the union of theirs, and a name none of them hands on does not com
 - **What can be taken** is what a handler hands on to other states: every outcome of a background handler, in its own
   step, and the ok outcome with data of an enter, update or transition handler, in the step that folds it. A refusal
   reaches the failed state's `failure` row instead; any other outcome reaches no other state.
-- **How it runs.** In the step that takes the outcome, every node whose variant's `takes` names the answering handler
-  runs the row on the snapshot the step started from, a node of the handler's own state in another variant included, and
-  the answers commit with the step. Props, an instance of the node's own state or `StateResult.ok(next)` is an answer,
-  and an Ignored answers nothing; a Rejected, an Error or a throw refuses the step; a transition, a failed or a call is
-  an Error (SF056). An answer for a node the step changed already is an Error, since two answers would decide one
-  state, and so is an answer at or below a transition's declaring node in its temp step, unless its next and failed
-  both keep that node. In a step into failed, which commits whatever happens, an outcome whose answers refuse is left
-  out and its Error joins the result.
+- **How it runs.** The row runs in the step that takes the outcome, at every node whose variant's `takes` names the
+  answering handler, a node of the handler's own state in another variant included. It runs on the snapshot the step
+  started from, and its answer commits with the step.
+  - Props, an instance of the node's own state or `StateResult.ok(next)` is an answer; an Ignored answers nothing.
+  - A Rejected, an Error or a throw refuses the step.
+  - A transition, a failed or a call is an Error (SF056).
+  - An answer for a node the step changed already is an Error, since two answers would decide one state. So is an
+    answer at or below a transition's declaring node in its temp step, unless its next and failed both keep that node.
+  - In a step into failed, which commits whatever happens, an outcome whose answers refuse is left out, and its Error
+    joins the result.
 - **Limits.** A variant takes one handler's outcome once: two entries that list one handler, each with a row of one
   name, throw SF105 at `applyFlow`. A row that names a handler of a state the target never holds compiles and never
   runs. Two flows that take each other's outcomes need a written type on one of them: TypeScript infers no two consts
@@ -834,7 +855,7 @@ applyFlow(net, [link], (sm) => {
 let opened: Result | undefined;
 {
   await using send = await lock(net);
-  // done() waits for connect's answer to fold, in a step of its own under this lock.
+  // done() waits for connect's answer to be taken, in a step of its own under this lock.
   opened = await send(linkSignals.open({ url: "wss://example.com" })).done();
 }
 opened.outcomesOf(linkUp.connect).map(({ name }) => name); // ["connected"]
@@ -953,9 +974,9 @@ type DispatchFn = ((signal: Signal, options?: DispatchOptions) => Result) & {
   signal and returns a pending result: queued signals are reduced in order after the last pending transition ends,
   and each one's `done()` resolves to its own result. `send(signal, { abort: true })` aborts pending transitions
   instead (see [Aborting a transition](#aborting-a-transition)).
-- A background handler's answer folds under the lock whose send started it while that lock is held, so `done()`
-  awaited inside that lock resolves. Awaited under a later lock of the same target, the fold waits for that later
-  lock's release, which the awaiting holder never reaches: it never resolves. Release the lock before awaiting
+- A background handler's answer is taken under the lock whose send started it while that lock is held, so `done()`
+  awaited inside that lock resolves. Awaited under a later lock of the same target, the answer's step waits for that
+  later lock's release, which the awaiting holder never reaches: it never resolves. Release the lock before awaiting
   `done()`, as the README's `Microphone` does.
 - The release waits until no transition is pending, also one that an abort or a queued signal started, then decides
   the events of the commits made under the lock since its last delivery point, and hands the lock to the next caller.
@@ -1315,9 +1336,10 @@ abstract class Result {
 
 `done()` resolves a pending result: the end a declared transition reached, a queued send's own result once it is
 reduced, or the Error of `disposeFlow` when it ended the transition first. When the send's own step, or the end of a
-transition it declared, started background handlers, it resolves once each one's answer has folded or the handler
-ended, to the merge of that outcome with each fold's result. Background handlers that a fold started are not waited
-for. `done()` does not wait for events.
+transition it declared, started background handlers, it resolves once each one's answer has been taken in its step,
+or the handler ended. It resolves to the merge of what it would resolve to without them (the send's own result, or
+the end its transition reached) with each such step's result. Background
+handlers that such a step started are not waited for. `done()` does not wait for events.
 
 `expect(...kinds)` checks what is known when it is called, and `done()` checks what comes later:
 
@@ -1335,8 +1357,9 @@ await the background work. A kind only the final result can have is expected on 
 those of the exit, update, enter and call handlers of the steps it ran before it returned, in the order of the calls;
 on the result `done()` resolves to, in one order whatever the timing: those of the send's own result, then each
 transition's end's, in the order of the transitions' nodes, then, per background handler in the order they started,
-the handler's own record and those of its fold's step. A commit handler's outcome is only logged.
-`outcomesOf(handler)` gives the records of one handler, typed by its declaration. `outcomeName` names the declared
+the handler's own record and those of its answer's step. A commit handler's outcome is only logged.
+`outcomesOf(handler)` gives the records of one handler, typed by its declaration. It is a list because a handler runs
+for every node in its variant: one record per node it ran on. `outcomeName` names the declared
 outcome a result reports (a merge keeps the winning result's), and is undefined when no declared handler answered it.
 
 `merge(other)` combines two results into a new one: Error > Rejected > OK > Ignored. Of one kind the first wins,
@@ -1432,9 +1455,9 @@ it, and names the type once, `type Refusal = { status: number }`, for the declar
 the cast. Of two refusals that merged, the earlier's `handler`, `outcome` and `data`; none when an Error won. Without
 them the keys are absent, not `undefined`.
 
-Every node the step into failed enters or updates, a nested state inside a failed included, folds the same data
-through its variant's `failure` row, before the outcomes its handlers answer. A variant without that row folds
-nothing, and a node the step keeps as the same instance gets nothing.
+Every node the step into failed enters or updates, a nested state inside a failed included, gets the same data
+through its variant's `failure` row, before its handlers' outcomes fold. A variant without that row gets nothing,
+and a node the step keeps as the same instance gets nothing.
 
 ```typescript
 const lampSignals = { switchOn: defineSignal("switchOn") };
@@ -1536,7 +1559,7 @@ What the engine does:
    there, and an instance of next's that failed holds is entered or updated again.
 5. **Ends at failed.** The first rejected outcome, Error, throw or return that is not a promise, or the timeout, ends
    the transition at once, whatever the other handlers give: the step from temp to failed commits, with the failure
-   folded in through its `failure` row.
+   put in through its `failure` row.
 
 **Several transitions in one step.** Several rows of one step may each declare a transition, a parent's and its
 child's included. Each keeps its own work, its own AbortSignal and its own timeout, and ends when its own outcome is
@@ -2161,7 +2184,7 @@ test scripts it:
   on, and the result records no outcome of it. A transition or a background handler leaves its call open until the
   test resolves it.
 - `pending(handler)`: a new array of the calls of `handler` open now, oldest first, each with its arguments and
-  `resolve`, which answers it now. A background handler's answer folds as a step of its own after `resolve` returns:
+  `resolve`, which answers it now. A background handler's answer is taken in a step of its own after `resolve` returns:
   await `done()` of the send that started the handler to see it. A call stays listed until the test resolves it, also
   after its transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes
   nothing, since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is

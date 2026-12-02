@@ -12,7 +12,7 @@ rows' decision, never the handler's. {% .lead %}
 | a row | `StateResult.rejected(message)` refuses the step; no handler runs | the step's Error |
 | an `enter`, `update`, `exit` or `call` handler | refuses the step: nothing commits, or the failed its row named | the same, as an Error |
 | a `transition` handler | ends the transition at its failed | the same, as an Error |
-| a `background` handler | a step of its own, which its row decides | nothing folds and the node stays; the record is `error` |
+| a `background` handler | a step of its own, which its row decides | no step runs and the node stays; the record is `error` |
 | a `commit` handler | cannot declare one | logged; the step stands |
 
 An answer that no answer factory of the handler made, another handler's outcome included, counts as a throw at every
@@ -271,7 +271,7 @@ A throw is no outcome, so no row takes it, and what it does follows the moment:
   outcome, and the result is an Error; the failed's `failure` row gets kind `error`, with the Error.
 - **A transition handler's**: the transition ends at its failed, as the report above shows.
 - **A commit handler's**: logged as its result; the step it follows committed already.
-- **A background handler's**: nothing folds and the node stays where it is; the `done()` of the send that started it
+- **A background handler's**: no step runs and the node stays where it is; the `done()` of the send that started it
   gets a record of kind `error`, whose data is what was thrown. Something else must move the node: a signal, a fact,
   or leaving the variant.
 

@@ -155,7 +155,7 @@ const playbackPlaying = defineFlow(playbackState.playing, {
 });
 ```
 
-Every row of one message runs on the same snapshot, so none sees another's answer to that message. When one fact must move several states, each state has its own row for the message that carries it, or a row under `takes` for the outcome that carries it: an entry names the handlers whose outcome it takes, by their refs, and its row runs in the step that folds the outcome (see [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
+Every row of one message runs on the same snapshot, so none sees another's answer to that message. When one fact must move several states, each state has its own row for the message that carries it, or a row under `takes` for the outcome that carries it: an entry names the handlers whose outcome it takes, by their refs, and its row runs in the step that takes the outcome (see [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
 
 ### State Machines with Complex Transitions
 

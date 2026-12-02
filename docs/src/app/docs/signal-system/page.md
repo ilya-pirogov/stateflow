@@ -494,7 +494,7 @@ throws. A follow-up change is part of the same step instead:
 - **An entry that waits for the world** is a declared transition, whose end, next or failed, is the follow-up; or a
   background handler, whose outcome's row is.
 - **An outcome reaches every state that takes it.** When a handler's answer moves two states, the state whose
-  handler answered folds it by the outcome's row, and the other takes it under `takes`, naming the handler, in the
+  handler answered takes it by the outcome's row, and the other under `takes`, naming the handler, in the
   same step.
 - **A fact from the world** that arrives later (a socket closed, a track ended) is sent by whoever hears it, through
   `lock()`, after the send that started the work returned.

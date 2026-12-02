@@ -15,7 +15,7 @@ A message reaches a target: a signal the application sends, or a fact the world 
 the target is in decide, purely and synchronously, what each node becomes, and where it lands when entering fails.
 Each variant's flow declares its handlers: when each runs, what it is given and the outcomes it may answer, each with
 its row where its moment gives it one. A handler makes an effect and answers one of its outcomes; it never chooses a state. Data reaches props in
-two ways: from the caller in a message's payload, and from the world in an outcome's data, which a row folds into
+two ways: from the caller in a message's payload, and from the world in an outcome's data, which a row puts into
 props. A state also declares
 its events, which the application hears once a whole operation committed. With every handler stood in by a dummy,
 the whole logic runs and is tested before any real handler exists.
@@ -31,7 +31,6 @@ the whole logic runs and is tested before any real handler exists.
 - A **handler** is declared in its variant's `defineFlow`, with its moment, its arguments and its outcomes, and
   implemented apart, by the ref `defineFlow` returns. A step runs its handlers by moment: exits, then updates, then
   enters, then calls.
-- The engine's own messages call a row a *reducer*: "no reducer for play in playback.playing".
 
 ## Signals and Facts
 
@@ -208,7 +207,7 @@ function editorHandlers(sm: StateManager): void {
     return answer.stored({ revision });
   });
 
-  // Right after a step into failed committed, with the reason folded in.
+  // Right after a step into failed committed, with the reason put in by the `failure` row.
   sm.implement(docFailed.showFailure, ({ reason }, { answer }) => {
     showError(reason);
     return answer.shown();
@@ -230,7 +229,7 @@ handler has no implementation, naming each one missing.
 | `call` | inside the step of a row that answered `StateResult.call` | inside the step | refuses the step | the step commits, as with ok; no row takes it |
 | `commit` | right after a step that entered the variant committed | inside the step, after its commit | cannot refuse: only `ok` or `ignored`; a throw is logged | logged |
 | `transition` | as the work of a declared transition into the variant (`async: true`), after its temp committed | held until the transition ends: the holder's sends queue | ends the transition at its failed | the transition ends at its next, as with ok; no row takes it |
-| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw folds nothing | a step of its own, which its row decides; with no row it changes nothing |
+| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw changes nothing | a step of its own, which its row decides; with no row it changes nothing |
 
 - **Entering a variant is no update.** A step that enters a variant runs its enter handlers, not its update ones. An
   update handler runs when a step gives a node in the variant another instance of it, by a row or by a nested state
@@ -369,7 +368,7 @@ applyFlow(lobby, [presence], (sm) => {
 
 {
   await using send = await lock(lobby);
-  // done() waits for subscribe's answer to fold, in a step of its own under this lock.
+  // done() waits for subscribe's answer to be taken, in a step of its own under this lock.
   await send(presenceSignals.join({ room: "lobby" })).done();
 }
 lobby.presence.sub !== null; // true

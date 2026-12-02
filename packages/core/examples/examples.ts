@@ -1,5 +1,5 @@
 /**
- * Three worked examples, each a scenario a test can run: the counter, reducers and three handlers; the player, whose
+ * Three worked examples, each a scenario a test can run: the counter, rows and three handlers; the player, whose
  * activation waits for the world through a declared transition; and the session, whose media holds a transport and a
  * map of producers as nested states. The definitions sit at module level, and each variant's flow declares its
  * handlers; the driver and the producer also declare the events an application hears. Each run function sets up a new
@@ -118,34 +118,33 @@ function unanswered<T>(signal: AbortSignal): Promise<T> {
 
 //#region Counter example
 
-// At first, we need to define signals we're going to use
+// The counter: second counts the nexts that ask for it, and moves on only while first allows it. Both states
+// declare both signals, so every send reaches both.
 const signals = {
-  // they may accept arguments
+  // `allow`: first allows second from here on; `incr`: second counts this next
   next: defineSignal<{ allow: boolean; incr: boolean }>("next"),
-
+  // `critical`: second refuses it; otherwise second records in `msg` that an error came
   err: defineSignal<{ critical: boolean }>("err"),
 };
 
-// then we need to define a state with props
+// first: whether second may move on
 const first = defineState<{ perm: boolean }>()
-  // the name is important and will be used later
+  // the target's field that holds it, and its name in the log
   .name("first")
 
-  // all possible signals defined earlier
   .signals(signals)
 
-  // and its variants: the initial option marks the variant applyFlow starts in
+  // the variant applyFlow starts it in
   .variant("zero", { initial: true })
 
-  // stringRepr is optional, it allows to represent state as a string
+  // its string form, in String(instance) and the log
   .stringRepr((v) => (v.perm ? "allowed" : "forbidden"))
 
-  // finally we need to call .build()
   .build();
-// it will create an object with variants of states
 
-// we can specify multiple states
-// all of them will be changed at once
+// second: how many nexts it counted, and the message of the last error it kept. It is good from the first next after
+// first allowed it, and done once it counted two; in good, a next that leaves the count below two is refused. Its
+// string form is its count and its message.
 const second = defineState<{ counter: number; msg: string }>()
   .name("second")
   .signals(signals)
@@ -154,24 +153,25 @@ const second = defineState<{ counter: number; msg: string }>()
   .variant("done")
   .stringRepr((v) => `c=${v.counter};m=${v.msg}`)
   .build();
-// A rule of a group of states is a plain function the reducers call. `second` moves on only while `first`
-// allows it. Every reducer reads the snapshot from before the signal, so `first(ctx)` is `first` as committed: a
+
+// A rule of a group of states is a plain function the rows call. `second` moves on only while `first`
+// allows it. Every row reads the snapshot from before the signal, so `first(ctx)` is `first` as committed: a
 // `next` that makes `first` allow it moves `second` from the following `next` on.
 function waitForFirst(ctx: ReducerContext): StateResult | null {
   return first(ctx).perm ? null : StateResult.ignored("first does not allow it yet");
 }
 
-// next we need to define a flow
-// the first argument is a state variant
-// and second its rows: under `signals`, what the variant does with each signal its state takes
+// A flow gives a variant its rows. Under `signals`, one per signal the state takes, which gets the instance's props,
+// the signal's payload and a ctx that reads the other states (waitForFirst above). A variant ignores a signal it has
+// no row for.
 defineFlow(first.zero, {
   signals: {
-    // a reducer returns the new props or a new instance
-    next(x, p) {
-      if (p.allow) {
+    // a row returns the new props or a new instance
+    next(_s, { allow }) {
+      if (allow) {
         return { perm: true };
       }
-      // or it may ignore the signal
+      // or a StateResult: first ignores a next that does not allow second to move on
       return StateResult.ignored("nothing to do");
     },
   },
@@ -179,17 +179,17 @@ defineFlow(first.zero, {
 
 defineFlow(second.initial, {
   signals: {
-    next(x, p, ctx) {
-      return waitForFirst(ctx) ?? second.good({ ...x, counter: p.incr ? x.counter + 1 : x.counter });
+    next(s, { incr }, ctx) {
+      return waitForFirst(ctx) ?? second.good({ ...s, counter: incr ? s.counter + 1 : s.counter });
     },
-    err(x, p) {
-      if (p.critical) {
-        // a reducer may reject the signal: nothing commits and no handler runs
+    err(s, { critical }) {
+      if (critical) {
+        // a row may reject the signal: nothing commits and no handler runs
         return StateResult.rejected("bad state");
       }
 
-      // if state variant is not changed then it may return just new props
-      return { ...x, msg: "bad state" };
+      // props alone keep the variant
+      return { ...s, msg: "bad state" };
     },
   },
 });
@@ -200,18 +200,18 @@ defineFlow(second.initial, {
 // from the instance) and what it may answer (`outcomes`). It returns their refs, which runCounterExample registers.
 const secondGood = defineFlow(second.good, {
   signals: {
-    next(x, p, ctx) {
-      const counter = p.incr ? x.counter + 1 : x.counter;
+    next(s, { incr }, ctx) {
+      const counter = incr ? s.counter + 1 : s.counter;
       if (counter < 2) {
         return StateResult.rejected(`we are not done yet! counter=${counter} < 2`);
       }
-      return waitForFirst(ctx) ?? second.done({ ...x, counter });
+      return waitForFirst(ctx) ?? second.done({ ...s, counter });
     },
-    err(x, p) {
-      if (p.critical) {
+    err(s, { critical }) {
+      if (critical) {
         return StateResult.rejected("still bad state");
       }
-      return { ...x, msg: "still bad state" };
+      return { ...s, msg: "still bad state" };
     },
   },
 
@@ -246,7 +246,7 @@ export async function runCounterExample(world: World): Promise<string[]> {
   // the target may be a class instance or a plain object holding each state's initial props
   const target = { first: { perm: false }, second: { counter: 0, msg: "" } };
 
-  // the order of the states is the order their reducers run and their handlers are called in, within each
+  // the order of the states is the order their rows run and their handlers are called in, within each
   // moment. The callback registers an implementation for each handler the flows declare, by its ref: it gets the
   // arguments its declaration builds and answers one of its outcomes
   applyFlow(target, [first, second] as const, (sm) => {
@@ -270,7 +270,7 @@ export async function runCounterExample(world: World): Promise<string[]> {
   // Ignored: first has nothing to do, and second waits for first ("nothing to do; first does not allow it yet")
   send(signals.next({ allow: false, incr: true }));
 
-  // Rejected by the reducer: bad state
+  // Rejected by second.initial's row: bad state
   send(signals.err({ critical: true }));
 
   // OK: first allows it now; second still reads first as committed, and waits
@@ -285,13 +285,13 @@ export async function runCounterExample(world: World): Promise<string[]> {
   // OK: second stays good with m=still bad state, an update
   send(signals.err({ critical: false }));
 
-  // Rejected by second.good's reducer: we are not done yet! counter=1 < 2
+  // Rejected by second.good's row: we are not done yet! counter=1 < 2
   send(signals.next({ allow: false, incr: false }));
 
   // OK: second is done (c=2); the light turns off and the application hears it
   send(signals.next({ allow: false, incr: true }));
 
-  // Ignored: second.done has no reducer for next, and first ignores it ("nothing to do")
+  // Ignored: second.done has no row for next, and first ignores it ("nothing to do")
   send(signals.next({ allow: false, incr: true }));
 
   return [String(target.first), String(target.second)];
@@ -348,7 +348,7 @@ function play(_s: DriverProps, { url, timeoutMs }: { url: string; timeoutMs?: nu
 const stop = () => driverState.idle({ url: "", manifest: null });
 
 defineFlow(driverState.idle, { signals: { play } });
-// activating's reducer is the abort reducer: stop during play cancels the request and commits idle.
+// activating's row of stop is the abort row: stop during play cancels the request and commits idle.
 defineFlow(driverState.activating, { signals: { stop } });
 export const driverActive = defineFlow(driverState.active, {
   signals: { stop },
@@ -382,7 +382,7 @@ defineFlow(driverState.failed, {
 /**
  * A player: its whole state is its driver, in StateFlow, and every outside call is in a handler. Its methods are
  * plain code over lock(), send() and an abort, and each asserts with `expect(ResultKind.OK)` that its signal reached
- * its end: one no reducer takes, or a refusal, throws at once, and a transition that ends in failed rejects with the
+ * its end: one no row takes, or a refusal, throws at once, and a transition that ends in failed rejects with the
  * failure once failed committed.
  */
 export class Player {
@@ -551,7 +551,7 @@ defineFlow(media.idle, {
   },
 });
 
-// opening's reducer is the abort reducer: close during open cancels the connection and commits idle.
+// opening's row of close is the abort row: close during open cancels the connection and commits idle.
 defineFlow(media.opening, { signals: { close } });
 
 defineFlow(media.active, {
@@ -577,7 +577,7 @@ defineFlow(media.active, {
             { timeoutMs: 5000 },
           ),
     removeProducer: (s, { key }) => media.active({ ...s, producers: s.producers.without(key) }),
-    // While addProducer waits, close is the reducer that aborts it.
+    // While addProducer waits, close is the row that aborts it.
     close,
   },
 });
@@ -619,7 +619,7 @@ export const producerActive = defineFlow(producer.active, {
   },
 });
 
-// A failed producer holds how and why it failed. The failed is media's, whose reducer declared the transition, and the
+// A failed producer holds how and why it failed. The failed is media's, whose row declared the transition, and the
 // step into it enters the producer's failed inside media, so its `failure` row takes the failure too.
 defineFlow(producer.failed, {
   failure: (p, { kind, reason }) => ({ ...p, failure: kind, reason }),
@@ -651,7 +651,7 @@ export const transportOpen = defineFlow(transport.open, {
 /**
  * A session: its whole state is its media, in StateFlow, and every outside call is in a handler. Its methods are
  * plain code over lock(), send() and an abort, and each asserts with `expect(ResultKind.OK)` that its signal reached
- * its end: one no reducer takes, or a refusal, throws at once, and a transition that ends in failed rejects with the
+ * its end: one no row takes, or a refusal, throws at once, and a transition that ends in failed rejects with the
  * failure once failed committed.
  */
 export class Session {

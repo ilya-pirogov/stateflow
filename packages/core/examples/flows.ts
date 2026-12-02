@@ -1,7 +1,7 @@
 /**
  * The engine's examples for the tools' command (packages/tools/src/flow-command.ts): the definitions their flows are
  * applied with, and a walk subject on the session's media. The builder registers no handler: Player and Session take no flow
- * config, so they cannot start from given states, and every reducer is the definitions' own, so a plain target reaches
+ * config, so they cannot start from given states, and every row is the definitions' own, so a plain target reaches
  * every state they reach. The signals are made here by name, as the examples keep theirs to themselves.
  */
 import { applyFlow, Box, defineSignal, type FlowConfig, lock } from "../src";
