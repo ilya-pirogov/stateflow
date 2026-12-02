@@ -59,69 +59,68 @@ describe("commit delegates", () => {
    * A lamp: toggle switches off to on, with broken as the failed of that switch, and on to off. off declares the
    * enter handler settle, the exit handler release and the commit handler announce; on the enter handlers light, whose
    * lit sets the level, and check, the exit handler leave and the commit handler announce; broken the enter handlers
-   * mend and inspect.
+   * mend and inspect. Returns the state and each variant's refs.
    */
   function defineLamp() {
     const announce = { on: "commit", args: () => ({}), outcomes: { announced: ok() } } as const;
     const lamp = defineState<{ level: number }>()
       .name("lamp")
       .signals({ toggle })
-      .variant("off", {
-        initial: true,
-        handlers: {
-          settle: { on: "enter", args: () => ({}), outcomes: { settled: ok() } },
-          release: { on: "exit", args: () => ({}), outcomes: { released: ok() } },
-          announce,
-        },
-      })
-      .variant("on", {
-        handlers: {
-          light: {
-            on: "enter",
-            args: () => ({}),
-            outcomes: {
-              lit: ok<{ level: number }>(),
-              plain: ok(),
-              litAlready: ignored("lit already"),
-              noBulb: rejected("no bulb"),
-            },
-          },
-          check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected("no bulb") } },
-          leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } },
-          announce,
-        },
-      })
-      .variant("broken", {
-        handlers: {
-          mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), stillBroken: rejected("still broken") } },
-          inspect: { on: "enter", args: () => ({}), outcomes: { inspected: ok(), noFuse: rejected("no fuse") } },
-        },
-      })
+      .variant("off", { initial: true })
+      .variant("on")
+      .variant("broken")
       .build();
 
-    defineFlow(lamp.off, { signals: { toggle: (s) => StateResult.ok(lamp.on({ level: 10 }), lamp.broken(s)) } });
-    defineFlow(lamp.on, {
+    const off = defineFlow(lamp.off, {
+      signals: { toggle: (s) => StateResult.ok(lamp.on({ level: 10 }), lamp.broken(s)) },
+      handlers: {
+        settle: { on: "enter", args: () => ({}), outcomes: { settled: ok() } },
+        release: { on: "exit", args: () => ({}), outcomes: { released: ok() } },
+        announce,
+      },
+    });
+    const on = defineFlow(lamp.on, {
       signals: { toggle: () => lamp.off({ level: 0 }) },
-      outcomes: { lit: (s, { level }) => ({ ...s, level }) },
+      handlers: {
+        light: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: {
+            lit: ok<{ level: number }>().row((s, { level }) => ({ ...s, level })),
+            plain: ok(),
+            litAlready: ignored("lit already"),
+            noBulb: rejected("no bulb"),
+          },
+        },
+        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected("no bulb") } },
+        leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } },
+        announce,
+      },
+    });
+    const broken = defineFlow(lamp.broken, {
+      handlers: {
+        mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), stillBroken: rejected("still broken") } },
+        inspect: { on: "enter", args: () => ({}), outcomes: { inspected: ok(), noFuse: rejected("no fuse") } },
+      },
     });
 
-    return lamp;
+    return { state: lamp, off, on, broken };
   }
   type Lamp = ReturnType<typeof defineLamp>;
-  type LampTarget = { lamp: InstanceOf<Lamp> };
+  type LampTarget = { lamp: InstanceOf<Lamp["state"]> };
 
   /** Every handler of `lamp` answering an outcome that changes nothing and carries no delegate. */
   function lampDefaults(lamp: Lamp) {
     return (sm: StateManager): void => {
-      sm.addHandler(lamp.off.handlers.settle, (_args, { answer }) => answer.settled());
-      sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => answer.released());
-      sm.addHandler(lamp.off.handlers.announce, (_args, { answer }) => answer.announced());
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.plain());
-      sm.addHandler(lamp.on.handlers.check, (_args, { answer }) => answer.fine());
-      sm.addHandler(lamp.on.handlers.leave, (_args, { answer }) => answer.left());
-      sm.addHandler(lamp.on.handlers.announce, (_args, { answer }) => answer.announced());
-      sm.addHandler(lamp.broken.handlers.mend, (_args, { answer }) => answer.mended());
-      sm.addHandler(lamp.broken.handlers.inspect, (_args, { answer }) => answer.inspected());
+      sm.addHandler(lamp.off.settle, (_args, { answer }) => answer.settled());
+      sm.addHandler(lamp.off.release, (_args, { answer }) => answer.released());
+      sm.addHandler(lamp.off.announce, (_args, { answer }) => answer.announced());
+      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.plain());
+      sm.addHandler(lamp.on.check, (_args, { answer }) => answer.fine());
+      sm.addHandler(lamp.on.leave, (_args, { answer }) => answer.left());
+      sm.addHandler(lamp.on.announce, (_args, { answer }) => answer.announced());
+      sm.addHandler(lamp.broken.mend, (_args, { answer }) => answer.mended());
+      sm.addHandler(lamp.broken.inspect, (_args, { answer }) => answer.inspected());
     };
   }
 
@@ -135,7 +134,7 @@ describe("commit delegates", () => {
     const target = { lamp: { level: 0 } } as unknown as LampTarget;
     applyFlow(
       target,
-      [lamp],
+      [lamp.state],
       withDefaults((sm) => init(sm, target), lampDefaults(lamp)),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -148,11 +147,11 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
+      sm.addHandler(lamp.on.light, (_args, { answer }) => {
         seen.push(`enter sees ${String(t.lamp)}`);
         return answer.plain().onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`));
       });
-      sm.addHandler(lamp.on.handlers.announce, (_args, { answer }) => {
+      sm.addHandler(lamp.on.announce, (_args, { answer }) => {
         seen.push("commit handler");
         return answer.announced();
       });
@@ -170,15 +169,13 @@ describe("commit delegates", () => {
     const ran: string[] = [];
     let exits = 0;
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.off.handlers.release, (_args, { answer }) => {
+      sm.addHandler(lamp.off.release, (_args, { answer }) => {
         const call = ++exits;
         return answer.released().onCommit(() => ran.push(`off's exit call ${call}`));
       });
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) =>
-        answer.plain().onCommit(() => ran.push("on's delegate")),
-      );
-      sm.addHandler(lamp.on.handlers.check, (_args, { answer }) => answer.blown());
-      sm.addHandler(lamp.broken.handlers.mend, (_args, { answer }) =>
+      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.plain().onCommit(() => ran.push("on's delegate")));
+      sm.addHandler(lamp.on.check, (_args, { answer }) => answer.blown());
+      sm.addHandler(lamp.broken.mend, (_args, { answer }) =>
         answer.mended().onCommit(() => ran.push(`broken's sees ${String(t.lamp)}`)),
       );
     });
@@ -196,7 +193,7 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.handlers.leave, (_args, { answer }) =>
+      sm.addHandler(lamp.on.leave, (_args, { answer }) =>
         answer.left().onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`)),
       );
     });
@@ -212,7 +209,7 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) =>
+      sm.addHandler(lamp.on.light, (_args, { answer }) =>
         answer.lit({ level: 70 }).onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`)),
       );
     });
@@ -228,35 +225,35 @@ describe("commit delegates", () => {
     const meter = defineState<{ n: number }>()
       .name("meter")
       .signals({ toggle })
-      .variant("counting", {
-        initial: true,
-        handlers: { count: { on: "update", args: (m) => ({ n: m.n }), outcomes: { counted: ok() } } },
-      })
+      .variant("counting", { initial: true })
       .build();
-    defineFlow(meter.counting, { signals: { toggle: (s) => ({ n: s.n + 1 }) } });
+    const meterCounting = defineFlow(meter.counting, {
+      signals: { toggle: (s) => ({ n: s.n + 1 }) },
+      handlers: { count: { on: "update", args: (m) => ({ n: m.n }), outcomes: { counted: ok() } } },
+    });
 
     const order: string[] = [];
     const target = { lamp: { level: 0 }, meter: { n: 0 } };
     applyFlow(
       target,
-      [lamp, meter],
+      [lamp.state, meter],
       withDefaults((sm) => {
-        sm.addHandler(lamp.on.handlers.leave, (_args, { answer }) =>
+        sm.addHandler(lamp.on.leave, (_args, { answer }) =>
           answer.left().onCommit(
             () => order.push("exit 1"),
             () => order.push("exit 2"),
           ),
         );
-        sm.addHandler(meter.counting.handlers.count, (_args, { answer }) =>
+        sm.addHandler(meterCounting.count, (_args, { answer }) =>
           answer.counted().onCommit(() => order.push("update")),
         );
-        sm.addHandler(lamp.off.handlers.settle, (_args, { answer }) =>
+        sm.addHandler(lamp.off.settle, (_args, { answer }) =>
           answer
             .settled()
             .onCommit(() => order.push("enter 1"))
             .onCommit(() => order.push("enter 2")),
         );
-        sm.addHandler(lamp.off.handlers.announce, (_args, { answer }) => {
+        sm.addHandler(lamp.off.announce, (_args, { answer }) => {
           order.push("commit handler");
           return answer.announced();
         });
@@ -279,7 +276,7 @@ describe("commit delegates", () => {
     const target = makeLamp(
       lamp,
       (sm) => {
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) =>
+        sm.addHandler(lamp.on.light, (_args, { answer }) =>
           answer.plain().onCommit(
             () => {
               throw new Error("boom");
@@ -314,7 +311,7 @@ describe("commit delegates", () => {
 
     // An ignored outcome refuses nothing, so its step commits.
     const ignoring = makeLamp(lamp, (sm) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
+      sm.addHandler(lamp.on.light, (_args, { answer }) => {
         const carrying = answer.litAlready().onCommit(() => ran.push("ignored's"));
         carried.push(carrying);
         return carrying;
@@ -327,17 +324,13 @@ describe("commit delegates", () => {
     // The rejected outcome refuses its step, which drops it; the failed step commits whatever its handlers answer.
     ran.length = 0;
     const failing = makeLamp(lamp, (sm) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) =>
-        answer.noBulb().onCommit(() => ran.push("refusal's")),
-      );
-      sm.addHandler(lamp.broken.handlers.mend, (_args, { answer }) => {
+      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.noBulb().onCommit(() => ran.push("refusal's")));
+      sm.addHandler(lamp.broken.mend, (_args, { answer }) => {
         const carrying = answer.stillBroken().onCommit(() => ran.push("mend's"));
         carried.push(carrying);
         return carrying;
       });
-      sm.addHandler(lamp.broken.handlers.inspect, (_args, { answer }) =>
-        answer.noFuse().onCommit(() => ran.push("inspect's")),
-      );
+      sm.addHandler(lamp.broken.inspect, (_args, { answer }) => answer.noFuse().onCommit(() => ran.push("inspect's")));
     });
     dispatch(failing, toggle());
     expect(String(failing.lamp)).toBe("lamp.broken(level=0)");
@@ -353,28 +346,16 @@ describe("commit delegates", () => {
    * A job: idle -> done (asynchronous) through running (temp), with failed as the failed end and a timeout of 500 ms
    * for the work. running declares the
    * enter handler begin; done the transition handlers first and second, and the enter handlers finish and check;
-   * failed the enter handler mend.
+   * failed the enter handler mend. Returns the state and each variant's refs.
    */
   function defineJob() {
     const job = defineState<{ n: number }>()
       .name("job")
       .signals({ start })
       .variant("idle", { initial: true })
-      .variant("running", { handlers: { begin: { on: "enter", args: () => ({}), outcomes: { begun: ok() } } } })
-      .variant("done", {
-        async: true,
-        handlers: {
-          first: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } },
-          second: {
-            on: "transition",
-            args: () => ({}),
-            outcomes: { passed: ok(), cached: ignored("cached"), noDisk: rejected("no disk") },
-          },
-          finish: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
-          check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), diskFull: rejected("disk full") } },
-        },
-      })
-      .variant("failed", { handlers: { mend: { on: "enter", args: () => ({}), outcomes: { mended: ok() } } } })
+      .variant("running")
+      .variant("done", { async: true })
+      .variant("failed")
       .build();
 
     defineFlow(job.idle, {
@@ -382,11 +363,29 @@ describe("commit delegates", () => {
         start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s), { timeoutMs: 500 }),
       },
     });
+    const running = defineFlow(job.running, {
+      handlers: { begin: { on: "enter", args: () => ({}), outcomes: { begun: ok() } } },
+    });
+    const done = defineFlow(job.done, {
+      handlers: {
+        first: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } },
+        second: {
+          on: "transition",
+          args: () => ({}),
+          outcomes: { passed: ok(), cached: ignored("cached"), noDisk: rejected("no disk") },
+        },
+        finish: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
+        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), diskFull: rejected("disk full") } },
+      },
+    });
+    const failed = defineFlow(job.failed, {
+      handlers: { mend: { on: "enter", args: () => ({}), outcomes: { mended: ok() } } },
+    });
 
-    return job;
+    return { state: job, running, done, failed };
   }
   type Job = ReturnType<typeof defineJob>;
-  type JobTarget = { job: InstanceOf<Job> };
+  type JobTarget = { job: InstanceOf<Job["state"]> };
 
   /** A target of the job's flow, with the handlers `init` registers and every other one answering at once an outcome
    * that changes nothing and carries no delegate, its entries going to `entries`. */
@@ -398,16 +397,16 @@ describe("commit delegates", () => {
     const target = { job: { n: 0 } } as unknown as JobTarget;
     applyFlow(
       target,
-      [job],
+      [job.state],
       withDefaults(
         (sm) => init(sm, target),
         (sm) => {
-          sm.addHandler(job.running.handlers.begin, (_args, { answer }) => answer.begun());
-          sm.addHandler(job.done.handlers.first, async (_args, { answer }) => answer.loaded());
-          sm.addHandler(job.done.handlers.second, async (_args, { answer }) => answer.passed());
-          sm.addHandler(job.done.handlers.finish, (_args, { answer }) => answer.finished());
-          sm.addHandler(job.done.handlers.check, (_args, { answer }) => answer.fine());
-          sm.addHandler(job.failed.handlers.mend, (_args, { answer }) => answer.mended());
+          sm.addHandler(job.running.begin, (_args, { answer }) => answer.begun());
+          sm.addHandler(job.done.first, async (_args, { answer }) => answer.loaded());
+          sm.addHandler(job.done.second, async (_args, { answer }) => answer.passed());
+          sm.addHandler(job.done.finish, (_args, { answer }) => answer.finished());
+          sm.addHandler(job.done.check, (_args, { answer }) => answer.fine());
+          sm.addHandler(job.failed.mend, (_args, { answer }) => answer.mended());
         },
       ),
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -422,19 +421,19 @@ describe("commit delegates", () => {
     const seen: string[] = [];
     let finish: () => void = () => {};
     const target = makeJob(job, (sm, t) => {
-      sm.addHandler(job.running.handlers.begin, (_args, { answer }) =>
+      sm.addHandler(job.running.begin, (_args, { answer }) =>
         answer.begun().onCommit(() => seen.push(`temp's sees ${String(t.job)}`)),
       );
-      sm.addHandler(job.done.handlers.first, async (_args, { answer }) => {
+      sm.addHandler(job.done.first, async (_args, { answer }) => {
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
         return answer.loaded().onCommit(() => seen.push(`first work's sees ${String(t.job)}`));
       });
-      sm.addHandler(job.done.handlers.second, async (_args, { answer }) =>
+      sm.addHandler(job.done.second, async (_args, { answer }) =>
         answer.cached().onCommit(() => seen.push("second work's")),
       );
-      sm.addHandler(job.done.handlers.finish, (_args, { answer }) =>
+      sm.addHandler(job.done.finish, (_args, { answer }) =>
         answer.finished().onCommit(() => seen.push(`end's sees ${String(t.job)}`)),
       );
     });
@@ -460,14 +459,10 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeJob(job, (sm, t) => {
-      sm.addHandler(job.done.handlers.first, async (_args, { answer }) =>
-        answer.loaded().onCommit(() => seen.push("work's")),
-      );
-      sm.addHandler(job.done.handlers.finish, (_args, { answer }) =>
-        answer.finished().onCommit(() => seen.push("end's")),
-      );
-      sm.addHandler(job.done.handlers.check, (_args, { answer }) => answer.diskFull());
-      sm.addHandler(job.failed.handlers.mend, (_args, { answer }) =>
+      sm.addHandler(job.done.first, async (_args, { answer }) => answer.loaded().onCommit(() => seen.push("work's")));
+      sm.addHandler(job.done.finish, (_args, { answer }) => answer.finished().onCommit(() => seen.push("end's")));
+      sm.addHandler(job.done.check, (_args, { answer }) => answer.diskFull());
+      sm.addHandler(job.failed.mend, (_args, { answer }) =>
         answer.mended().onCommit(() => seen.push(`failed end's sees ${String(t.job)}`)),
       );
     });
@@ -486,10 +481,10 @@ describe("commit delegates", () => {
 
         const seen: string[] = [];
         const target = makeJob(job, (sm) => {
-          sm.addHandler(job.done.handlers.first, async (_args, { answer }) =>
+          sm.addHandler(job.done.first, async (_args, { answer }) =>
             answer.loaded().onCommit(() => seen.push("passing work's")),
           );
-          sm.addHandler(job.done.handlers.second, (_args, { answer }) =>
+          sm.addHandler(job.done.second, (_args, { answer }) =>
             ending === "refused"
               ? Promise.resolve(answer.noDisk().onCommit(() => seen.push("refusing work's")))
               : new Promise<never>(() => {}),
@@ -515,7 +510,7 @@ describe("commit delegates", () => {
     const target = makeJob(
       job,
       (sm) => {
-        sm.addHandler(job.done.handlers.first, async (_args, { answer }) =>
+        sm.addHandler(job.done.first, async (_args, { answer }) =>
           answer.loaded().onCommit(() => {
             throw new Error("boom");
           }),

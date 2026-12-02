@@ -18,8 +18,6 @@ import {
   StateResult,
   sync,
 } from "..";
-// The type of a variant's `handlers`, which the package does not export: defineJob below takes done's handlers.
-import type { HandlerSpecs } from "../outcomes";
 
 /**
  * Declared commit handlers (`on: "commit"`) run right after the commit, inside the dispatch, wherever an enter handler
@@ -36,20 +34,21 @@ describe("commit handlers", () => {
   type Lamp = { lamp: StateInstance<LampProps> };
 
   /** A fresh `lamp`: toggle switches off and on, dimTo updates `on` in place. off and on each declare the commit
-   * handler `announce`, whose builder passes the instance entered. */
+   * handler `announce`, whose builder passes the instance entered. Returns the state and its variants' refs. */
   function defineLamp() {
     const announce = { on: "commit", args: (s: LampProps) => ({ state: s }), outcomes: { announced: ok() } } as const;
     const lamp = defineState<LampProps>()
       .name("lamp")
       .signals({ toggle, dimTo })
-      .variant("off", { initial: true, handlers: { announce } })
-      .variant("on", { handlers: { announce } })
+      .variant("off", { initial: true })
+      .variant("on")
       .build();
-    defineFlow(lamp.off, { signals: { toggle: () => lamp.on({ level: 10 }) } });
-    defineFlow(lamp.on, {
+    const lampOff = defineFlow(lamp.off, { signals: { toggle: () => lamp.on({ level: 10 }) }, handlers: { announce } });
+    const lampOn = defineFlow(lamp.on, {
       signals: { toggle: () => lamp.off({ level: 0 }), dimTo: (_s, { level }) => lamp.on({ level }) },
+      handlers: { announce },
     });
-    return lamp;
+    return { lamp, lampOff, lampOn };
   }
 
   type JobProps = { n: number };
@@ -61,22 +60,23 @@ describe("commit handlers", () => {
   const noteDone = { on: "commit", args: () => ({}), outcomes: { noted: ok() } } as const;
 
   /** A fresh `job` whose idle reducer declares done (next) through running (temp), with failed. running declares the
-   * commit handler `noteRunning`, done the handlers `done` lists. */
-  function defineJob<H extends HandlerSpecs>(done: H) {
+   * commit handler `noteRunning`; each test declares done's handlers. Returns the state and running's refs. */
+  function defineJob() {
     const job = defineState<JobProps>()
       .name("job")
       .signals({ start })
       .variant("idle", { initial: true })
-      .variant("running", {
-        handlers: { noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } } },
-      })
-      .variant("done", { async: true, handlers: done })
+      .variant("running")
+      .variant("done", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, {
       signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
     });
-    return job;
+    const jobRunning = defineFlow(job.running, {
+      handlers: { noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } } },
+    });
+    return { job, jobRunning };
   }
 
   /** A promise and the function that resolves it. */
@@ -100,18 +100,19 @@ describe("commit handlers", () => {
       .name("lamp")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
-          announce: {
-            on: "commit",
-            args: (s, ctx) => ({ state: s, lamp: ctx.read("lamp"), key: ctx.key, ctx }),
-            outcomes: { announced: ok() },
-          },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(lamp.off, { signals: { toggle: () => lamp.on({ level: 10 }) } });
+    const lampOn = defineFlow(lamp.on, {
+      handlers: {
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
+        announce: {
+          on: "commit",
+          args: (s, ctx) => ({ state: s, lamp: ctx.read("lamp"), key: ctx.key, ctx }),
+          outcomes: { announced: ok() },
+        },
+      },
+    });
     const entries: StateFlowLogEntry[] = [];
     const t = { lamp: { level: 0 } } as unknown as Lamp;
     const seen: string[] = [];
@@ -120,11 +121,11 @@ describe("commit handlers", () => {
       t,
       [lamp],
       (sm) => {
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
+        sm.addHandler(lampOn.light, (_args, { answer }) => {
           seen.push(`enter sees ${String(t.lamp)}`);
           return answer.lit();
         });
-        sm.addHandler(lamp.on.handlers.announce, (args, { answer }) => {
+        sm.addHandler(lampOn.announce, (args, { answer }) => {
           seen.push(`commit sees ${String(t.lamp)}`);
           calls.push(args);
           return answer.announced();
@@ -154,15 +155,15 @@ describe("commit handlers", () => {
   });
 
   it("it runs where enter does: it fires on an entered variant and not on an update", () => {
-    const lamp = defineLamp();
+    const { lamp, lampOff, lampOn } = defineLamp();
     const t = { lamp: { level: 0 } } as unknown as Lamp;
     const fired: string[] = [];
     applyFlow(t, [lamp], (sm) => {
-      sm.addHandler(lamp.on.handlers.announce, ({ state }, { answer }) => {
+      sm.addHandler(lampOn.announce, ({ state }, { answer }) => {
         fired.push(`on ${String(state)}`);
         return answer.announced();
       });
-      sm.addHandler(lamp.off.handlers.announce, ({ state }, { answer }) => {
+      sm.addHandler(lampOff.announce, ({ state }, { answer }) => {
         fired.push(`off ${String(state)}`);
         return answer.announced();
       });
@@ -183,14 +184,15 @@ describe("commit handlers", () => {
       .name("lamp")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          explode: { on: "commit", args: () => ({}), outcomes: { exploded: ok() } },
-          afterExplode: { on: "commit", args: () => ({}), outcomes: { ran: ok() } },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(lamp.off, { signals: { toggle: () => lamp.on({ level: 10 }) } });
+    const lampOn = defineFlow(lamp.on, {
+      handlers: {
+        explode: { on: "commit", args: () => ({}), outcomes: { exploded: ok() } },
+        afterExplode: { on: "commit", args: () => ({}), outcomes: { ran: ok() } },
+      },
+    });
     const entries: StateFlowLogEntry[] = [];
     const t = { lamp: { level: 0 } } as unknown as Lamp;
     const later: string[] = [];
@@ -198,10 +200,10 @@ describe("commit handlers", () => {
       t,
       [lamp],
       (sm) => {
-        sm.addHandler(lamp.on.handlers.explode, () => {
+        sm.addHandler(lampOn.explode, () => {
           throw new Error("boom");
         });
-        sm.addHandler(lamp.on.handlers.afterExplode, (_args, { answer }) => {
+        sm.addHandler(lampOn.afterExplode, (_args, { answer }) => {
           later.push("ran");
           return answer.ran();
         });
@@ -232,7 +234,7 @@ describe("commit handlers", () => {
   });
 
   it("an async commit handler that rejects is reported through console.error and raises no unhandled rejection; the commit and the result stand", async () => {
-    const lamp = defineLamp();
+    const { lamp, lampOff, lampOn } = defineLamp();
     const t = { lamp: { level: 0 } } as unknown as Lamp;
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const unhandled: unknown[] = [];
@@ -243,10 +245,10 @@ describe("commit handlers", () => {
     const late = new Error("late failure");
     try {
       applyFlow(t, [lamp], (sm) => {
-        sm.addHandler(lamp.on.handlers.announce, async () => {
+        sm.addHandler(lampOn.announce, async () => {
           throw late;
         });
-        sm.addHandler(lamp.off.handlers.announce, (_args, { answer }) => answer.announced());
+        sm.addHandler(lampOff.announce, (_args, { answer }) => answer.announced());
       });
 
       const r = dispatch(t, toggle());
@@ -266,21 +268,22 @@ describe("commit handlers", () => {
   });
 
   it("it fires for temp's commit before the work starts, and for next's commit", async () => {
-    const job = defineJob({ work, noteDone });
+    const { job, jobRunning } = defineJob();
+    const jobDone = defineFlow(job.done, { handlers: { work, noteDone } });
     const t = { job: { n: 0 } } as unknown as Job;
     const order: string[] = [];
     const working = deferred<void>();
     applyFlow(t, [job], (sm) => {
-      sm.addHandler(job.running.handlers.noteRunning, (_args, { answer }) => {
+      sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => {
         order.push(`commit running, getter ${String(t.job)}`);
         return answer.noted();
       });
-      sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+      sm.addHandler(jobDone.work, async (_args, { answer }) => {
         order.push("work starts");
         await working.promise;
         return answer.worked();
       });
-      sm.addHandler(job.done.handlers.noteDone, (_args, { answer }) => {
+      sm.addHandler(jobDone.noteDone, (_args, { answer }) => {
         order.push(`commit done, getter ${String(t.job)}`);
         return answer.noted();
       });
@@ -301,16 +304,19 @@ describe("commit handlers", () => {
   });
 
   it("it fires for entered nested states with their key (undefined for a single nested state), after the parent's", () => {
-    // A handler that records its node; the room's outcome has a name of its own, since one definition of a flow
-    // declares an outcome name.
-    const recordArgs = (s: object, ctx: ReducerContext) => ({ state: String(s), key: ctx.key });
-    const record = { on: "commit", args: recordArgs, outcomes: { recorded: ok() } } as const;
-    const roomRecord = { on: "commit", args: recordArgs, outcomes: { roomRecorded: ok() } } as const;
+    // A handler that records its node.
+    const record = {
+      on: "commit",
+      args: (s: object, ctx: ReducerContext) => ({ state: String(s), key: ctx.key }),
+      outcomes: { recorded: ok() },
+    } as const;
     const member = defineState<{ name: string }>()
       .name("member")
-      .variant("waiting", { initial: true, handlers: { record } })
-      .variant("active", { handlers: { record } })
+      .variant("waiting", { initial: true })
+      .variant("active")
       .build();
+    const memberWaiting = defineFlow(member.waiting, { handlers: { record } });
+    const memberActive = defineFlow(member.active, { handlers: { record } });
     type Member = InstanceOf<typeof member>;
     const set = defineSignal<{ members: Items<typeof member>; host?: Member }>("set");
     const room = defineState<{ members?: Items<typeof member>; host?: Member }>()
@@ -318,23 +324,26 @@ describe("commit handlers", () => {
       .holds({ members: member, host: member })
       .signals({ set })
       .variant("closed", { initial: true })
-      .variant("open", { handlers: { record: roomRecord } })
+      .variant("open")
       .stringRepr((r) => [...(r.members?.keys() ?? [])].join(","))
       .build();
     defineFlow(room.closed, { signals: { set: (_s, { members, host }) => room.open({ members, host }) } });
-    defineFlow(room.open, { signals: { set: (_s, { members, host }) => room.open({ members, host }) } });
+    const roomOpen = defineFlow(room.open, {
+      signals: { set: (_s, { members, host }) => room.open({ members, host }) },
+      handlers: { record },
+    });
     const t = { room: {} } as unknown as { room: StateInstance<{ members?: Items<typeof member> }> };
     const fired: Array<{ label: string; state: string; key: unknown }> = [];
     applyFlow(t, [room], (sm) => {
-      sm.addHandler(room.open.handlers.record, (args, { answer }) => {
+      sm.addHandler(roomOpen.record, (args, { answer }) => {
         fired.push({ label: "room", ...args });
-        return answer.roomRecorded();
+        return answer.recorded();
       });
-      sm.addHandler(member.waiting.handlers.record, (args, { answer }) => {
+      sm.addHandler(memberWaiting.record, (args, { answer }) => {
         fired.push({ label: "member", ...args });
         return answer.recorded();
       });
-      sm.addHandler(member.active.handlers.record, (args, { answer }) => {
+      sm.addHandler(memberActive.record, (args, { answer }) => {
         fired.push({ label: "member", ...args });
         return answer.recorded();
       });
@@ -376,13 +385,14 @@ describe("commit handlers", () => {
 
   it("a temp commit handler that calls sync(), or lock() on a free lock, resolves after the end, both for an end inside send() and for an async end; nothing hangs", async () => {
     // End inside send(): done has no transition handler, so next commits before dispatch() returns.
-    const job1 = defineJob({ noteDone });
+    const { job: job1, jobRunning: job1Running } = defineJob();
+    const job1Done = defineFlow(job1.done, { handlers: { noteDone } });
     const t1 = { job: { n: 0 } } as unknown as Job;
     const order1: string[] = [];
     let synced1: Promise<void> | null = null;
     let locked1: Promise<unknown> | null = null;
     applyFlow(t1, [job1], (sm) => {
-      sm.addHandler(job1.running.handlers.noteRunning, (_args, { answer }) => {
+      sm.addHandler(job1Running.noteRunning, (_args, { answer }) => {
         synced1 = sync(t1).then(() => {
           order1.push(`sync resolved at ${String(t1.job)}`);
         });
@@ -392,7 +402,7 @@ describe("commit handlers", () => {
         });
         return answer.noted();
       });
-      sm.addHandler(job1.done.handlers.noteDone, (_args, { answer }) => answer.noted());
+      sm.addHandler(job1Done.noteDone, (_args, { answer }) => answer.noted());
     });
 
     const r1 = dispatch(t1, start());
@@ -403,14 +413,15 @@ describe("commit handlers", () => {
     expect(order1).toEqual(["sync resolved at job.done(n=0)", "lock resolved at job.done(n=0)"]);
 
     // Async end: the work's promise settles later.
-    const job2 = defineJob({ work, noteDone });
+    const { job: job2, jobRunning: job2Running } = defineJob();
+    const job2Done = defineFlow(job2.done, { handlers: { work, noteDone } });
     const t2 = { job: { n: 0 } } as unknown as Job;
     const order2: string[] = [];
     const working = deferred<void>();
     let synced2: Promise<void> | null = null;
     let locked2: Promise<unknown> | null = null;
     applyFlow(t2, [job2], (sm) => {
-      sm.addHandler(job2.running.handlers.noteRunning, (_args, { answer }) => {
+      sm.addHandler(job2Running.noteRunning, (_args, { answer }) => {
         synced2 = sync(t2).then(() => {
           order2.push(`sync resolved at ${String(t2.job)}`);
         });
@@ -420,11 +431,11 @@ describe("commit handlers", () => {
         });
         return answer.noted();
       });
-      sm.addHandler(job2.done.handlers.work, async (_args, { answer }) => {
+      sm.addHandler(job2Done.work, async (_args, { answer }) => {
         await working.promise;
         return answer.worked();
       });
-      sm.addHandler(job2.done.handlers.noteDone, (_args, { answer }) => answer.noted());
+      sm.addHandler(job2Done.noteDone, (_args, { answer }) => answer.noted());
     });
 
     const r2 = dispatch(t2, start());
@@ -439,7 +450,8 @@ describe("commit handlers", () => {
   });
 
   it("a commit handler that calls disposeFlow on its own target logs the StateFlowError as its handler result; the step completes and the work still starts", async () => {
-    const job = defineJob({ work, noteDone });
+    const { job, jobRunning } = defineJob();
+    const jobDone = defineFlow(job.done, { handlers: { work, noteDone } });
     const entries: StateFlowLogEntry[] = [];
     const t = { job: { n: 0 } } as unknown as Job;
     const order: string[] = [];
@@ -447,15 +459,15 @@ describe("commit handlers", () => {
       t,
       [job],
       (sm) => {
-        sm.addHandler(job.running.handlers.noteRunning, (_args, { answer }) => {
+        sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => {
           disposeFlow(t);
           return answer.noted();
         });
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(jobDone.work, async (_args, { answer }) => {
           order.push("work starts");
           return answer.worked();
         });
-        sm.addHandler(job.done.handlers.noteDone, (_args, { answer }) => answer.noted());
+        sm.addHandler(jobDone.noteDone, (_args, { answer }) => answer.noted());
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -494,17 +506,18 @@ describe("commit handlers", () => {
       ["toString throws", () => new ToStringThrows("boom")],
       ["message getter throws", messageThrows],
     ] as const) {
-      const job = defineJob({ noteDone });
+      const { job, jobRunning } = defineJob();
+      const jobDone = defineFlow(job.done, { handlers: { noteDone } });
       const entries: StateFlowLogEntry[] = [];
       const t = { job: { n: 0 } } as unknown as Job;
       applyFlow(
         t,
         [job],
         (sm) => {
-          sm.addHandler(job.running.handlers.noteRunning, () => {
+          sm.addHandler(jobRunning.noteRunning, () => {
             throw error();
           });
-          sm.addHandler(job.done.handlers.noteDone, (_args, { answer }) => answer.noted());
+          sm.addHandler(jobDone.noteDone, (_args, { answer }) => answer.noted());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );

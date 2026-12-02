@@ -344,8 +344,8 @@ describe("nested states declared", () => {
 
   /**
    * A prop that `.holds()` gives a list holds an instance of one of the listed states, or null. The states one entry
-   * lists may declare outcomes of one name: no node of a state that declares the name takes another node's outcome
-   * of it, and a state that does not declare it takes whichever answered.
+   * lists may declare outcomes of one name: the node that answered runs its own row of it, and another state takes
+   * it from any of them by one row under `takes`, whose `from` lists their handlers.
    */
   describe("a prop that holds one of several states", () => {
     const use = defineSignal("use");
@@ -356,46 +356,49 @@ describe("nested states declared", () => {
     /**
      * Two kinds of driver, each its own state with its own props, whose variants, handlers, outcomes and event have
      * the same names. Entering loading runs attach, a new instance of it refresh, leaving it detach; its background
-     * handler fetch answers loaded, whose row moves the driver to ready. Each tells changed with its two sides.
+     * handler fetch answers loaded, whose row moves the driver to ready. Each tells changed with its two sides. Returns
+     * the two states and their loading's refs.
      */
     function defineDrivers() {
       const webrtc = defineState<{ room: string }>()
         .name("webrtc")
-        .variant("loading", {
-          initial: true,
-          handlers: {
-            attach: { on: "enter", args: (d) => ({ room: d.room }), outcomes: { attached: ok() } },
-            refresh: { on: "update", args: (d) => ({ room: d.room }), outcomes: { refreshed: ok() } },
-            detach: { on: "exit", args: (d) => ({ room: d.room }), outcomes: { detached: ok() } },
-            fetch: { on: "background", args: (d) => ({ room: d.room }), outcomes: { loaded: ok<{ label: string }>() } },
-          },
-        })
+        .variant("loading", { initial: true })
         .variant("ready")
         .events({ changed: (before, after) => [side(before), side(after)] })
         .build();
-      defineFlow(webrtc.loading, { outcomes: { loaded: (d) => webrtc.ready(d) } });
+      const webrtcLoading = defineFlow(webrtc.loading, {
+        handlers: {
+          attach: { on: "enter", args: (d) => ({ room: d.room }), outcomes: { attached: ok() } },
+          refresh: { on: "update", args: (d) => ({ room: d.room }), outcomes: { refreshed: ok() } },
+          detach: { on: "exit", args: (d) => ({ room: d.room }), outcomes: { detached: ok() } },
+          fetch: {
+            on: "background",
+            args: (d) => ({ room: d.room }),
+            outcomes: { loaded: ok<{ label: string }>().row((d) => webrtc.ready(d)) },
+          },
+        },
+      });
       defineFlow(webrtc.ready, {});
       const hls = defineState<{ manifest: string }>()
         .name("hls")
-        .variant("loading", {
-          initial: true,
-          handlers: {
-            attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok() } },
-            refresh: { on: "update", args: (d) => ({ manifest: d.manifest }), outcomes: { refreshed: ok() } },
-            detach: { on: "exit", args: (d) => ({ manifest: d.manifest }), outcomes: { detached: ok() } },
-            fetch: {
-              on: "background",
-              args: (d) => ({ manifest: d.manifest }),
-              outcomes: { loaded: ok<{ label: string }>() },
-            },
-          },
-        })
+        .variant("loading", { initial: true })
         .variant("ready")
         .events({ changed: (before, after) => [side(before), side(after)] })
         .build();
-      defineFlow(hls.loading, { outcomes: { loaded: (d) => hls.ready(d) } });
+      const hlsLoading = defineFlow(hls.loading, {
+        handlers: {
+          attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok() } },
+          refresh: { on: "update", args: (d) => ({ manifest: d.manifest }), outcomes: { refreshed: ok() } },
+          detach: { on: "exit", args: (d) => ({ manifest: d.manifest }), outcomes: { detached: ok() } },
+          fetch: {
+            on: "background",
+            args: (d) => ({ manifest: d.manifest }),
+            outcomes: { loaded: ok<{ label: string }>().row((d) => hls.ready(d)) },
+          },
+        },
+      });
       defineFlow(hls.ready, {});
-      return { webrtc, hls };
+      return { webrtc, hls, webrtcLoading, hlsLoading };
     }
     type Drivers = ReturnType<typeof defineDrivers>;
     type Driver = InstanceOf<Drivers["webrtc"]> | InstanceOf<Drivers["hls"]>;
@@ -562,9 +565,7 @@ describe("nested states declared", () => {
         "hls.loading.fetch at player.driver",
       ]);
       expect(webrtcFetch.signal.aborted).toBe(true);
-      expect((await used.done()).outcomesOf(drivers.webrtc.loading.handlers.fetch)).toMatchObject([
-        { kind: "dropped" },
-      ]);
+      expect((await used.done()).outcomesOf(drivers.webrtcLoading.fetch)).toMatchObject([{ kind: "dropped" }]);
       expect(String(target.player)).toBe("player.on(driver=hls.ready(manifest=m.m3u8))");
     });
 
@@ -578,14 +579,14 @@ describe("nested states declared", () => {
           .signals({ start })
           .variant("idle", { initial: true })
           .variant("connecting", { transitional: true })
-          .variant("live", {
-            async: true,
-            handlers: { connect: { on: "transition", args: () => ({}), outcomes: { connected: ok() } } },
-          })
+          .variant("live", { async: true })
           .variant("failed")
           .build();
         defineFlow(link.idle, {
           signals: { start: (l) => StateResult.transition(link.live(l), link.connecting(l), link.failed(l)) },
+        });
+        defineFlow(link.live, {
+          handlers: { connect: { on: "transition", args: () => ({}), outcomes: { connected: ok() } } },
         });
         return link;
       }
@@ -706,7 +707,14 @@ describe("nested states declared", () => {
       const drivers = defineDrivers();
       const player = definePlayer(drivers);
       const quality = defineState<{ label: string }>().name("quality").variant("shown", { initial: true }).build();
-      defineFlow(quality.shown, { outcomes: { loaded: (_q, { label }: { label: string }) => ({ label }) } });
+      defineFlow(quality.shown, {
+        takes: [
+          {
+            from: () => [drivers.webrtcLoading.fetch, drivers.hlsLoading.fetch],
+            rows: { loaded: (_q, { label }) => ({ label }) },
+          },
+        ],
+      });
       const target = { player: { driver: null }, quality: { label: "" } };
       applyFlow(target, [player, quality], () => {});
       using handlers = standIn(target);

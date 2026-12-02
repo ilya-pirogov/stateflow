@@ -44,30 +44,30 @@ describe("dispatch guards", () => {
     vi.useRealTimers();
   });
 
-  /** A light whose entry into on runs its enter handler entered. */
+  /** A light whose entry into on runs its enter handler entered, and on's refs. */
   const defineEnteredLight = () => {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", { handlers: { entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } } } })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
-    defineFlow(light.on, { signals: { toggle: (s) => light.off(s) } });
-    return light;
+    const lightOn = defineFlow(light.on, {
+      signals: { toggle: (s) => light.off(s) },
+      handlers: { entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } } },
+    });
+    return { light, lightOn };
   };
 
-  /** idle declares done through running; done's reducers queue up behind it in the tests. */
+  /** idle declares done through running; done's reducers queue up behind it in the tests. Returns done's refs too. */
   const defineJob = () => {
     const job = defineState<{ n: number }>()
       .name("job")
       .signals({ start, bump, restart, quick, breakIt, poke })
       .variant("idle", { initial: true })
       .variant("running")
-      .variant("done", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("done", { async: true })
       .variant("failed")
       .variant("broken")
       .build();
@@ -77,7 +77,7 @@ describe("dispatch guards", () => {
         poke: (s) => ({ n: s.n + 1 }),
       },
     });
-    defineFlow(job.done, {
+    const jobDone = defineFlow(job.done, {
       signals: {
         bump: (s) => ({ n: s.n + 1 }),
         restart: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
@@ -86,20 +86,21 @@ describe("dispatch guards", () => {
         quick: (s, _signal, ctx) => StateResult.transition(job.done({ n: s.n + 5 }), job(ctx), job.failed(s)),
         breakIt: (s) => job.broken(s),
       },
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
     });
-    return job;
+    return { job, jobDone };
   };
   type JobDef = ReturnType<typeof defineJob>;
   type JobTarget = { job: StateInstance<{ n: number }> };
 
   /** A job target whose transition into done takes 100 ms and returns OK. */
-  function makeJob(job: JobDef, entries: StateFlowLogEntry[] = []): JobTarget {
+  function makeJob({ job, jobDone }: JobDef, entries: StateFlowLogEntry[] = []): JobTarget {
     const target = { job: { n: 0 } };
     applyFlow(
       target,
       [job],
       (sm) =>
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(jobDone.work, async (_args, { answer }) => {
           await sleep(100);
           return answer.worked();
         }),
@@ -109,14 +110,14 @@ describe("dispatch guards", () => {
   }
 
   it("a handler's synchronous dispatch to its own target throws; the handler's result in the log entry carries the Error, which refuses the outer dispatch", async () => {
-    const light = defineEnteredLight();
+    const { light, lightOn } = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     applyFlow(
       target,
       [light],
       (sm) =>
-        sm.addHandler(light.on.handlers.entered, (_args, { answer }) => {
+        sm.addHandler(lightOn.entered, (_args, { answer }) => {
           dispatch(target, toggle());
           return answer.entered();
         }),
@@ -143,7 +144,7 @@ describe("dispatch guards", () => {
   });
 
   it("the lock holder's send from a handler inside the target's own step throws; the handler's result in the log entry carries the Error, which refuses the outer send", async () => {
-    const light = defineEnteredLight();
+    const { light, lightOn } = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     let send: DispatchFn | undefined;
@@ -151,7 +152,7 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) =>
-        sm.addHandler(light.on.handlers.entered, (_args, { answer }) => {
+        sm.addHandler(lightOn.entered, (_args, { answer }) => {
           send?.(toggle());
           return answer.entered();
         }),
@@ -206,9 +207,8 @@ describe("dispatch guards", () => {
   });
 
   it("the holder's send during a pending transition returns a pending result and is reduced after the end, in order", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
 
@@ -233,8 +233,7 @@ describe("dispatch guards", () => {
   });
 
   it("a bare dispatch during a pending transition throws, naming lock() and abort", () => {
-    const job = defineJob();
-    const target = makeJob(job);
+    const target = makeJob(defineJob());
     expect(dispatch(target, start()).kind).toBe(ResultKind.InTransition);
 
     expect(() => dispatch(target, poke())).toThrow(
@@ -243,9 +242,8 @@ describe("dispatch guards", () => {
   });
 
   it("{ mute: true } writes no entry and { mute: false } writes one", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
 
     dispatch(target, poke(), { mute: true });
     await flush();
@@ -270,14 +268,15 @@ describe("dispatch guards", () => {
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          disposer: { on: "enter", args: () => ({}), outcomes: { disposed: ok() } },
-          later: { on: "enter", args: () => ({}), outcomes: { ran: ok() } },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        disposer: { on: "enter", args: () => ({}), outcomes: { disposed: ok() } },
+        later: { on: "enter", args: () => ({}), outcomes: { ran: ok() } },
+      },
+    });
     const entries: StateFlowLogEntry[] = [];
     let laterRan = false;
     const target = { light: { n: 0 } };
@@ -285,11 +284,11 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) => {
-        sm.addHandler(light.on.handlers.disposer, (_args, { answer }) => {
+        sm.addHandler(lightOn.disposer, (_args, { answer }) => {
           disposeFlow(target);
           return answer.disposed();
         });
-        sm.addHandler(light.on.handlers.later, (_args, { answer }) => {
+        sm.addHandler(lightOn.later, (_args, { answer }) => {
           laterRan = true;
           return answer.ran();
         });
@@ -328,10 +327,10 @@ describe("dispatch guards", () => {
       ],
     ];
     for (const [act, message] of cases) {
-      const job = defineJob();
+      const { job, jobDone } = defineJob();
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addHandler(job.done.handlers.work, (_args, { answer }) => {
+        sm.addHandler(jobDone.work, (_args, { answer }) => {
           act(target);
           return Promise.resolve(answer.worked());
         }),
@@ -345,12 +344,12 @@ describe("dispatch guards", () => {
   });
 
   it("the lock holder's send from a transition handler's synchronous part throws, though the transition is pending, and queues nothing", async () => {
-    const job = defineJob();
+    const { job, jobDone } = defineJob();
     const target = { job: { n: 0 } };
     let send: DispatchFn | undefined;
     const thrown: string[] = [];
     applyFlow(target, [job], (sm) =>
-      sm.addHandler(job.done.handlers.work, (_args, { answer }) => {
+      sm.addHandler(jobDone.work, (_args, { answer }) => {
         try {
           send?.(poke());
         } catch (err) {
@@ -373,9 +372,8 @@ describe("dispatch guards", () => {
   });
 
   it("a queued send that declares a transition stops the drain: the sends queued after it are reduced after that cycle's end, in order", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
     const restarted = holder(restart());
@@ -411,10 +409,7 @@ describe("dispatch guards", () => {
       .signals({ start, bump, breakIt })
       .variant("idle", { initial: true })
       .variant("running")
-      .variant("done", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("done", { async: true })
       .variant("failed")
       .variant("broken")
       .stringRepr((s) => {
@@ -427,10 +422,13 @@ describe("dispatch guards", () => {
     defineFlow(job.idle, {
       signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
     });
-    defineFlow(job.done, { signals: { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) } });
+    const jobDone = defineFlow(job.done, {
+      signals: { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) },
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     const target = { job: { n: 0 } };
     applyFlow(target, [job], (sm) =>
-      sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+      sm.addHandler(jobDone.work, async (_args, { answer }) => {
         await sleep(100);
         return answer.worked();
       }),
@@ -451,8 +449,7 @@ describe("dispatch guards", () => {
   });
 
   it("a queued send whose transition ends synchronously: the sends queued after it are reduced next, and all settle in queue order", async () => {
-    const job = defineJob();
-    const target = makeJob(job);
+    const target = makeJob(defineJob());
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
     const quickly = holder(quick());
