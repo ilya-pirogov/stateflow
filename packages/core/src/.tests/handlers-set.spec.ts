@@ -39,21 +39,22 @@ describe("every declared handler is set", () => {
     const motor = defineState<{ rpm: number }>()
       .name("motor")
       .signals({ start, stop })
-      .variant("idle", {
-        initial: true,
-        handlers: { brake: { on: "exit", args: (m) => ({ rpm: m.rpm }), outcomes: { braked: ok() } } },
-      })
-      .variant("running", {
-        handlers: { spin: { on: "enter", args: (m) => ({ rpm: m.rpm }), outcomes: { spun: ok() } } },
-      })
+      .variant("idle", { initial: true })
+      .variant("running")
       .build();
-    defineFlow(motor.idle, { signals: { start: (m) => motor.running({ rpm: 100 + m.rpm }) } });
-    defineFlow(motor.running, { signals: { stop: (m) => motor.idle(m) } });
-    return motor;
+    const motorIdle = defineFlow(motor.idle, {
+      signals: { start: (m) => motor.running({ rpm: 100 + m.rpm }) },
+      handlers: { brake: { on: "exit", args: (m) => ({ rpm: m.rpm }), outcomes: { braked: ok() } } },
+    });
+    defineFlow(motor.running, {
+      signals: { stop: (m) => motor.idle(m) },
+      handlers: { spin: { on: "enter", args: (m) => ({ rpm: m.rpm }), outcomes: { spun: ok() } } },
+    });
+    return { motor, motorIdle };
   }
 
   /** A machine that holds a motor, whose own variant declares no handler. */
-  function defineMachine(motor: ReturnType<typeof defineMotor>) {
+  function defineMachine(motor: ReturnType<typeof defineMotor>["motor"]) {
     return defineState<{ motor: InstanceOf<typeof motor> }>()
       .name("machine")
       .holds({ motor })
@@ -73,21 +74,25 @@ describe("every declared handler is set", () => {
     };
   }
 
-  /** A ticker: start enters on, whose background handler watch answers seen, which on's row folds into n; bump gives
+  /** A ticker: start enters on, whose background handler watch answers seen, whose row folds m into n; bump gives
    * on another instance that leaves the handler's arguments as they were. */
   function defineTicker() {
     const ticker = defineState<{ n: number; bumps: number }>()
       .name("ticker")
       .signals({ start, bump })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: { watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ m: number }>() } } },
-      })
+      .variant("on")
       .build();
     defineFlow(ticker.off, { signals: { start: (t) => ticker.on(t) } });
     defineFlow(ticker.on, {
       signals: { bump: (t) => ({ ...t, bumps: t.bumps + 1 }) },
-      outcomes: { seen: (t, { m }) => ({ ...t, n: m }) },
+      handlers: {
+        watch: {
+          on: "background",
+          args: () => ({}),
+          outcomes: { seen: ok<{ m: number }>().row((t, { m }) => ({ ...t, n: m })) },
+        },
+      },
     });
     return ticker;
   }
@@ -100,13 +105,7 @@ describe("every declared handler is set", () => {
       .signals({ start, stop })
       .variant("idle", { initial: true })
       .variant("loading", { transitional: true })
-      .variant("ready", {
-        async: true,
-        handlers: {
-          load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } },
-          show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
-        },
-      })
+      .variant("ready", { async: true })
       .build();
     defineFlow(job.idle, {
       signals: {
@@ -114,13 +113,19 @@ describe("every declared handler is set", () => {
       },
     });
     defineFlow(job.loading, {});
-    defineFlow(job.ready, { signals: { stop: (j) => job.idle(j) } });
+    defineFlow(job.ready, {
+      signals: { stop: (j) => job.idle(j) },
+      handlers: {
+        load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } },
+        show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
+      },
+    });
     return job;
   }
 
   describe("the check at the first send", () => {
     it("a first send throws when declared handlers have no implementation, naming each, nested states' included, and commits nothing", () => {
-      const motor = defineMotor();
+      const { motor } = defineMotor();
       const machine = defineMachine(motor);
       const target = { machine: { motor: motor.idle({ rpm: 0 }) } };
       apply(target, [machine], () => {});
@@ -132,9 +137,9 @@ describe("every declared handler is set", () => {
     });
 
     it("names only the handlers that have none, and a send under a lock throws as a bare dispatch does", async () => {
-      const motor = defineMotor();
+      const { motor, motorIdle } = defineMotor();
       const target = { motor: { rpm: 0 } };
-      apply(target, [motor], (sm) => sm.addHandler(motor.idle.handlers.brake, (_args, { answer }) => answer.braked()));
+      apply(target, [motor], (sm) => sm.addHandler(motorIdle.brake, (_args, { answer }) => answer.braked()));
 
       await using send = await lock(target);
       expect(() => send(start())).toThrow("no implementation is set for motor.running.spin;");
@@ -142,7 +147,7 @@ describe("every declared handler is set", () => {
     });
 
     it("an abort with nothing pending to abort is checked as any first send, and throws", () => {
-      const motor = defineMotor();
+      const { motor } = defineMotor();
       const target = { motor: { rpm: 0 } };
       apply(target, [motor], () => {});
 
@@ -150,7 +155,7 @@ describe("every declared handler is set", () => {
     });
 
     it("checks a definition that a .holds() names, as that of an empty Items", () => {
-      const motor = defineMotor();
+      const { motor } = defineMotor();
       const shop = defineState<{ motors: Items<typeof motor> }>()
         .name("shop")
         .holds({ motors: motor })
@@ -169,11 +174,11 @@ describe("every declared handler is set", () => {
 
   describe("replaceHandlers", () => {
     it("stands in for every declared handler of the target, registered or not, so a flow with none runs on stand-ins alone", () => {
-      const motor = defineMotor();
+      const { motor, motorIdle } = defineMotor();
       const target = { motor: { rpm: 0 } };
       const calls: string[] = [];
       apply(target, [motor], (sm) =>
-        sm.addHandler(motor.idle.handlers.brake, (_args, { answer }) => {
+        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         }),
@@ -191,11 +196,11 @@ describe("every declared handler is set", () => {
     });
 
     it("its dispose puts the implementations back and makes the next send check again", () => {
-      const motor = defineMotor();
+      const { motor, motorIdle } = defineMotor();
       const target = { motor: { rpm: 0 } };
       const calls: string[] = [];
       apply(target, [motor], (sm) =>
-        sm.addHandler(motor.idle.handlers.brake, (_args, { answer }) => {
+        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         }),
@@ -231,7 +236,7 @@ describe("every declared handler is set", () => {
     });
 
     it("a dispose of an earlier one leaves a later one in force", () => {
-      const motor = defineMotor();
+      const { motor } = defineMotor();
       const target = { motor: { rpm: 0 } };
       apply(target, [motor], () => {});
       const calls: string[] = [];
@@ -293,12 +298,12 @@ describe("every declared handler is set", () => {
     });
 
     it("acts on its target only: another target of the same definitions keeps its own handlers and its own check", () => {
-      const motor = defineMotor();
+      const { motor, motorIdle } = defineMotor();
       const replaced = { motor: { rpm: 0 } };
       const other = { motor: { rpm: 0 } };
       const calls: string[] = [];
       const setup = (sm: StateManager) =>
-        sm.addHandler(motor.idle.handlers.brake, (_args, { answer }) => {
+        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         });

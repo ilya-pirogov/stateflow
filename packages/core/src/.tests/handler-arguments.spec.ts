@@ -36,17 +36,17 @@ describe("handler arguments", () => {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle })
-      .variant("off", {
-        initial: true,
-        handlers: { release: { on: "exit", args: (s) => ({ left: s }), outcomes: { released: ok() } } },
-      })
+      .variant("off", { initial: true })
       .variant("on")
       .build();
-    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOff = defineFlow(light.off, {
+      signals: { toggle: (s) => light.on({ n: s.n + 1 }) },
+      handlers: { release: { on: "exit", args: (s) => ({ left: s }), outcomes: { released: ok() } } },
+    });
     const seen: unknown[] = [];
     const target = { light: { n: 0 } };
     applyFlow(target, [light], (sm) => {
-      sm.addHandler(light.off.handlers.release, ({ left }, { answer }) => {
+      sm.addHandler(lightOff.release, ({ left }, { answer }) => {
         seen.push(left);
         return answer.released();
       });
@@ -64,33 +64,34 @@ describe("handler arguments", () => {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle, bump })
-      .variant("off", {
-        initial: true,
-        handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok() } } },
-      })
-      .variant("on", {
-        handlers: {
-          light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
-          adjust: { on: "update", args: (s) => ({ n: s.n }), outcomes: { adjusted: ok() } },
-        },
-      })
+      .variant("off", { initial: true })
+      .variant("on")
       .build();
-    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
-    defineFlow(light.on, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
+    const lightOff = defineFlow(light.off, {
+      signals: { toggle: (s) => light.on({ n: s.n + 1 }) },
+      handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok() } } },
+    });
+    const lightOn = defineFlow(light.on, {
+      signals: { bump: (s) => ({ n: s.n + 1 }) },
+      handlers: {
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
+        adjust: { on: "update", args: (s) => ({ n: s.n }), outcomes: { adjusted: ok() } },
+      },
+    });
     const tools: Array<[string, string[]]> = [];
     const stepSignals: unknown[] = [];
     const target = { light: { n: 0 } };
     applyFlow(target, [light], (sm) => {
-      sm.addHandler(light.off.handlers.release, (_args, given) => {
+      sm.addHandler(lightOff.release, (_args, given) => {
         tools.push(["exit", Object.keys(given)]);
         return given.answer.released();
       });
-      sm.addHandler(light.on.handlers.light, (_args, given) => {
+      sm.addHandler(lightOn.light, (_args, given) => {
         tools.push(["enter", Object.keys(given)]);
         stepSignals.push(given.signal);
         return given.answer.lit();
       });
-      sm.addHandler(light.on.handlers.adjust, (_args, given) => {
+      sm.addHandler(lightOn.adjust, (_args, given) => {
         tools.push(["update", Object.keys(given)]);
         stepSignals.push(given.signal);
         return given.answer.adjusted();
@@ -104,19 +105,19 @@ describe("handler arguments", () => {
       .name("job")
       .signals({ go })
       .variant("idle", { initial: true })
-      .variant("done", {
-        async: true,
-        handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
-      })
+      .variant("done", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, {
       signals: { go: (s, _signal, ctx) => StateResult.transition(job.done(s), job(ctx), job.failed(s)) },
     });
+    const jobDone = defineFlow(job.done, {
+      handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
+    });
     let signal: unknown;
     const t = { job: { n: 0 } };
     applyFlow(t, [job], (sm) =>
-      sm.addHandler(job.done.handlers.load, async (_args, given) => {
+      sm.addHandler(jobDone.load, async (_args, given) => {
         tools.push(["transition", Object.keys(given)]);
         signal = given.signal;
         return given.answer.loaded();
@@ -141,21 +142,22 @@ describe("handler arguments", () => {
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          light: {
-            on: "enter",
-            args: (_s, ctx) => ({ light: ctx.read("light"), other: ctx.read("other") }),
-            outcomes: { lit: ok() },
-          },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        light: {
+          on: "enter",
+          args: (_s, ctx) => ({ light: ctx.read("light"), other: ctx.read("other") }),
+          outcomes: { lit: ok() },
+        },
+      },
+    });
     const seen: unknown[] = [];
     const target = { light: { n: 0 }, other: { v: 0 } };
     applyFlow(target, [light, other], (sm) => {
-      sm.addHandler(light.on.handlers.light, (args, { answer }) => {
+      sm.addHandler(lightOn.light, (args, { answer }) => {
         seen.push(args.light, args.other);
         return answer.lit();
       });
@@ -176,25 +178,26 @@ describe("handler arguments", () => {
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          light: {
-            on: "enter",
-            args: (_s, ctx) => {
-              given = ctx;
-              // Reflect.set reports a refused write with false instead of throwing.
-              written = Reflect.set(ctx, "read", () => undefined);
-              return {};
-            },
-            outcomes: { lit: ok() },
-          },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        light: {
+          on: "enter",
+          args: (_s, ctx) => {
+            given = ctx;
+            // Reflect.set reports a refused write with false instead of throwing.
+            written = Reflect.set(ctx, "read", () => undefined);
+            return {};
+          },
+          outcomes: { lit: ok() },
+        },
+      },
+    });
     const target = { light: { n: 0 }, other: { v: 0 } };
     applyFlow(target, [light, other], (sm) => {
-      sm.addHandler(light.on.handlers.light, (_args, { answer }) => answer.lit());
+      sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit());
     });
 
     dispatch(target, toggle());
@@ -205,19 +208,16 @@ describe("handler arguments", () => {
 
   it("a nested state's builders get its key in the parent's Items from their second argument, undefined for a single nested state, and its enter and update implementations the step's AbortSignal", () => {
     const set = defineSignal<{ n: number }>("set");
-    const part = defineState<{ n: number }>()
-      .name("part")
-      .variant("a", {
-        initial: true,
-        handlers: { detach: { on: "exit", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { detached: ok() } } },
-      })
-      .variant("b", {
-        handlers: {
-          attach: { on: "enter", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { attached: ok() } },
-          adjust: { on: "update", args: (p, { key }) => ({ n: p.n, key }), outcomes: { adjusted: ok() } },
-        },
-      })
-      .build();
+    const part = defineState<{ n: number }>().name("part").variant("a", { initial: true }).variant("b").build();
+    const partA = defineFlow(part.a, {
+      handlers: { detach: { on: "exit", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { detached: ok() } } },
+    });
+    const partB = defineFlow(part.b, {
+      handlers: {
+        attach: { on: "enter", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { attached: ok() } },
+        adjust: { on: "update", args: (p, { key }) => ({ n: p.n, key }), outcomes: { adjusted: ok() } },
+      },
+    });
     const machine = defineState<{ main: InstanceOf<typeof part>; spares: Items<typeof part> }>()
       .name("machine")
       .holds({ main: part, spares: part })
@@ -236,15 +236,15 @@ describe("handler arguments", () => {
     const calls: unknown[][] = [];
     const target = { machine: { main: part.a({ n: 0 }), spares: part.items().with("s1", part.a({ n: 0 })) } };
     applyFlow(target, [machine], (sm) => {
-      sm.addHandler(part.a.handlers.detach, ({ key }, given) => {
+      sm.addHandler(partA.detach, ({ key }, given) => {
         calls.push(["exit", key, Object.keys(given)]);
         return given.answer.detached();
       });
-      sm.addHandler(part.b.handlers.attach, ({ key }, { answer, signal }) => {
+      sm.addHandler(partB.attach, ({ key }, { answer, signal }) => {
         calls.push(["enter", key, signal instanceof AbortSignal]);
         return answer.attached();
       });
-      sm.addHandler(part.b.handlers.adjust, ({ key }, { answer, signal }) => {
+      sm.addHandler(partB.adjust, ({ key }, { answer, signal }) => {
         calls.push(["update", key, signal instanceof AbortSignal]);
         return answer.adjusted();
       });
@@ -270,32 +270,33 @@ describe("handler arguments", () => {
       .name("dial")
       .signals({ open, set })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: {
-          adjust: {
-            on: "update",
-            args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
-            outcomes: { adjusted: ok() },
-          },
-          watch: {
-            on: "background",
-            args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
-            outcomes: { seen: ok() },
-          },
-        },
-      })
+      .variant("on")
       .build();
     defineFlow(dial.off, { signals: { open: (d) => dial.on(d) } });
-    defineFlow(dial.on, { signals: { set: (_d, { n }) => ({ n }) } });
+    const dialOn = defineFlow(dial.on, {
+      signals: { set: (_d, { n }) => ({ n }) },
+      handlers: {
+        adjust: {
+          on: "update",
+          args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+          outcomes: { adjusted: ok() },
+        },
+        watch: {
+          on: "background",
+          args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+          outcomes: { seen: ok() },
+        },
+      },
+    });
     const calls: unknown[] = [];
     const target = { dial: { n: 0 } };
     applyFlow(target, [dial], (sm) => {
-      sm.addHandler(dial.on.handlers.adjust, (args, { answer }) => {
+      sm.addHandler(dialOn.adjust, (args, { answer }) => {
         calls.push(["update", args]);
         return answer.adjusted();
       });
       // It never answers, so the change of n starts it again.
-      sm.addHandler(dial.on.handlers.watch, (args) => {
+      sm.addHandler(dialOn.watch, (args) => {
         calls.push(["background", args]);
         return new Promise<never>(() => {});
       });
@@ -313,13 +314,10 @@ describe("handler arguments", () => {
 
   it("handlers are declared per variant object: two definitions that share a name keep their own, and one definition's run wherever its instances are, in every target", () => {
     const set = defineSignal<{ n: number }>("set");
-    const left = defineState<{ n: number }>()
-      .name("member")
-      .variant("x", {
-        initial: true,
-        handlers: { note: { on: "update", args: (m) => ({ n: m.n }), outcomes: { noted: ok() } } },
-      })
-      .build();
+    const left = defineState<{ n: number }>().name("member").variant("x", { initial: true }).build();
+    const leftX = defineFlow(left.x, {
+      handlers: { note: { on: "update", args: (m) => ({ n: m.n }), outcomes: { noted: ok() } } },
+    });
     const right = defineState<{ n: number }>().name("member").variant("x", { initial: true }).build();
     const pair = defineState<{ a: InstanceOf<typeof left>; b: InstanceOf<typeof right>; c: InstanceOf<typeof left> }>()
       .name("pair")
@@ -334,7 +332,7 @@ describe("handler arguments", () => {
     const make = (label: string) => {
       const target = { pair: { a: left.x({ n: 0 }), b: right.x({ n: 0 }), c: left.x({ n: 0 }) } };
       applyFlow(target, [pair], (sm) => {
-        sm.addHandler(left.x.handlers.note, ({ n }, { answer }) => {
+        sm.addHandler(leftX.note, ({ n }, { answer }) => {
           calls.push(`${label}: left ${n}`);
           return answer.noted();
         });

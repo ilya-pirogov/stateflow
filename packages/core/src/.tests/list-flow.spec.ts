@@ -28,12 +28,12 @@ describe("listStates and listHandlers", () => {
     .name("track")
     .signals({ tick })
     .variant("idle", { initial: true })
-    .variant("playing", {
-      handlers: { start: { on: "enter", args: (t) => ({ id: t.id }), outcomes: { started: ok() } } },
-    })
+    .variant("playing")
     .build();
   defineFlow(track.idle, { signals: { tick: (t) => track.playing(t) } });
-  // track.playing has no reducer.
+  const trackPlaying = defineFlow(track.playing, {
+    handlers: { start: { on: "enter", args: (t) => ({ id: t.id }), outcomes: { started: ok() } } },
+  });
 
   type Player = { url: string; tracks: Items<typeof track> };
   const player = defineState<Player>()
@@ -42,12 +42,7 @@ describe("listStates and listHandlers", () => {
     .holds({ tracks: track })
     .variant("empty", { initial: true })
     .variant("loading", { transitional: true })
-    .variant("ready", {
-      async: true,
-      handlers: {
-        fetch: { on: "transition", args: (p) => ({ url: p.url }), outcomes: { loaded: ok<{ url: string }>() } },
-      },
-    })
+    .variant("ready", { async: true })
     .variant("failed")
     .build();
   defineFlow(player.empty, {
@@ -55,13 +50,24 @@ describe("listStates and listHandlers", () => {
       load: (p) => StateResult.transition(player.ready(p), player.loading(p), player.failed(p)),
       add: (p, { id }) => ({ ...p, tracks: p.tracks.with(id, track.idle({ id, n: 0 })) }),
     },
-    outcomes: { loaded: (p) => p },
+    takes: [{ from: () => [playerReady.fetch], rows: { loaded: (p) => p } }],
   });
-  defineFlow(player.ready, { signals: { tick: (p) => p }, outcomes: { loaded: (p, { url }) => ({ ...p, url }) } });
+  const playerReady = defineFlow(player.ready, {
+    signals: { tick: (p) => p },
+    handlers: {
+      fetch: {
+        on: "transition",
+        args: (p) => ({ url: p.url }),
+        outcomes: { loaded: ok<{ url: string }>().row((p, { url }) => ({ ...p, url })) },
+      },
+    },
+  });
 
   const make = () => ({ player: { url: "", tracks: track.items() } });
 
   it("lists a flow with nested states and an Items collection, in the caller's and the declarations' order", () => {
+    // outcomeRows lists only rows written under defineFlow's `outcomes`, which these flows do not write; `takes` is
+    // listed only on a variant that takes another state's outcome.
     expect(listStates([player, track])).toStrictEqual([
       {
         name: "player",
@@ -76,9 +82,10 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: false,
             signals: ["load", "add"],
-            outcomeRows: ["loaded"],
+            outcomeRows: [],
             handlers: [],
             facts: [],
+            takes: [{ handler: "player.ready.fetch", outcomes: ["loaded"] }],
           },
           {
             name: "loading",
@@ -96,13 +103,13 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: true,
             signals: ["tick"],
-            outcomeRows: ["loaded"],
+            outcomeRows: [],
             handlers: [
               {
                 name: "fetch",
                 id: "player.ready.fetch",
                 on: "transition",
-                outcomes: [{ name: "loaded", kind: "ok" }],
+                outcomes: [{ name: "loaded", kind: "ok", row: true }],
               },
             ],
             facts: [],
@@ -148,7 +155,7 @@ describe("listStates and listHandlers", () => {
                 name: "start",
                 id: "track.playing.start",
                 on: "enter",
-                outcomes: [{ name: "started", kind: "ok" }],
+                outcomes: [{ name: "started", kind: "ok", row: false }],
               },
             ],
             facts: [],
@@ -181,11 +188,9 @@ describe("listStates and listHandlers", () => {
     const a = make();
     const b = make();
     applyFlow(a, [player], (sm) =>
-      sm.addHandler(player.ready.handlers.fetch, async ({ url }, { answer }) => answer.loaded({ url })),
+      sm.addHandler(playerReady.fetch, async ({ url }, { answer }) => answer.loaded({ url })),
     );
-    applyFlow(b, [player], (sm) =>
-      sm.addHandler(track.playing.handlers.start, (_args, { answer }) => answer.started()),
-    );
+    applyFlow(b, [player], (sm) => sm.addHandler(trackPlaying.start, (_args, { answer }) => answer.started()));
     expect(listHandlers(a)).toStrictEqual([
       { variant: "player.ready", kind: "transition", name: "fetch", set: "implementation" },
       { variant: "track.playing", kind: "enter", name: "start", set: null },
@@ -207,38 +212,44 @@ describe("listStates and listHandlers", () => {
         .signals({ ping })
         .facts({ linkLost })
         .variant("closed", { initial: true })
-        .variant("open", {
-          handlers: {
-            greet: { on: "enter", args: (s) => ({ url: s.url }), outcomes: { greeted: ok(), refused: rejected() } },
-            watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ at: number }>(), late: timedOut(10) } },
-            sendPing: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { pinged: ok() } },
-          },
-        })
+        .variant("open")
         .events({ opened: (before, after) => (before?.url !== after?.url ? after?.url : undefined) })
         .build();
       defineFlow(socket.closed, {});
-      defineFlow(socket.open, {
-        signals: { ping: () => StateResult.call(socket.open.handlers.sendPing, { n: 1 }) },
+      const socketOpen = defineFlow(socket.open, {
+        signals: { ping: () => StateResult.call("sendPing", { n: 1 }) },
         facts: { linkLost: (s) => socket.closed(s) },
-        outcomes: { seen: (s) => s, late: (s) => socket.closed(s) },
+        handlers: {
+          greet: { on: "enter", args: (s) => ({ url: s.url }), outcomes: { greeted: ok(), refused: rejected() } },
+          watch: {
+            on: "background",
+            args: () => ({}),
+            outcomes: {
+              seen: ok<{ at: number }>().row((s) => s),
+              late: timedOut(10).row((s) => socket.closed(s)),
+            },
+          },
+          sendPing: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { pinged: ok() } },
+        },
       });
-      return socket;
+      return { socket, socketOpen };
     }
 
     /** A link that holds a socket, whose up variant declares a commit handler. */
-    function defineLink(socket: ReturnType<typeof defineSocket>) {
-      return defineState<{ socket: InstanceOf<typeof socket> }>()
+    function defineLink(socket: ReturnType<typeof defineSocket>["socket"]) {
+      const link = defineState<{ socket: InstanceOf<typeof socket> }>()
         .name("link")
         .holds({ socket })
-        .variant("up", {
-          initial: true,
-          handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } },
-        })
+        .variant("up", { initial: true })
         .build();
+      defineFlow(link.up, {
+        handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } },
+      });
+      return link;
     }
 
     it("listStates lists the states its definitions declare they hold, what each holds, its facts and events, each variant's rows by group, and its declared handlers with their ids, moments and outcomes, a timedOut with its deadline", () => {
-      const socket = defineSocket();
+      const { socket } = defineSocket();
       const link = defineLink(socket);
 
       const listed = listStates([link]);
@@ -247,19 +258,24 @@ describe("listStates and listHandlers", () => {
 
       expect(listedLink).toMatchObject({ name: "link", holds: { socket: ["socket"] }, facts: [], events: [] });
       expect(listedLink.variants[0].handlers).toStrictEqual([
-        { name: "announce", id: "link.up.announce", on: "commit", outcomes: [{ name: "announced", kind: "ok" }] },
+        {
+          name: "announce",
+          id: "link.up.announce",
+          on: "commit",
+          outcomes: [{ name: "announced", kind: "ok", row: false }],
+        },
       ]);
       expect(listedSocket).toMatchObject({ signals: ["ping"], facts: ["linkLost"], holds: {}, events: ["opened"] });
       const open = listedSocket.variants[1];
-      expect([open.signals, open.facts, open.outcomeRows]).toStrictEqual([["ping"], ["linkLost"], ["seen", "late"]]);
+      expect([open.signals, open.facts]).toStrictEqual([["ping"], ["linkLost"]]);
       expect(open.handlers).toStrictEqual([
         {
           name: "greet",
           id: "socket.open.greet",
           on: "enter",
           outcomes: [
-            { name: "greeted", kind: "ok" },
-            { name: "refused", kind: "rejected" },
+            { name: "greeted", kind: "ok", row: false },
+            { name: "refused", kind: "rejected", row: false },
           ],
         },
         {
@@ -267,21 +283,58 @@ describe("listStates and listHandlers", () => {
           id: "socket.open.watch",
           on: "background",
           outcomes: [
-            { name: "seen", kind: "ok" },
-            { name: "late", kind: "rejected", timeoutMs: 10 },
+            { name: "seen", kind: "ok", row: true },
+            { name: "late", kind: "rejected", timeoutMs: 10, row: true },
           ],
         },
-        { name: "sendPing", id: "socket.open.sendPing", on: "call", outcomes: [{ name: "pinged", kind: "ok" }] },
+        {
+          name: "sendPing",
+          id: "socket.open.sendPing",
+          on: "call",
+          outcomes: [{ name: "pinged", kind: "ok", row: false }],
+        },
       ]);
       expect(JSON.parse(JSON.stringify([listedLink, listedSocket]))).toStrictEqual([listedLink, listedSocket]);
     });
 
+    it("listStates lists the rows under `outcomes` of a variant whose options declare its handlers as outcomeRows: its enter, update and transition handlers' outcomes first, then the others, another variant's outcome among them, and its outcomes with no row mark", () => {
+      const gauge = defineState<{ v: number }>()
+        .name("gauge")
+        .variant("off", { initial: true })
+        .variant("on", {
+          handlers: {
+            watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } },
+            read: { on: "enter", args: () => ({}), outcomes: { measured: ok<{ v: number }>() } },
+          },
+        })
+        .build();
+      defineFlow(gauge.off, { outcomes: { seen: (g) => g } });
+      defineFlow(gauge.on, { outcomes: { seen: (g) => g, measured: (g, { v }) => ({ ...g, v }) } });
+
+      const [off, on] = listStates([gauge])[0].variants;
+
+      expect(off.outcomeRows).toStrictEqual(["seen"]);
+      expect(on).toStrictEqual({
+        name: "on",
+        initial: false,
+        transitional: false,
+        async: false,
+        signals: [],
+        facts: [],
+        outcomeRows: ["measured", "seen"],
+        handlers: [
+          { name: "watch", id: "gauge.on.watch", on: "background", outcomes: [{ name: "seen", kind: "ok" }] },
+          { name: "read", id: "gauge.on.read", on: "enter", outcomes: [{ name: "measured", kind: "ok" }] },
+        ],
+      });
+    });
+
     it("listHandlers lists every handler the flow declares, nested states' included, with what is set for it", () => {
-      const socket = defineSocket();
+      const { socket, socketOpen } = defineSocket();
       const link = defineLink(socket);
       const target = { link: { socket: socket.closed({ url: "" }) } };
       applyFlow(target, [link], (sm) => {
-        sm.addHandler(socket.open.handlers.greet, (_args, { answer }) => answer.greeted());
+        sm.addHandler(socketOpen.greet, (_args, { answer }) => answer.greeted());
       });
 
       expect(listHandlers(target)).toStrictEqual([
@@ -293,11 +346,9 @@ describe("listStates and listHandlers", () => {
     });
 
     it("listHandlers lists every declared handler as a stand-in while replaceHandlers is in force, and what was set before after its dispose", () => {
-      const socket = defineSocket();
+      const { socket, socketOpen } = defineSocket();
       const target = { socket: { url: "" } };
-      applyFlow(target, [socket], (sm) =>
-        sm.addHandler(socket.open.handlers.greet, (_args, { answer }) => answer.greeted()),
-      );
+      applyFlow(target, [socket], (sm) => sm.addHandler(socketOpen.greet, (_args, { answer }) => answer.greeted()));
       const sets = () => listHandlers(target).map((entry) => entry.set);
 
       {
@@ -315,9 +366,7 @@ describe("listStates and listHandlers", () => {
 
   it("returns data that survives a JSON round trip unchanged", () => {
     const target = make();
-    applyFlow(target, [player], (sm) =>
-      sm.addHandler(track.playing.handlers.start, (_args, { answer }) => answer.started()),
-    );
+    applyFlow(target, [player], (sm) => sm.addHandler(trackPlaying.start, (_args, { answer }) => answer.started()));
     const states = listStates([player, track]);
     const handlers = listHandlers(target);
     expect(JSON.parse(JSON.stringify(states))).toStrictEqual(states);

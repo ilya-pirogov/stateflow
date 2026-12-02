@@ -29,37 +29,44 @@ describe("stand-ins", () => {
   const device = defineState<{ level: number }>()
     .name("device")
     .signals({ switchOn, ping, boot })
-    .variant("off", {
-      initial: true,
-      handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok(), stuck: rejected() } } },
-    })
-    .variant("on", {
-      handlers: {
-        power: { on: "enter", args: () => ({}), outcomes: { powered: ok<{ level: number }>() } },
-        announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
-        beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok(), refused: rejected() } },
-        watch: { on: "background", args: () => ({}), outcomes: { seen: ok<{ level: number }>() } },
-      },
-    })
+    .variant("off", { initial: true })
+    .variant("on")
     .variant("booting", { transitional: true })
-    .variant("ready", {
-      async: true,
-      handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok<{ level: number }>() } } },
-    })
+    .variant("ready", { async: true })
     .build();
-  defineFlow(device.off, {
+  const deviceOff = defineFlow(device.off, {
     signals: {
       switchOn: (d) => device.on(d),
       boot: (d) => StateResult.transition(device.ready(d), device.booting(d), device.off(d)),
     },
+    handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok(), stuck: rejected() } } },
   });
-  defineFlow(device.on, {
-    signals: { ping: () => StateResult.call(device.on.handlers.beep, { id: "a" }) },
-    outcomes: { powered: (_d, { level }) => ({ level }), seen: (_d, { level }) => ({ level }) },
+  const deviceOn = defineFlow(device.on, {
+    signals: { ping: () => StateResult.call("beep", { id: "a" }) },
+    handlers: {
+      power: {
+        on: "enter",
+        args: () => ({}),
+        outcomes: { powered: ok<{ level: number }>().row((_d, { level }) => ({ level })) },
+      },
+      announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
+      beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok(), refused: rejected() } },
+      watch: {
+        on: "background",
+        args: () => ({}),
+        outcomes: { seen: ok<{ level: number }>().row((_d, { level }) => ({ level })) },
+      },
+    },
   });
-  defineFlow(device.ready, { outcomes: { loaded: (_d, { level }) => ({ level }) } });
-  const { release } = device.off.handlers;
-  const { power, beep, watch } = device.on.handlers;
+  const deviceReady = defineFlow(device.ready, {
+    handlers: {
+      load: {
+        on: "transition",
+        args: () => ({}),
+        outcomes: { loaded: ok<{ level: number }>().row((_d, { level }) => ({ level })) },
+      },
+    },
+  });
 
   /** A device at level 0 whose handlers all answer noOutcome, a transition handler by a promise; its log entries go
    * to `entries`. */
@@ -101,7 +108,7 @@ describe("stand-ins", () => {
 
     expect([String(stateVar(target.device)), target.device.level]).toEqual(["device.on", 0]);
     expect(result.kind).toBe(ResultKind.OK);
-    expect(result.outcomesOf(power)).toEqual([]);
+    expect(result.outcomesOf(deviceOn.power)).toEqual([]);
   });
 
   it("an exit handler that answers noOutcome refuses nothing, and the step commits with no outcome of it", async () => {
@@ -111,7 +118,7 @@ describe("stand-ins", () => {
 
     expect(String(stateVar(target.device))).toBe("device.on");
     expect(result.kind).toBe(ResultKind.OK);
-    expect(result.outcomesOf(release)).toEqual([]);
+    expect(result.outcomesOf(deviceOff.release)).toEqual([]);
   });
 
   it("a call that answers noOutcome leaves the node as it is, with no outcome of it", async () => {
@@ -122,7 +129,7 @@ describe("stand-ins", () => {
 
     expect(String(stateVar(target.device))).toBe("device.on");
     expect(result.kind).toBe(ResultKind.OK);
-    expect(result.outcomesOf(beep)).toEqual([]);
+    expect(result.outcomesOf(deviceOn.beep)).toEqual([]);
   });
 
   it("a commit handler that answers noOutcome is logged OK", async () => {
@@ -149,7 +156,7 @@ describe("stand-ins", () => {
 
     expect([String(stateVar(target.device)), target.device.level]).toEqual(["device.ready", 0]);
     expect(result.kind).toBe(ResultKind.OK);
-    expect(result.outcomesOf(device.ready.handlers.load)).toEqual([]);
+    expect(result.outcomesOf(deviceReady.load)).toEqual([]);
   });
 
   it("a background handler that answers noOutcome ends with no step, and done() resolves with no outcome of it", async () => {
@@ -161,7 +168,7 @@ describe("stand-ins", () => {
 
     expect([String(stateVar(target.device)), target.device.level]).toEqual(["device.on", 0]);
     expect(result.kind).toBe(ResultKind.OK);
-    expect(result.outcomesOf(watch)).toEqual([]);
+    expect(result.outcomesOf(deviceOn.watch)).toEqual([]);
     // an answer would be a step of its own, logged as a second entry
     expect(entries.map(({ signal }) => signal)).toEqual(["switchOn{}"]);
   });

@@ -6,7 +6,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  type HandlerRef,
   ignored,
   ok,
   type Result,
@@ -66,37 +65,42 @@ describe("handler result", () => {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle, bump })
-      .variant("off", { initial: true, handlers: kind === "exit" ? { h } : {} })
-      .variant("on", { handlers: kind === "exit" ? {} : { h } })
-      .variant("broken", { handlers: { mend: { on: "enter", args: () => ({}), outcomes } } })
+      .variant("off", { initial: true })
+      .variant("on")
+      .variant("broken")
       .build();
     const next = (s: { n: number }) => light.on({ n: s.n + 1 });
-    defineFlow(light.off, {
+    const lightOff = defineFlow(light.off, {
       signals: { toggle: (s) => (failed ? StateResult.ok(next(s), light.broken(s)) : next(s)) },
+      handlers: kind === "exit" ? { h } : {},
     });
-    defineFlow(light.on, {
+    const lightOn = defineFlow(light.on, {
       signals: { bump: (s) => (failed ? StateResult.ok(next(s), light.broken(s)) : next(s)) },
+      handlers: kind === "exit" ? {} : { h },
     });
-    return light;
+    const lightBroken = defineFlow(light.broken, {
+      handlers: { mend: { on: "enter", args: () => ({}), outcomes } },
+    });
+    return { light, h: kind === "exit" ? lightOff.h : lightOn.h, mend: lightBroken.mend };
   }
   type Light = ReturnType<typeof defineLight>;
 
-  /** A target of `light` whose `h` answers by `answer` and whose mend by `mend`, its entries going to `entries`. */
+  /**
+   * A target of `light` whose `h` answers by `answer` and whose `mend` by `mendAnswer`, its entries going to `entries`.
+   */
   function make(
-    light: Light,
+    { light, h, mend }: Light,
     answer: Answer,
     entries: StateFlowLogEntry[] = [],
-    mend: Answer = (a) => a.done(),
+    mendAnswer: Answer = (a) => a.done(),
   ): Target {
-    // defineLight declares `h` on off for an exit and on on otherwise; the two variants' handlers together hold it.
-    const handlers: Readonly<Record<string, HandlerRef>> = { ...light.off.handlers, ...light.on.handlers };
     const target = { light: { n: 0 } };
     applyFlow(
       target,
       [light],
       (sm) => {
-        sm.addHandler(handlers.h, answering(answer) as never);
-        sm.addHandler(light.broken.handlers.mend, answering(mend) as never);
+        sm.addHandler(h, answering(answer) as never);
+        sm.addHandler(mend, answering(mendAnswer) as never);
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -278,90 +282,90 @@ describe("handler result", () => {
     const fan = defineState<{ n: number }>()
       .name("fan")
       .signals({ toggle })
-      .variant("off", {
-        initial: true,
-        handlers: {
-          leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), refuses: rejected("fan refuses") } },
-        },
-      })
+      .variant("off", { initial: true })
       .variant("on")
       .build();
-    defineFlow(fan.off, { signals: { toggle: (s) => fan.on(s) } });
-    return fan;
+    const fanOff = defineFlow(fan.off, {
+      signals: { toggle: (s) => fan.on(s) },
+      handlers: {
+        leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), refuses: rejected("fan refuses") } },
+      },
+    });
+    return { fan, fanOff };
   }
 
-  /**
-   * A light whose off declares the exit handlers `first` and `second`, in that order; toggle switches it on. A variant
-   * may not declare one outcome name twice, so first and second name their outcomes apart.
-   */
+  /** A light whose off declares the exit handlers `first` and `second`, in that order; toggle switches it on. */
   function defineTwoExits() {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle })
-      .variant("off", {
-        initial: true,
-        handlers: {
-          first: {
-            on: "exit",
-            args: () => ({}),
-            outcomes: {
-              passed: ok(),
-              skipped: ignored("skip"),
-              notNow: rejected("not now"),
-              lightRefuses: rejected("light refuses"),
-            },
-          },
-          second: {
-            on: "exit",
-            args: () => ({}),
-            outcomes: { fine: ok(), secondRefuses: rejected("second"), refusedToo: rejected("not now") },
-          },
-        },
-      })
-      .variant("on", {
-        handlers: {
-          light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
-          announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
-        },
-      })
+      .variant("off", { initial: true })
+      .variant("on")
       .build();
-    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
-    return light;
+    const lightOff = defineFlow(light.off, {
+      signals: { toggle: (s) => light.on({ n: s.n + 1 }) },
+      handlers: {
+        first: {
+          on: "exit",
+          args: () => ({}),
+          outcomes: {
+            passed: ok(),
+            skipped: ignored("skip"),
+            notNow: rejected("not now"),
+            lightRefuses: rejected("light refuses"),
+          },
+        },
+        second: {
+          on: "exit",
+          args: () => ({}),
+          outcomes: { passed: ok(), secondRefuses: rejected("second"), notNow: rejected("not now") },
+        },
+      },
+    });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
+        announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
+      },
+    });
+    return { light, lightOff, lightOn };
   }
   type TwoExits = ReturnType<typeof defineTwoExits>;
 
-  /** Registers `first` and `second` of `light` answering by `first` and `second`, and its enter and commit handlers
-   * answering ok. */
-  function registerExits(sm: StateManager, light: TwoExits, first: Answer, second: Answer) {
-    sm.addHandler(light.off.handlers.first, answering(first) as never);
-    sm.addHandler(light.off.handlers.second, answering(second) as never);
-    sm.addHandler(light.on.handlers.light, (_args, { answer }) => answer.lit());
-    sm.addHandler(light.on.handlers.announce, (_args, { answer }) => answer.announced());
+  /**
+   * Registers off's `first` and `second` answering by `first` and `second`, and on's enter and commit handlers
+   * answering ok.
+   */
+  function registerExits(sm: StateManager, { lightOff, lightOn }: TwoExits, first: Answer, second: Answer) {
+    sm.addHandler(lightOff.first, answering(first) as never);
+    sm.addHandler(lightOff.second, answering(second) as never);
+    sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit());
+    sm.addHandler(lightOn.announce, (_args, { answer }) => answer.announced());
   }
 
   it("every handler of the failing moment runs, of every state, and of two rejected outcomes the first is the result; the later moments, the commit and the commit handlers do not", () => {
-    const light = defineTwoExits();
-    const fan = defineFan();
+    const { light, lightOff, lightOn } = defineTwoExits();
+    const { fan, fanOff } = defineFan();
     const ran: string[] = [];
     const target = { light: { n: 0 }, fan: { n: 0 } };
     applyFlow(target, [light, fan], (sm) => {
-      sm.addHandler(light.off.handlers.first, (_args, { answer }) => {
+      sm.addHandler(lightOff.first, (_args, { answer }) => {
         ran.push("light exit 1");
         return answer.notNow();
       });
-      sm.addHandler(light.off.handlers.second, (_args, { answer }) => {
+      sm.addHandler(lightOff.second, (_args, { answer }) => {
         ran.push("light exit 2");
         return answer.secondRefuses();
       });
-      sm.addHandler(fan.off.handlers.leave, (_args, { answer }) => {
+      sm.addHandler(fanOff.leave, (_args, { answer }) => {
         ran.push("fan exit");
         return answer.left();
       });
-      sm.addHandler(light.on.handlers.light, (_args, { answer }) => {
+      sm.addHandler(lightOn.light, (_args, { answer }) => {
         ran.push("light enter");
         return answer.lit();
       });
-      sm.addHandler(light.on.handlers.announce, (_args, { answer }) => {
+      sm.addHandler(lightOn.announce, (_args, { answer }) => {
         ran.push("light commit");
         return answer.announced();
       });
@@ -385,9 +389,9 @@ describe("handler result", () => {
       ["Ignored, Rejected", (answer) => answer.skipped(), (answer) => answer.secondRefuses(), "Rejected: second"],
     ];
     for (const [label, first, second, text] of cases) {
-      const light = defineTwoExits();
+      const exits = defineTwoExits();
       const target = { light: { n: 0 } };
-      applyFlow(target, [light], (sm) => registerExits(sm, light, first, second));
+      applyFlow(target, [exits.light], (sm) => registerExits(sm, exits, first, second));
 
       const result = dispatch(target, toggle());
 
@@ -395,17 +399,17 @@ describe("handler result", () => {
       expect(String(target.light), label).toBe("light.off(n=0)");
     }
 
-    const light = defineTwoExits();
-    const fan = defineFan();
+    const exits = defineTwoExits();
+    const { fan, fanOff } = defineFan();
     const target = { light: { n: 0 }, fan: { n: 0 } };
-    applyFlow(target, [light, fan], (sm) => {
+    applyFlow(target, [exits.light, fan], (sm) => {
       // fan's handler is registered first, but light comes first in the flow, so its exit is called first.
-      sm.addHandler(fan.off.handlers.leave, (_args, { answer }) => answer.refuses());
+      sm.addHandler(fanOff.leave, (_args, { answer }) => answer.refuses());
       registerExits(
         sm,
-        light,
+        exits,
         (answer) => answer.lightRefuses(),
-        (answer) => answer.fine(),
+        (answer) => answer.passed(),
       );
     });
 
@@ -413,15 +417,15 @@ describe("handler result", () => {
   });
 
   it("the refusal names the handler that refused and the state change it refused", () => {
-    const light = defineTwoExits();
+    const exits = defineTwoExits();
     const target = { light: { n: 0 } };
     // second runs after the refusal and succeeds; its name must not replace the refusing handler's.
-    applyFlow(target, [light], (sm) =>
+    applyFlow(target, [exits.light], (sm) =>
       registerExits(
         sm,
-        light,
+        exits,
         (answer) => answer.notNow(),
-        (answer) => answer.fine(),
+        (answer) => answer.passed(),
       ),
     );
 
@@ -433,20 +437,20 @@ describe("handler result", () => {
   });
 
   it("of two refusals with one reason, the result names the first handler, and each answer, frozen, records its own handler and outcome", () => {
-    const light = defineTwoExits();
+    const exits = defineTwoExits();
     const answered: object[] = [];
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) =>
+    applyFlow(target, [exits.light], (sm) =>
       registerExits(
         sm,
-        light,
+        exits,
         (answer) => {
           const outcome = answer.notNow();
           answered.push(outcome);
           return outcome;
         },
         (answer) => {
-          const outcome = answer.refusedToo();
+          const outcome = answer.notNow();
           answered.push(outcome);
           return outcome;
         },
@@ -461,7 +465,7 @@ describe("handler result", () => {
     expect(answered.map((outcome) => Object.isFrozen(outcome))).toEqual([true, true]);
     expect(answered).toEqual([
       expect.objectContaining({ handler: "light.off.first", name: "notNow", kind: "rejected", reason: "not now" }),
-      expect.objectContaining({ handler: "light.off.second", name: "refusedToo", kind: "rejected", reason: "not now" }),
+      expect.objectContaining({ handler: "light.off.second", name: "notNow", kind: "rejected", reason: "not now" }),
     ]);
   });
 
@@ -470,13 +474,14 @@ describe("handler result", () => {
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ignored("already lit") } } },
-      })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ignored("already lit") } } },
+    });
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(light.on.handlers.light, (_args, { answer }) => answer.lit()));
+    applyFlow(target, [light], (sm) => sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit()));
 
     expect(dispatch(target, toggle()).kind).toBe(ResultKind.OK);
     expect(String(target.light)).toBe("light.on(n=1)");
@@ -489,12 +494,15 @@ describe("handler result", () => {
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
-      .variant("on", { handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } } })
+      .variant("on")
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } },
+    });
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(light.on.handlers.announce, answering(answer) as never), {
+    applyFlow(target, [light], (sm) => sm.addHandler(lightOn.announce, answering(answer) as never), {
       logHandlers: [(entry) => entries.push(entry)],
     });
 
@@ -517,12 +525,19 @@ describe("handler result", () => {
     /** What stands in for a declared handler: untyped, as replaceHandlers takes it. */
     type StandIn = (args: object, tools: object) => unknown;
 
-    /** A target of `light` whose `h` is `h` and whose mend is `mend`, its entries going to `entries`. The stand-ins stay
-     * in force for the target's life, which is its case's. */
-    function makeStandIns(light: Light, h: StandIn, mend: StandIn, entries: StateFlowLogEntry[] = []): Target {
+    /**
+     * A target of `light` whose `h` is `hStandIn` and whose `mend` is `mendStandIn`, its entries going to `entries`. The
+     * stand-ins stay in force for the target's life, which is its case's.
+     */
+    function makeStandIns(
+      { light, mend }: Light,
+      hStandIn: StandIn,
+      mendStandIn: StandIn,
+      entries: StateFlowLogEntry[] = [],
+    ): Target {
       const target = { light: { n: 0 } };
       applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-      replaceHandlers(target, (handler) => (handler === light.broken.handlers.mend ? mend : h));
+      replaceHandlers(target, (handler) => (handler === mend ? mendStandIn : hStandIn));
       return target as unknown as Target;
     }
 
@@ -622,9 +637,12 @@ describe("handler result", () => {
         .name("light")
         .signals({ toggle })
         .variant("off", { initial: true })
-        .variant("on", { handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } } })
+        .variant("on")
         .build();
       defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+      defineFlow(light.on, {
+        handlers: { announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } } },
+      });
       const entries: StateFlowLogEntry[] = [];
       const target = { light: { n: 0 } };
       applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });

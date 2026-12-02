@@ -10,7 +10,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type Items,
   ignored,
   lock,
@@ -26,10 +25,11 @@ import {
 import errorCodes from "../error-codes.json";
 
 /**
- * The call: a variant declares a handler `on: "call"` with `args: passedByCaller<A>()`, and a row of the variant answers
- * `StateResult.call(ref, args)`. The node keeps its instance; the call runs in the step, after the enter handlers, with
- * the arguments the row passed and the step's AbortSignal. Its outcomes carry no data, so it folds nothing; a rejected
- * one refuses the step. Definitions are made inside each test, because defineFlow binds once per variant.
+ * The call: a variant's defineFlow declares a handler `on: "call"` with `args: passedByCaller<A>()`, and a row of the
+ * variant answers `StateResult.call(name, args)` with the handler's name. The node keeps its instance; the call runs in
+ * the step, after the enter handlers, with the arguments the row passed and the step's AbortSignal. Its outcomes carry
+ * no data, so it folds nothing; a rejected one refuses the step. Definitions are made inside each test, because
+ * defineFlow binds once per variant.
  */
 describe("the call", () => {
   const tick = defineSignal("tick");
@@ -41,36 +41,34 @@ describe("the call", () => {
   const variantOf = (instance: object): string => String(stateVar(instance));
   const suffix = (code: string): string => ` [${code}] ${(errorCodes as Record<string, { fix: string }>)[code].fix}`;
 
-  /** A state `name` whose live variant declares the call beep, which its tick row asks for with the node's id. */
+  /** A state `name` whose live variant declares the call beep, which its tick row asks for by name with the node's id. */
   function defineCaller<N extends string>(name: N) {
     const caller = defineState<{ id: string }>()
       .name(name)
       .signals({ tick })
-      .variant("live", {
-        initial: true,
-        handlers: {
-          beep: {
-            on: "call",
-            args: passedByCaller<{ id: string }>(),
-            outcomes: { beeped: ok(), quiet: ignored("nothing to send"), refused: rejected("no route") },
-          },
-        },
-      })
+      .variant("live", { initial: true })
       .build();
-    defineFlow(caller.live, { signals: { tick: (s) => StateResult.call(caller.live.handlers.beep, { id: s.id }) } });
-    return caller;
+    const callerLive = defineFlow(caller.live, {
+      signals: { tick: (s) => StateResult.call("beep", { id: s.id }) },
+      handlers: {
+        beep: {
+          on: "call",
+          args: passedByCaller<{ id: string }>(),
+          outcomes: { beeped: ok(), quiet: ignored("nothing to send"), refused: rejected("no route") },
+        },
+      },
+    });
+    return { caller, callerLive };
   }
 
   /** A lamp: tick and switchOn move off to on, naming broken its failed; on's enter handler light answers lit, whose
-   * level on's row folds; broken keeps the name of the outcome that refused the step. */
+   * level its row folds; broken keeps the name of the outcome that refused the step. */
   function defineLamp() {
     const lamp = defineState<{ level: number; outcome: string | null }>()
       .name("lamp")
       .signals({ tick, switchOn })
       .variant("off", { initial: true })
-      .variant("on", {
-        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok<{ level: number }>() } } },
-      })
+      .variant("on")
       .variant("broken")
       .build();
     defineFlow(lamp.off, {
@@ -79,9 +77,17 @@ describe("the call", () => {
         switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)),
       },
     });
-    defineFlow(lamp.on, { outcomes: { lit: (l, { level }) => ({ ...l, level }) } });
-    defineFlow(lamp.broken, { outcomes: { [FAILURE]: (l, { outcome }) => ({ ...l, outcome: outcome ?? null }) } });
-    return lamp;
+    const lampOn = defineFlow(lamp.on, {
+      handlers: {
+        light: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { lit: ok<{ level: number }>().row((l, { level }) => ({ ...l, level })) },
+        },
+      },
+    });
+    defineFlow(lamp.broken, { failure: (l, { outcome }) => ({ ...l, outcome: outcome ?? null }) });
+    return { lamp, lampOn };
   }
 
   function apply<T extends object>(target: T, states: object[], setup: (sm: StateManager) => void) {
@@ -91,11 +97,11 @@ describe("the call", () => {
   }
 
   it("a call leaves its node as it is, and runs in the step with the arguments its row passed and the step's AbortSignal", () => {
-    const socket = defineCaller("socket");
+    const { caller, callerLive } = defineCaller("socket");
     const target = { socket: { id: "s1" } };
     const seen: Array<[unknown, AbortSignal]> = [];
-    apply(target, [socket], (sm) => {
-      sm.addHandler(socket.live.handlers.beep, (args, { answer, signal }) => {
+    apply(target, [caller], (sm) => {
+      sm.addHandler(callerLive.beep, (args, { answer, signal }) => {
         seen.push([args, signal]);
         return answer.beeped();
       });
@@ -110,10 +116,10 @@ describe("the call", () => {
   });
 
   it("a dispatch whose answers are calls only is OK, and its step commits nothing", async () => {
-    const socket = defineCaller("socket");
+    const { caller, callerLive } = defineCaller("socket");
     const target = { socket: { id: "s1" } };
-    const entries = apply(target, [socket], (sm) => {
-      sm.addHandler(socket.live.handlers.beep, (_args, { answer }) => answer.beeped());
+    const entries = apply(target, [caller], (sm) => {
+      sm.addHandler(callerLive.beep, (_args, { answer }) => answer.beeped());
     });
 
     expect(dispatch(target, tick()).kind).toBe(ResultKind.OK);
@@ -123,27 +129,25 @@ describe("the call", () => {
   });
 
   it("the calls run after the step's enter handlers, in the order the rows answered: pre-order, the states in the flow's order", () => {
-    const bell = defineCaller("bell");
-    const room = defineState<{ bells: Items<typeof bell> }>()
+    const { caller, callerLive } = defineCaller("bell");
+    const room = defineState<{ bells: Items<typeof caller> }>()
       .name("room")
-      .holds({ bells: bell })
+      .holds({ bells: caller })
       .variant("quiet", { initial: true })
       .build();
-    // A variant with no signals and no results has rows only for FAILURE, which are required.
-    defineFlow(room.quiet, { outcomes: { [FAILURE]: (r) => r } });
-    const lamp = defineLamp();
-    const bells = bell
+    const { lamp, lampOn } = defineLamp();
+    const bells = caller
       .items()
-      .with("a", bell.live({ id: "a" }))
-      .with("b", bell.live({ id: "b" }));
+      .with("a", caller.live({ id: "a" }))
+      .with("b", caller.live({ id: "b" }));
     const target = { room: { bells }, lamp: { level: 0, outcome: null } };
     const order: string[] = [];
     apply(target, [room, lamp], (sm) => {
-      sm.addHandler(bell.live.handlers.beep, ({ id }, { answer }) => {
+      sm.addHandler(callerLive.beep, ({ id }, { answer }) => {
         order.push(`beep ${id}`);
         return answer.beeped();
       });
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => {
+      sm.addHandler(lampOn.light, (_args, { answer }) => {
         order.push("light");
         return answer.lit({ level: 1 });
       });
@@ -156,10 +160,10 @@ describe("the call", () => {
   });
 
   it("a call's outcome folds nowhere: it is logged as a call's handler result, told to the taps, and reported by outcomesOf", async () => {
-    const socket = defineCaller("socket");
+    const { caller, callerLive } = defineCaller("socket");
     const target = { socket: { id: "s1" } };
-    const entries = apply(target, [socket], (sm) => {
-      sm.addHandler(socket.live.handlers.beep, (_args, { answer }) => answer.quiet());
+    const entries = apply(target, [caller], (sm) => {
+      sm.addHandler(callerLive.beep, (_args, { answer }) => answer.quiet());
     });
     const told: Array<[string, string, string]> = [];
     const removeTap = addFlowTap({
@@ -173,7 +177,7 @@ describe("the call", () => {
     const result = dispatch(target, tick());
     removeTap();
 
-    expect(result.outcomesOf(socket.live.handlers.beep)).toEqual([
+    expect(result.outcomesOf(callerLive.beep)).toEqual([
       {
         handler: "socket.live.beep",
         path: "socket",
@@ -190,14 +194,14 @@ describe("the call", () => {
     ]);
   });
 
-  it("a rejected call refuses the step and runs once: its node stays, the lamp, whose answer named broken as its failed, goes there, and the failed step's FAILURE gets the outcome's name", () => {
-    const lamp = defineLamp();
-    const socket = defineCaller("socket");
+  it("a rejected call refuses the step and runs once: its node stays, the lamp, whose answer named broken as its failed, goes there, and the failed step's failure row gets the outcome's name", () => {
+    const { lamp, lampOn } = defineLamp();
+    const { caller, callerLive } = defineCaller("socket");
     const target = { lamp: { level: 0, outcome: null }, socket: { id: "s1" } };
     const signals: AbortSignal[] = [];
-    apply(target, [lamp, socket], (sm) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit({ level: 1 }));
-      sm.addHandler(socket.live.handlers.beep, (_args, { answer, signal }) => {
+    apply(target, [lamp, caller], (sm) => {
+      sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
+      sm.addHandler(callerLive.beep, (_args, { answer, signal }) => {
         signals.push(signal);
         return answer.refused();
       });
@@ -214,22 +218,21 @@ describe("the call", () => {
   });
 
   it("a call's outcome carries commit delegates: they run once its step commits, in the order of the calls, and a step that another call refuses drops them", () => {
-    const bell = defineCaller("bell");
-    const room = defineState<{ bells: Items<typeof bell> }>()
+    const { caller, callerLive } = defineCaller("bell");
+    const room = defineState<{ bells: Items<typeof caller> }>()
       .name("room")
-      .holds({ bells: bell })
+      .holds({ bells: caller })
       .variant("quiet", { initial: true })
       .build();
-    defineFlow(room.quiet, { outcomes: { [FAILURE]: (r) => r } });
-    const bells = bell
+    const bells = caller
       .items()
-      .with("a", bell.live({ id: "a" }))
-      .with("b", bell.live({ id: "b" }));
+      .with("a", caller.live({ id: "a" }))
+      .with("b", caller.live({ id: "b" }));
     const target = { room: { bells } };
     const ran: string[] = [];
     let bRefuses = true;
     apply(target, [room], (sm) => {
-      sm.addHandler(bell.live.handlers.beep, ({ id }, { answer }) =>
+      sm.addHandler(callerLive.beep, ({ id }, { answer }) =>
         id === "b" && bRefuses ? answer.refused() : answer.beeped().onCommit(() => ran.push(id)),
       );
     });
@@ -243,24 +246,27 @@ describe("the call", () => {
   });
 
   it("a row of another state's outcome that answers a call is an Error that refuses the step (SF056)", () => {
-    const lamp = defineLamp();
+    const { lamp, lampOn } = defineLamp();
     const socket = defineState<{ id: string }>()
       .name("socket")
       .signals({ tick })
-      .variant("live", {
-        initial: true,
-        handlers: { beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok() } } },
-      })
+      .variant("live", { initial: true })
       .build();
-    // The lamp's lit is a result of the flow, which this row takes.
-    defineFlow(socket.live, {
-      outcomes: { lit: (s, _lit: { level: number }) => StateResult.call(socket.live.handlers.beep, { id: s.id }) },
+    const socketLive = defineFlow(socket.live, {
+      handlers: { beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok() } } },
+      takes: [
+        {
+          from: () => [lampOn.light],
+          // Cast: the type of a row that takes another state's outcome refuses a call, as the engine does.
+          rows: { lit: (s) => StateResult.call("beep", { id: s.id }) as StateResult },
+        },
+      ],
     });
     const target = { lamp: { level: 0, outcome: null }, socket: { id: "s1" } };
     let beeped = false;
     apply(target, [lamp, socket], (sm) => {
-      sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lit({ level: 1 }));
-      sm.addHandler(socket.live.handlers.beep, (_args, { answer }) => {
+      sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
+      sm.addHandler(socketLive.beep, (_args, { answer }) => {
         beeped = true;
         return answer.beeped();
       });
@@ -281,22 +287,24 @@ describe("the call", () => {
       .name("socket")
       .signals({ tick })
       .variant("idle", { initial: true })
-      .variant("live", {
-        handlers: {
-          listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } },
-          beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok() } },
-        },
-      })
+      .variant("live")
       .build();
     defineFlow(socket.idle, { signals: { tick: (s) => socket.live(s) } });
-    defineFlow(socket.live, {
-      outcomes: { heard: (s) => StateResult.call(socket.live.handlers.beep, { id: s.id }) },
+    const socketLive = defineFlow(socket.live, {
+      handlers: {
+        listen: {
+          on: "background",
+          args: () => ({}),
+          outcomes: { heard: ok().row((s) => StateResult.call("beep", { id: s.id })) },
+        },
+        beep: { on: "call", args: passedByCaller<{ id: string }>(), outcomes: { beeped: ok() } },
+      },
     });
     const target = { socket: { id: "s1" } };
     const beeped: unknown[] = [];
     apply(target, [socket], (sm) => {
-      sm.addHandler(socket.live.handlers.listen, async (_args, { answer }) => answer.heard());
-      sm.addHandler(socket.live.handlers.beep, (args, { answer }) => {
+      sm.addHandler(socketLive.listen, async (_args, { answer }) => answer.heard());
+      sm.addHandler(socketLive.beep, (args, { answer }) => {
         beeped.push(args);
         return answer.beeped();
       });
@@ -314,13 +322,8 @@ describe("the call", () => {
       .name("job")
       .signals({ tick, hold })
       .variant("idle", { initial: true })
-      .variant("waiting", {
-        handlers: { beep: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { beeped: ok() } } },
-      })
-      .variant("done", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("waiting")
+      .variant("done", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, {
@@ -328,21 +331,26 @@ describe("the call", () => {
         hold: (s) => StateResult.transition(job.done(s), job.waiting(s), job.failed(s), { timeoutMs: 10_000 }),
       },
     });
-    defineFlow(job.waiting, { signals: { tick: (s) => StateResult.call(job.waiting.handlers.beep, { n: s.n }) } });
-    defineFlow(job.done, {});
+    const jobWaiting = defineFlow(job.waiting, {
+      signals: { tick: (s) => StateResult.call("beep", { n: s.n }) },
+      handlers: { beep: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { beeped: ok() } } },
+    });
+    const jobDone = defineFlow(job.done, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     defineFlow(job.failed, {});
     let finish: () => void = () => {};
     const target = { job: { n: 0 } };
     let beeped = false;
     apply(target, [job], (sm) => {
       sm.addHandler(
-        job.done.handlers.work,
+        jobDone.work,
         (_args, { answer }) =>
           new Promise((resolve) => {
             finish = () => resolve(answer.worked());
           }),
       );
-      sm.addHandler(job.waiting.handlers.beep, (_args, { answer }) => {
+      sm.addHandler(jobWaiting.beep, (_args, { answer }) => {
         beeped = true;
         return answer.beeped();
       });
@@ -366,13 +374,8 @@ describe("the call", () => {
       .name("job")
       .signals({ tick, hold })
       .variant("idle", { initial: true })
-      .variant("waiting", {
-        handlers: { beep: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { beeped: ok() } } },
-      })
-      .variant("done", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
-      })
+      .variant("waiting")
+      .variant("done", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, {
@@ -380,8 +383,13 @@ describe("the call", () => {
         hold: (s) => StateResult.transition(job.done(s), job.waiting(s), job.failed(s), { timeoutMs: 10_000 }),
       },
     });
-    defineFlow(job.waiting, { signals: { tick: (s) => StateResult.call(job.waiting.handlers.beep, { n: s.n }) } });
-    defineFlow(job.done, {});
+    const jobWaiting = defineFlow(job.waiting, {
+      signals: { tick: (s) => StateResult.call("beep", { n: s.n }) },
+      handlers: { beep: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { beeped: ok() } } },
+    });
+    const jobDone = defineFlow(job.done, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     defineFlow(job.failed, {});
     const meter = defineState<{ n: number }>()
       .name("meter")
@@ -396,13 +404,13 @@ describe("the call", () => {
     apply(target, [job, meter], (sm) => {
       // The work ends when its transition is aborted.
       sm.addHandler(
-        job.done.handlers.work,
+        jobDone.work,
         (_args, { signal }) =>
           new Promise((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason));
           }),
       );
-      sm.addHandler(job.waiting.handlers.beep, (args, { answer }) => {
+      sm.addHandler(jobWaiting.beep, (args, { answer }) => {
         beeped.push(args);
         return answer.beeped();
       });
@@ -419,6 +427,7 @@ describe("the call", () => {
     await send[Symbol.asyncDispose]();
   });
 
+  // The fixture declares its handlers in the variants' options and asks for a call by the handler's ref.
   it("the compile fixture fails exactly on its marked lines: outcomes with data, a promise or data from the implementation, undeclared arguments, a call of another variant, a handler that is no call, a builder on a call, and passedByCaller on another moment", () => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
     const file = join(repo, "src/.tests/fixtures/call-typing.ts");
