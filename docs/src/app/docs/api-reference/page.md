@@ -2193,7 +2193,8 @@ of them. Make them after the product is built and before its first send. A later
 target replaces them: their scripts and their dispose then do nothing. Each dummy records each call and answers as the
 test scripts it:
 - `answer(handler, script)`: from now on `handler` answers what `script` picks with its outcome factories; a
-  transition or a background handler answers it without waiting for the test.
+  transition or a background handler answers it without waiting for the test, and its script may be async: the dummy
+  answers once the script's promise settles.
 - Unscripted, a handler that answers at once (enter, update, exit, call, commit) answers `noOutcome`: the step goes
   on, and the result records no outcome of it. A transition or a background handler leaves its call open until the
   test resolves it.

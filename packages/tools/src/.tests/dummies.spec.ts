@@ -5,6 +5,7 @@ import {
   defineSignal,
   defineState,
   dispatch,
+  type HandlerRef,
   type InstanceOf,
   ignored,
   isIn,
@@ -14,7 +15,7 @@ import {
   rejected,
   StateResult,
 } from "@state-flow/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   microphoneLive,
   microphoneSignals,
@@ -129,6 +130,38 @@ describe("dummies", () => {
 
     expect([isIn(k.kettle, "cold"), k.kettle.temp]).toEqual([true, 30]);
     expect(world.pending(cool)).toEqual([]);
+  });
+
+  it("an async script of a transition handler answers once what it awaits has ended: a second kettle's boil", async () => {
+    const first = kettleOn();
+    const second = kettleOn();
+    using world = dummies(first);
+    using other = dummies(second);
+    world.answer(boil, async (_args, answer) => {
+      await dispatch(second, signals.boil()).done();
+      return answer.boiled({ temp: second.kettle.temp });
+    });
+    world.answer(cool, ({ temp }, answer) => answer.cooled({ temp }));
+    other.answer(cool, ({ temp }, answer) => answer.cooled({ temp }));
+
+    const boiling = dispatch(first, signals.boil());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The first kettle's boil waits for the second's, whose call is open.
+    expect([isIn(first.kettle, "heating"), isIn(second.kettle, "heating")]).toEqual([true, true]);
+
+    other.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 90 }));
+    await boiling.done();
+
+    expect([second.kettle.temp, first.kettle.temp]).toEqual([90, 90]);
+  });
+
+  it("a script may return a promise where an implementation may: at a transition or a background handler, not at an enter handler", () => {
+    using world = dummies(kettleOn());
+    type Returned<R extends HandlerRef> = ReturnType<Parameters<typeof world.answer<R>>[1]>;
+
+    expectTypeOf<Promise<never>>().toMatchTypeOf<Returned<typeof boil>>();
+    expectTypeOf<Promise<never>>().toMatchTypeOf<Returned<typeof cool>>();
+    expectTypeOf<Promise<never>>().not.toMatchTypeOf<Returned<typeof beep>>();
   });
 
   it("resolving a call a second time changes nothing, and the calls still open stay listed", async () => {

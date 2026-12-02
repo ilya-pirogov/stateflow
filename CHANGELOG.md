@@ -115,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The tools: a dummy's script for a transition or a background handler may be async,
+  `world.answer(handler, async (args, answer) => { await other.load(); return answer.loaded(); })`. The run time
+  awaited such a script already; its type refused it.
 - A declared event's payload decided before `disposeFlow` reaches its listeners, as an event due before it fired in
   2.0. 2.1.0 dropped it.
 - A product that emits declarations compiles a file that exports a state. The entry now exports the types a state's

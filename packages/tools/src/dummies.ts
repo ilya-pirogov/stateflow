@@ -43,15 +43,20 @@ interface OpenCall<R extends HandlerRef> {
  *   goes on, and its result records no outcome of the handler (see noOutcome).
  * - Unscripted, at a moment that waits (transition, background), it leaves its call open until the test resolves it
  *   (`pending`), or a walk answers it: by a move, or at once when the engine aborts it.
- * - Scripted, at either, it answers what the script picks, at once.
+ * - Scripted, at either, it answers what the script picks.
  * - A script that throws is a handler that threw. The engine checks an answer as it checks an implementation's.
  */
 export interface Dummies extends Disposable {
   /**
    * From now on `handler` answers what `script` picks with its outcome factories. A transition or a background handler
    * then answers without waiting for the test, so `pending` does not list its call.
+   * - The script returns the answer, or whatever an implementation of the handler may return: for a transition or a
+   *   background handler a promise of the answer, which the dummy answers once it settles.
    */
-  answer<R extends HandlerRef>(handler: R, script: (args: ArgsOf<R>, answer: Answers<R>) => AnswerOf<R>): void;
+  answer<R extends HandlerRef>(
+    handler: R,
+    script: (args: ArgsOf<R>, answer: Answers<R>) => AnswerOf<R> | ReturnType<Implementation<R>>,
+  ): void;
   /**
    * A copy, as of now, of the calls of `handler` that are open, oldest first. A call stays listed until it is resolved,
    * also after its transition or its background run ended (a timeout, an abort, leaving the variant). Resolving it
