@@ -30,20 +30,25 @@ const printer = defineState<{ pages: number; jammedAt: number | null; reason: st
   .name("printer")
   .signals(printerSignals)
   .variant("idle", { initial: true })
-  .variant("printing", {
-    handlers: {
-      feed: {
-        on: "enter",
-        args: (p) => ({ pages: p.pages }),
-        outcomes: {
-          fed: ok("the paper is in"),
-          jammed: rejected<{ sheet: number }>("the paper jammed"),
-        },
-      },
-    },
-  })
+  .variant("printing")
   .variant("jammed")
   .build();
+
+/** What a jam carries: the sheet it jammed at. */
+type Jam = { sheet: number };
+
+const printerPrinting = defineFlow(printer.printing, {
+  handlers: {
+    feed: {
+      on: "enter",
+      args: (p) => ({ pages: p.pages }),
+      outcomes: {
+        fed: ok("the paper is in"),
+        jammed: rejected<Jam>("the paper jammed"),
+      },
+    },
+  },
+});
 
 defineFlow(printer.idle, {
   signals: {
@@ -63,23 +68,23 @@ throw, refuses the step: the other handlers of its moment still run, no handler 
 updates, enters and calls run in that order), and the step's
 AbortSignal aborts, so the handlers that made something release it. Without a failed, nothing commits and the result
 is the refusal. With one, `StateResult.ok(next, failed)`, the node goes to its failed in the same send, and the failed
-variant's `FAILURE` row gets what led there: the kind (`rejected` here), the outcome's reason, its name and its data.
+variant's `failure` row gets what led there: the kind (`rejected` here), the outcome's reason, the id of its handler,
+its name and its data.
 
 ```typescript
 defineFlow(printer.jammed, {
-  outcomes: {
-    // FAILURE's data is typed loosely, since any refusal may lead here; the row tells it by the outcome's name.
-    [FAILURE]: (p, { reason, outcome, data }) => ({
-      ...p,
-      reason: reason ?? null,
-      jammedAt: outcome === "jammed" ? (data as { sheet: number }).sheet : null,
-    }),
-  },
+  // The failure's data is typed loosely, since any refusal may lead here; the row tells it by the outcome's name and
+  // casts it to the type the declaration names.
+  failure: (p, { reason, outcome, data }) => ({
+    ...p,
+    reason: reason ?? null,
+    jammedAt: outcome === "jammed" ? (data as Jam).sheet : null,
+  }),
 });
 
 const office = { printer: { pages: 0, jammedAt: null, reason: null } };
 applyFlow(office, [printer], (sm) => {
-  sm.addHandler(printer.printing.handlers.feed, ({ pages }, { answer }) => answer.jammed({ sheet: Math.min(pages, 3) }));
+  sm.addHandler(printerPrinting.feed, ({ pages }, { answer }) => answer.jammed({ sheet: Math.min(pages, 3) }));
 });
 
 // The results are read with the printer's state, once the lock is let go.
@@ -112,7 +117,7 @@ The rules of the step into failed:
 
 A transition's work runs with the lock held, after its temp committed. The first rejected outcome or throw of its
 handlers ends the transition at once at its failed, whatever the others answer; their signal aborts with a
-`TransitionAborted` of kind `failed`, and `done()` resolves to the refusal. The failed's `FAILURE` row gets the
+`TransitionAborted` of kind `failed`, and `done()` resolves to the refusal. The failed's `failure` row gets the
 outcome's name and data as a step's refusal gives them, kind `error` for a throw, and kind `timeout` when the work
 outlasts `timeoutMs`.
 
@@ -126,19 +131,7 @@ const report = defineState<{ retryable: boolean | null; reason: string | null }>
   .signals(reportSignals)
   .variant("draft", { initial: true })
   .variant("submitting", { transitional: true })
-  .variant("submitted", {
-    async: true,
-    handlers: {
-      upload: {
-        on: "transition",
-        args: () => ({}),
-        outcomes: {
-          stored: ok("the server stored the report"),
-          refused: rejected<{ status: number }>("the server refused the report"),
-        },
-      },
-    },
-  })
+  .variant("submitted", { async: true })
   .variant("unsent")
   .build();
 
@@ -148,20 +141,33 @@ defineFlow(report.draft, {
       StateResult.transition(report.submitted(r), report.submitting(r), report.unsent(r), { timeoutMs: 1000 }),
   },
 });
-defineFlow(report.unsent, {
-  outcomes: {
-    // A row decides from the data and the kind, never from the reason's text.
-    [FAILURE]: (r, { kind, reason, outcome, data }) => ({
-      retryable: kind === "timeout" || (outcome === "refused" && (data as { status: number }).status >= 500),
-      reason: reason ?? null,
-    }),
+/** What the server's refusal carries: its HTTP status. */
+type Refusal = { status: number };
+
+const reportSubmitted = defineFlow(report.submitted, {
+  handlers: {
+    upload: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: {
+        stored: ok("the server stored the report"),
+        refused: rejected<Refusal>("the server refused the report"),
+      },
+    },
   },
+});
+defineFlow(report.unsent, {
+  // A row decides from the data and the kind, never from the reason's text.
+  failure: (r, { kind, reason, outcome, data }) => ({
+    retryable: kind === "timeout" || (outcome === "refused" && (data as Refusal).status >= 500),
+    reason: reason ?? null,
+  }),
 });
 
 /** A report on `clock`, whose upload is `upload`. */
-function newReport(clock: TestClock, upload: Implementation<typeof report.submitted.handlers.upload>) {
+function newReport(clock: TestClock, upload: Implementation<typeof reportSubmitted.upload>) {
   const target = { report: { retryable: null, reason: null } };
-  applyFlow(target, [report], (sm) => sm.addHandler(report.submitted.handlers.upload, upload), { timers: clock });
+  applyFlow(target, [report], (sm) => sm.addHandler(reportSubmitted.upload, upload), { timers: clock });
   return target;
 }
 
@@ -194,12 +200,12 @@ silentReport.report.retryable; // true
 
 ## A Background Handler Refuses
 
-A background handler runs with the lock free, and its answer is a message of its own, decided by its variant's row of
-the outcome's name as a signal's row decides. A rejected outcome is no exception: it refuses nothing by itself, and
-its row says what it means: the node may go back, fail, try again or stay. A rejected outcome or one that carries data
-must have a row, since only a row can say what a refusal means for the state or put data into props; the type of
-`defineFlow` asks for it. Its reason stays on its record (`outcomesOf`), while the
-reason of an outcome that refuses a step or a transition is also the message of the refused result.
+A background handler runs with the lock free, and its answer is a message of its own, decided by the outcome's row as
+a signal's row decides. A rejected outcome is no exception: it refuses nothing by itself, and its row says what it
+means: the node may go back, fail, try again or stay. A rejected outcome or one that carries data must have a row,
+since only a row can say what a refusal means for the state or put data into props; the type of `defineFlow` asks for
+it. Its reason stays on its record (`outcomesOf`), while the reason of an outcome that refuses a step or a transition
+is also the message of the refused result.
 
 ```typescript
 type Conn = { [Symbol.dispose](): void };
@@ -210,35 +216,33 @@ const link = defineState<{ conn: DisposableBox<Conn> | null; reason: string | nu
   .name("link")
   .signals(linkSignals)
   .variant("closed", { initial: true })
-  .variant("opening", {
-    handlers: {
-      connect: {
-        on: "background",
-        args: () => ({}),
-        outcomes: {
-          connected: ok<{ conn: DisposableBox<Conn> }>("the connection is open"),
-          refused: rejected<{ status: number }>("the server refused the connection"),
-          slow: timedOut(5000),
-        },
-      },
-    },
-  })
+  .variant("opening")
   .variant("open")
   .build();
 
 defineFlow(link.closed, { signals: { open: (l) => link.opening({ ...l, reason: null }) } });
-defineFlow(link.opening, {
+const linkOpening = defineFlow(link.opening, {
   signals: { close: (l) => link.closed(l) },
-  // connect's outcomes, each a step of its own
-  outcomes: {
-    connected: (l, { conn }) => link.open({ ...l, conn }),
-    refused: (l, { status }) => link.closed({ ...l, reason: `the server answered ${status}` }),
-    slow: (l) => link.closed({ ...l, reason: "the server did not answer" }),
+  handlers: {
+    // Each outcome is a step of its own, which its row decides.
+    connect: {
+      on: "background",
+      args: () => ({}),
+      outcomes: {
+        connected: ok<{ conn: DisposableBox<Conn> }>("the connection is open").row((l, { conn }) =>
+          link.open({ ...l, conn }),
+        ),
+        refused: rejected<{ status: number }>("the server refused the connection").row((l, { status }) =>
+          link.closed({ ...l, reason: `the server answered ${status}` }),
+        ),
+        slow: timedOut(5000).row((l) => link.closed({ ...l, reason: "the server did not answer" })),
+      },
+    },
   },
 });
 defineFlow(link.open, { signals: { close: (l) => link.closed({ ...l, conn: null }) } });
 
-const { connect } = link.opening.handlers;
+const { connect } = linkOpening;
 
 /** A link on `clock` with no real handler: the test's dummies answer for connect. */
 function newLink(clock: TestClock): { link: InstanceOf<typeof link> } {
@@ -264,7 +268,7 @@ The record of the refusal is on the result its `done()` resolves to.
 A throw is no outcome, so no row takes it, and what it does follows the moment:
 
 - **Inside a step** (`enter`, `update`, `exit`, `call`, an arguments builder): the step is refused as by a rejected
-  outcome, and the result is an Error; the failed's `FAILURE` is of kind `error`, with the Error.
+  outcome, and the result is an Error; the failed's `failure` row gets kind `error`, with the Error.
 - **A transition handler's**: the transition ends at its failed, as the report above shows.
 - **A commit handler's**: logged as its result; the step it follows committed already.
 - **A background handler's**: nothing folds and the node stays where it is; the `done()` of the send that started it
@@ -312,7 +316,7 @@ String(stateVar(dropping.link)); // "link.closed"
 ## Timed Out
 
 - **A transition** ends at its failed when its work outlasts `timeoutMs`: the result is an Error whose error is a
-  `TransitionAborted` of kind `timeout`, the failed's `FAILURE` is of kind `timeout`, and the work's signal aborts.
+  `TransitionAborted` of kind `timeout`, the failed's `failure` row gets kind `timeout`, and the work's signal aborts.
 - **A background handler** declares `timedOut(ms)` among its outcomes; no other handler can, and `ms` takes what a
   transition's `timeoutMs` takes (SF076). When it has not answered within `ms` of its start, the engine answers that
   outcome for it, of kind rejected with no data, and its row decides as for any outcome; the handler's signal aborts

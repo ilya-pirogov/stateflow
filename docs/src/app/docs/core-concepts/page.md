@@ -13,9 +13,10 @@ _The snippets share one setup. Names such as `upload` or `showError` stand for t
 
 A message reaches a target: a signal the application sends, or a fact the world reports. The rows of the variants
 the target is in decide, purely and synchronously, what each node becomes, and where it lands when entering fails.
-Each variant declares its handlers: when each runs, what it is given and the outcomes it may answer. A handler makes
-an effect and answers one of its outcomes; it never chooses a state. Data reaches props in two ways: from the caller
-in a message's payload, and from the world in an outcome's data, which a row folds into props. A state also declares
+Each variant's flow declares its handlers: when each runs, what it is given and the outcomes it may answer, each with
+its row where its moment gives it one. A handler makes an effect and answers one of its outcomes; it never chooses a state. Data reaches props in
+two ways: from the caller in a message's payload, and from the world in an outcome's data, which a row folds into
+props. A state also declares
 its events, which the application hears once a whole operation committed. With every handler stood in by a dummy,
 the whole logic runs and is tested before any real handler exists.
 
@@ -27,8 +28,9 @@ the whole logic runs and is tested before any real handler exists.
   the rows decided commits, all at once. A step a handler refuses commits nothing, or the failed its row named.
 - The **lock** lets one sender at a time send to a target, in the order `lock()` was called; the steps of its sends
   run while it holds it. A declared transition keeps the target locked until it ends.
-- A **handler** is declared by its variant, with its moment, its arguments and its outcomes, and implemented apart,
-  by its name. A step runs its handlers by moment: exits, then updates, then enters, then calls.
+- A **handler** is declared in its variant's `defineFlow`, with its moment, its arguments and its outcomes, and
+  implemented apart, by the ref `defineFlow` returns. A step runs its handlers by moment: exits, then updates, then
+  enters, then calls.
 - The engine's own messages call a row a *reducer*: "no reducer for play in playback.playing".
 
 ## Signals and Facts
@@ -61,8 +63,7 @@ does not compile.
 ## States
 
 A state is a set of named variants over one props type. Every instance is a deep-frozen snapshot, and a live
-resource goes in a `Box` (see [Live Resources](#live-resources)). A variant declares the handlers it runs, and the
-state declares its events:
+resource goes in a `Box` (see [Live Resources](#live-resources)). The state declares its variants and its events:
 
 ```typescript
 type DocProps = { text: string; revision: number; reason: string | null };
@@ -73,24 +74,8 @@ const doc = defineState<DocProps>()
   .facts(docFacts)
   .variant("editing", { initial: true })
   .variant("saving", { transitional: true })
-  .variant("saved", {
-    async: true,
-    handlers: {
-      upload: {
-        on: "transition",
-        args: (d) => ({ text: d.text }),
-        outcomes: {
-          stored: ok<{ revision: number }>("the server stored the text"),
-          tooLong: rejected<{ limit: number }>("the server refused a text that long"),
-        },
-      },
-    },
-  })
-  .variant("failed", {
-    handlers: {
-      showFailure: { on: "commit", args: (d) => ({ reason: d.reason }), outcomes: { shown: ok("the user was told") } },
-    },
-  })
+  .variant("saved", { async: true })
+  .variant("failed")
   .stringRepr((d) => `rev ${d.revision}, ${d.text.length} chars`)
   .events({
     /** The text is stored; `revision` is the server's. */
@@ -104,17 +89,21 @@ const doc = defineState<DocProps>()
 - `{ transitional: true }` marks a variant held only as the temporary state of a declared transition.
 - `{ async: true }` marks a variant entered only at the end of a declared transition, after the work its
   transition handlers do.
-- `handlers` declares the variant's handlers by name: `on`, the moment it runs at; `args`, which builds what it gets
-  from the instance; `outcomes`, what it may answer, each a kind (`ok`, `ignored`, `rejected`) with a reason and the
-  type of its data.
 - `.events()` declares what the application hears (see [Events](#events)).
 
 ## Rows
 
-`defineFlow` gives a variant its rows, grouped by what they take: `signals`, `facts`, and `outcomes`, the rows of the
-outcomes of its handlers and of other states', and of `FAILURE`. An outcome name belongs to the whole flow: one
-definition declares it (`applyFlow` throws for a second), and a row of that name on another state takes it in the step
-it folds in.
+`defineFlow` gives a variant its rows and declares its handlers, grouped by what they take: `signals`, `facts`,
+`handlers`, `takes` for other states' outcomes, and `failure` for a failed step. It returns the refs of the handlers it
+declares.
+
+- `handlers` declares each handler by name: `on`, the moment it runs at; `args`, which builds what it gets from the
+  instance; `outcomes`, what it may answer, each a kind (`ok`, `ignored`, `rejected`) with a reason and the type of its
+  data, and the row that takes it, `.row(...)`, where its moment gives it one (see
+  [Outcome rows](/docs/api-reference#outcome-rows)).
+- `takes` holds the rows of other states' handlers' outcomes, named by their refs (see
+  [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
+- `failure` gets what led to a failed step (see [Refusals](/docs/refusals)).
 
 ```typescript
 const editing = (d: DocProps, text: string) => doc.editing({ ...d, text, reason: null });
@@ -130,20 +119,32 @@ defineFlow(doc.editing, {
 // saving's row is an abort row: cancel during a save stops it.
 defineFlow(doc.saving, { signals: { cancel: (d) => doc.editing(d) } });
 
-defineFlow(doc.saved, {
+const docSaved = defineFlow(doc.saved, {
   signals: { edit: (d, { text }) => editing(d, text) },
   facts: {
     changedElsewhere: (d, { revision, text }) =>
       revision > d.revision ? { ...d, revision, text } : StateResult.ignored("an older revision"),
   },
-  // upload's outcome, folded into saved before its commit.
-  outcomes: { stored: (d, { revision }) => ({ ...d, revision }) },
+  handlers: {
+    // The work of the entry into saved. stored's row folds the revision into saved before its commit.
+    upload: {
+      on: "transition",
+      args: (d) => ({ text: d.text }),
+      outcomes: {
+        stored: ok<{ revision: number }>("the server stored the text").row((d, { revision }) => ({ ...d, revision })),
+        tooLong: rejected<{ limit: number }>("the server refused a text that long"),
+      },
+    },
+  },
 });
 
-// failed takes the reason of the failure through the built-in FAILURE row.
-defineFlow(doc.failed, {
+// failed gets the reason of the failure through its failure row, and tells the user once it committed.
+const docFailed = defineFlow(doc.failed, {
   signals: { edit: (d, { text }) => editing(d, text) },
-  outcomes: { [FAILURE]: (d, { reason }) => ({ ...d, reason: reason ?? null }) },
+  handlers: {
+    showFailure: { on: "commit", args: (d) => ({ reason: d.reason }), outcomes: { shown: ok("the user was told") } },
+  },
+  failure: (d, { reason }) => ({ ...d, reason: reason ?? null }),
 });
 ```
 
@@ -155,7 +156,7 @@ defineFlow(doc.failed, {
 - A message no row takes is Ignored, and a row that returns the instance it was given changes nothing. With
   `equalAnswers: "value"`, a next of the same variant with equal props changes nothing either (see
   [applyFlow](/docs/api-reference#apply-flow)).
-- A variant's rows are defined once.
+- A variant's rows and handlers are defined once.
 
 ## Reading Other States
 
@@ -183,9 +184,9 @@ A rule over several states is a plain function of `ctx` that every row needing i
 
 ## Handlers
 
-`applyFlow` puts the states on a target, and its setup registers the implementation of each declared handler by its
-ref, `state.variant.handlers.<name>`. An implementation is typed from its declaration: it gets the arguments its
-builder made, and `answer`, one factory per outcome.
+`applyFlow` puts the states on a target, and its setup registers the implementation of each declared handler by the
+ref its variant's `defineFlow` returned, `docSaved.upload`. An implementation is typed from its declaration: it gets
+the arguments its builder made, and `answer`, one factory per outcome.
 
 ```typescript
 class Editor {
@@ -201,14 +202,14 @@ class Editor {
 
 function editorHandlers(sm: StateManager): void {
   // The work of the entry into saved. Its signal aborts whenever its outcome will not commit.
-  sm.addHandler(doc.saved.handlers.upload, async ({ text }, { answer, signal }) => {
+  sm.addHandler(docSaved.upload, async ({ text }, { answer, signal }) => {
     const { revision } = await upload(text, { signal });
     signal.throwIfAborted();
     return answer.stored({ revision });
   });
 
   // Right after a step into failed committed, with the reason folded in.
-  sm.addHandler(doc.failed.handlers.showFailure, ({ reason }, { answer }) => {
+  sm.addHandler(docFailed.showFailure, ({ reason }, { answer }) => {
     showError(reason);
     return answer.shown();
   });
@@ -242,14 +243,14 @@ handler has no implementation, naming each one missing.
   outcome's fold puts into the node or below it is a change too: in the same step it runs the update handlers whose
   arguments it changed, the answering handler's included, and restarts a running background handler.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
-  node through the variant's row of its name, in the same step: `stored` above. A background handler's outcome is a
-  message of its own, which its variant's row of its name decides, as a signal's row does.
+  node through the row its declaration carries, in the same step: `stored` above. A background handler's outcome is a
+  message of its own, which its row decides, as a signal's row does. Other states take an outcome under `takes`.
 - **An ignored outcome refuses nothing.** Inside a step and at a transition's end only an ok outcome with data folds,
   so no row takes an ignored one, and the step commits as it would with ok. Where "nothing to do" must keep the node
   where it is, the row decides it before the variant is entered, or the handler declares that outcome rejected. A
   background handler's ignored outcome, as any of its outcomes, is a step its row decides.
 - **A refusal carries data.** A rejected outcome declared with data, such as `tooLong`, hands it to the failed step,
-  whose `FAILURE` row decides from it (see [Refusals](/docs/refusals)).
+  whose `failure` row decides from it (see [Refusals](/docs/refusals)).
 - **Two records are the engine's.** Beside the declared outcomes, a result may hold a record of kind `error`, a
   handler that threw or answered what no factory made, or a transition handler whose transition a timeout, an abort or
   another handler's refusal ended first; and of kind `dropped`, a background handler that ended unanswered because its
@@ -277,10 +278,10 @@ async function save(editor: Editor) {
 | `Rejected` | A row or a handler refused; nothing committed, or the declared failed states did. |
 | `Error` | A row or a handler threw or broke a rule; as for Rejected. |
 
-A result also carries the outcome records of the handlers its steps ran: `outcomesOf(doc.saved.handlers.upload)`
-gives upload's, each with its kind, name, reason and data. `.expect(...kinds)` throws for another kind. It checks the
-kind a result has when it is called, and `.done()` checks the final result: an `InTransition` result is checked at
-`.done()` only, and a send that waits for background handlers is checked at both.
+A result also carries the outcome records of the handlers its steps ran: `outcomesOf(docSaved.upload)` gives upload's,
+each with its kind, name, reason and data. `.expect(...kinds)` throws for another kind. It checks the kind a result has
+when it is called, and `.done()` checks the final result: an `InTransition` result is checked at `.done()` only, and a
+send that waits for background handlers is checked at both.
 
 ## Lock: The Dispatch Pathway
 
@@ -315,17 +316,16 @@ A handler never chooses the next state: it answers an outcome, and the rows deci
   for the signal, which are its abort rows, such as `saving`'s `cancel` above.
 - **A background handler** waits with the lock free. It starts once a step that entered its variant committed, and the
   node keeps taking messages; leaving the variant aborts it, and a late answer is dropped. Its answer is a step of its
-  own, decided by its variant's row of the outcome's name, and the `done()` of the send whose step, or whose
-  transition's end, started it waits for that step. A step that changes its arguments before it answered aborts it
-  and starts it again; once it answered, it runs again only when its node enters the variant again. A value it starts
-  with but must not restart on, such as a speed limit the user may change during an upload, goes into a prop of its
-  own: the row that enters the variant copies it there, the handler's arguments read that copy, and an update handler
-  that reads the original applies its later changes. A `timedOut(ms)`
-  among its outcomes, which only a background handler declares, is answered by the engine when it has not answered in
-  time.
-- **A call** waits for nothing: a row answers `StateResult.call(ref, args)`, the node stays as it is, and the call
-  handler runs in the step with the arguments the row passed. Its outcomes carry no data and fold nowhere; a rejected
-  one refuses the step.
+  own, decided by the outcome's row, and the `done()` of the send whose step, or whose transition's end, started it
+  waits for that step. A step that changes its arguments before it answered aborts it and starts it again; once it
+  answered, it runs again only when its node enters the variant again. A value it starts with but must not restart on,
+  such as a speed limit the user may change during an upload, goes into a prop of its own: the row that enters the
+  variant copies it there, the handler's arguments read that copy, and an update handler that reads the original applies
+  its later changes. A `timedOut(ms)` among its outcomes, which only a background handler declares, is answered by the
+  engine when it has not answered in time.
+- **A call** waits for nothing: a row answers `StateResult.call("<handler>", args)`, the node stays as it is, and the
+  call handler of that name runs in the step with the arguments the row passed. Its outcomes carry no data and fold
+  nowhere; a rejected one refuses the step.
 
 A presence that subscribes to a room in the background:
 
@@ -338,34 +338,31 @@ const presence = defineState<{ room: string; sub: DisposableBox<Subscription> | 
   .name("presence")
   .signals(presenceSignals)
   .variant("away", { initial: true })
-  .variant("present", {
-    handlers: {
-      // Starts once the step that entered present committed, and is aborted when the node leaves present.
-      subscribe: {
-        on: "background",
-        args: (p) => ({ room: p.room }),
-        outcomes: {
-          subscribed: ok<{ sub: DisposableBox<Subscription> }>("the server sends the room's members"),
-          slow: timedOut(5000),
-        },
-      },
-    },
-  })
+  .variant("present")
   .build();
 
 defineFlow(presence.away, { signals: { join: (p, { room }) => presence.present({ ...p, room }) } });
-defineFlow(presence.present, {
+const presencePresent = defineFlow(presence.present, {
   signals: { leave: (p) => presence.away({ ...p, sub: null }) },
-  // subscribe's outcomes, each a step of its own
-  outcomes: {
-    subscribed: (p, { sub }) => ({ ...p, sub }),
-    slow: (p) => presence.away({ ...p, sub: null }),
+  handlers: {
+    // Starts once the step that entered present committed, and is aborted when the node leaves present. Each outcome
+    // is a step of its own, which its row decides.
+    subscribe: {
+      on: "background",
+      args: (p) => ({ room: p.room }),
+      outcomes: {
+        subscribed: ok<{ sub: DisposableBox<Subscription> }>("the server sends the room's members").row(
+          (p, { sub }) => ({ ...p, sub }),
+        ),
+        slow: timedOut(5000).row((p) => presence.away({ ...p, sub: null })),
+      },
+    },
   },
 });
 
 const lobby = { presence: { room: "", sub: null } };
 applyFlow(lobby, [presence], (sm) => {
-  sm.addHandler(presence.present.handlers.subscribe, async ({ room }, { answer }) =>
+  sm.addHandler(presencePresent.subscribe, async ({ room }, { answer }) =>
     answer.subscribed({ sub: DisposableBox.of(subscribe(room)) }),
   );
 });
@@ -439,8 +436,8 @@ defineFlow(producer.active, {
   it.
 - A prop that holds one of several states names them in a list, `.holds({ driver: [webrtcDriver, hlsDriver] })`:
   it holds an instance of one of them or `null`. A row that puts in an instance of another listed state exits the old
-  node and enters the new one. Listed states may declare outcomes of one name: a node takes no other node's outcome of
-  a name its own state declares, and a state that declares none of that name takes whichever answered.
+  node and enters the new one. Another state takes an outcome of all the listed states with one row, whose `takes`
+  entry lists their handlers.
 
 ## Events
 
@@ -487,7 +484,7 @@ import { dummies } from "@state-flow/tools";
 
 const sim = new Editor(() => {});
 using world = dummies(sim);
-world.answer(doc.saved.handlers.upload, (_args, answer) => answer.stored({ revision: 7 }));
+world.answer(docSaved.upload, (_args, answer) => answer.stored({ revision: 7 }));
 
 {
   await using send = await lock(sim);
@@ -495,7 +492,7 @@ world.answer(doc.saved.handlers.upload, (_args, answer) => answer.stored({ revis
   await send(docSignals.save()).done();
 }
 sim.doc.revision; // 7
-world.calls(doc.saved.handlers.upload); // [{ text: "draft" }]
+world.calls(docSaved.upload); // [{ text: "draft" }]
 ```
 
 Unscripted, a handler that runs inside its step does nothing, and a transition or a background handler waits until

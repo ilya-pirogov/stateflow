@@ -61,7 +61,7 @@
   },
   "SF014": {
     "message": "<state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together",
-    "cause": "Two state definitions of one flow declare an outcome of the same name, and no .holds() entry of the flow lists both.",
+    "cause": "Two state definitions of one flow declare an outcome of the same name in the handlers option of .variant(), and no .holds() entry of the flow lists both.",
     "fix": "Rename one of the outcomes, declare it on one state only, or list the states that share it in one .holds() entry."
   },
   "SF015": {
@@ -441,7 +441,7 @@
   },
   "SF097": {
     "message": "<variant>: <name> is declared twice among its handlers' outcomes",
-    "cause": "Two handlers of one variant declare one outcome name; the variant's row of a name takes every outcome of that name.",
+    "cause": "Two handlers that the handlers option of one .variant() declares share one outcome name; the variant's row of a name takes every outcome of that name.",
     "fix": "Give each outcome of a variant's handlers a name of its own."
   },
   "SF098": {

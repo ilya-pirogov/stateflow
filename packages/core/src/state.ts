@@ -995,7 +995,7 @@ export function isFlowDefined(variant: StateVariant): boolean {
  * - `takes`: entries `{ from: () => [refs], rows }`, by which the variant takes other states' outcomes: a row per
  *   outcome name, which takes that outcome of each handler `from` returns. A row may name a handler of a state the
  *   flow never holds: it is accepted and never runs.
- * - `failure`: the row that takes what led to a failed step (see {@link FailureData}).
+ * - `failure`: the row that gets what led to a failed step (see {@link FailureData}).
  * - `outcomes`, a row per outcome name, for a variant whose options declare its handlers:
  *   - an ok outcome with data of the variant's enter, update or transition handler: the row folds the data into the
  *     node. Each such outcome needs one.

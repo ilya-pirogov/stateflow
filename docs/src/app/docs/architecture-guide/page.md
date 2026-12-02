@@ -56,7 +56,7 @@ A payload may be a union, `defineSignal<{ by: "time"; time: number } | { by: "fr
 
 ### Coordinated States
 
-An application is a set of focused states, each with its own messages, rows and handlers. Declaring the flow's definitions on each state, `defineState<Props, AppStates>()`, types `ctx.read` by name:
+An application is a set of focused states, each with its own messages, rows and handlers. Declaring the flow's definitions on each state, `defineState<Props, AppStates>()`, types `ctx.read` by name. A state lists its variants; each variant's rows and handlers come in its `defineFlow`, below:
 
 ```typescript
 type AppStates = { connection: typeof connectionState; media: typeof mediaState; playback: typeof playbackState };
@@ -69,23 +69,8 @@ const connectionState = defineState<
   .signals(signals.connection)
   .facts(facts.connection)
   .variant("disconnected", { initial: true })
-  .variant("connecting", {
-    transitional: true,
-    handlers: { hideIndicator: { on: "exit", args: () => ({}), outcomes: { hidden: ok() } } },
-  })
-  .variant("connected", {
-    async: true,
-    handlers: {
-      openSocket: {
-        on: "transition",
-        args: (c) => ({ url: c.url }),
-        outcomes: {
-          opened: ok<{ socket: DisposableBox<Socket> }>("the socket is open"),
-          unauthorized: rejected("the server refused the token"),
-        },
-      },
-    },
-  })
+  .variant("connecting", { transitional: true })
+  .variant("connected", { async: true })
   .variant("failed")
   .events({
     /** The connection failed or dropped; `reason` says why. */
@@ -98,12 +83,7 @@ const mediaState = defineState<{ url: string; duration: number }, AppStates>()
   .signals(signals.media)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("ready", {
-    async: true,
-    handlers: {
-      probe: { on: "transition", args: (m) => ({ url: m.url }), outcomes: { loaded: ok<{ duration: number }>() } },
-    },
-  })
+  .variant("ready", { async: true })
   .variant("error")
   .build();
 
@@ -112,18 +92,8 @@ const playbackState = defineState<{ position: number; duration: number }, AppSta
   .signals(signals.playback)
   .facts(facts.playback)
   .variant("stopped", { initial: true })
-  .variant("playing", {
-    handlers: {
-      startVideo: { on: "enter", args: () => ({}), outcomes: { started: ok() } },
-      // Runs when the position changed by a seek or a tick: what the row approved.
-      seekVideo: { on: "update", args: (p) => ({ position: p.position }), outcomes: { moved: ok() } },
-      // Right after a step that entered playing committed; it cannot refuse it.
-      announce: { on: "commit", args: (p) => ({ position: p.position }), outcomes: { told: ok() } },
-    },
-  })
-  .variant("paused", {
-    handlers: { pauseVideo: { on: "enter", args: () => ({}), outcomes: { halted: ok() } } },
-  })
+  .variant("playing")
+  .variant("paused")
   .build();
 ```
 
@@ -150,25 +120,42 @@ defineFlow(mediaState.idle, {
       StateResult.transition(mediaState.ready({ ...s, url }), mediaState.loading({ ...s, url }), mediaState.error({ ...s, url })),
   },
 });
-defineFlow(mediaState.ready, { outcomes: { loaded: (s, { duration }) => ({ ...s, duration }) } });
+const mediaReady = defineFlow(mediaState.ready, {
+  handlers: {
+    probe: {
+      on: "transition",
+      args: (m) => ({ url: m.url }),
+      outcomes: { loaded: ok<{ duration: number }>().row((s, { duration }) => ({ ...s, duration })) },
+    },
+  },
+});
 
 defineFlow(playbackState.stopped, {
   signals: { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) },
-  // media's outcome loaded reaches this row too, in the step that folds it into media. Another state's outcome data
-  // is not typed for the row, so the row names its type.
-  outcomes: { loaded: (s, { duration }: { duration: number }) => ({ ...s, duration }) },
+  // media's loaded reaches this row too, in the step that folds it into media.
+  takes: [{ from: () => [mediaReady.probe], rows: { loaded: (s, { duration }) => ({ ...s, duration }) } }],
 });
-defineFlow(playbackState.paused, { signals: { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) } });
-defineFlow(playbackState.playing, {
+const playbackPaused = defineFlow(playbackState.paused, {
+  signals: { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) },
+  handlers: { pauseVideo: { on: "enter", args: () => ({}), outcomes: { halted: ok() } } },
+});
+const playbackPlaying = defineFlow(playbackState.playing, {
   signals: {
     pause: (s) => playbackState.paused(s),
     seek: (s, { position }) => ({ ...s, position }),
   },
   facts: { tick: (s, { currentTime }) => ({ ...s, position: currentTime }) },
+  handlers: {
+    startVideo: { on: "enter", args: () => ({}), outcomes: { started: ok() } },
+    // Runs when the position changed by a seek or a tick: what the row approved.
+    seekVideo: { on: "update", args: (p) => ({ position: p.position }), outcomes: { moved: ok() } },
+    // Right after a step that entered playing committed; it cannot refuse it.
+    announce: { on: "commit", args: (p) => ({ position: p.position }), outcomes: { told: ok() } },
+  },
 });
 ```
 
-Every row of one message runs on the same snapshot, so none sees another's answer to that message. When one fact must move several states, each state has its own row for the message that carries it, or a row under `outcomes` for the outcome that carries it: a row of a name its variant does not declare takes another state's outcome of that name, in the step it folds in. One definition of a flow declares each outcome name; `applyFlow` throws for a second one.
+Every row of one message runs on the same snapshot, so none sees another's answer to that message. When one fact must move several states, each state has its own row for the message that carries it, or a row under `takes` for the outcome that carries it: an entry names the handlers whose outcome it takes, by their refs, and its row runs in the step that folds the outcome (see [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
 
 ### State Machines with Complex Transitions
 
@@ -284,13 +271,7 @@ const playerState = defineState<PlayerProps>()
   .name("player")
   .signals(qualitySignals)
   .facts(qualityFacts)
-  .variant("playing", {
-    initial: true,
-    handlers: {
-      // Runs only when the pending source changed, so a record that clears it loads nothing.
-      loadPending: { on: "update", args: (s) => ({ url: s.pendingSourceUrl }), outcomes: { loading: ok(), nothing: ignored() } },
-    },
-  })
+  .variant("playing", { initial: true })
   .build();
 
 // Decide, validate and resolve from the state's own props: the source to load, null for nothing to do, or the
@@ -307,7 +288,7 @@ function resolvePendingSource(s: PlayerProps): string | null | StateResult {
   return q.url === s.currentSourceUrl ? null : q.url;
 }
 
-defineFlow(playerState.playing, {
+const playerPlaying = defineFlow(playerState.playing, {
   signals: {
     // The request: a refusal goes back to the caller, and the resolved source goes on the pending prop.
     setQuality: (s, { name }) => {
@@ -326,10 +307,14 @@ defineFlow(playerState.playing, {
     // The record: the element loaded the source, which clears the pending prop.
     srcLoaded: (s, { url }) => ({ ...s, currentSourceUrl: url, pendingSourceUrl: null }),
   },
+  handlers: {
+    // Runs only when the pending source changed, so a record that clears it loads nothing.
+    loadPending: { on: "update", args: (s) => ({ url: s.pendingSourceUrl }), outcomes: { loading: ok(), nothing: ignored() } },
+  },
 });
 
 // The handler loads only what the row resolved; the element's load event sends srcLoaded.
-sm.addHandler(playerState.playing.handlers.loadPending, ({ url }, { answer }) => {
+sm.addHandler(playerPlaying.loadPending, ({ url }, { answer }) => {
   if (url === null) {
     return answer.nothing();
   }
@@ -350,7 +335,7 @@ sm.addHandler(playerState.playing.handlers.loadPending, ({ url }, { answer }) =>
 | Hold a rule over several states | a plain function the rows call on `ctx` | inside each row |
 | Apply a state to the world on entry, exit or update | a handler `on: "enter"`, `"exit"` or `"update"` | before the commit; its refusal refuses the step |
 | Act once on a message, the state staying as it is | a handler `on: "call"`, which a row asks for with `StateResult.call` | inside the step |
-| Bring the world's data into props | an outcome's data, folded by the variant's row of its name | in the step, before the commit |
+| Bring the world's data into props | an outcome's data, folded by the row on its declaration, `ok<D>("...").row(fn)` | in the step, before the commit |
 | Release what a refused step made | the step's `AbortSignal` (enter, update and call handlers) | when the step does not commit |
 | Release what a step replaces | a commit delegate, `answer.<outcome>(data).onCommit(fn)`, or a `DisposableBox` | after the commit |
 | Tell the world that a state was entered | a handler `on: "commit"` | right after the commit; cannot refuse |
@@ -386,11 +371,14 @@ const connect = (s: Infer<typeof connectionState>, url: string) =>
 defineFlow(connectionState.disconnected, { signals: { connect: (s, { url }) => connect(s, url) } });
 defineFlow(connectionState.failed, {
   signals: { connect: (s, { url }) => connect(s, url) },
-  outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) },
+  failure: (s, { reason }) => ({ ...s, reason: reason ?? null }),
 });
 // connecting's row is the abort row: disconnect while the socket opens.
-defineFlow(connectionState.connecting, { signals: { disconnect: (s) => connectionState.disconnected(s) } });
-defineFlow(connectionState.connected, {
+const connectionConnecting = defineFlow(connectionState.connecting, {
+  signals: { disconnect: (s) => connectionState.disconnected(s) },
+  handlers: { hideIndicator: { on: "exit", args: () => ({}), outcomes: { hidden: ok() } } },
+});
+const connectionConnected = defineFlow(connectionState.connected, {
   signals: { disconnect: (s) => connectionState.disconnected({ ...s, socket: null }) },
   facts: {
     // The report waits for the lock, and the connection may hold another socket meanwhile.
@@ -399,7 +387,16 @@ defineFlow(connectionState.connected, {
         ? connectionState.failed({ ...s, socket: null, reason: "the socket dropped" })
         : StateResult.ignored("a socket the connection no longer holds"),
   },
-  outcomes: { opened: (s, { socket }) => ({ ...s, socket }) },
+  handlers: {
+    openSocket: {
+      on: "transition",
+      args: (c) => ({ url: c.url }),
+      outcomes: {
+        opened: ok<{ socket: DisposableBox<Socket> }>("the socket is open").row((s, { socket }) => ({ ...s, socket })),
+        unauthorized: rejected("the server refused the token"),
+      },
+    },
+  },
 });
 
 const app = {
@@ -409,7 +406,7 @@ const app = {
 };
 
 applyFlow(app, [connectionState, mediaState, playbackState], (sm) => {
-  sm.addHandler(connectionState.connected.handlers.openSocket, async ({ url }, { answer, signal }) => {
+  sm.addHandler(connectionConnected.openSocket, async ({ url }, { answer, signal }) => {
     const token = await auth.token({ signal });
     // In a DisposableBox the socket is the engine's: it disposes it at every end that does not commit it.
     const socket = DisposableBox.of(await openSocket(url, token, { signal }));
@@ -422,13 +419,13 @@ applyFlow(app, [connectionState, mediaState, playbackState], (sm) => {
 
   // The temp's exit handler runs in every step that leaves it: the end, the failed end, an abort's step. After a
   // refused end step it runs again in the failed end, so hiding twice must be harmless.
-  sm.addHandler(connectionState.connecting.handlers.hideIndicator, (_args, { answer }) => {
+  sm.addHandler(connectionConnecting.hideIndicator, (_args, { answer }) => {
     hideConnectingIndicator();
     return answer.hidden();
   });
 
   // The load's work; playback takes the outcome it answers, as its row above says.
-  sm.addHandler(mediaState.ready.handlers.probe, async ({ url }, { answer, signal }) =>
+  sm.addHandler(mediaReady.probe, async ({ url }, { answer, signal }) =>
     answer.loaded({ duration: await probeDuration(url, { signal }) }),
   );
 
@@ -456,25 +453,27 @@ type Decoder = { close(): void };
 const stream = defineState<{ codec: string; decoder: Box<Decoder> | null }>()
   .name("stream")
   .signals({ setCodec: defineSignal<{ codec: string }>("setCodec") })
-  .variant("live", {
-    initial: true,
-    handlers: {
-      // `old` is the decoder the instance still holds: the row kept it, and the new one folds in after this handler.
-      recode: {
-        on: "update",
-        args: (s) => ({ codec: s.codec, old: s.decoder }),
-        outcomes: { decoding: ok<{ decoder: Box<Decoder> }>("a decoder of the codec is open") },
-      },
-    },
-  })
+  .variant("live", { initial: true })
   .build();
 
-defineFlow(stream.live, {
+const streamLive = defineFlow(stream.live, {
   signals: { setCodec: (s, { codec }) => ({ ...s, codec }) },
-  outcomes: { decoding: (s, { decoder }) => ({ ...s, decoder }) },
+  handlers: {
+    // `old` is the decoder the instance still holds: the row kept it, and the new one folds in after this handler.
+    recode: {
+      on: "update",
+      args: (s) => ({ codec: s.codec, old: s.decoder }),
+      outcomes: {
+        decoding: ok<{ decoder: Box<Decoder> }>("a decoder of the codec is open").row((s, { decoder }) => ({
+          ...s,
+          decoder,
+        })),
+      },
+    },
+  },
 });
 
-sm.addHandler(stream.live.handlers.recode, ({ codec, old }, { answer, signal }) => {
+sm.addHandler(streamLive.recode, ({ codec, old }, { answer, signal }) => {
   const decoder = createDecoder(codec);
   signal.addEventListener("abort", () => decoder.close(), { once: true });
   return answer.decoding({ decoder: Box.of(decoder) }).onCommit(() => old?.deref().close());
@@ -525,7 +524,7 @@ interface Services {
 
 function registerAnalytics(sm: StateManager, services: Services): void {
   // A report to the outside belongs to a commit handler: it runs after the commit and cannot refuse it.
-  sm.addHandler(playbackState.playing.handlers.announce, ({ position }, { answer }) => {
+  sm.addHandler(playbackPlaying.announce, ({ position }, { answer }) => {
     services.analytics.track("playback_started", { position });
     return answer.told();
   });
@@ -546,17 +545,17 @@ function forwardVideoEvents(target: object, video: HTMLVideoElement): void {
 }
 
 function registerVideo(sm: StateManager, video: HTMLVideoElement): void {
-  sm.addHandler(playbackState.playing.handlers.startVideo, (_args, { answer }) => {
+  sm.addHandler(playbackPlaying.startVideo, (_args, { answer }) => {
     void video.play();
     return answer.started();
   });
-  sm.addHandler(playbackState.playing.handlers.seekVideo, ({ position }, { answer }) => {
+  sm.addHandler(playbackPlaying.seekVideo, ({ position }, { answer }) => {
     if (Math.abs(video.currentTime - position) > 0.5) {
       video.currentTime = position;
     }
     return answer.moved();
   });
-  sm.addHandler(playbackState.paused.handlers.pauseVideo, (_args, { answer }) => {
+  sm.addHandler(playbackPaused.pauseVideo, (_args, { answer }) => {
     video.pause();
     return answer.halted();
   });
@@ -609,7 +608,7 @@ const trackState = defineState<TrackProps>()
 
 ## Error Handling and Recovery
 
-A failure is a state of its own: the row names it, and the reason reaches it through `FAILURE` (see [Refusals](/docs/refusals)). Degradation that the rows can decide from the data is a variant too:
+A failure is a state of its own: the row names it, and the reason reaches it through its `failure` row (see [Refusals](/docs/refusals)). Degradation that the rows can decide from the data is a variant too:
 
 ```typescript
 type QualityLevel = { name: string; bitrate: number };

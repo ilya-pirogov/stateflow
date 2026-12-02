@@ -149,8 +149,8 @@ A caller takes the target's lock and sends through it. Locks are served in the o
 The decision, what the next state is and whether a request is allowed, lives in the pure rows. A handler only applies an approved state to the world and answers one of its outcomes: it cannot choose the next state, since a synchronous send to its own target throws, and the rows decide what each outcome means.
 
 - **A handler answers an outcome.** An enter, update, exit or call handler's rejected outcome, or its throw, refuses the step, and the target goes where its row said: to the failed it named, or, without one, nowhere: it stays as it was. A background handler's outcome is a step of its own, which its row decides.
-- **Data from the world enters props one way:** an outcome's data, `answer.loaded({ manifest })`, which a row of the outcome's name folds into props.
-- **The failed step always commits.** Its own handlers cannot stop it, and the reason reaches the failed state through its `FAILURE` row (see [Refusals](/docs/refusals)).
+- **Data from the world enters props one way:** an outcome's data, `answer.loaded({ manifest })`, which the row on the outcome's declaration folds into props.
+- **The failed step always commits.** Its own handlers cannot stop it, and the reason reaches the failed state through its `failure` row (see [Refusals](/docs/refusals)).
 - **Waiting is declared on the variant.** `.variant("active", { async: true })` says, where the state is defined, that entering `active` waits for the world under the lock; a handler `on: "background"` waits with the lock free.
 - **Releases follow the commit.** Enter, update and call handlers get the step's `AbortSignal`, which aborts when the step does not commit, so they release what they made. What a step replaces is released after the commit, in a commit delegate (`answer.<outcome>(data).onCommit(release)`) or by the engine for a `DisposableBox`. Written this way, a refused step leaves the world as it leaves the state.
 
@@ -168,17 +168,7 @@ export const qualitySignals = { setQuality: defineSignal<{ name: string }>("setQ
 export const quality = defineState<QualityProps>()
   .name("quality")
   .signals(qualitySignals)
-  .variant("active", {
-    initial: true,
-    handlers: {
-      // Runs only when the current quality changed: what the row approved, and nothing else.
-      switchSource: {
-        on: "update",
-        args: (s) => ({ id: s.currentId }),
-        outcomes: { switched: ok("the player loads the quality's source") },
-      },
-    },
-  })
+  .variant("active", { initial: true })
   .build();
 
 // The decision, pure: the refusal, the state as it is, or the new current quality.
@@ -190,12 +180,24 @@ function resolve(s: QualityProps, name: string): QualityProps | StateResult {
   return q.id === s.currentId ? s : { ...s, currentId: q.id };
 }
 
-defineFlow(quality.active, { signals: { setQuality: (s, { name }) => resolve(s, name) } });
+export const qualityActive = defineFlow(quality.active, {
+  signals: { setQuality: (s, { name }) => resolve(s, name) },
+  handlers: {
+    // Runs only when the current quality changed: what the row approved, and nothing else.
+    switchSource: {
+      on: "update",
+      args: (s) => ({ id: s.currentId }),
+      outcomes: { switched: ok("the player loads the quality's source") },
+    },
+  },
+});
 ```
 
 ```typescript
 // The handler applies what the row approved.
-sm.addHandler(quality.active.handlers.switchSource, ({ id }, { answer }) => {
+import { qualityActive } from "./quality";
+
+sm.addHandler(qualityActive.switchSource, ({ id }, { answer }) => {
   if (id !== null) {
     switchTo(id);
   }
@@ -207,7 +209,7 @@ An unknown quality is Rejected before any effect runs, and the current one retur
 
 ### The State Says What Happens
 
-A state file is the one place that says what a thing is, what it can be and what happens to it: its variants, the rows by which each answers a signal, a fact or an outcome, the handlers each variant runs with their arguments and their outcomes, the states it holds, and the events the application hears.
+A state file is the one place that says what a thing is, what it can be and what happens to it: its variants, the rows by which each answers a signal, a fact or an outcome, the handlers each variant's flow declares with their arguments and their outcomes, each outcome with its row, the states it holds, and the events the application hears.
 
 - **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation, and an implementation is typed from its declaration. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the program answers: one an implementation never answers, and every outcome of a handler no `addHandler` call registers.
 - **The logic first.** The tools' `dummies(target)` stand in for every declared handler of one target, so the whole logic of a product is written and tested before any real handler exists; the real handlers come last, on that frame (see [Testing](/docs/testing)).

@@ -4,7 +4,7 @@ This file ships inside `@state-flow/core` and describes the version it ships wit
 
 ## The model
 
-A state file says what a thing is, what it can be and what happens to it. Its rows decide, purely and synchronously, what an instance becomes for a signal the application sends, a fact the world reports or an outcome a handler answers. Its variants declare their handlers by name, each with the moment it runs at, the arguments it gets and the outcomes it may answer; a handler applies the decision to the world and answers one of those outcomes, and data from the world reaches props only as an outcome a row takes. So the whole logic of a product runs, and is tested, on dummies of its handlers before any real handler exists; the real handlers come last. Write a product in that order: the state file, its logic test on the tools' dummies, the class that sends to it, the real handlers and their test on a fake world.
+A state file says what a thing is, what it can be and what happens to it. Its rows decide, purely and synchronously, what an instance becomes for a signal the application sends, a fact the world reports or an outcome a handler answers. Its flows declare each variant's handlers by name, each with the moment it runs at, the arguments it gets and the outcomes it may answer; a handler applies the decision to the world and answers one of those outcomes, and data from the world reaches props only as an outcome a row takes. So the whole logic of a product runs, and is tested, on dummies of its handlers before any real handler exists; the real handlers come last. Write a product in that order: the state file, its logic test on the tools' dummies, the class that sends to it, the real handlers and their test on a fake world.
 
 ## A complete example
 
@@ -12,7 +12,7 @@ A small microphone of its own, smaller than the README's and built to show what 
 
 ```typescript
 // mic.state.ts
-import { type DisposableBox, defineFact, defineFlow, defineSignal, defineState, FAILURE } from "@state-flow/core";
+import { type DisposableBox, defineFact, defineFlow, defineSignal, defineState } from "@state-flow/core";
 import { isIn, ok, rejected, StateResult, timedOut } from "@state-flow/core";
 
 /** The browser's stream: disposing it stops the track. */
@@ -34,31 +34,8 @@ export const mic = defineState<MicProps>()
   .facts(micFacts)
   .variant("off", { initial: true })
   .variant("asking", { transitional: true }) // the temp while the user is asked
-  .variant("opening", {
-    async: true, // entered only as the next of a transition, whose work is `ask`
-    handlers: {
-      ask: {
-        on: "transition",
-        args: (m) => ({ deviceId: m.deviceId }),
-        outcomes: { allowed: ok("the user allowed it"), denied: rejected("the user denied the microphone") },
-      },
-      openStream: {
-        on: "background",
-        args: (m) => ({ deviceId: m.deviceId }),
-        outcomes: { gotStream: ok<{ stream: DisposableBox<Stream> }>("the browser opened it"), slow: timedOut(5000) },
-      },
-    },
-  })
-  .variant("live", {
-    handlers: {
-      // Props are one type for every variant; live always holds the stream gotStream put in, hence the cast.
-      applyMute: {
-        on: "update",
-        args: (m) => ({ stream: m.stream as DisposableBox<Stream>, muted: m.muted }),
-        outcomes: { applied: ok("the track is muted as asked") },
-      },
-    },
-  })
+  .variant("opening", { async: true }) // entered only as the next of a transition, whose work is `ask`
+  .variant("live")
   .variant("failed")
   .events({
     failed: (before, after) => (isIn(after, "failed") && !isIn(before, "failed") ? { error: after.error } : undefined),
@@ -74,20 +51,41 @@ const open = (m: MicProps, { deviceId }: { deviceId: string }) =>
 
 defineFlow(mic.off, { signals: { open } });
 defineFlow(mic.asking, { signals: { close: off } }); // the abort row
-defineFlow(mic.opening, {
+export const micOpening = defineFlow(mic.opening, {
   signals: { close: off },
-  outcomes: {
-    gotStream: (m, { stream }) => mic.live({ ...m, stream }),
-    slow: (m) => mic.failed({ ...m, error: "the browser did not open the stream in time" }),
+  handlers: {
+    ask: {
+      on: "transition",
+      args: (m) => ({ deviceId: m.deviceId }),
+      outcomes: { allowed: ok("the user allowed it"), denied: rejected("the user denied the microphone") },
+    },
+    openStream: {
+      on: "background",
+      args: (m) => ({ deviceId: m.deviceId }),
+      outcomes: {
+        gotStream: ok<{ stream: DisposableBox<Stream> }>("the browser opened it").row((m, { stream }) =>
+          mic.live({ ...m, stream }),
+        ),
+        slow: timedOut(5000).row((m) => mic.failed({ ...m, error: "the browser did not open the stream in time" })),
+      },
+    },
   },
 });
-defineFlow(mic.live, {
+export const micLive = defineFlow(mic.live, {
   signals: { close: off, mute: (m, { muted }) => ({ ...m, muted }) },
   facts: { streamEnded: (m) => mic.failed({ ...m, stream: null, error: "the track ended" }) },
+  handlers: {
+    // Props are one type for every variant; live always holds the stream gotStream put in, hence the cast.
+    applyMute: {
+      on: "update",
+      args: (m) => ({ stream: m.stream as DisposableBox<Stream>, muted: m.muted }),
+      outcomes: { applied: ok("the track is muted as asked") },
+    },
+  },
 });
 defineFlow(mic.failed, {
   signals: { open },
-  outcomes: { [FAILURE]: (m, { reason }) => ({ ...m, error: reason ?? null }) },
+  failure: (m, { reason }) => ({ ...m, error: reason ?? null }),
 });
 ```
 
@@ -138,9 +136,9 @@ import { isIn, ResultKind } from "@state-flow/core";
 import { dummies, standInBox, TestClock } from "@state-flow/tools";
 import { expect, it } from "vitest";
 import { Microphone } from "./mic";
-import { mic, type Stream } from "./mic.state";
+import { mic, micLive, micOpening, type Stream } from "./mic.state";
 
-const { ask, openStream } = mic.opening.handlers;
+const { ask, openStream } = micOpening;
 
 it("open asks, then opens the stream in the background; mute reaches the track", async () => {
   const m = new Microphone(() => {}, { timers: new TestClock() });
@@ -153,7 +151,7 @@ it("open asks, then opens the stream in the background; mute reaches the track",
   await m.open("usb");
   await m.mute(true);
   expect(isIn(m.mic, "live")).toBe(true);
-  expect(world.calls(mic.live.handlers.applyMute)).toEqual([{ stream, muted: true }]);
+  expect(world.calls(micLive.applyMute)).toEqual([{ stream, muted: true }]);
 });
 
 it("close while the user is asked aborts the open", async () => {
@@ -174,33 +172,33 @@ it("close while the user is asked aborts the open", async () => {
 
 ## The state file
 
-- `defineState<Props>().name(...).signals({...}).facts({...}).holds({...}).variant(...).events({...}).build()`, then `defineFlow(state.variant, { signals, facts, outcomes })` once per variant (SF093): one object holds every row of a variant, so a reader finds what the variant does in one place. `outcomes` holds the rows of outcomes, and `[FAILURE]: (s, failure) => ...` for the failed step (`FAILURE` is exported).
+- `defineState<Props>().name(...).signals({...}).facts({...}).holds({...}).variant(...).events({...}).build()`, then `defineFlow(state.variant, { signals, facts, handlers, takes, failure })` once per variant (SF093): one object holds every row and every handler of a variant, so a reader finds what the variant does in one place. `handlers` declares the variant's handlers, each outcome with its row; `takes` holds the rows of other states' outcomes; `failure` the row of a failed step. defineFlow returns the refs of the handlers it declares: keep them as `export const <state><Variant> = defineFlow(...)`; a flow that declares none is called without keeping its result.
 - A signal (`defineSignal`) is what the application asks for, a fact (`defineFact`) what the world reports: the engine reduces both alike, and the log names which it was. `.signals()` compiles only with signals and `.facts()` only with facts. A fact is sent through the lock like a signal, by the code the world calls, such as a callback a handler set.
-- A row returns props (the node keeps its variant), an instance of its own state (another variant's factory moves the node; its own variant's factory keeps it there, as an update), or a `StateResult`: `ok(next, failed?)`, `transition(next, temp, failed, options?)`, `call(ref, args)`, `ignored(reason)`, `rejected(reason)`, `error(error)`. Anything else, a promise included, is an Error result: rows are synchronous. A variant with no row for a message changes nothing; when no node of the flow has one, the send is Ignored (SF064).
+- A row returns props (the node keeps its variant), an instance of its own state (another variant's factory moves the node; its own variant's factory keeps it there, as an update), or a `StateResult`: `ok(next, failed?)`, `transition(next, temp, failed, options?)`, `call("<handler>", args)`, `ignored(reason)`, `rejected(reason)`, `error(error)`. Anything else, a promise included, is an Error result: rows are synchronous. A variant with no row for a message changes nothing; when no node of the flow has one, the send is Ignored (SF064).
 - A row reads only its arguments: the instance, the payload, and its `ctx` (`ctx.read("<state>")` for another top-level state, typed when the state is defined `defineState<Props, Defs>()`; `ctx.parent` and `ctx.key` for a nested node). Every row of one message runs on the snapshot from before it, so their verdicts merge; a rejection from any of them refuses the whole step.
 - Never read the clock, randomness or anything outside the arguments, never `deref()` a `Box` (SF001), never send (SF015): the same input must give the same answer, which is what lets a test run the logic alone.
 - Name no variant `events`, which the definition's events take, nor `items`, `name`, `length`, `caller` or `arguments`, which the definition, a function, has already (SF091; a literal name does not compile).
 - Put a live resource into props only in a `Box`, or in a `DisposableBox`, which the engine disposes once no committed state holds it; props are deep-frozen (SF078).
 - Declare the props that hold nested states, `.holds({ <prop>: state })`: each is a prop typed as an instance of that state, null or its `Items` (or `.holds()` does not compile), and an instance or `Items` in any other prop throws when the instance is built (SF102), also in a state with no `.holds()`. So a tool lists a flow's whole tree from the definitions. `state.items()` makes an empty map, whose `with(key, item)` puts an item under a key; `state.items({ key: (item) => item.id })` an empty keyed set, whose `with(item)` files the item under its key. A map's `with(item)` throws (SF002), and so does a keyed set's `with(key, item)` (SF003). A key already taken keeps its place, a new one goes last, and `without(key)` removes one; an `Items` is immutable and reads as a `ReadonlyMap` (`get`, `has`, `size`, iteration) in insertion order. A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () => folder })`, and has its type written out. A prop that holds one of several states names them in a list, `.holds({ driver: [webrtcDriver, hlsDriver] })` (or `() => [...]`): it is typed as an instance of one of them or null, never an `Items`, and a row that puts in an instance of another listed state exits the old node and enters the new one. The nodes the old one held are compared by position, as under a change of variant: one whose instance stays the same carries on.
 - A move that must wait for the world under the lock is a declared transition, `StateResult.transition(next, temp, failed, options?)`: `temp` commits at once, the transition handlers of the `{ async: true }` variant that `next` enters do the work, then `next` or `failed` commits. `timeoutMs` defaults to 500 ms; past it the transition ends at its failed. Work that must not hold the lock is a background handler. Several rows of one message, a parent's and its child's included, may each declare a transition: each ends at its own end.
-- An outcome's name is declared by one handler of a variant (SF097), and by one state of a flow or by states one `.holds()` entry lists together (SF014). A node takes its own outcome by its own row; a node of a state that declares the name takes no other node's outcome of it; every other state whose variant has a row of that name takes it, whichever declaring state answered.
+- A variant takes another state's outcome under `takes: [{ from: () => [<state><Variant>.<handler>], rows: { <outcome>: (s, data, ctx) => ... } }]`: one row per outcome name, which takes that outcome of every handler `from` lists, its data typed as the union of theirs. `from` is a function because state files import each other: the engine calls it at `applyFlow`, once every module has loaded, or at the first send that reaches a flow defined after it, so a cycle of imports cannot break at load; a list of refs shared by several entries is a tuple written `as const`. A row may take only what a handler hands on: every outcome of a background handler, and the ok outcome with data of an enter, update or transition handler; a refusal reaches the failed state's `failure` row instead. A taken row returns the next instance or props only (SF056), and one variant takes one handler's outcome once (SF105). A node of the handler's own state in another variant takes it too when its `takes` names the handler. A row that names a handler of a state the target never holds compiles and never runs. Two flows that take each other's outcomes need a written type on one of them, as two consts that name each other do.
 - Tell the application what happened through events declared on the state, `.events({ <name>: (before, after, ctx) => payload | undefined })`. The engine decides them at a commit made while no lock is held or being taken, at a declared transition's temp step and at the step that ends it, and at a lock's release, comparing the states of the last such point with the committed ones: a node changed twice under one lock tells once, and a variant entered and left between two points tells nothing. A nested state's events run once per node that changed. `before` is undefined for a nested node that did not exist at the last point and `after` for one that was removed; a top-level state's are always instances, and `isIn(undefined, ...)` is false. Where a position now holds an instance of another listed state, the old node ended and a new one began: the old state's builders get `(old, undefined)`, then the new one's `(undefined, next)`.
 
 ## Declared handlers
 
-- A variant declares its handlers, `.variant(name, { handlers: { <name>: { on, args, outcomes } } })`. `args` builds the arguments from the node's instance and a reducer's ctx, under a row's rules (nothing outside its arguments, no `deref()`, no send), so a handler gets only what it needs; an update or a background handler's builder gets `(instance, { key })`, the node's key in its parent's `Items` and no other state. Props are one type for every variant, so a builder that reads a prop only its variant sets, such as a stream an outcome put in, narrows it with a cast and a comment that says why it holds there where a row guarantees the value, as the example's `applyMute` does (only `gotStream` enters `live`); where the handler can meet the value missing, it takes the nullable value and declares an outcome for that. `outcomes` lists what it may answer: `ok`, `ignored` or `rejected`, each with what it means and the type of its data, `rejected<{ name: string }>("the browser refused")`, and for a background handler `timedOut(ms)`, which the engine answers; it compiles on no other handler, and its `ms` takes what a transition's `timeoutMs` takes (SF076). The reason is written once, in the declaration; what varies from one answer to the next is the data. An outcome with data may take the data's string form for the log as its second argument, `ok<{ id: string }>("opened", ({ id }) => id)`; `serializeDebug` by default.
+- A variant's handlers are declared in its defineFlow, `handlers: { <name>: { on, args, outcomes } }`, and two handlers anywhere may declare outcomes of one name. `args` builds the arguments from the node's instance and a reducer's ctx, under a row's rules (nothing outside its arguments, no `deref()`, no send), so a handler gets only what it needs; an update or a background handler's builder gets `(instance, { key })`, the node's key in its parent's `Items` and no other state. Props are one type for every variant, so a builder that reads a prop only its variant sets, such as a stream an outcome put in, narrows it with a cast and a comment that says why it holds there where a row guarantees the value, as the example's `applyMute` does (only `gotStream` enters `live`); where the handler can meet the value missing, it takes the nullable value and declares an outcome for that. `outcomes` lists what it may answer: `ok`, `ignored` or `rejected`, each with what it means and the type of its data, `rejected<{ name: string }>("the browser refused")`, and for a background handler `timedOut(ms)`, which the engine answers; it compiles on no other handler, and its `ms` takes what a transition's `timeoutMs` takes (SF076). The reason is written once, in the declaration; what varies from one answer to the next is the data. An outcome with data may take the data's string form for the log as its second argument, `ok<{ id: string }>("opened", ({ id }) => id)`; `serializeDebug` by default. A transition handler on a variant that is not `{ async: true }` does not compile, and its builder's parameter is reported as implicitly `any` as well.
+- An outcome carries its row, `ok<D>("reason").row((state, data, ctx) => ...)`, typed with no annotation: `state` is the node's props, `data` the declaration's `D`. By moment: an ok outcome with data of an enter, update or transition handler needs a row, which folds the data into the node in the same step (a transition's at its end) and returns props or an instance of the node's variant; their other outcomes take none. Every outcome of a background handler may have one, which decides the outcome's step as a signal's row does, so it may move the node, declare a transition or ask for a call; one that carries data or refuses needs it, and an ok or ignored one without a row changes nothing. An exit, commit or call handler's outcomes take no row: they fold nowhere. A missing row or a row where none is allowed is a type error at the outcome, and until it is fixed the flow's refs lose their types, so the handlers file reports errors of its own; fix the state file first. A declaration is a value: `.row()` returns a new one, so outcomes shared by several handlers take a different row in each.
 - The moment, `on`, says when it runs and what a refusal does there:
   - `exit`, `update`, `enter`, then `call`, in that order, inside a step and before its commit, with the lock held: they answer at once, and a promise is an Error (SF050). A rejected outcome or a throw refuses the step: nothing commits, or the failed its row named.
   - `update` runs when the node gets a new instance of its variant, from a row or from the engine's rebuild around a nested state that changed, and the arguments built from it differ from those built from the instance before, or the builder throws on the instance before, which cannot show the two are the same; entering a variant is no update. Arguments are compared by value, as `equalAnswers: "value"` compares props (a primitive by SameValueZero, `===` except that `NaN` equals `NaN`, a Box by `===` on what it wraps, so two boxes of `NaN` differ, a `FrozenSet` by its elements, a `FrozenMap` by its keys and equal values, an array or a plain record key by key, a nested state's instance, an `Items` or any other class instance only when it is the same object), so a fresh object of equal values is no change.
   - A value of another state reaches an update or a background handler through the node's props: a row of the node takes it, for the same signal or for one the code that changed the other state sends under the same lock. What an outcome's fold puts into the node or below it is a change like a row's answer: a further round of the same step runs every update handler there and above whose arguments it changed, the handler that answered included when its builder reads what its row wrote, and a running background handler restarts. The step commits once a round folds nothing and no state answers; after 100 rounds that still change arguments, as when a row changes on every answer what its handler's builder reads (a list it appends to, a counter), it is refused (SF104), and a failed step commits with that error. When another state takes the outcome of a handler whose builder reads what its own row writes, the handler's second answer is refused (SF030): keep what the row writes out of the arguments.
-  - `call` runs when a row answers `StateResult.call(state.variant.handlers.<name>, args)`, declared `args: passedByCaller<Args>()` on the row's own variant: the node stays as it is. Its outcomes carry no data, so it folds nothing; a dispatch whose answers are calls only is OK.
+  - `call` runs when a row answers `StateResult.call("<name>", args)`, by the name of a call handler, declared `args: passedByCaller<Args>()`, of the row's own flow: the node stays as it is. A row of a signal, a fact or a background outcome may ask for one, a function written above the flow that a row uses included; the compiler checks the name and the arguments where the function is used as a row, and reports a wrong call in a background outcome's row at the handler's key. Its outcomes carry no data, so it folds nothing; a dispatch whose answers are calls only is OK.
   - `commit` runs right after a step that entered its variant committed; it answers ok or ignored without data, cannot refuse, and its promise is not awaited.
   - `transition`, declared only on an `{ async: true }` variant, is the work of a transition whose next enters it: it answers by a promise (SF052) while the lock stays held and the temp holds. A rejected outcome, a throw or the timeout ends the transition in its failed.
-  - `background` starts once the step that entered its variant committed, with the lock free, and answers at once or by a promise; its answer is a step of its own, which the variant's row of the outcome decides, so it may move the node. A throw is recorded as `error` and changes nothing. It does not start for an initial or `start` instance, which no step entered. A step that changes its arguments before it answered, compared as an update handler's are, aborts it and starts it again (SF101); leaving the variant aborts it (SF096). A late answer is dropped and its boxes disposed; one that was waiting for its turn when its run ended is Ignored (SF095).
-- Register each implementation once per target, in `applyFlow`'s setup, by the handler's ref: `sm.addHandler(state.variant.handlers.<name>, ({ ...args }, { answer, signal }) => answer.<outcome>(data))`, typed from the declaration (`Implementation<typeof ref>`); a second registration throws (SF094). Every handler the flow declares, nested states' included, needs one: the target's first send throws, naming each that has none (SF103).
+  - `background` starts once the step that entered its variant committed, with the lock free, and answers at once or by a promise; its answer is a step of its own, which the outcome's row decides, so it may move the node. A throw is recorded as `error` and changes nothing. It does not start for an initial or `start` instance, which no step entered. A step that changes its arguments before it answered, compared as an update handler's are, aborts it and starts it again (SF101); leaving the variant aborts it (SF096). A late answer is dropped and its boxes disposed; one that was waiting for its turn when its run ended is Ignored (SF095).
+- Register each implementation once per target, in `applyFlow`'s setup, by the handler's ref: `sm.addHandler(<state><Variant>.<name>, ({ ...args }, { answer, signal }) => answer.<outcome>(data))`, typed from the declaration (`Implementation<typeof ref>`); a second registration throws (SF094). Every handler the flow declares, nested states' included, needs one: the target's first send throws, naming each that has none (SF103).
 - Answer only through the factories `answer` holds: a value no factory of that handler made, another handler's outcome included, is an Error at that moment (SF053), as a throw is.
-- An ok outcome with data of an enter, update or transition handler folds into its node by the variant's row of its name under `outcomes`, which the types require, in the same step (a transition's at its end). An exit handler's outcome folds nowhere: the node it leaves holds no instance. A background handler's outcome that carries data or refuses needs a row too; one with no row changes nothing. Other states take an outcome by a row of its name, which returns the next instance or props only (SF056); no other node of the answering node's own state does.
-- A refused step's failed gets `{ kind, reason, error, outcome, data }` through its `[FAILURE]` row: decide from `outcome` and `data`, never from the reason's text. The step into failed always commits: its own handlers cannot stop it, and their refusals make its result an Error (SF029). A background handler's rejected outcome refuses nothing by itself: its row says what it means.
+- A refused step's failed gets `{ kind, reason, error, handler, outcome, data }` through its flow's `failure` row, `handler` being the id of the handler that refused or threw: decide from `handler`, `outcome` and `data`, never from the reason's text. `data` is untyped: name its type once, `type Refusal = { status: number }`, and use it in the declaration, `rejected<Refusal>(...)`, and in the cast. The step into failed always commits: its own handlers cannot stop it, and their refusals make its result an Error (SF029). A background handler's rejected outcome refuses nothing by itself: its row says what it means.
 - A handler never chooses a state, and never sends to or disposes its own target synchronously (SF016, SF043): a follow-up on the same target is another row's answer to the same message; a fact from the world later is sent through the lock.
 - An exit handler runs in every step that leaves its variant, a refused step included, so it may run twice for one instance. Release what must be released once in a commit delegate, `answer.<outcome>().onCommit(release)`, which runs only when the step commits, or hold the resource in a `DisposableBox`.
 - The `signal` an enter, update or call handler gets aborts when its step does not commit: release there what the call made. A transition handler's aborts on a timeout, an abort, a failed end or `disposeFlow`; a background handler's when its answer will not be taken. An exit or commit handler gets none: it releases, and makes nothing.
@@ -290,7 +288,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Start in a synchronous variant and enter this one with StateResult.transition.
 
 **SF014** <state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together
-- Cause: Two state definitions of one flow declare an outcome of the same name, and no .holds() entry of the flow lists both.
+- Cause: Two state definitions of one flow declare an outcome of the same name in the handlers option of .variant(), and no .holds() entry of the flow lists both.
 - Fix: Rename one of the outcomes, declare it on one state only, or list the states that share it in one .holds() entry.
 
 **SF015** Cannot dispatch from inside a reducer
@@ -594,7 +592,7 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Fix: Have the handler stop on abort and release what it acquired; its answer will not be taken.
 
 **SF097** <variant>: <name> is declared twice among its handlers' outcomes
-- Cause: Two handlers of one variant declare one outcome name; the variant's row of a name takes every outcome of that name.
+- Cause: Two handlers that the handlers option of one .variant() declares share one outcome name; the variant's row of a name takes every outcome of that name.
 - Fix: Give each outcome of a variant's handlers a name of its own.
 
 **SF098** <signal> answers for none of the pending transitions; they continue

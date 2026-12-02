@@ -3,14 +3,14 @@
  * of a send and the modules. Each word is defined here once, by its place in the example. The other modules name the
  * words they use and point here.
  *
- * The example, in seven moves. A target holds `audio`, unmuted, and `meter`, idle. The variant `audio.muted` declares
- * an enter handler `muteTrack`. Its outcome `silenced` carries `{ at }`. `audio.muted` and `meter.idle` each have a row
- * for `silenced`.
+ * The example, in seven moves. A target holds `audio`, unmuted, and `meter`, idle. The flow of `audio.muted` declares
+ * an enter handler `muteTrack`, whose outcome `silenced` carries `{ at }` and a row. `meter.idle` takes `silenced`
+ * under `takes`.
  * 1. `send(mute())` sends the signal `mute` to the target.
  * 2. audio's row for `mute` answers `audio.muted(a)`. meter's variant has no row for it.
  * 3. The step to `{ audio: muted, meter: idle }` runs its first round: `muteTrack` returns `silenced({ at: 12 })`.
- * 4. muted's row for `silenced` folds `{ at: 12 }` into audio: a new instance of muted that holds it.
- * 5. meter's row for `silenced` answers `meter.dimmed(m)`, which goes into the snapshot that move 4 left.
+ * 4. silenced's row folds `{ at: 12 }` into audio: a new instance of muted that holds it.
+ * 5. meter's row that takes `silenced` answers `meter.dimmed(m)`, which goes into the snapshot that move 4 left.
  * 6. The second round runs the handlers of what moves 4 and 5 changed: audio's update handlers whose arguments changed,
  *    and meter's exit and enter handlers. None of them returns data, so nothing changes and the step settles.
  * 7. The step commits `{ audio: muted(at=12), meter: dimmed }`.
@@ -22,8 +22,8 @@
  * The library's words, those a state file is written in:
  * - target: the object applyFlow sets a flow up on (flow.ts). Its props `audio` and `meter` hold the top-level states.
  * - state: what defineState builds, such as `audio`: a name, the type of its props and its variants (state.ts).
- * - variant: one form of a state, such as `audio.muted` (state.ts). It declares its handlers; defineFlow gives it its
- *   rows.
+ * - variant: one form of a state, such as `audio.muted` (state.ts). defineFlow gives it its rows and declares its
+ *   handlers.
  * - instance: a frozen value of one variant with its props, such as `audio.muted({ volume: 0.5 })` (state.ts).
  * - nested state: a state that an instance's props hold, such as a `needle` inside meter (`.holds()` declares it).
  * - node: one place in the target's tree of states: audio, meter, or the needle inside meter (tree.ts).
@@ -32,21 +32,24 @@
  * - signal: what the application asks a target for, through a lock's send or dispatch: `mute` in move 1 (signal.ts).
  * - fact: what the world reports to a target, such as a `trackEnded` from the browser. It is reduced as a signal is.
  * - row: what defineFlow gives a variant for one signal, fact or outcome, such as audio's row for `mute` in move 2. It
- *   decides what the node becomes. A signal's row is also called its reducer (rows.ts).
- * - declared handler: a handler a variant declares by name, such as `muteTrack`. Code names it by its ref,
- *   `audio.muted.handlers.muteTrack`, and registers its implementation by that ref.
+ *   decides what the node becomes. A signal's row is also called its reducer (rows.ts). An outcome's row is written on
+ *   its declaration, `ok<D>("...").row(fn)`; another state's outcome is taken by a row under `takes`, as meter's is in
+ *   move 5.
+ * - declared handler: a handler that a variant's defineFlow declares by name, such as `muteTrack`. defineFlow returns
+ *   its ref, `audioMuted.muteTrack` for `const audioMuted = defineFlow(audio.muted, ...)`, by which code names it
+ *   and registers its implementation.
  * - moment: when a declared handler runs, its `on`. `muteTrack` runs on enter (see Moment in outcomes.ts).
  * - outcome: what a declared handler returns, such as `silenced({ at: 12 })` in move 3: a kind (ok, ignored or
  *   rejected), a name, and the data it carries.
- * - fold: what move 4 does. An outcome's data goes into the node whose handler returned it, by the row of its name,
- *   inside that handler's step. The node keeps its variant (reducers.ts).
+ * - fold: what move 4 does. An outcome's data goes into the node whose handler returned it, by the row its declaration
+ *   carries, inside that handler's step. The node keeps its variant (reducers.ts).
  * - to refuse: to keep a step from committing. A row or a handler refuses by returning a Rejected or an Error
  *   (result.ts).
  * - world: what the handlers talk to, such as the browser or a server. An outcome says what it did.
  * - transitional variant: muting in the second form. A node holds it only as the temp state of a declared transition.
  * - asynchronous variant: muted in the second form. A node enters it only as the next state of a declared transition.
  * - background handler: a declared handler `on: "background"`. It runs without holding lock(target). The outcome it
- *   returns is no fold: the rows of the outcome's name decide a step of its own (background.ts).
+ *   returns is no fold: its row, and the rows of other states that take it, decide a step of its own (background.ts).
  *
  * The engine's words:
  * - decision: what one row decided for its node, such as `audio.muted(a)` in move 2 (Decision in result.ts).
@@ -108,8 +111,8 @@
  * 2. sendUnderLock (flow.ts), that send, checks that the lock still holds the target and calls dispatchNow.
  * 3. dispatchNow (flow.ts) runs the send:
  *    4. newRun (run.ts) opens the run and tells the taps the signal.
- *    5. Until a send has found every declared handler set, dispatchNow checks it (checkHandlersSet in stand-ins.ts; a
- *       handler nobody set throws, SF103).
+ *    5. Until a send has found every declared handler set, and again after a defineFlow that declared handlers,
+ *       dispatchNow checks it (checkHandlersSet in stand-ins.ts; a handler nobody set throws, SF103).
  *    6. reduce (reducers.ts) runs the rows of the signal.
  *    7. prepareDispatch (plan.ts) plans their answers.
  *    8. runPlan (transition-start.ts) runs the plan, for a send, an abort and a background handler's outcome alike: 9
@@ -195,14 +198,16 @@
  *   .name("audio")
  *   .signals({ mute, unmute })
  *   .variant("unmuted", { initial: true })
- *   .variant("muted", {
- *     handlers: {
- *       muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored("already muted") } },
- *     },
- *   })
+ *   .variant("muted")
  *   .build();
  *
  * defineFlow(audio.unmuted, { signals: { mute: (s) => audio.muted(s) } });
+ * // defineFlow returns the refs of the handlers it declares.
+ * const audioMuted = defineFlow(audio.muted, {
+ *   handlers: {
+ *     muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored("already muted") } },
+ *   },
+ * });
  *
  * const mediaCtrl = {
  *   audio: { volume: 0.5 }, // applyFlow builds the initial instance from these props
@@ -210,7 +215,7 @@
  * };
  *
  * applyFlow(mediaCtrl, [audio], (sm) => {
- *   sm.addHandler(audio.muted.handlers.muteEl, (_args, { answer }) => {
+ *   sm.addHandler(audioMuted.muteEl, (_args, { answer }) => {
  *     if (mediaCtrl.el.muted) {
  *       return answer.already();
  *     }

@@ -161,9 +161,9 @@ import { describe, expect, it } from "vitest";
 import { isIn, lock, settled } from "@state-flow/core";
 import { dummies, recordEvents, standInBox } from "@state-flow/tools";
 import { Microphone } from "./microphone";
-import { microphoneFacts, microphoneState, type OpenStream } from "./microphone.state";
+import { microphoneFacts, microphoneLive, microphoneState, type OpenStream } from "./microphone.state";
 
-const { openStream, applyEnabled } = microphoneState.live.handlers;
+const { openStream, applyEnabled } = microphoneLive;
 const { opened, failed } = microphoneState.events;
 
 describe("the microphone's logic", () => {

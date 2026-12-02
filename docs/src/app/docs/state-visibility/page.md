@@ -144,16 +144,17 @@ const lamp = defineState<{ watts: number }>()
   .name("lamp")
   .signals(lampSignals)
   .variant("off", { initial: true })
-  .variant("on", {
-    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected("the bulb is out") } } },
-  })
+  .variant("on")
   .build();
 
 defineFlow(lamp.off, { signals: { switchOn: (s) => lamp.on(s) } });
+const lampOn = defineFlow(lamp.on, {
+  handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected("the bulb is out") } } },
+});
 
 const entries: StateFlowLogEntry[] = [];
 const desk = { lamp: { watts: 60 } };
-applyFlow(desk, [lamp], (sm) => sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.burntOut()), {
+applyFlow(desk, [lamp], (sm) => sm.addHandler(lampOn.light, (_args, { answer }) => answer.burntOut()), {
   logHandlers: [(entry) => entries.push(entry)],
 });
 

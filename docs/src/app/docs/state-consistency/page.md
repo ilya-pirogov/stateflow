@@ -46,7 +46,7 @@ A step runs in this order:
 
 1. **Decide.** Every row the message reaches, top-level or nested, runs on the frozen snapshot from before the message, so none sees another's answer. Their verdicts merge: a Rejected or an Error refuses the step, and the answers compose into one next snapshot. With no answer, the result is Ignored.
 2. **Check.** Before any handler runs, the plan is refused with an Error when an answer breaks a rule: a parent replaced or removed a child whose own row answered too; a node would be left in a transitional variant; a node would enter an asynchronous variant other than at the end of a declared transition; the states the step may commit hold one `DisposableBox` in two places or one already disposed, or a transition's end holds a box its temp drops (see [DisposableBox](/docs/boxing-live-resources#disposable-box)).
-3. **Apply.** Exit handlers run (children first, later siblings first), then update handlers, then enter handlers (parents first), then the calls rows asked for. The ok outcomes with data of the update and enter handlers fold into their nodes through their rows, every other state with a row of that name answers, and the handlers of the nodes those folds and answers change run in a further round, until a round folds nothing and no state answers; a step still not settled after 100 rounds is refused (SF104). When the folds and the answers leave one `DisposableBox` in two places, or place one already disposed, the step is refused before its commit.
+3. **Apply.** Exit handlers run (children first, later siblings first), then update handlers, then enter handlers (parents first), then the calls rows asked for. The ok outcomes with data of the update and enter handlers fold into their nodes through their rows, every state whose `takes` names the handler answers, and the handlers of the nodes those folds and answers change run in a further round, until a round folds nothing and no state answers; a step still not settled after 100 rounds is refused (SF104). When the folds and the answers leave one `DisposableBox` in two places, or place one already disposed, the step is refused before its commit.
 4. **Commit.** Every top-level state that changed is set on the target. A commit made with no lock held decides its events at once; under a lock, a declared transition's temp step and end decide them as they commit, and the release decides those of the other commits (see [State Visibility](/docs/state-visibility#declared-events)).
 5. **After the commit.** The commit delegates run, then the commit handlers, then the engine disposes the `DisposableBox`es the step carried that the committed states no longer hold; last, the background handlers of the variants the step left are aborted and those of the variants it entered start.
 
@@ -68,24 +68,25 @@ const buffer = defineState<{ level: number }>()
   .name("buffer")
   .signals(sessionSignals)
   .variant("empty", { initial: true })
-  .variant("filling", {
-    handlers: {
-      reserve: {
-        on: "enter",
-        args: () => ({}),
-        outcomes: { reserved: ok("the network gave the bandwidth"), offline: rejected("no network") },
-      },
-    },
-  })
+  .variant("filling")
   .build();
 
 defineFlow(playback.paused, { signals: { start: (s) => playback.playing(s) } });
 defineFlow(buffer.empty, { signals: { start: (s) => buffer.filling(s) } });
+const bufferFilling = defineFlow(buffer.filling, {
+  handlers: {
+    reserve: {
+      on: "enter",
+      args: () => ({}),
+      outcomes: { reserved: ok("the network gave the bandwidth"), offline: rejected("no network") },
+    },
+  },
+});
 
 const session = { playback: { position: 0 }, buffer: { level: 0 } };
 
 applyFlow(session, [playback, buffer], (sm) => {
-  sm.addHandler(buffer.filling.handlers.reserve, (_args, { answer }) => answer.offline());
+  sm.addHandler(bufferFilling.reserve, (_args, { answer }) => answer.offline());
 });
 
 // The result is read with the session's state, once the lock is let go.
@@ -111,42 +112,41 @@ const poller = defineState<{ url: string; poll: Box<Poll> | null }>()
   .name("poller")
   .signals(pollSignals)
   .variant("idle", { initial: true })
-  .variant("polling", {
-    handlers: {
-      startPolling: {
-        on: "enter",
-        args: (s) => ({ url: s.url }),
-        outcomes: { started: ok<{ poll: Box<Poll> }>("a poll of the url started") },
-      },
-      // `old` is the poll the instance still holds: the row kept it, and the new one folds in after this handler.
-      repoll: {
-        on: "update",
-        args: (s) => ({ url: s.url, old: s.poll }),
-        outcomes: { restarted: ok<{ poll: Box<Poll> }>("a poll of the new url started") },
-      },
-    },
-  })
+  .variant("polling")
   .build();
 
 defineFlow(poller.idle, { signals: { watch: (s, { url }) => poller.polling({ ...s, url }) } });
-defineFlow(poller.polling, {
+const pollerPolling = defineFlow(poller.polling, {
   signals: { watch: (s, { url }) => ({ ...s, url }) },
-  outcomes: {
-    started: (s, { poll }) => ({ ...s, poll }),
-    restarted: (s, { poll }) => ({ ...s, poll }),
+  handlers: {
+    startPolling: {
+      on: "enter",
+      args: (s) => ({ url: s.url }),
+      outcomes: {
+        started: ok<{ poll: Box<Poll> }>("a poll of the url started").row((s, { poll }) => ({ ...s, poll })),
+      },
+    },
+    // `old` is the poll the instance still holds: the row kept it, and the new one folds in after this handler.
+    repoll: {
+      on: "update",
+      args: (s) => ({ url: s.url, old: s.poll }),
+      outcomes: {
+        restarted: ok<{ poll: Box<Poll> }>("a poll of the new url started").row((s, { poll }) => ({ ...s, poll })),
+      },
+    },
   },
 });
 
 const monitor = { poller: { url: "", poll: null } };
 
 applyFlow(monitor, [poller], (sm) => {
-  sm.addHandler(poller.polling.handlers.startPolling, ({ url }, { answer, signal }) => {
+  sm.addHandler(pollerPolling.startPolling, ({ url }, { answer, signal }) => {
     const poll = startPoll(url);
     // The step may still be refused by a later handler: then the poll never reaches props.
     signal.addEventListener("abort", () => poll.stop(), { once: true });
     return answer.started({ poll: Box.of(poll) });
   });
-  sm.addHandler(poller.polling.handlers.repoll, ({ url, old }, { answer, signal }) => {
+  sm.addHandler(pollerPolling.repoll, ({ url, old }, { answer, signal }) => {
     const poll = startPoll(url);
     signal.addEventListener("abort", () => poll.stop(), { once: true });
     // The old poll stops once the step commits; a refused step stops the new one and keeps the old.
@@ -165,7 +165,7 @@ A transition's temp step and its end each run their own handlers' delegates, and
 
 ### Failure States
 
-A row names where a node goes when its step is refused: `failed`, an instance of the node's state, the second argument of `StateResult.ok` or the third of `StateResult.transition`. Without it, a refused step commits nothing. With it, the step into failed follows in the same send, from the instances before the message (or a transition's committed temp) to the failed instances, and the failed variant's `[FAILURE]` row gets what led there: the kind, the reason, the Error, and a rejected outcome's name and data. Its own handlers cannot stop the step into failed, and nothing is rolled back: a handler the refused step ran for a change the failed makes too runs again. See [Refusals](/docs/refusals).
+A row names where a node goes when its step is refused: `failed`, an instance of the node's state, the second argument of `StateResult.ok` or the third of `StateResult.transition`. Without it, a refused step commits nothing. With it, the step into failed follows in the same send, from the instances before the message (or a transition's committed temp) to the failed instances, and the failed variant's `failure` row gets what led there: the kind, the reason, the Error, and the handler that refused, with a rejected outcome's name and data. Its own handlers cannot stop the step into failed, and nothing is rolled back: a handler the refused step ran for a change the failed makes too runs again. See [Refusals](/docs/refusals).
 
 ```typescript
 const roomSignals = { switchOn: defineSignal("switchOn") };
@@ -173,16 +173,18 @@ const roomSignals = { switchOn: defineSignal("switchOn") };
 const lamp = defineState<{ watts: number }>()
   .name("lamp")
   .variant("off", { initial: true })
-  .variant("on", {
-    handlers: {
-      light: {
-        on: "enter",
-        args: (l) => ({ watts: l.watts }),
-        outcomes: { glowing: ok("the bulb glows"), blown: rejected("the bulb blew") },
-      },
-    },
-  })
+  .variant("on")
   .build();
+
+const lampOn = defineFlow(lamp.on, {
+  handlers: {
+    light: {
+      on: "enter",
+      args: (l) => ({ watts: l.watts }),
+      outcomes: { glowing: ok("the bulb glows"), blown: rejected("the bulb blew") },
+    },
+  },
+});
 
 const room = defineState<{ lamp: InstanceOf<typeof lamp> }>()
   .name("room")
@@ -204,7 +206,7 @@ defineFlow(room.dark, {
 const lit: number[] = [];
 const house = { room: { lamp: lamp.off({ watts: 0 }) } };
 applyFlow(house, [room], (sm) => {
-  sm.addHandler(lamp.on.handlers.light, ({ watts }, { answer }) => {
+  sm.addHandler(lampOn.light, ({ watts }, { answer }) => {
     lit.push(watts);
     return answer.blown();
   });
@@ -222,7 +224,7 @@ lit; // [60]
 
 A variant declared with `{ transitional: true }` commits only as the temp of a declared transition. An answer that would leave a node in one, as next, as failed, or by keeping it during an abort, is an Error, and `applyFlow` refuses an initial state that holds one. So a node leaves it when its transition ends: to next, to failed, or by an abort row. Its rows are the abort rows of the transitions that pass through it.
 
-A variant declared with `{ async: true }` is entered only as the next of a declared transition, whose work is the variant's transition handlers; only it declares handlers `on: "transition"`. An ok answer, a temp or a failed that enters one is an Error. A variant cannot be both initial and asynchronous: `.variant()` throws SF087. `applyFlow` refuses an initial instance whose nested states are in an asynchronous variant unless `start` gave it (SF012). A transition whose end enters no asynchronous variant with a transition handler has no work, and its next commits inside the send.
+A variant declared with `{ async: true }` is entered only as the next of a declared transition, whose work is the transition handlers its flow declares; only its flow declares handlers `on: "transition"`. An ok answer, a temp or a failed that enters one is an Error. A variant cannot be both initial and asynchronous: `.variant()` throws SF087. `applyFlow` refuses an initial instance whose nested states are in an asynchronous variant unless `start` gave it (SF012). A transition whose end enters no asynchronous variant with a transition handler has no work, and its next commits inside the send.
 
 Several rows of one step may each declare a transition, a parent's and its child's included. Each keeps its own work, its own AbortSignal and its own timeout, and ends at its own end, next or failed, as a single transition does; an end step is prepared from the snapshot committed just before it. An end step may not remove or replace an ancestor of a node whose transition has not ended. The target stays locked until the last of them ended.
 

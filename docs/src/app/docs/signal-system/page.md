@@ -223,12 +223,12 @@ is an Error: two rows would decide one state.
 
 ### Asynchronous Handling
 
-An entry that waits for the world under the lock is declared twice: on the variant, with `{ async: true }` and its
-transition handlers, and by the row that enters it, with `StateResult.transition(next, temp, failed, { timeoutMs })`.
-The temp state commits at once, and the transition handlers of the asynchronous variants the end enters are the work.
-The work answers outcomes, never a state: when each handler answered ok or ignored, next commits with the outcomes'
-data folded in by its rows; the first rejected outcome, throw, or the timeout commits failed, which takes the failure
-through its `[FAILURE]` row.
+An entry that waits for the world under the lock is declared twice: on the variant, with `{ async: true }` and the
+transition handlers its `defineFlow` declares, and by the row that enters it, with `StateResult.transition(next, temp,
+failed, { timeoutMs })`. The temp state commits at once, and the transition handlers of the asynchronous variants the
+end enters are the work. The work answers outcomes, never a state: when each handler answered ok or ignored, next
+commits with the outcomes' data folded in by their rows; the first rejected outcome, throw, or the timeout commits
+failed, which takes the failure through its `failure` row.
 
 ```typescript
 const searchSignals = {
@@ -244,19 +244,7 @@ const search = defineState<SearchProps>()
   .signals(searchSignals)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("loaded", {
-    async: true,
-    handlers: {
-      fetchHits: {
-        on: "transition",
-        args: (s) => ({ query: s.query }),
-        outcomes: {
-          fetched: ok<{ hits: readonly Hit[] }>("the server found the hits"),
-          refused: rejected<{ status: number }>("the server refused the search"),
-        },
-      },
-    },
-  })
+  .variant("loaded", { async: true })
   .variant("failed")
   .build();
 
@@ -273,14 +261,25 @@ defineFlow(search.idle, {
 });
 // loading's row for cancel is the abort row: it lets a caller abort the request.
 defineFlow(search.loading, { signals: { cancel: (s) => search.idle({ ...s, reason: null }) } });
-defineFlow(search.loaded, { outcomes: { fetched: (s, { hits }) => ({ ...s, hits }) } });
-defineFlow(search.failed, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) } });
+const searchLoaded = defineFlow(search.loaded, {
+  handlers: {
+    fetchHits: {
+      on: "transition",
+      args: (s) => ({ query: s.query }),
+      outcomes: {
+        fetched: ok<{ hits: readonly Hit[] }>("the server found the hits").row((s, { hits }) => ({ ...s, hits })),
+        refused: rejected<{ status: number }>("the server refused the search"),
+      },
+    },
+  },
+});
+defineFlow(search.failed, { failure: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
 
 const finder = { search: { query: "", hits: [], reason: null } as SearchProps };
 
 applyFlow(finder, [search], (sm) => {
   // The work. Its signal is the transition's AbortSignal, which fetch takes.
-  sm.addHandler(search.loaded.handlers.fetchHits, async ({ query }, { answer, signal }) => {
+  sm.addHandler(searchLoaded.fetchHits, async ({ query }, { answer, signal }) => {
     const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
     signal.throwIfAborted();
     if (!response.ok) {
@@ -341,16 +340,7 @@ const upload = defineState<{ file: string }>()
   .variant("picked")
   .variant("discarding", { transitional: true })
   // Where a discard ends once the server dropped the file: it takes what empty takes.
-  .variant("discarded", {
-    async: true,
-    handlers: {
-      tellServer: {
-        on: "transition",
-        args: (u) => ({ file: u.file }),
-        outcomes: { forgotten: ok("the server dropped the file") },
-      },
-    },
-  })
+  .variant("discarded", { async: true })
   .build();
 
 const pick = (u: { file: string }, { file }: { file: string }) => upload.picked({ ...u, file });
@@ -360,12 +350,21 @@ defineFlow(upload.picked, {
     discard: (u) => StateResult.transition(upload.discarded(u), upload.discarding(u), upload.picked(u)),
   },
 });
-defineFlow(upload.discarded, { signals: { pick } });
+const uploadDiscarded = defineFlow(upload.discarded, {
+  signals: { pick },
+  handlers: {
+    tellServer: {
+      on: "transition",
+      args: (u) => ({ file: u.file }),
+      outcomes: { forgotten: ok("the server dropped the file") },
+    },
+  },
+});
 
 const desk = { upload: { file: "" } };
 const told: string[] = []; // stands in for the server
 applyFlow(desk, [upload], (sm) => {
-  sm.addHandler(upload.discarded.handlers.tellServer, async ({ file }, { answer }) => {
+  sm.addHandler(uploadDiscarded.tellServer, async ({ file }, { answer }) => {
     told.push(file);
     return answer.forgotten();
   });
@@ -494,8 +493,8 @@ throws. A follow-up change is part of the same step instead:
   and updates them in the same step.
 - **An entry that waits for the world** is a declared transition, whose end, next or failed, is the follow-up; or a
   background handler, whose outcome's row is.
-- **An outcome reaches every state that has a row of its name.** When a handler's answer moves two states, the state
-  whose handler answered folds it, and the other has a row of the same name under `outcomes`, which takes it in the
+- **An outcome reaches every state that takes it.** When a handler's answer moves two states, the state whose
+  handler answered folds it by the outcome's row, and the other takes it under `takes`, naming the handler, in the
   same step.
 - **A fact from the world** that arrives later (a socket closed, a track ended) is sent by whoever hears it, through
   `lock()`, after the send that started the work returned.
