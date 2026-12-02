@@ -224,23 +224,23 @@ handler has no implementation, naming each one missing.
 | `on` | When it runs | The lock meanwhile | A rejected outcome, or a throw | An ignored outcome |
 |---|---|---|---|---|
 | `enter` | inside a step that enters the variant at a node, before the commit | inside the step: no other step runs | refuses the step | the step commits, as with ok; no row takes it |
-| `update` | inside a step that gives the node another instance of the variant, when its arguments changed | inside the step | refuses the step | the step commits, as with ok; no row takes it |
+| `update` | inside a step that leaves the node in the variant, when its arguments changed | inside the step | refuses the step | the step commits, as with ok; no row takes it |
 | `exit` | inside a step that leaves the variant, before the commit, with the instance it leaves | inside the step | refuses the step | the step commits, as with ok; no row takes it |
 | `call` | inside the step of a row that answered `StateResult.call` | inside the step | refuses the step | the step commits, as with ok; no row takes it |
 | `commit` | right after a step that entered the variant committed | inside the step, after its commit | cannot refuse: only `ok` or `ignored`; a throw is logged | logged |
 | `transition` | as the work of a declared transition into the variant (`async: true`), after its temp committed | held until the transition ends: the holder's sends queue | ends the transition at its failed | the transition ends at its next, as with ok; no row takes it |
 | `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw changes nothing | a step of its own, which its row decides; with no row it changes nothing |
 
-- **Entering a variant is no update.** A step that enters a variant runs its enter handlers, not its update ones. An
-  update handler runs when a step gives a node in the variant another instance of it, by a row or by a nested state
-  that changed, and the arguments its builder makes differ by value from those of the instance before: a fresh
-  object of equal values is no change.
-- **An update or a background handler reads its node alone.** Its builder gets the instance and `{ key }`, not a
-  row's `ctx`, so its arguments change only where the node or a state it holds does, and the step that changes them
-  runs the update handler, or starts a running background one again. A value of another state comes into the node's
-  props by a row: of the same signal, or of one the code that changed that state sends under the same lock. What an
-  outcome's fold puts into the node or below it is a change too: in the same step it runs the update handlers whose
-  arguments it changed, the answering handler's included, and restarts a running background handler.
+- **Entering a variant is no update.** The round that enters a variant at a node runs its enter handlers there, not
+  its update ones.
+- **An update handler reads the snapshot; a background handler reads its node alone.** An update handler's builder
+  gets a row's `ctx`, and the handler runs when its arguments changed by value, so a step that changes the node, a
+  state it holds or another state the builder reads runs it (see
+  [Declared handlers](/docs/api-reference#declared-handlers)). A background handler's builder gets the instance and
+  `{ key }`, so its arguments change only where the node or a state it holds does, and the step that changes them
+  starts a running background handler again. What an outcome's fold puts into a node or below it is a change too: in
+  the same step it runs the update handlers whose arguments it changed, the answering handler's included, and restarts
+  a running background handler.
 - **Outcomes fold through rows.** An ok outcome with data of an enter, update or transition handler folds into the
   node through the row its declaration carries, in the same step: `stored` above. A background handler's outcome is a
   message of its own, which its row decides, as a signal's row does. Other states take an outcome under `takes`.
@@ -427,7 +427,7 @@ defineFlow(producer.active, {
   rebuilt around it, which is an update of the parent too. Exits run children first; enters and updates run parents
   first.
 - A nested row gets its parent's instance as `ctx.parent` and its key as `ctx.key`; a handler's arguments builder
-  gets the same `ctx`, except an update or a background handler's, which gets only `{ key }`.
+  gets the same `ctx`, except a background handler's, which gets only `{ key }`.
 - A child's answer lands at its position in its parent's answer. A parent that replaced or removed a child whose own
   row answered too is an Error.
 - A state that holds itself, directly or through other states, names it by a function, `.holds({ children: () =>

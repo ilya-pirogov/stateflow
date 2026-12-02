@@ -16,11 +16,10 @@ import {
 /**
  * What a declared handler receives: the arguments its builder makes from the instance it is about (for an exit
  * handler, the instance it leaves) and from a reducer's ctx on the step's snapshot, which reads the other states and a
- * nested state's key in its parent's Items (undefined at the top level and for a single nested state), or for an update
- * or a background handler from an object that holds only that key; and, beside
- * them, its tools: the factories of its outcomes, and for an enter or update handler its step's AbortSignal, for a
- * transition handler its transition's. Definitions are made inside each test, because defineFlow binds once per
- * variant.
+ * nested state's key in its parent's Items (undefined at the top level and for a single nested state), or for a
+ * background handler from an object that holds only that key; and, beside them, its tools: the factories of its
+ * outcomes, and for an enter or update handler its step's AbortSignal, for a transition handler its transition's.
+ * Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("handler arguments", () => {
   const toggle = defineSignal("toggle");
@@ -263,7 +262,7 @@ describe("handler arguments", () => {
     ]);
   });
 
-  it("an update or a background handler's builder gets, beside the instance, an object that holds only the node's key", () => {
+  it("an update handler's builder gets, beside the instance, a row's ctx; a background handler's an object that holds only the node's key", () => {
     const open = defineSignal("open");
     const set = defineSignal<{ n: number }>("set");
     const dial = defineState<{ n: number }>()
@@ -307,7 +306,7 @@ describe("handler arguments", () => {
 
     expect(calls).toEqual([
       ["background", { n: 0, given: ["key"] }],
-      ["update", { n: 1, given: ["key"] }],
+      ["update", { n: 1, given: ["parent", "key", "read"] }],
       ["background", { n: 1, given: ["key"] }],
     ]);
   });

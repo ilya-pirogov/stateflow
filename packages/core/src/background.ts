@@ -12,7 +12,7 @@
  */
 import { disposeCarried } from "./disposal";
 import { lock } from "./flow";
-import { argsChanged, callDeclared, errorRecord, nodeArgs, recordOf } from "./handler-calls";
+import { argsChanged, callDeclared, errorRecord, recordOf } from "./handler-calls";
 import { type Declared, declaredFor } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta } from "./meta";
 import {
@@ -27,6 +27,7 @@ import {
 } from "./outcomes";
 import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
+import { runInReducer } from "./reducer-scope";
 import { reduceBackgroundAnswer } from "./reducers";
 import { mergeResults, Result, ResultKind, Verdict } from "./result";
 import { type DispatchRun, finish, newRun } from "./run";
@@ -107,8 +108,9 @@ export function restartChangedBackgroundRuns(run: DispatchRun, done: Step): void
       if (
         spec.on === "background" &&
         backgroundRun !== undefined &&
-        argsChanged(spec, call, instanceAt(done.from, call.path) as StateInstance, () =>
-          nodeArgs(spec, call.instance, call),
+        argsChanged(
+          () => nodeArgs(spec, instanceAt(done.from, call.path) as StateInstance, call),
+          () => nodeArgs(spec, call.instance, call),
         )
       ) {
         const reason = `the arguments of ${call.name}'s background handler ${ref.id} changed; the handler starts again`;
@@ -136,9 +138,18 @@ export function startEnteredBackgroundRuns(run: DispatchRun, done: Step): void {
 }
 
 /**
+ * The arguments the builder of `spec`, a background handler, makes in reducer scope from `instance`, an instance of the
+ * node of `call`, and the node's key. They come from the node alone, so they change only where the node does (see
+ * BackgroundSpec). A throw goes to the caller.
+ */
+function nodeArgs(spec: BackgroundSpec, instance: StateInstance, call: HandlerCall): object {
+  return runInReducer(() => spec.args(instance, { key: call.key }));
+}
+
+/**
  * The start of a background run: runs `declared` on the node of `call`, an enter or update call of a committed step.
  * - The implementation gets the background run's signal and the arguments its builder makes from the node's committed
- *   instance (see nodeArgs in handler-calls.ts).
+ *   instance (see nodeArgs).
  * - Its answer goes to onBackgroundRunAnswered.
  * - A throw, a rejection, or an answer that no answer factory made (SF053) goes to onBackgroundRunFailed.
  * - The first timedOut its outcomes declare sets the background run's timer on the flow's timers, once the

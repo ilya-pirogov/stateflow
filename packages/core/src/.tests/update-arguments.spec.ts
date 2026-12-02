@@ -8,7 +8,6 @@ import {
   dispatch,
   type InstanceOf,
   type Items,
-  lock,
   ok,
   ResultKind,
   rejected,
@@ -18,10 +17,10 @@ import {
 } from "..";
 
 /**
- * A declared update handler runs exactly when its arguments changed: its builder reads the node alone, so of the nodes a
- * step gives another instance of the same variant, a row's or the engine's rebuild around changed nested states, the
- * handler runs on those where what its builder makes from the new instance differs by value from what it makes from
- * the instance before. defineFlow binds a variant once, so a definition is made inside the test that binds its rows,
+ * A declared update handler runs exactly when its arguments changed: in each round, at every node that stays in the
+ * variant, the handler runs where what its builder makes on the snapshot the round prepared differs by value from what
+ * it makes on the snapshot the round's handlers last saw, whether the node changed or another state its builder reads
+ * did. defineFlow binds a variant once, so a definition is made inside the test that binds its rows,
  * or once for a describe whose tests share them.
  */
 describe("update handlers run when their arguments changed", () => {
@@ -250,7 +249,7 @@ describe("update handlers run when their arguments changed", () => {
       expect(target.dial.level).toBe(1);
     });
 
-    it("the builder runs once on each instance: twice for an update that runs the handler, as for one that does not", () => {
+    it("the builder runs once on each side: twice for an update that runs the handler, as for one that does not", () => {
       let built = 0;
       const dial = defineState<{ level: number }>()
         .name("dial")
@@ -315,58 +314,189 @@ describe("update handlers run when their arguments changed", () => {
     });
   });
 
-  describe("a value of another state", () => {
-    const follow = defineSignal("follow");
+  describe("another state the builder reads", () => {
+    const setElement = defineSignal<{ element: string }>("setElement");
+    const setLabel = defineSignal<{ label: string }>("setLabel");
+    const attach = defineSignal("attach");
+    const signals = { setElement, setLabel, attach };
 
     /** The flow's definitions by name, as a state module would import them with `import type`. */
-    type Defs = { lamp: typeof lamp; meter: typeof meter };
+    type Defs = { audio: typeof audio; host: typeof host };
 
-    // turn reaches both: the lamp is on above level 0, the meter counts. The meter's show gets the lamp's on through
-    // the meter's own props, which its row of follow copies from the lamp.
-    const lamp = defineState<{ on: boolean }, Defs>()
-      .name("lamp")
-      .signals({ turn })
-      .variant("x", { initial: true })
+    // audio's apply reads host's element. host gets its element from its enter handler, or from setElement.
+    const host = defineState<{ element: string | null; label: string }, Defs>()
+      .name("host")
+      .signals(signals)
+      .variant("detached", { initial: true })
+      .variant("attached")
       .build();
-    const meter = defineState<{ turns: number; on: boolean }, Defs>()
-      .name("meter")
-      .signals({ turn, follow })
-      .variant("x", { initial: true })
+    const audio = defineState<{ volume: number }, Defs>()
+      .name("audio")
+      .signals(signals)
+      .variant("playing", { initial: true })
       .build();
-    defineFlow(lamp.x, { signals: { turn: (_l, { level }) => ({ on: level > 0 }) } });
-    const meterX = defineFlow(meter.x, {
+    defineFlow(host.detached, { signals: { attach: (h) => host.attached(h) } });
+    const hostAttached = defineFlow(host.attached, {
       signals: {
-        turn: (m) => ({ ...m, turns: m.turns + 1 }),
-        follow: (m, _payload, ctx) => ({ ...m, on: ctx.read("lamp").on }),
+        setElement: (h, { element }) => ({ ...h, element }),
+        setLabel: (h, { label }) => ({ ...h, label }),
       },
-      handlers: { show: { on: "update", args: (m) => ({ on: m.on }), outcomes: { shown: ok() } } },
+      handlers: {
+        getElement: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { got: ok<{ element: string }>().row((h, { element }) => ({ ...h, element })) },
+        },
+      },
+    });
+    const audioPlaying = defineFlow(audio.playing, {
+      handlers: {
+        apply: {
+          on: "update",
+          args: (a, ctx) => ({ element: ctx.read("host").element, volume: a.volume }),
+          outcomes: { applied: ok() },
+        },
+      },
     });
 
-    it("a value of another state that the node's row takes, for a signal sent under the same lock, runs the handler in that signal's step", async () => {
-      const target = { lamp: { on: false }, meter: { turns: 0, on: false } };
+    /**
+     * A target of the two states, with host attached and holding el-1 unless `detached`, and what came before
+     * forgotten. Returns the target, what apply was called with and the log entries.
+     */
+    function rig(detached = false) {
+      const target = { host: { element: null as string | null, label: "" }, audio: { volume: 1 } };
+      const applied: unknown[] = [];
+      const entries = apply(target, [host, audio], (sm) => {
+        sm.implement(audioPlaying.apply, (args, { answer }) => {
+          applied.push(args);
+          return answer.applied();
+        });
+        sm.implement(hostAttached.getElement, (_args, { answer }) => answer.got({ element: "el-1" }));
+      });
+      if (!detached) {
+        dispatch(target, attach());
+        applied.length = 0;
+      }
+      return { target, applied, entries };
+    }
+
+    it("a step that changes only the other state runs the handler once, on the node as it was", () => {
+      const { target, applied } = rig();
+      const audioBefore = target.audio;
+      dispatch(target, setElement({ element: "el-2" }));
+      expect(target.audio).toBe(audioBefore);
+      expect(applied).toEqual([{ element: "el-2", volume: 1 }]);
+    });
+
+    it("what the other state's enter handler folds in runs the handler in the step's next round", () => {
+      const { target, applied } = rig(true);
+      dispatch(target, attach());
+      expect(target.host.element).toBe("el-1");
+      expect(applied).toEqual([{ element: "el-1", volume: 1 }]);
+    });
+
+    it("a step that changes a prop of the other state the builder does not read: the handler is not called, logged or recorded", async () => {
+      const { target, applied, entries } = rig();
+      await tick();
+      entries.length = 0;
+
+      const result = dispatch(target, setLabel({ label: "main" }));
+      await tick();
+
+      expect(target.host.label).toBe("main");
+      expect(applied).toEqual([]);
+      expect(result.outcomes).toEqual([]);
+      expect(entries.flatMap((entry) => entry.handlerResults)).toEqual([]);
+    });
+
+    it("in a failed step, a node the step leaves as it was runs the handler when the failed state changed what it reads", () => {
+      const fail = defineSignal<{ level: number; fallback: number }>("fail");
+      type DialDefs = { dial: typeof dial; meter: typeof meter };
+      const dial = defineState<{ level: number }, DialDefs>()
+        .name("dial")
+        .signals({ fail })
+        .variant("set", { initial: true })
+        .build();
+      const meter = defineState<{ unit: string }, DialDefs>().name("meter").variant("x", { initial: true }).build();
+      // The failed keeps the variant: the failed step gives the dial another instance of it and leaves the meter.
+      const dialSet = defineFlow(dial.set, {
+        signals: {
+          fail: (_d, { level, fallback }) => StateResult.ok(dial.set({ level }), dial.set({ level: fallback })),
+        },
+        handlers: {
+          check: { on: "update", args: (d) => ({ level: d.level }), outcomes: { fine: ok(), tooHigh: rejected() } },
+        },
+      });
+      const meterX = defineFlow(meter.x, {
+        handlers: {
+          show: { on: "update", args: (_m, ctx) => ({ level: ctx.read("dial").level }), outcomes: { shown: ok() } },
+        },
+      });
+      const target = { dial: { level: 5 }, meter: { unit: "dB" } };
+      const shown: number[] = [];
+      apply(target, [dial, meter], (sm) => {
+        sm.implement(dialSet.check, ({ level }, { answer }) => (level > 10 ? answer.tooHigh() : answer.fine()));
+        sm.implement(meterX.show, ({ level }, { answer }) => {
+          shown.push(level);
+          return answer.shown();
+        });
+      });
+      const meterBefore = target.meter;
+
+      expect(dispatch(target, fail({ level: 20, fallback: 0 })).kind).toBe(ResultKind.Rejected);
+
+      // 20 in the refused step, 0 in the failed step, which commits it.
+      expect(shown).toEqual([20, 0]);
+      expect(target.dial.level).toBe(0);
+      expect(target.meter).toBe(meterBefore);
+    });
+
+    it("of two items of a keyed set whose builder reads its parent and another state, only the one whose arguments changed runs", () => {
+      const highlight = defineSignal<{ key: string }>("highlight");
+      type BoardDefs = { board: typeof board; theme: typeof theme };
+      const knob = defineState<{ id: string }, BoardDefs>().name("knob").variant("x", { initial: true }).build();
+      const board = defineState<{ title: string; knobs: Items<typeof knob> }, BoardDefs>()
+        .name("board")
+        .holds({ knobs: knob })
+        .variant("x", { initial: true })
+        .build();
+      const theme = defineState<{ lit: string }, BoardDefs>()
+        .name("theme")
+        .signals({ highlight })
+        .variant("x", { initial: true })
+        .build();
+      defineFlow(board.x, {});
+      defineFlow(theme.x, { signals: { highlight: (_t, { key }) => ({ lit: key }) } });
+      const knobX = defineFlow(knob.x, {
+        handlers: {
+          show: {
+            on: "update",
+            args: (k, ctx) => ({
+              id: k.id,
+              key: ctx.key,
+              title: (ctx.parent as InstanceOf<typeof board>).title,
+              lit: ctx.read("theme").lit === k.id,
+            }),
+            outcomes: { shown: ok() },
+          },
+        },
+      });
+      const knobs = knob
+        .items({ key: (k) => k.id })
+        .with(knob.x({ id: "a" }))
+        .with(knob.x({ id: "b" }));
+      const target = { board: { title: "deck", knobs }, theme: { lit: "" } };
       const shown: unknown[] = [];
-      apply(target, [lamp, meter], (sm) => {
-        sm.implement(meterX.show, (args, { answer }) => {
+      apply(target, [board, theme], (sm) => {
+        sm.implement(knobX.show, (args, { answer }) => {
           shown.push(args);
           return answer.shown();
         });
       });
 
-      // The meter is updated by every send; only the second follow takes a lamp that turned on.
-      {
-        await using send = await lock(target);
-        send(turn({ level: 0 }));
-        send(follow());
-      }
-      {
-        await using send = await lock(target);
-        send(turn({ level: 1 }));
-        expect(shown).toEqual([]);
-        send(follow());
-      }
+      dispatch(target, highlight({ key: "b" }));
 
-      expect(target.meter.turns).toBe(2);
-      expect(shown).toEqual([{ on: true }]);
+      expect(shown).toEqual([{ id: "b", key: "b", title: "deck", lit: true }]);
     });
   });
 

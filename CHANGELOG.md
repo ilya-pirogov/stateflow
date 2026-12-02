@@ -71,6 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the outcome refuses the step, and a failure's `reason`. A record's `reason` is the string form alone, `undefined`
   without one. The form `Rejected(<outcome>): <reason>` is gone: an outcome declared `burntOut: rejected()` logs
   `switchOn{} - Rejected: burntOut`.
+- An update handler's builder gets a row's `ctx`, `args(instance, ctx)`, as an enter handler's: it reads other states
+  (`ctx.read`), the parent (`ctx.parent`) and the key (`ctx.key`), where it got `{ key }` alone. A change of another
+  state the builder reads runs the handler, though its node did not change. A row that copied another state's value
+  into the node only for the handler can go, and the builder reads it directly. A builder that throws now refuses
+  every step, not only one that changes its node, and a failed step commits with its Error: read a value another state
+  may not hold as nullable. A background handler's builder still gets `{ key }`.
 
 ### Added
 

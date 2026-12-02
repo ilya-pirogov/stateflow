@@ -67,11 +67,15 @@ export type Rows<V, H = Record<never, never>, T extends readonly RefsInPlaceOrAs
  */
 type HandlerOf<V, Calls extends CallOf> =
   | { readonly on: "enter"; readonly args: Builder<V>; readonly outcomes: Outcomes<FoldOutcome<V>> }
-  | { readonly on: "update"; readonly args: KeyBuilder<V>; readonly outcomes: Outcomes<FoldOutcome<V>> }
+  | { readonly on: "update"; readonly args: Builder<V>; readonly outcomes: Outcomes<FoldOutcome<V>> }
   | { readonly on: "exit"; readonly args: Builder<V>; readonly outcomes: Outcomes<ExitOutcome> }
   | { readonly on: "commit"; readonly args: Builder<V>; readonly outcomes: Outcomes<CommitOutcome> }
   | { readonly on: "call"; readonly args: PassedByCaller<object>; readonly outcomes: Outcomes<CallOutcome> }
-  | { readonly on: "background"; readonly args: KeyBuilder<V>; readonly outcomes: Outcomes<StepOutcome<V, Calls>> }
+  | {
+      readonly on: "background";
+      readonly args: (state: Infer<V>, ctx: KeyContext) => object;
+      readonly outcomes: Outcomes<StepOutcome<V, Calls>>;
+    }
   // On a variant that is not asynchronous `args` is never, so no transition handler compiles there. The member itself
   // stays unconditional: one that a conditional type gives leaves the state of its outcomes' `.row()` typed any.
   | {
@@ -130,9 +134,6 @@ type StepPlace<V> = RowPlace<Infer<V>, DefsOf<V>, ReducerReturn<Infer<V>, CallOf
 
 /** A builder of a handler's arguments from the node's instance and a row's ctx. */
 type Builder<V> = (state: Infer<V>, ctx: ReducerContext<DefsOf<V>>) => object;
-
-/** The builder of an update or a background handler, which reads the node alone: its instance and its key. */
-type KeyBuilder<V> = (state: Infer<V>, ctx: KeyContext) => object;
 
 /**
  * The handlers `H` as written, held to their variant's types (see HandlerOf). `H` alone types no builder's parameters:

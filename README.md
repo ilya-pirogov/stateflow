@@ -91,7 +91,7 @@ tools. They come in the order they are written.
  *               "background"  after the step that entered live committed, with the lock free. Each outcome is a step
  *                             of its own, decided by its row: required on an outcome with data and on a rejected one,
  *                             optional on the rest, which without one change nothing here
- *               "update"      inside a step that gives live another instance whose arguments differ; entering live is
+ *               "update"      inside a step that keeps live, when its arguments changed; entering live is
  *                             no update. Only an ok outcome with data has a row; it folds: it puts the data into live
  *                             in the same step. applyEnabled's outcomes carry none
  *               "call"        inside the step whose row answered StateResult.call("<name>", args), by the name of a

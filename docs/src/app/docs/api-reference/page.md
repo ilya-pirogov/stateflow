@@ -212,10 +212,10 @@ take one, and what it does, depends on the handler's moment (see [Outcome rows](
 
 **Arguments.** `args` builds what the implementation gets, in row scope: `Box.deref()` throws there. Its first
 parameter is the node's instance; its second depends on the moment:
-- an enter, exit, commit or transition handler's builder gets a row's `ctx` (see [Rows](#rows)), so it may read the
-  snapshot;
-- an update or a background handler's gets `{ key }`, the node's key in its parent's `Items`, and no other state: it
-  reads the node alone, the states it holds included.
+- an enter, update, exit, commit or transition handler's builder gets a row's `ctx` (see [Rows](#rows)), so it may
+  read the snapshot;
+- a background handler's gets `{ key }`, the node's key in its parent's `Items`, and no other state: it reads the node
+  alone, the states it holds included.
 
 A builder that reads only the instance, `(s) => ({ url: s.url })`, is written the same at every moment. A builder that
 throws is the handler's Error. A call's arguments are not built: the row that asks for it passes them, typed by
@@ -227,30 +227,33 @@ throws is the handler's Error. A call's arguments are not built: the row that as
 | `on` | When it runs | What a rejected outcome does |
 |---|---|---|
 | `enter` | inside a step that enters the variant at a node, before the commit | refuses the step |
-| `update` | inside a step that gives the node another instance of the variant, only when its arguments changed; entering the variant is no update | refuses the step |
+| `update` | inside a step that leaves the node in the variant, only when its arguments changed; entering the variant is no update | refuses the step |
 | `exit` | inside a step that leaves the variant at a node, before the commit, with the instance left | refuses the step |
 | `commit` | right after a step that entered the variant committed | cannot declare one: only `ok` or `ignored`, without data |
 | `call` | inside the step of a row that answered `StateResult.call`, after the enter handlers | refuses the step |
 | `transition` | as the work of a declared transition whose next enters the variant (`async: true`), after its temp step committed; the transition holds the lock until its end | ends the transition in its failed |
 | `background` | once a step that entered the variant committed, with the lock free; the node keeps taking messages | its row decides, in a step of its own |
 
-- An **update** handler runs when its arguments changed: what its builder makes from the new instance and from the
-  instance before differ. The new instance is a row's, or the engine's rebuild of the node around a nested state that
-  changed, so a change below the node that its builder reads runs it too. A builder that throws on the instance before
-  cannot show the two are the same, so that counts as a change. Arguments are compared by value, as
-  `equalAnswers: "value"` compares props, so a fresh object of equal values is no change:
+- An **update** handler runs when its arguments changed: in each round of a step, at every node that stays in the
+  variant, its builder runs on the snapshot the round's handlers last saw and on the one the round prepared, and the
+  two differ. So a change of the node, of a nested state below it, or of another state that its builder reads runs it;
+  a change of anything else does not. That is two builder calls for each update handler of each node that keeps its
+  variant, in each round. The handler runs once per round in which its arguments changed, so more than once in a step
+  when a fold changes what it reads: a builder that reads a value a later round of the same step replaces gets both.
+  A builder that throws on the snapshot before cannot show the two are the same, so that counts as a change; a throw
+  on the new one is the handler's Error. As the builder runs in every step, a builder that throws refuses every step,
+  and a failed step commits with its Error: read a value another state may not hold as nullable. Arguments are
+  compared by value, as `equalAnswers: "value"` compares props, so a fresh object of equal values is no change:
   - a primitive by SameValueZero (`===`, except that `NaN` equals `NaN`);
   - a Box by `===` on the value it wraps, so two boxes of `NaN` differ;
   - a `FrozenSet` by its elements, and a `FrozenMap` by its keys and equal values;
   - an array or a plain record key by key;
   - anything else only when it is the same object: a nested state's instance, an `Items`, a `Map`, a `Set`, a class
     instance.
-- A value of another state reaches the node through its props: a row of the node takes it, for the same signal or for
-  one the code that changed the other state sends under the same lock.
 - An outcome's fold is a change, as a row's answer is. What it puts into a node or below it runs, in a further round
-  of the same step, every update handler of that node and of the nodes above it whose arguments it changed. That
-  includes the handler that answered, when its own builder reads what its row wrote. The fold also restarts a running
-  background handler whose arguments it changed.
+  of the same step, every update handler whose arguments it changed: of that node, of the nodes above it, or of a node
+  of another state whose builder reads it. That includes the handler that answered, when its own builder reads what
+  its row wrote. The fold also restarts a running background handler whose arguments it changed.
 - The step commits once a round folds nothing and no other state answers. A step still not settled after 100 rounds
   is refused with SF104, and a failed step commits with that error. That happens when a row changes on every answer
   what its handler's builder reads: a list it appends to, a counter.
@@ -391,7 +394,7 @@ Rules of nested states:
   (props, then keys): the same variant with a new instance is an update, another variant an exit and an enter, a new
   position an enter, and a gone one an exit of it and of everything below it. The same instance runs nothing. A node
   that changed only because a nested state in it changed is rebuilt around it, which is an update: its update handler
-  runs when its builder makes other arguments from the new instance, and is skipped when they are equal.
+  runs when its arguments changed (see [Declared handlers](#declared-handlers)).
 - Exits run children first and later siblings first; updates and enters run parents first. The top-level states take
   their turns in the flow's order.
 - The nested states of an initial instance enter no variant, as the initial instance enters none.
@@ -1500,10 +1503,10 @@ For `StateResult.ok(next, failed?)`:
   a failed given, the node goes to it, and the dispatch's result is the refusal; when several nodes declared a failed,
   all of them go there, and a node without one stays as it was.
 - Nothing is rolled back. The step into failed is the plain step from the instances the rows ran on to the failed
-  ones, and it calls the handlers of the nodes it changes as any step does: where it leaves the instance the refused
-  step left, that exit runs again; where it holds the instance the refused step entered or updated at the same
-  position, that enter or update runs again; and a node the failed keeps as the same instance gets no call, so one
-  the refused step exited is not entered again. An exit's immediate effect must therefore bear a second call; a
+  ones, and it calls the handlers as any step does: where it leaves the instance the refused step left, that exit
+  runs again; where it holds the instance the refused step entered or updated at the same position, that enter or
+  update runs again; and a node the failed keeps as the same instance is neither entered nor exited, so one the
+  refused step exited is not entered again. An exit's immediate effect must therefore bear a second call; a
   release that must happen once waits in a [commit delegate](#commit-delegates) or a
   [DisposableBox](#disposable-box). The refused step's enter and update handlers release what they made when its
   AbortSignal aborts, before the step into failed makes its calls.
@@ -2047,7 +2050,7 @@ A product that emits declarations writes out the inferred type of each state and
 more of the package's types: `HandlerRef` (each ref a flow returns, with its declaration and no row), `OutcomeSpec`,
 `TimedOutSpec` and `PassedByCaller` (what `ok`, `ignored`, `rejected`, `timedOut` and `passedByCaller` return),
 `CallOf` (in `StateResult<CallOf<...>>`, what an exported function that asks for a call returns), `KeyContext` and
-`EventContext` (the second argument of an update or background handler's `args` and the third of an event's builder),
+`EventContext` (the second argument of a background handler's `args` and the third of an event's builder),
 `InstanceBase` (the part of a `StateInstance` that is not its props) and `InVariant` (what `isIn` adds to the type it
 narrows). A type computed from an instance's members, as a spread's is, has the key `VARIANT` written out: a file
 that exports one imports `VARIANT`.

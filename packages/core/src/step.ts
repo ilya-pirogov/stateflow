@@ -12,7 +12,7 @@
  * - stepStart: what the step started from. The other states' rows that answer an outcome run on it, and the commit is
  *   the diff from it.
  * - lastRoundSeen: what the round before ran its handlers on; stepStart in the first round. An update handler runs
- *   only when its arguments changed since then.
+ *   only when its arguments, built on it and on prepared, differ.
  * - prepared: what this round prepared, frozen. Its handlers' arguments are built from it, and its outcomes fold into
  *   it.
  */
@@ -25,7 +25,7 @@ import type { ResultCollector } from "./log-entry";
 import type { FlowChange, StateFlowMeta } from "./meta";
 import { answerOutcomes } from "./outcome-answers";
 import { checkedOutcome, isNoOutcome, type noOutcome, type Outcome, type Row, rowOf } from "./outcomes";
-import { prepareStep, type Step } from "./plan";
+import { prepareStep, type Step, updateCalls } from "./plan";
 import { type DeclaredAnswer, fold, type OkToFold, type OutcomeToFold, type OutcomeWithData } from "./reducers";
 import { type AskedCall, HandlerResult, mergeResults, type Result, ResultKind, Verdict } from "./result";
 import type { DispatchRun } from "./run";
@@ -121,10 +121,10 @@ const MAX_STEP_ROUNDS = 100;
  *   its outcome carries the engine disposes instead, unless the states committed after hold it.
  *
  * A handler may see one instance twice in one dispatch: in a refused step and again in the failed step after it; in
- * a transition's refused end and again in its failed end; and in a further round after its own outcome's fold changed
- * its arguments. So what it does at once must bear a second call. A release that must happen once waits for the
- * commit in a commit delegate (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state
- * holds.
+ * a transition's refused end and again in its failed end; and, an update handler, in a further round of the same step
+ * after its own outcome's fold, another handler's fold or another state's answer changed what its builder reads. So
+ * what it does at once must bear a second call. A release that must happen once waits for the commit in a commit
+ * delegate (DelegatingOutcome.onCommit), or is left to the engine through a DisposableBox the state holds.
  *
  * A fold is a change like a row's answer. So an update handler whose builder reads what its own row writes runs once
  * more, in the next round:
@@ -200,11 +200,12 @@ function settleStep(
   let roundStep = step;
   for (let roundNumber = 1; ; roundNumber++) {
     const recorded = run.outcomes.length;
+    // A failed step's rounds make their update calls by the same rule (see updateCalls in plan.ts).
     const ran = runRound(run, {
       stepStart,
       lastRoundSeen: roundStep.from,
       prepared: roundStep.to,
-      calls: roundStep,
+      calls: { ...roundStep, update: updateCalls(run.meta, roundStep.from, roundStep.to) },
       failuresToFold,
       stopsAtFailure,
       declared,
@@ -236,9 +237,9 @@ function settleStep(
     if (!ran.changed || outOfRounds) {
       return { to: ran.answered, refusal };
     }
-    // The next round runs the handlers of what this round's folds and the other states' answers changed. A row's
-    // fold keeps its node's variant and nested states, so it rebuilds that node and the nodes above it, which get
-    // update calls only. An answer may also exit and enter.
+    // The next round runs the handlers of what this round's folds and the other states' answers changed: the update
+    // handlers whose arguments they changed, wherever the node. A row's fold keeps its node's variant and nested
+    // states, so it exits and enters nothing. An answer may also exit and enter.
     roundStep = prepareStep(run.meta, roundStep.to, ran.answered);
     snapshotsToSweep.push(roundStep.to);
     failuresToFold = [];
@@ -325,7 +326,8 @@ type RoundInput = {
   stepStart: FlowSnapshot;
   lastRoundSeen: FlowSnapshot;
   prepared: FlowSnapshot;
-  /** The round's handler calls, prepared from lastRoundSeen to prepared. */
+  /** The round's handler calls, prepared from lastRoundSeen to prepared. Its update calls are those of every node that
+   * keeps its variant (updateCalls in plan.ts), not the step's own `update`. */
   calls: Pick<Step, "exit" | "update" | "enter" | "call">;
   /** The failure for the nodes of a failed step, in its first round; empty in every other round. */
   failuresToFold: readonly OutcomeToFold[];
@@ -435,11 +437,14 @@ function runMoment(
       let result: Result;
       try {
         const args = asked?.args ?? argsOf(declared.spec, call.instance, call, prepared);
-        // An update handler runs only when its arguments changed since lastRoundSeen, so what a fold changed counts.
-        // Otherwise it is not called, logged or recorded.
+        // An update handler runs only when its arguments changed since lastRoundSeen, so what a fold, or a change of
+        // another state its builder reads, changed counts. Otherwise it is not called, logged or recorded.
         if (
           declared.spec.on === "update" &&
-          !argsChanged(declared.spec, call, instanceAt(lastRoundSeen, call.path) as StateInstance, () => args)
+          !argsChanged(
+            () => argsOf(declared.spec, instanceAt(lastRoundSeen, call.path) as StateInstance, call, lastRoundSeen),
+            () => args,
+          )
         ) {
           continue;
         }

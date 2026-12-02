@@ -1,8 +1,8 @@
 /**
  * What a dispatch decides, prepared without touching the world: the plan of its reducers' answers and its checks
- * (prepareDispatch), the step between two snapshots (prepareStep), and the failedFace. Nothing here runs a handler or
- * commits. flow.ts, background.ts and abort.ts plan a dispatch with it; step.ts, failed-step.ts, transition-start.ts
- * and transition-end.ts prepare and check their steps with it.
+ * (prepareDispatch), the step between two snapshots (prepareStep), a round's update calls (updateCalls), and the
+ * failedFace. Nothing here runs a handler or commits. flow.ts, background.ts and abort.ts plan a dispatch with it;
+ * step.ts, failed-step.ts, transition-start.ts and transition-end.ts prepare and check their steps with it.
  *
  * Its words, defined at the top of index.ts: an answer, its next, temp and failed states, a declaring node, a plan, a
  * face, to compose, a step, the failed step, a transitional and an asynchronous variant.
@@ -32,6 +32,8 @@ import { type FlowSnapshot, getName, isState, type StateInstance } from "./state
 import { VARIANT } from "./symbols";
 import {
   type AsynchronousEntry,
+  below,
+  childPositions,
   compose,
   diffNode,
   endFace,
@@ -48,9 +50,11 @@ import {
   type Place,
   pathName,
   placesIn,
+  positionKey,
   type StateChange,
   type TreeDiff,
   topLevel,
+  valueAt,
   within,
 } from "./tree";
 import { StateFlowError } from "./utils";
@@ -66,6 +70,8 @@ export type Step = {
    * step.ts). */
   to: FlowSnapshot;
   exit: HandlerCall[];
+  /** The nodes the step gives another instance of their variant. A round's update handlers run on more nodes (see
+   * updateCalls). */
   update: HandlerCall[];
   /** The enter handlers run on these calls before the commit, and the commit handlers after it: both run on the nodes
    * the step enters (see runCommitHandlers in step.ts). */
@@ -431,6 +437,43 @@ export function prepareStep(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSna
     exit.push(...tree.exit.reverse());
   }
   return { from, to, exit, update, enter, call: [], changes };
+}
+
+/**
+ * The update calls of a round from `from` to `to`: every node of `to` that `from` holds at the same path in the same
+ * variant, whether the round changed it or not. An update handler's builder may read other states (see UpdateSpec);
+ * runMoment (step.ts) decides by comparing the arguments built on both snapshots. Parents first, the states in the
+ * flow's order.
+ */
+export function updateCalls(meta: StateFlowMeta, from: FlowSnapshot, to: FlowSnapshot): HandlerCall[] {
+  const calls: HandlerCall[] = [];
+  for (const def of meta.states) {
+    const state = getName(def);
+    addUpdateCalls(from[state], to[state], topLevel(state), undefined, calls);
+  }
+  return calls;
+}
+
+/** Adds to `calls` the update call of `next`, the node at `path`, when `prev` is of its variant; then those below. */
+function addUpdateCalls(
+  prev: StateInstance | undefined,
+  next: StateInstance | undefined,
+  path: Path,
+  key: unknown,
+  calls: HandlerCall[],
+): void {
+  if (prev !== undefined && next !== undefined && prev[VARIANT] === next[VARIANT]) {
+    calls.push({ path, name: pathName(path), instance: next, key });
+  }
+  for (const position of childPositions(next)) {
+    addUpdateCalls(
+      valueAt(prev, position),
+      valueAt(next, position),
+      below(path, position),
+      positionKey(position),
+      calls,
+    );
+  }
 }
 
 /**

@@ -349,7 +349,7 @@ sm.implement(playerPlaying.loadPending, ({ url }, { answer }) => {
 
 Handlers read their arguments, never the target:
 
-- **The arguments are the step's values.** During an enter, update, exit, call or transition handler the target still holds the instances from before the commit; the builder makes the arguments from the new instance, and may read the other states of the step's snapshot through its `ctx`; an update or a background handler's builder gets only `{ key }` in its place.
+- **The arguments are the step's values.** During an enter, update, exit, call or transition handler the target still holds the instances from before the commit; the builder makes the arguments from the new instance, and may read the other states of the step's snapshot through its `ctx`; a background handler's builder gets only `{ key }` in its place.
 - **A resource belongs to the state that holds it.** It is acquired by a handler of that variant (the transition handler, for an entry that waits for it), enters props as an outcome's data in a `Box`, and is released when a committed step drops it. An event from the resource becomes a fact, sent through a lock, never a write from its callback.
 - **Handlers apply; rows decide.** A check that must refuse a message belongs in a row, which refuses before any effect.
 

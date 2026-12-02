@@ -1,6 +1,6 @@
 /**
- * A declared handler's call, as every moment makes it: the arguments its builder makes (argsOf, nodeArgs), whether
- * they changed (argsChanged), the call of its implementation (callDeclared), and the records a send's result reports
+ * A declared handler's call, as every moment makes it: the arguments its builder makes (argsOf), whether they changed
+ * (argsChanged), the call of its implementation (callDeclared), and the records a send's result reports
  * of its outcome (stepRecords, recordOf, errorRecord). step.ts, transition-start.ts and background.ts call handlers
  * with them. transition-end.ts makes the records of a transition's work with stepRecords.
  *
@@ -18,7 +18,6 @@ import {
   type noOutcome,
   type Outcome,
   type OutcomeRecord,
-  type UpdateSpec,
 } from "./outcomes";
 import { runInReducer } from "./reducer-scope";
 import { reducerContext, sameProps } from "./reducers";
@@ -29,45 +28,25 @@ import { above, type HandlerCall, instanceAt } from "./tree";
 /**
  * The arguments the builder of `spec`, a handler that runs in a step, makes from `instance`, an instance of the node of
  * `call`, and from a reducer's ctx on `snapshot`: the node's parent there, and its key. The builder runs in reducer
- * scope, so it reads the instance and the snapshot and nothing else, as a reducer does. An update handler's builder
- * gets the node alone (see nodeArgs). A throw goes to the caller.
+ * scope, so it reads the instance and the snapshot and nothing else, as a reducer does. A throw goes to the caller.
  */
 export function argsOf(spec: HandlerSpec, instance: StateInstance, call: HandlerCall, snapshot: FlowSnapshot): object {
-  if (spec.on === "update") {
-    return nodeArgs(spec, instance, call);
-  }
   const parentPath = above(call.path);
   const parent = parentPath === undefined ? undefined : instanceAt(snapshot, parentPath);
   // runMoment (step.ts) passes a call's own arguments and never builds them here, and a background handler's are
-  // built by nodeArgs (see startBackgroundRun), so `spec` is another moment's.
+  // built by nodeArgs (background.ts), so `spec` is another moment's.
   const built = spec as Exclude<HandlerSpec, CallSpec | BackgroundSpec>;
   return runInReducer(() => built.args(instance, reducerContext(snapshot, parent, call.key)));
 }
 
 /**
- * The arguments the builder of `spec`, an update or a background handler, makes in reducer scope from `instance`, an
- * instance of the node of `call`, and the node's key. They come from the node alone, so they change only where the
- * node does (see UpdateSpec). A throw goes to the caller.
+ * Whether a handler's builder makes other arguments, `before`, from what its handlers last saw, than `after` from what
+ * they see now, compared by value (see sameProps). A throw from either side counts as a change: the handler then runs,
+ * or starts, on the new side, where the throw is its Error. Both sides are functions so their throws land here.
  */
-export function nodeArgs(spec: UpdateSpec | BackgroundSpec, instance: StateInstance, call: HandlerCall): object {
-  return runInReducer(() => spec.args(instance, { key: call.key }));
-}
-
-/**
- * Whether the builder of `spec`, an update or a background handler, makes other arguments from `before`, the node of
- * `call` as its handlers last saw it, than `after` gives for its new instance, compared by value (see sameProps).
- * A throw from either side counts as a change: the handler then runs, or starts, on the new instance, where the throw
- * is its Error. `after` is a function for restartChangedBackgroundRuns (background.ts), which builds the new arguments
- * inside this check; runMoment built them already.
- */
-export function argsChanged(
-  spec: UpdateSpec | BackgroundSpec,
-  call: HandlerCall,
-  before: StateInstance,
-  after: () => object,
-): boolean {
+export function argsChanged(before: () => object, after: () => object): boolean {
   try {
-    return !sameProps(nodeArgs(spec, before, call), after());
+    return !sameProps(before(), after());
   } catch {
     return true;
   }

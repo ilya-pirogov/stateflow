@@ -144,10 +144,10 @@ defineFlow(p.a, { handlers: { h: { on: "update", args: () => ({}), outcomes: { l
 defineFlow(p.a, { handlers: { h: { on: "exit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.b, { handlers: { h: { on: "transition", args: () => ({}), outcomes: { t: timedOut(5) } } } }); // EXPECT ERROR
-// An update handler's builder gets the node's instance and its key: it reads no other state, nor the parent.
-defineFlow(p.a, { handlers: { h: { on: "update", args: (_n, { key }) => ({ key }), outcomes: { o: ok() } } } });
-defineFlow(p.a, { handlers: { h: { on: "update", args: (_n, c) => ({ x: c.read("lamp") }), outcomes: { o: ok() } } } }); // EXPECT ERROR
-defineFlow(p.a, { handlers: { h: { on: "update", args: (_n, ctx) => ({ x: ctx.parent }), outcomes: { o: ok() } } } }); // EXPECT ERROR
+// An update handler's builder gets a row's ctx, as an enter handler's: it reads other states, the parent and the key.
+defineFlow(p.a, {
+  handlers: { h: { on: "update", args: (_n, c) => ({ x: c.read("lamp"), up: c.parent, k: c.key }), outcomes: {} } },
+});
 
 // The row of lit is missing.
 defineFlow(lamp.on, {

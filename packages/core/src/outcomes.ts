@@ -174,21 +174,23 @@ interface EnterSpec {
 
 /**
  * An update handler. The engine runs it in runMoment (step.ts).
- * - It runs inside a step that gives a node in the variant another instance of it, before the commit. The new instance
- *   is a row's, or the engine's rebuild of the node around a nested state that changed. Entering the variant is no
- *   update.
- * - It is skipped when its builder makes arguments from the new instance equal by value to those from the instance
- *   before (as FlowConfig.equalAnswers "value" compares props). A builder's throw on the instance before counts as a
- *   change; on the new instance it is the handler's Error.
- * - Its builder gets the node alone: its instance and its key (see KeyContext). A value of another state reaches it
- *   through the node's props, by a row.
+ * - It may run in each round of a step, before the commit, at a node that stays in the variant: one the round neither
+ *   enters nor exits there. The round after a fold runs the update handlers whose arguments the fold changed, those of
+ *   the node the step just entered included.
+ * - Its builder gets the node's instance and a row's ctx, as an enter handler's: it may read other states, the node's
+ *   parent and its key. It runs on the snapshot the round's handlers last saw and on the one the round prepared, and
+ *   the handler runs only when the two arguments differ by value (as FlowConfig.equalAnswers "value" compares props),
+ *   whether the node changed or another state its builder reads did.
+ * - A builder's throw on the snapshot before counts as a change; on the new one it is the handler's Error. The builder
+ *   runs in every step, so one that throws refuses every step, and a failed step commits with its Error: read a value
+ *   another state may not hold as nullable.
  * - Its outcomes act as an enter handler's (see {@link EnterSpec}).
  * - A handler whose builder reads what its own row writes runs again after the fold: keep that out of the arguments
  *   (see runStep in step.ts).
  */
 export interface UpdateSpec {
   readonly on: "update";
-  readonly args: (state: any, ctx: KeyContext) => object;
+  readonly args: (state: any, ctx: ReducerContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
 }
 
@@ -246,7 +248,7 @@ interface TransitionSpec {
  * - It starts once per entry, once the step that enters the variant at a node has committed, with an AbortSignal of
  *   its own. Nothing starts for an initial instance or a `start` instance (applyFlow's option), which no step entered.
  * - While it runs, a step giving the node another instance of the variant restarts it when its arguments changed,
- *   compared as an update handler's (see {@link UpdateSpec}).
+ *   compared by value (see argsChanged in handler-calls.ts).
  * - Its builder gets the node alone: its instance and its key (see KeyContext).
  * - Its answer, at once or by a promise, is a step of its own, decided by the row the outcome's declaration carries
  *   and the rows under `takes` that name the handler (see defineFlow). The `done()` of the send that started it waits
@@ -265,8 +267,8 @@ export interface BackgroundSpec {
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
 
-/** What the builder of an update or a background handler gets beside the node's instance: `key`, the node's key in its
- * parent's Items. It never changes while the node lives. Undefined at the top level and for a single nested state. */
+/** What the builder of a background handler gets beside the node's instance: `key`, the node's key in its parent's
+ * Items. It never changes while the node lives. Undefined at the top level and for a single nested state. */
 export interface KeyContext {
   readonly key: unknown;
 }
