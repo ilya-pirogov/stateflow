@@ -248,6 +248,7 @@ export {
 } from "./logger";
 export { DispatchFn, DispatchOptions, FlowChange, FlowConfig, FlowSubscriber } from "./meta";
 export {
+  AnswerOf,
   Answers,
   DelegatingOutcome,
   HandlerRef,

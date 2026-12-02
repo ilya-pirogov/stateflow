@@ -5,6 +5,7 @@ import {
   defineFact,
   defineFlow,
   defineState,
+  type Implementation,
   type InstanceOf,
   ignored,
   isIn,
@@ -76,3 +77,8 @@ export const labelled = Object.assign(bulb.cold({ watts: 40 }), { label: "spare"
 export const heated = (answer: Answers<typeof lampWarming.heat>) => answer.heated();
 export const settled = (answer: Answers<typeof lampOn.settle>) => answer.settled();
 export const heatRecords = (sent: Result) => sent.outcomesOf(lampWarming.heat);
+// What a product's wrapper around an implementation returns: the implementation's answer.
+export const heatBy = (
+  implementation: Implementation<typeof lampWarming.heat>,
+  call: Parameters<Implementation<typeof lampWarming.heat>>,
+) => implementation(...call);
