@@ -1179,6 +1179,54 @@ it("moves by the silence that lasts to a held transition's deadline: the clock e
   }
 });
 
+it("moves a transition handler that declares a timedOut by its deadline: the clock ends the transition with that outcome", async () => {
+  const pager = defineState<{ line: number }>()
+    .name("pager")
+    .signals({ dial })
+    .variant("idle", { initial: true })
+    .variant("dialing", { transitional: true })
+    .variant("connected", { async: true })
+    .variant("hungUp")
+    .build();
+  defineFlow(pager.idle, {
+    signals: { dial: (p) => StateResult.transition(pager.connected(p), pager.dialing(p), pager.hungUp(p)) },
+  });
+  defineFlow(pager.connected, {
+    handlers: {
+      call: { on: "transition", args: () => ({}), outcomes: { answered: ok(), noAnswer: timedOut(2000) } },
+    },
+  });
+  const failedBy: (string | undefined)[] = [];
+  defineFlow(pager.hungUp, {
+    failure: (p, { outcome }) => {
+      failedBy.push(outcome);
+      return p;
+    },
+  });
+  const subject: WalkSubject<{ pager: Infer<typeof pager> }> = {
+    build(flow) {
+      const target = { pager: { line: 0 } };
+      applyFlow(target, [pager], () => {}, flow);
+      return target;
+    },
+    definitions: [pager],
+    actions: {
+      dial: {
+        call: async (t) => {
+          await using send = await lock(t);
+          await send(dial()).done();
+        },
+      },
+    },
+    samples: { facts: {}, outcomes: { answered: undefined } },
+    invariants: { "never hungUp": (t) => String(stateVar(t.pager)) !== "pager.hungUp" },
+    stepTime: 500,
+  };
+  const silent = ["dial", "pager.connected.call:(deadline) at pager"];
+  expect(await walkPath(subject, silent)).toEqual({ check: "never hungUp", path: silent });
+  expect(failedBy).toEqual(["noAnswer"]);
+});
+
 it("ends an accepted abort of a held transition within its step: the walk answers an aborted call, as a handler that stops on its AbortSignal", async () => {
   for (const world of ["none", "dummies"] as const) {
     const subject = phoneSubject(world);

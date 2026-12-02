@@ -60,7 +60,8 @@ export enum ResultKind {
 /** Options of {@link StateResult.transition}. */
 export interface TransitionOptions {
   /** Milliseconds the work may run before the failed state commits. Default 500. A positive finite number up to
-   * 2_147_483_647, the largest delay setTimeout honours: above it the timer fires at once. */
+   * 2_147_483_647, the largest delay setTimeout honours: above it the timer fires at once. It bounds each handler of
+   * the work that declares no `timedOut(ms)`; one that declares it is bounded by its own. */
   timeoutMs?: number;
 }
 
@@ -579,7 +580,7 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * - The work is every transition handler of every asynchronous variant that the step from temp to next enters. They
    *   start together, with one AbortSignal.
    * - When each settles OK or Ignored, the outcomes with data they answered fold, and the next state commits.
-   * - When one refuses or fails, or the work outlasts `timeoutMs`, the node goes to the failed state.
+   * - When one refuses or fails, or outlasts its bound (see TransitionOptions), the node goes to the failed state.
    * - The work never chooses a state. The target's lock stays held until the end.
    * - A transition with no work commits the next state inside the send that declared it. It has none when its end
    *   enters no asynchronous variant, or none with a transition handler set.
@@ -591,7 +592,7 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    *   refuses, fails or outlasts its timeout, or when the end step is refused. Its variant's `failure` row, if any,
    *   takes the failure into its props (see defineFlow). It may hold temp's and next's instances. As for ok's
    *   `failed`, the step into it may run again an enter or update handler that the refused temp step or end step ran.
-   * @param options - `timeoutMs`, default 500.
+   * @param options - `timeoutMs`, default 500 (see TransitionOptions).
    * @throws StateFlowError when:
    *   - next, temp or failed is not a state instance (a row answers with props by returning them bare);
    *   - the instances are not of one state definition;

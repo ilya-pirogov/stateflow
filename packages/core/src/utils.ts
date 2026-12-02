@@ -49,8 +49,9 @@ export class StateFlowError extends Error {
  * a background handler's signal (see BackgroundSpec). On every kind the result of the work or
  * of the background handler will not commit, so a handler releases what it acquired:
  * - `aborted`: an abort of the transition (`send(signal, { abort: true })`) was accepted: "aborted by <signal>".
- * - `timeout`: the work outlasted its timeoutMs, and the failed end has run; or a background handler did not answer
- *   within the timeout its timedOut outcome declares, and the engine answered timedOut for it.
+ * - `timeout`: a handler of the work outlasted its bound, the transition's timeoutMs or its own timedOut, and the
+ *   failed end has run; or a background handler did not answer within the timeout its timedOut outcome declares, and
+ *   the engine answered timedOut for it.
  * - `disposed`: disposeFlow ran during the work or the background handler's run.
  * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit (a
  *   handler refused it, a row of an outcome failed, a DisposableBox rule broke, or a string form threw while it was

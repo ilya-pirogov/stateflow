@@ -22,7 +22,7 @@ import { type DispatchRun, finish } from "./run";
 import type { FlowSnapshot } from "./state";
 import { type RefusedStep, runStep } from "./step";
 import { VARIANT } from "./symbols";
-import { moveToStage, type Transition, type WorkCall } from "./transition";
+import { clearDeadlines, moveToStage, type Transition, type WorkCall } from "./transition";
 import { endFace, pathName } from "./tree";
 import { StateFlowError, TransitionAborted } from "./utils";
 
@@ -30,9 +30,14 @@ import { StateFlowError, TransitionAborted } from "./utils";
  * Why a transition ends (see endTransition):
  * - succeeded: every work settled OK or Ignored.
  * - refused: a work refused or failed. `refusal` is its result.
- * - timeout: the deadline passed before every work settled.
+ * - timeout: a work's deadline, `ms` after the work started, passed before it settled (see onDeadline in
+ *   transition-start.ts). `answered` is the engine's answer of that work's timedOut, as its refusal; null when the
+ *   transition's timeoutMs ran out.
  */
-export type EndCause = { kind: "succeeded" } | { kind: "refused"; refusal: Result } | { kind: "timeout" };
+export type EndCause =
+  | { kind: "succeeded" }
+  | { kind: "refused"; refusal: Result }
+  | { kind: "timeout"; ms: number; answered: Result | null };
 
 /**
  * Ends `t` for `cause`, in an entry of its own, marked final or failed. It never throws: a throw while the end step or
@@ -48,24 +53,27 @@ export function endTransition(
 ): { outcome: Result; abortReason: TransitionAborted | null } {
   const { target, meta } = t.run;
 
-  // 1. Why it ends. A work's refusal or the deadline fails the transition: the failed end takes `refusal`, and the
+  // 1. Why it ends. A work's refusal or a deadline fails the transition: the failed end takes `refusal`, and the
   //    work's records carry `reason`.
   const timedOut = cause.kind === "timeout";
-  // The failure's data takes the kind timeout at the deadline, and the refusal's kind otherwise (see failEnd).
+  // The failure's data takes the kind timeout at a deadline, and the refusal's kind otherwise (see failEnd).
   const failureKind = timedOut ? "timeout" : null;
   let failure: { refusal: Result; reason: TransitionAborted } | null = null;
   if (cause.kind === "refused") {
     failure = { refusal: cause.refusal, reason: transitionFailed(cause.refusal) };
   } else if (timedOut) {
-    const { node, next, transition } = t.declared;
-    const late = `${pathName(node.path)} did not reach ${String(next[VARIANT])} within ${transition.timeoutMs} ms`;
+    const { node, next } = t.declared;
+    const late = `${pathName(node.path)} did not reach ${String(next[VARIANT])} within ${cause.ms} ms`;
     const reason = new TransitionAborted("timeout", "SF035", late);
-    failure = { refusal: Verdict.error(reason), reason };
+    failure = { refusal: cause.answered ?? Verdict.error(reason), reason };
   }
 
-  // 2. Its run (see endRun). From here on `t` is no longer pending.
-  const run = endRun(t, workRecords(t.works, failure?.reason ?? null, { endsWhateverAnswered: timedOut }));
+  // 2. Its run (see endRun). From here on `t` is no longer pending, and no deadline of its works runs.
+  // The transition's timeoutMs ends it whatever its handlers answered; a handler's timedOut is that handler's record.
+  const endsWhateverAnswered = timedOut && cause.answered === null;
+  const run = endRun(t, workRecords(t.works, failure?.reason ?? null, { endsWhateverAnswered }));
   moveToStage(t, "ended");
+  clearDeadlines(t);
   run.collector.setTransition("final");
   const unsettled = `unsettled at ${failureKind ?? "failure"}`;
   for (const work of t.works) {
@@ -275,7 +283,8 @@ export function workResults(works: readonly WorkCall[]): OkToFold[] {
  *   workRecords).
  * - The abort's entry lists every work of `t` as dropped.
  * - A result that settles later goes to the console (see onWorkSettled in transition-start.ts).
- * The abort aborted the signal before its wait, and the wait cleared the timer (see abortTransition in abort.ts).
+ * The abort aborted the signal before its wait, and each work's timer had fired or been cleared before the wait ended
+ * (see moveDeadlineToWait in transition.ts).
  */
 export function endAborted(t: Transition, abortRun: DispatchRun, reason: TransitionAborted): void {
   const { signal, collector } = abortRun;
@@ -310,7 +319,7 @@ export function endPendingAtDispose(meta: StateFlowMeta, reason: TransitionAbort
     moveToStage(t, "ended");
   }
   for (const t of ended) {
-    meta.timers.clearTimeout(t.timer);
+    clearDeadlines(t);
     const { node, next } = t.declared;
     t.resolve(
       Verdict.error(

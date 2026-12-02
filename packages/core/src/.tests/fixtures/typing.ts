@@ -135,15 +135,24 @@ defineFlow(p.a, { handlers: { h: { on: "exit", args: () => ({}), outcomes: { o: 
 defineFlow(p.a, { handlers: { h: { on: "commit", args: () => ({}), outcomes: { o: ok<{ n: 1 }>() } } } }); // EXPECT ERROR
 // A commit handler declares no refusal: it runs after the commit and cannot refuse it.
 defineFlow(p.a, { handlers: { h: { on: "commit", args: () => ({}), outcomes: { o: rejected() } } } }); // EXPECT ERROR
-// The engine answers a timedOut for a background handler only, so no other handler declares one.
+// The engine answers a timedOut for a background or transition handler only, so no other handler declares one.
 defineFlow(p.a, {
   handlers: { h: { on: "background", args: () => ({}), outcomes: { late: timedOut(5).row((n) => n) } } },
 });
+// A transition handler's timedOut is a refusal: it takes no row, and no implementation answers it.
+const pTimed = defineFlow(p.b, {
+  handlers: { h: { on: "transition", args: () => ({}), outcomes: { done: ok(), late: timedOut(5) } } },
+});
+defineFlow(p.b, {
+  handlers: { h: { on: "transition", args: () => ({}), outcomes: { late: timedOut(5).row((n) => n) } } }, // EXPECT ERROR
+});
+export const answersInTime: Implementation<typeof pTimed.h> = async (_a, { answer }) => answer.done();
+export const answersLate: Implementation<typeof pTimed.h> = async (_a, { answer }) => answer.late(); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "enter", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "update", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "exit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
-defineFlow(p.b, { handlers: { h: { on: "transition", args: () => ({}), outcomes: { t: timedOut(5) } } } }); // EXPECT ERROR
+defineFlow(p.a, { handlers: { h: { on: "commit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 // An update handler's builder gets a row's ctx, as an enter handler's: it reads other states, the parent and the key.
 defineFlow(p.a, {
   handlers: { h: { on: "update", args: (_n, c) => ({ x: c.read("lamp"), up: c.parent, k: c.key }), outcomes: {} } },

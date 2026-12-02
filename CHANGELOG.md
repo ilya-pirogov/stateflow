@@ -84,6 +84,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A transition handler may declare `timedOut(ms)` among its outcomes, as a background handler does; it takes no row.
+  Each handler of a transition's work has exactly one bound: its own `timedOut(ms)` when it declares one, and the
+  transition's `timeoutMs` (given in the options, or the default 500 ms) when it declares none. A handler late past its
+  own `timedOut` ends the transition at its failed with that outcome: the `failure` row gets kind `timeout`, the
+  outcome's name and the handler's id, the handler's record is that outcome, and `done()` resolves Rejected; its signal
+  aborts with kind `timeout`, and its late answer is dropped. A handler late past `timeoutMs` ends it as before (SF035).
+  An accepted abort waits for the work no longer than the last bound of a handler of the work that has not answered. The
+  tools walk a timedOut by the clock and replay it.
 - A prop that holds one of several states: `.holds({ driver: [webrtcDriver, hlsDriver] })`, or `() => [...]` for
   states not built yet. It holds an instance of one of them or null, never an `Items`, and compiles only when typed
   so; SF102 names every listed state. A row that puts in an instance of another listed state exits the old node and

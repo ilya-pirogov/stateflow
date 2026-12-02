@@ -135,8 +135,8 @@ export function rejected(stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"r
   return declaration({ kind: "rejected", stringRepr });
 }
 
-/** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). Its
- * row keeps its `timeoutMs`. */
+/** A refusal of a background or transition handler that the engine answers in the implementation's place (see
+ * {@link timedOut}). Its row keeps its `timeoutMs`. */
 export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
   readonly timeoutMs: number;
   row<P extends RowPlace, R extends P["returns"]>(
@@ -145,16 +145,35 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
 }
 
 /**
- * An outcome of kind rejected that the engine answers for a background handler that has not answered within `ms` of
- * its start (onBackgroundRunTimedOut in background.ts).
- * - The outcome's step runs as the handler's answer would. Then the handler's signal aborts with a TransitionAborted
- *   of kind timeout.
+ * An outcome of kind rejected that the engine answers for a handler that has not answered within `ms` of its start.
+ * Then the handler's signal aborts with a TransitionAborted of kind timeout, and its later answer is dropped.
+ * - A background handler: the outcome's step runs as the handler's answer would (onBackgroundRunTimedOut in
+ *   background.ts).
+ * - A transition handler: the outcome refuses the work, as a rejected outcome the handler answered would, and the
+ *   failure's kind is timeout (onDeadline in transition-start.ts). It takes no row. Its `ms` is the handler's bound
+ *   in place of the transition's `timeoutMs` (see TransitionOptions).
  * - Of several, only the first declared is answered. No implementation has a factory for one.
  * @throws StateFlowError SF076 unless `ms` is a positive finite number up to 2_147_483_647, as a transition's timeoutMs
  */
 export function timedOut(ms: number): TimedOutSpec {
   checkTimeout("timedOut", ms);
   return declaration<TimedOutSpec>({ kind: "rejected", timeoutMs: ms });
+}
+
+/**
+ * @internal The first timedOut among `outcomes`, those of the handler `id`: its `ms`, and the outcome the engine
+ * answers for it, with no data and no commit delegates. Undefined when `outcomes` declare none.
+ */
+export function timedOutOf(id: string, outcomes: HandlerSpec["outcomes"]): { ms: number; answer: Outcome } | undefined {
+  const found = Object.entries(outcomes).find((entry): entry is [string, TimedOutSpec] => "timeoutMs" in entry[1]);
+  if (found === undefined) {
+    return undefined;
+  }
+  const [name, { timeoutMs }] = found;
+  return {
+    ms: timeoutMs,
+    answer: outcome({ handler: id, name, kind: "rejected", data: undefined, reason: undefined }, []),
+  };
 }
 
 /**
@@ -239,7 +258,7 @@ interface CommitSpec {
 interface TransitionSpec {
   readonly on: "transition";
   readonly args: (state: any, ctx: ReducerContext) => object;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+  readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
 
 /**
@@ -277,7 +296,7 @@ export interface KeyContext {
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
 
-/** The outcome `O`, except a timedOut, which the engine answers for a background handler only. */
+/** The outcome `O`, except a timedOut, which the engine answers for a background or transition handler only. */
 export type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
 
 // Type-only key: no object holds it at run time.

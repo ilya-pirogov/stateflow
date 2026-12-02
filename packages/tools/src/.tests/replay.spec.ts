@@ -20,6 +20,7 @@ import {
   ResultKind,
   rejected,
   StateResult,
+  stateVar,
   timedOut,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
@@ -400,6 +401,26 @@ const kilnLit = defineFlow(kiln.lit, {
 function kilnOf(flow: FlowConfig): { kiln: { n: number } } {
   const target = { kiln: { n: 0 } };
   applyFlow(target, [kiln], (sm) => sm.implement(kilnLit.read, neverAnswering), flow);
+  return target;
+}
+// An oven that, once lit, heats as a transition whose one handler never answers, until its timedOut after a minute.
+const oven = defineState<{ n: number }>()
+  .name("oven")
+  .signals({ light })
+  .variant("off", { initial: true })
+  .variant("heating", { transitional: true })
+  .variant("hot", { async: true })
+  .variant("cold")
+  .build();
+defineFlow(oven.off, { signals: { light: (s) => StateResult.transition(oven.hot(s), oven.heating(s), oven.cold(s)) } });
+const ovenHot = defineFlow(oven.hot, {
+  handlers: { heat: { on: "transition", args: () => ({}), outcomes: { heated: ok(), late: timedOut(minute) } } },
+});
+defineFlow(oven.cold, { failure: (s) => ({ n: s.n + 1 }) });
+/** A target of `oven` on the flow config `flow`, whose heat never answers. */
+function ovenOf(flow: FlowConfig): { oven: { n: number } } {
+  const target = { oven: { n: 0 } };
+  applyFlow(target, [oven], (sm) => sm.implement(ovenHot.heat, neverAnswering), flow);
   return target;
 }
 /** Runs `scenario` and returns the first target the engine was told a dispatch of meanwhile. */
@@ -856,6 +877,23 @@ describe("recordSessions and replay", () => {
     const { differences } = await replay(record, [kiln], (flow) => {
       replayClock = flow.timers;
       return kilnOf(flow);
+    });
+    expect(differences).toEqual([]);
+    expect(replayClock?.now).toBe(minute);
+  });
+  it("replays a transition handler's timedOut by moving its clock until the engine answers it", async () => {
+    const clock = new TestClock();
+    using recording = recordSessions();
+    const target = ovenOf({ timers: clock });
+    dispatch(target, light());
+    await clock.advance(minute);
+    expect(String(stateVar(target.oven))).toBe("oven.cold");
+    const record = recording.record(target);
+    expect(record).toContain('"outcome":"late"');
+    let replayClock: TestClock | undefined;
+    const { differences } = await replay(record, [oven], (flow) => {
+      replayClock = flow.timers;
+      return ovenOf(flow);
     });
     expect(differences).toEqual([]);
     expect(replayClock?.now).toBe(minute);

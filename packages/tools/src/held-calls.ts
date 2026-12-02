@@ -137,10 +137,10 @@ function carriesData({ kind, row }: ListedOutcome): boolean {
 
 /**
  * Takes an answer move: answers its held call with its outcome, with the outcome's sample when it carries data (see
- * carriesData, inertPayload). The engine answers a timedOut itself, on the background handler's own timer, and ends a
- * transition handler's call at the transition's deadline. So for either, it advances `clock` from one timer to the
- * next until the engine has ended the call. Each earlier timer of the object runs on the way, another handler's
- * deadline included.
+ * carriesData, inertPayload). The engine answers a timedOut itself, on the handler's own timer, and ends a call of a
+ * transition handler that declares none at the transition's deadline. So for either, it advances `clock` from one
+ * timer to the next until the engine has ended the call. Each earlier timer of the object runs on the way, another
+ * handler's deadline included.
  */
 export async function answerHeld(
   { answers, outcome }: Answer,

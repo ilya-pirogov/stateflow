@@ -280,12 +280,20 @@ throws is the handler's Error. A call's arguments are not built: the row that as
   - A step that leaves the variant aborts it for good, and so does `disposeFlow`.
   - An answer is a message of kind `outcome` named `<handler id>:<outcome>`: a step of its own, decided by its row and
     by the rows of the states that take it (see [Outcome rows](#outcome-rows)).
-- `timedOut(ms)`, among a background handler's outcomes, is answered by the engine when the handler has not answered
-  within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal aborts with a
-  `TransitionAborted` of kind `timeout`. It is of kind rejected, carries no data and declares no reason. Only the first
-  timedOut of a handler is answered; the implementation has no factory for it. `ms` takes what a transition's
-  `timeoutMs` takes, above 0 and at most 2147483647, or `timedOut` throws (SF076). Among the outcomes of a handler
-  that is not a background one, it does not compile.
+- `timedOut(ms)`, among a background or a transition handler's outcomes, is answered by the engine when the handler
+  has not answered within `ms` of its start: the outcome is taken as the handler's answer would be, and its signal
+  aborts with a `TransitionAborted` of kind `timeout`. It is of kind rejected, carries no data and declares no reason.
+  Only the first timedOut of a handler is answered; the implementation has no factory for it. `ms` takes what a
+  transition's `timeoutMs` takes, above 0 and at most 2147483647, or `timedOut` throws (SF076). Among the outcomes of
+  any other handler, it does not compile.
+  - A background handler's timedOut is a step of its own, decided by its row.
+  - A transition handler's takes no row. Each handler of a transition's work has exactly one bound: its own
+    `timedOut(ms)` when it declares one, and the transition's `timeoutMs` (given in the options, or the default 500 ms)
+    when it declares none. Of two bounds that pass at the same instant, the one of the handler whose work started
+    first ends the transition. A handler late past its own `timedOut` ends the transition at its failed with that
+    outcome: the failure has kind `timeout`, the outcome's name as `outcome` and `reason`, and the handler's id; the
+    handler's record is that outcome, and `done()` resolves Rejected, as for a handler's refusal. A handler late past
+    `timeoutMs` ends it as a timeout always has (SF035, no outcome).
 
 Each handler of a variant runs for every node of the target's tree in that variant, in the order its `defineFlow`
 declares them. A name declared on two variants is two handlers; a move between those variants is an exit and an
@@ -1337,8 +1345,8 @@ abstract class Result {
 | `OK` | The step committed; or a declared transition reached its next. |
 | `Ignored` | No row answered; nothing committed. |
 | `InTransition` | The pending result of a send while a declared transition's work runs; `done()` resolves to the end it reaches. |
-| `Rejected` | A row rejected the message and nothing committed; or a handler of the step, or another state's row of an outcome, rejected it, and the nodes whose rows declared a failed went there; or, as a transition's outcome, its work or its end rejected and the node went to its failed, or an accepted abort cut it off (`aborted by <signal>`); or the send came after `disposeFlow`, whatever its lock (`<name> is disposed`), and nothing was dispatched. |
-| `Error` | As Rejected, for a throw or an error: a row, a handler, a fold, or a rule of the dispatch, the plan's checks included; also when a failed state's own handler or row failed, when the work outlasted its timeout (the error is a `TransitionAborted` of kind `timeout`), and when the flow was disposed during the transition. |
+| `Rejected` | A row rejected the message and nothing committed; or a handler of the step, or another state's row of an outcome, rejected it, and the nodes whose rows declared a failed went there; or, as a transition's outcome, its work (a handler's timedOut included) or its end rejected and the node went to its failed, or an accepted abort cut it off (`aborted by <signal>`); or the send came after `disposeFlow`, whatever its lock (`<name> is disposed`), and nothing was dispatched. |
+| `Error` | As Rejected, for a throw or an error: a row, a handler, a fold, or a rule of the dispatch, the plan's checks included; also when a failed state's own handler or row failed, when a handler of the work outlasted the transition's `timeoutMs` (the error is a `TransitionAborted` of kind `timeout`), and when the flow was disposed during the transition. |
 
 `done()` resolves a pending result: the end a declared transition reached, a queued send's own result once it is
 reduced, or the Error of `disposeFlow` when it ended the transition first. When the send's own step, or the end of a
@@ -1396,9 +1404,9 @@ declaration gives one. Two records are the engine's, so their kind and their nam
 declaration may name an outcome `error` too, so the kind tells them apart, and `record.kind === "error"` narrows the
 type:
 - `error`: the implementation or its arguments' builder threw, its promise rejected, or it answered what no factory
-  made (`data` is what was thrown); or the engine ended a transition handler's transition without its outcome: a
-  timeout or an abort, whatever it answered, or another handler's refusal before it answered (`data` is the
-  `TransitionAborted` its signal aborts with).
+  made (`data` is what was thrown); or the engine ended a transition handler's transition without its outcome: the
+  transition's `timeoutMs` or an abort, whatever it answered, or another handler's refusal, a timedOut included, before
+  it answered (`data` is the `TransitionAborted` its signal aborts with).
 - `dropped`: a background handler ended unanswered, as its node left the variant, its arguments changed or the flow
   was disposed (`reason` says which).
 
@@ -1418,7 +1426,8 @@ class StateResult extends Result {
 }
 
 interface TransitionOptions {
-  timeoutMs?: number; // default 500; a positive finite number up to 2_147_483_647
+  timeoutMs?: number; // default 500; a positive finite number up to 2_147_483_647; bounds each handler of the work
+  // that declares no timedOut
 }
 ```
 
@@ -1451,16 +1460,17 @@ ctx) => props | instance`, where `FailureData` is `{ kind, reason?, error?, hand
 |---|---|---|---|
 | `rejected` | the refusal of the step, of a transition's work or of its end step was a rejected outcome | the refusal's message (see [Declared handlers](#declared-handlers)) | `undefined` |
 | `error` | that refusal was an Error: a handler threw or answered what no factory made, or an outcome did not fold | the error's message | the Error; an `AggregateError` when two merged |
-| `timeout` | the work outlasted `timeoutMs` | `<path> did not reach <variant> within <ms> ms [SF035] <fix>` | the `TransitionAborted` of kind `timeout` |
+| `timeout` | a handler of the work outlasted `timeoutMs` | `<path> did not reach <variant> within <ms> ms [SF035] <fix>` | the `TransitionAborted` of kind `timeout` |
+| `timeout` | a handler outlasted its own `timedOut(ms)`; `outcome` is the timedOut's name and `handler` the handler's id | the outcome's name | `undefined` |
 | `aborted` | an accepted abort's own step was refused, and the step into failed ends the transition it aborted in that transition's failed | the refusal's | the refusal's |
 
 `handler` is the id of the handler whose rejected outcome refused, or of the handler that threw, when a handler did: two
 handlers may declare a refusal of one name, and `handler` tells them apart. `outcome` is the name of the rejected
 outcome, and `data` a frozen shallow copy of its data (see [Refusal data](#refusal-data)), when the refusal is one: of
-kind `rejected`, or `aborted` when the abort's step was refused so. `data` is untyped: a row that needs its type casts
-it, and names the type once, `type Refusal = { status: number }`, for the declaration, `rejected<Refusal>(...)`, and for
-the cast. Of two refusals that merged, the earlier's `handler`, `outcome` and `data`; none when an Error won. Without
-them the keys are absent, not `undefined`.
+kind `rejected`, `timeout` from a handler's timedOut (no `data`), or `aborted` when the abort's step was refused so.
+`data` is untyped: a row that needs its type casts it, and names the type once, `type Refusal = { status: number }`, for
+the declaration, `rejected<Refusal>(...)`, and for the cast. Of two refusals that merged, the earlier's `handler`,
+`outcome` and `data`; none when an Error won. Without them the keys are absent, not `undefined`.
 
 Every node the step into failed enters or updates, a nested state inside a failed included, gets the same data
 through its variant's `failure` row, before its handlers' outcomes fold. A variant without that row gets nothing,
@@ -1529,6 +1539,7 @@ A nested node's failed lands in its parent's answer, like its next.
 | a step's handler refused, no failed | as it was | the merged refusal |
 | a step's handler refused, failed given | failed | the merged refusal |
 | the work refused, or outlasted its timeout | failed | the refusal, or an Error whose error is a `TransitionAborted` of kind `timeout` |
+| a handler outlasted its own `timedOut` | failed | Rejected with the outcome's name as message, and no code |
 | a handler or a row of the step into failed refused | failed | the refusal merged with that Error |
 | an abort was accepted | the abort row's state | Rejected `aborted by <signal>`; the abort's own result is its step's |
 | disposeFlow ran during the work | nothing more commits | Error |
@@ -1590,6 +1601,7 @@ while the work runs; its `done()` resolves to:
 | failed committed after a handler of the work refused | that handler's Rejected or Error |
 | failed committed after the end step was refused | the end step's merged refusal |
 | failed committed on the timeout | Error whose error is a `TransitionAborted` of kind `timeout` |
+| failed committed on a handler's `timedOut` | Rejected with the outcome's name as message, and no code |
 | an abort's step committed | Rejected `aborted by <signal>` |
 | `disposeFlow` ran meanwhile | Error `flow disposed during the transition of <path> to <variant> [SF044] <fix>` |
 
@@ -1609,7 +1621,7 @@ class TransitionAborted extends StateFlowError {
 | `kind` | When the signal aborts | Message, then ` [<its code>] <fix>` | Its code |
 |---|---|---|---|
 | `aborted` | an abort was accepted; before the engine waits for the work | `aborted by <signal>` | `SF040` |
-| `timeout` | the work outlasted `timeoutMs`; after failed committed and the queued sends ran, up to one that starts a transition | `<path> did not reach <variant> within <ms> ms` | `SF035` |
+| `timeout` | a handler of the work outlasted its bound, `timeoutMs` or its own `timedOut(ms)`; after failed committed and the queued sends ran, up to one that starts a transition | `<path> did not reach <variant> within <ms> ms` | `SF035` |
 | `disposed` | `disposeFlow` ran during the work; after the teardown | `flow disposed` | `SF046` |
 | `failed` | a handler of the work refused, or the end step did not commit; after failed committed and the queued sends ran, up to one that starts a transition | `failed: <the refusal's message>` | `SF034` |
 
@@ -1733,11 +1745,11 @@ transitions; they continue`, and an answer that would leave a transitional varia
 while one is in progress is Rejected. The timeout is not an abort: it commits failed.
 
 On an accepted abort the signal of each ended transition's work aborts with a `TransitionAborted` of kind `aborted`,
-the engine waits for that work to settle, no longer than what is left of its timeout, drops what it settled to, and
-runs the abort's own step, or a new transition its row declares; the step is prepared from the snapshot committed just
-before it runs. Each ended transition's `done()` resolves to Rejected `aborted by <signal>`, the abort's own `done()`
-to its step's result, and signals queued behind the transitions are reduced after the last one ended. What the work
-gives after the wait ended is reported with `console.error`.
+the engine waits for that work to settle, no longer than the last bound of a handler of the work that has not answered,
+drops what it settled to, and runs the abort's own step, or a new transition its row declares; the step is prepared
+from the snapshot committed just before it runs. Each ended transition's `done()` resolves to Rejected `aborted by
+<signal>`, the abort's own `done()` to its step's result, and signals queued behind the transitions are reduced after
+the last one ended. What the work gives after the wait ended is reported with `console.error`.
 
 When a handler refuses the abort's step, its failed path follows as for any `ok` step, except that it does not keep
 the transitional temp: where the abort's failed would keep it, the aborted transition ends in its own failed in the
@@ -2189,8 +2201,9 @@ test scripts it:
   `resolve`, which answers it now. A background handler's answer is taken in a step of its own after `resolve` returns:
   await `done()` of the send that started the handler to see it. A call stays listed until the test resolves it, also
   after its transition or its background run ended (a timeout, an abort, leaving the variant); resolving it then changes
-  nothing, since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than what is
-  left of its timeout: resolving the work's open call ends that wait, and the engine drops the answer.
+  nothing, since the engine drops a late answer. An accepted abort waits for the aborted work, no longer than the last
+  bound of a handler of the work that has not answered: resolving the work's open call ends that wait, and the engine
+  drops the answer.
 - `calls(handler)`: a new array of the arguments of every call of `handler` so far, oldest first.
 - A script that throws is a handler that threw, and the engine checks an answer as it checks an implementation's.
 
@@ -2346,7 +2359,7 @@ moves by, answered with its sample:
   `<handler id>:(deadline) at <node path>`, taken by moving the clock until the engine ends the call, with no sample;
   each earlier timer of the object runs on the way;
 - each outcome of a background handler that has a row, on its declaration or under a `takes` that names the handler, a
-  timedOut by moving the clock to it.
+  timedOut by moving the clock to it; a transition handler's timedOut, among its outcomes above, the same way.
 
 The walk holds the call of each such handler whether its own stand-in left it open or the object's dummies did: an
 object whose build gives it dummies keeps them. A dummy the build scripts answers by its script and gives no move, and
@@ -2528,8 +2541,9 @@ function coverageGate(report: { level: number; missing: string[] }, level: numbe
 
 Measures, until the scope ends, what the tests reach of `states` and the definitions their `.holds()` declare: each
 variant, each signal and fact row, each end of a transitional variant (final, failed, timeout, abort), each refusal
-of a handler moment except commit and background, and each phase of a collection (entered, changed, left). `report()`
-gives the share reached and the items reached and missing; `coverageGate` throws when the level is below `level`,
+of a handler moment except commit and background, and each phase of a collection (entered, changed, left). `timeout`
+is the end by the transition's `timeoutMs`; an end by a handler's `timedOut` is `failed`, with that handler's refusal.
+`report()` gives the share reached and the items reached and missing; `coverageGate` throws when the level is below `level`,
 listing the missing items.
 
 ### recordSessions, replay, printStates and parsePrint

@@ -52,8 +52,9 @@ function phaseOf(from: string, to: string): string {
  *   its target is in the variant;
  * - `fact <state>.<variant> <fact>`, each fact the variant has a row for: likewise;
  * - `end <state>.<variant> final|failed|timeout|abort`, each transitional variant: a node left it in the end of its
- *   transition at its next, at its failed end, at its failed end by the timeout, or in an accepted abort; a step
- *   with no transition mark is no end;
+ *   transition at its next, at its failed end, at its failed end by the transition's timeoutMs, or in an accepted
+ *   abort; an end by a handler's timedOut is failed, with that handler's refusal; a step with no transition mark is no
+ *   end;
  * - `refusal <state>.<variant> <kind>`, each kind except commit and background with a handler on that variant, on a
  *   target the tap told of: such a handler gave Rejected (a rejected outcome too), or an Error that is no
  *   TransitionAborted; a declared handler that declares no rejected outcome reaches it only by a throw. A

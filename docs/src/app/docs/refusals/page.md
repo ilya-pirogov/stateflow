@@ -115,8 +115,8 @@ The rules of the step into failed:
 A transition's work runs with the lock held, after its temp committed. The first rejected outcome or throw of its
 handlers ends the transition at once at its failed, whatever the others answer; their signal aborts with a
 `TransitionAborted` of kind `failed`, and `done()` resolves to the refusal. The failed's `failure` row gets the
-outcome's name and data as a step's refusal gives them, kind `error` for a throw, and kind `timeout` when the work
-outlasts `timeoutMs`.
+outcome's name and data as a step's refusal gives them, kind `error` for a throw, and kind `timeout` when a handler
+outlasts its bound (see [Timed Out](#timed-out)).
 
 ```typescript
 import { dummies, TestClock } from "@state-flow/tools";
@@ -307,12 +307,13 @@ String(stateVar(dropping.link)); // "link.closed"
 
 ## Timed Out
 
-- **A transition** ends at its failed when its work outlasts `timeoutMs`: the result is an Error whose error is a
-  `TransitionAborted` of kind `timeout`, the failed's `failure` row gets kind `timeout`, and the work's signal aborts.
-- **A background handler** declares `timedOut(ms)` among its outcomes; no other handler can, and `ms` takes what a
-  transition's `timeoutMs` takes (SF076). When it has not answered within `ms` of its start, the engine answers that
-  outcome for it, of kind rejected with no data, and its row decides as for any outcome; the handler's signal aborts
-  with kind `timeout`, and what it answers later is dropped.
+- **A transition** ends at its failed when a handler of its work outlasts its bound, and the work's signal aborts with
+  kind `timeout`; the bound, and what the result and the `failure` row get, are in
+  [Declared handlers](/docs/api-reference#declared-handlers).
+- **A background handler** declares `timedOut(ms)` among its outcomes, and `ms` takes what a transition's `timeoutMs`
+  takes (SF076). When it has not answered within `ms` of its start, the engine answers that outcome for it, of kind
+  rejected with no data, and its row decides as for any outcome; the handler's signal aborts with kind `timeout`, and
+  what it answers later is dropped.
 
 ```typescript
 const silent = newLink(clock);

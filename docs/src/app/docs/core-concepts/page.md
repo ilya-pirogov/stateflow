@@ -311,7 +311,8 @@ A handler never chooses the next state: it answers an outcome, and the rows deci
 - **A declared transition** holds the lock while it waits. `StateResult.transition(next, temp, failed, { timeoutMs })`
   names all three ends. Temp commits at once; the transition handlers of the asynchronous variants the end enters are
   the work, started together with one AbortSignal. When every handler answered ok or ignored, their outcomes with data
-  fold into next and next commits; a rejected outcome, a throw or the timeout commits failed. Several rows of one step
+  fold into next and next commits; a rejected outcome, a throw or a handler late past its bound (see
+  [Declared handlers](/docs/api-reference#declared-handlers)) commits failed. Several rows of one step
   may each declare a transition, and each ends at its own end. `send(signal, { abort: true })` runs the temp's rows
   for the signal, which are its abort rows, such as `saving`'s `cancel` above.
 - **A background handler** waits with the lock free. It starts once a step that entered its variant committed, and the
@@ -321,8 +322,8 @@ A handler never chooses the next state: it answers an outcome, and the rows deci
   answered, it runs again only when its node enters the variant again. A value it starts with but must not restart on,
   such as a speed limit the user may change during an upload, goes into a prop of its own: the row that enters the
   variant copies it there, the handler's arguments read that copy, and an update handler that reads the original applies
-  its later changes. A `timedOut(ms)` among its outcomes, which only a background handler declares, is answered by the
-  engine when it has not answered in time.
+  its later changes. A `timedOut(ms)` among its outcomes, which a background or a transition handler may declare, is
+  answered by the engine when it has not answered in time.
 - **A call** waits for nothing: a row answers `StateResult.call("<handler>", args)`, the node stays as it is, and the
   call handler of that name runs in the step with the arguments the row passed. Its outcomes carry no data and fold
   nowhere; a rejected one refuses the step.

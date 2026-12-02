@@ -29,7 +29,7 @@ interface OpenCall<R extends HandlerRef> {
    * - A background handler's answer folds as a step of its own, after this returns: await `done()` of the send that
    *   started the handler to see it.
    * - After an accepted abort, resolving the aborted transition handler's call ends the abort's wait, which otherwise
-   *   lasts until the transition's timeout. The engine drops the answer.
+   *   lasts until the handler's deadline: its timedOut, or the transition's timeoutMs. The engine drops the answer.
    */
   resolve(pick: (answer: Answers<R>) => AnswerOf<R>): void;
 }

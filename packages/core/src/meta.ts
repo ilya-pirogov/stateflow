@@ -217,8 +217,9 @@ export interface DispatchOptions {
    *   nodes nest), and of each pending node an answer replaces or removes.
    * - Accepted when its reducers commit something, end a transition, and leave no node of those they end in a
    *   transitional variant. The signal of each ended transition's work aborts, the engine waits for that work no
-   *   longer than what is left of its timeout, and the abort's own step commits. Each ended transition's result is
-   *   Rejected "aborted by <signal>". The other transitions go on meanwhile and end on their own.
+   *   longer than the last bound of a handler of the work that has not answered, and the abort's own step commits.
+   *   Each ended transition's result is Rejected "aborted by <signal>". The other transitions go on meanwhile and end
+   *   on their own.
    * - Refused otherwise: the abort's result is Rejected or Error, and every transition continues. A second abort
    *   during the first is refused too.
    * - With nothing pending, the signal is dispatched as usual. A bare `dispatch` under a held lock then returns

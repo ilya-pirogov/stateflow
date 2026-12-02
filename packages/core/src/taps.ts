@@ -14,6 +14,7 @@
  * | each end of a transition          | as its work settles: works' `handled`, the end's; `ended` (final, failed)    |
  * | a transition without work         | its end as above, inside the send                                            |
  * | a timeout, or a work refused      | `ended` (failed) lists the unsettled works; their late `handled` after it    |
+ * | a handler's timedOut              | its `handled` (that outcome); `ended` (failed); its late answer's `handled`  |
  * | an accepted abort                 | `dispatched` when sent; works' `handled`; after the wait its step's, `ended` |
  * | a refused abort                   | `dispatched`; `ended` (abort); the transition goes on                        |
  * | a send queued behind a transition | all of it at its turn, after that transition's `ended`                       |
@@ -52,7 +53,8 @@ export type FlowTap = {
   dispatched(target: object, signal: Signal): void;
   /**
    * A handler of `kind` gave `result` in `call`, one call of a step on one node: what an exit, update, enter or call
-   * handler returned, or what a transition handler's promise settled to, a throw as its Error, told when it settles:
+   * handler returned, or what a transition handler's promise settled to, a throw as its Error, or the outcome the
+   * engine answered for it past its timedOut, told when it settles or that outcome is answered:
    * before the transition's end commits, or, for a late answer that settles once the transition ended (its timeout,
    * another work's refusal, an abort, disposeFlow), after that end committed. The name of the outcome a handler
    * answered is `result.outcomeName`, the data a refusal carries `result.data`. `call.name` is the node's path as the

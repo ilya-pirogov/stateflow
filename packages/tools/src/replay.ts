@@ -419,10 +419,11 @@ function undeclaredIn(recorded: Recorded, declared: Map<string, number | undefin
 /**
  * Stands in for every handler `target`'s flow declares (see replaceHandlers), answering from the record: the n-th call
  * of a variant and moment gets the n-th outcome recorded for them, by the outcome's name, null as noOutcome, an Error
- * as its throw and an unsettled work as no answer, and a transition handler's only once the replay sent the step its
- * recorded call is in. A call with none left answers as an unscripted dummy does (see dummies): the replay went another
- * way than the session. A background handler's call waits in `backgroundCalls`, under its handler and node, for the
- * step that holds its answer; a later call of it on the node takes the place of one whose run the engine dropped.
+ * as its throw, an unsettled work and a transition handler's timedOut as no answer; a transition handler's only once
+ * the replay sent the step its recorded call is in. A call with none left answers as an unscripted dummy does (see
+ * dummies): the replay went another way than the session. A background handler's call waits in `backgroundCalls`, under
+ * its handler and node, for the step that holds its answer; a later call of it on the node takes the place of one whose
+ * run the engine dropped.
  */
 function answerFromRecord(
   target: object,
@@ -447,8 +448,10 @@ function answerFromRecord(
       if (outcome === null) {
         return noOutcome;
       }
+      // A transition handler's timedOut has no factory: the engine answers it again on the handler's own timer, so the
+      // call waits, as an unsettled work does.
       return "outcome" in outcome
-        ? (answer[outcome.outcome] as (data: unknown) => unknown)(outcome.data)
+        ? ((answer[outcome.outcome] ?? (() => new Promise(() => {}))) as (data: unknown) => unknown)(outcome.data)
         : unanswered(outcome);
     };
     return answersLater(on) ? sent.then(given) : given();

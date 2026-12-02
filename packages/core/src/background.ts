@@ -23,7 +23,7 @@ import {
   type noOutcome,
   type Outcome,
   type OutcomeRecord,
-  type TimedOutSpec,
+  timedOutOf,
 } from "./outcomes";
 import { prepareDispatch, type Step } from "./plan";
 import { queueBehindTransition } from "./queue";
@@ -182,14 +182,11 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
     onBackgroundRunFailed(meta, backgroundRun, error);
     return;
   }
-  const deadline = Object.entries(spec.outcomes).find(
-    (entry): entry is [string, TimedOutSpec] => "timeoutMs" in entry[1],
-  );
-  if (deadline !== undefined) {
-    const [name, { timeoutMs }] = deadline;
+  const timedOut = timedOutOf(ref.id, spec.outcomes);
+  if (timedOut !== undefined) {
     backgroundRun.timer = meta.timers.setTimeout(
-      () => onBackgroundRunTimedOut(target, meta, backgroundRun, name, timeoutMs),
-      timeoutMs,
+      () => onBackgroundRunTimedOut(target, meta, backgroundRun, timedOut.answer, timedOut.ms),
+      timedOut.ms,
     );
   }
   answered.then(
@@ -228,24 +225,18 @@ function onBackgroundRunAnswered(
 }
 
 /**
- * A background run timed out: `backgroundRun` has not answered within `ms`, so the engine answers its timedOut `name`.
- * The outcome, of kind rejected with no data, becomes a step of its own (see takeAnswer). Then the background run's
- * signal aborts with a TransitionAborted of kind timeout, so the implementation's answer after this is dropped.
+ * A background run timed out: `backgroundRun` has not answered within `ms`, so the engine answers `outcome`, its
+ * timedOut, of kind rejected with no data (see timedOutOf in outcomes.ts). It becomes a step of its own (see
+ * takeAnswer). Then the background run's signal aborts with a TransitionAborted of kind timeout, so the
+ * implementation's answer after this is dropped.
  */
 function onBackgroundRunTimedOut(
   target: object,
   meta: StateFlowMeta,
   backgroundRun: BackgroundRun,
-  name: string,
+  outcome: Outcome,
   ms: number,
 ): void {
-  const outcome: Outcome = Object.freeze({
-    handler: backgroundRun.ref.id,
-    name,
-    kind: "rejected",
-    data: undefined,
-    reason: undefined,
-  });
   takeAnswer(target, meta, backgroundRun, outcome);
   const reason = `${backgroundRun.call.name}: its background handler ${backgroundRun.ref.id} did not answer within ${ms} ms`;
   backgroundRun.controller.abort(new TransitionAborted("timeout", "SF100", reason));

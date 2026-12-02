@@ -161,7 +161,7 @@
   },
   "SF035": {
     "message": "<path> did not reach <variant> within <timeoutMs> ms",
-    "cause": "A transition's work outlasted its timeoutMs (TransitionAborted of kind timeout); the failed end committed.",
+    "cause": "A transition's work outlasted its timeoutMs, or a handler that declares timedOut(ms) had not answered within ms (TransitionAborted of kind timeout); the failed end committed.",
     "fix": "Make the work answer sooner or raise timeoutMs; release what it acquired on abort."
   },
   "SF036": {

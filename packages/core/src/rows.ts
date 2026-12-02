@@ -81,7 +81,7 @@ type HandlerOf<V, Calls extends CallOf> =
   | {
       readonly on: "transition";
       readonly args: V extends StateVariant<any, any, any, any, any, true> ? Builder<V> : never;
-      readonly outcomes: Outcomes<FoldOutcome<V>>;
+      readonly outcomes: Outcomes<FoldOutcome<V> | (TimedOutSpec & Bare<"rejected", undefined>)>;
     }
   // No handler is this member: it is here for the compiler's messages only. To point at the outcome that breaks its
   // moment's rule, TypeScript first reads `outcomes` of every member together, and only when one member has none does
@@ -95,8 +95,8 @@ type Outcomes<O> = { readonly [name: string]: O };
 /**
  * The outcomes of an enter, update or transition handler: an ok outcome with data folds into its node by its row,
  * which returns props or an instance of the node's variant; every other outcome folds nothing and has no row. A
- * refusal reaches the failed state's `failure` row. Example: a lamp's `lit: ok<{ watts: number }>().row((l, { watts })
- * => ({ ...l, watts }))`, and `dark: ok()` bare.
+ * refusal reaches the failed state's `failure` row, a transition handler's timedOut too, which takes no row. Example:
+ * a lamp's `lit: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, watts }))`, and `dark: ok()` bare.
  */
 type FoldOutcome<V> =
   | OutcomeWithRow<"ok", object, FoldPlace<V>, FoldPlace<V>["returns"]>

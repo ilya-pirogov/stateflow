@@ -38,7 +38,7 @@ import { StateFlowError, TransitionAborted } from "./utils";
  * - The signal of each aborted transition's work aborts with a TransitionAborted of kind aborted, "aborted by
  *   <signal>". The work's listeners run inside that call. A send they make queues behind the abort, a second abort is
  *   refused (SF036), and a disposeFlow ends the transitions with no step.
- * - The abort waits for each work, no longer than what is left of its timeout.
+ * - The abort waits for each work, no longer than the last bound of a handler of the work that has not answered.
  * - Then it runs its own dispatch (see completeAbort).
  * - The transitions it leaves pending go on meanwhile and end on their own.
  *
@@ -84,19 +84,12 @@ export function abortTransition(
   run.aborted = aborted;
   run.collector.setAborted(aborted.map((t) => pathName(t.declared.node.path)));
   meta.aborting = { transitions: aborted, answers: plan.reduction.answers };
-  // 1. Each wait ends when its work settles or at its deadline. Every deadline moves to its wait before any signal
-  //    aborts, so a timer that falls due in a work's abort listener ends a wait, not a transition (timers.spec.ts,
-  //    "one abort of two transitions ...").
-  const waits = aborted.map((t) => {
-    const deadline = moveDeadlineToWait(t);
-    // `t.promise` resolves during the wait only through disposeFlow (onWorkSettled leaves a work's result to the
-    // abort meanwhile). Then the work no longer matters.
-    return Promise.race([t.settled, deadline, t.promise]).then(() => {
-      // When the work won, the timer would otherwise keep the event loop or a simulated clock busy until the deadline.
-      meta.timers.clearTimeout(t.timer);
-      t.endAbortWait = null;
-    });
-  });
+  // 1. Each wait lasts no longer than the last bound of a handler of the work that has not answered. Every deadline
+  //    moves to its wait before any signal aborts, so a timer that falls due in a work's abort listener ends a wait,
+  //    not a transition (timers.spec.ts, "one abort of two transitions ...").
+  // `t.promise` resolves during the wait only through disposeFlow (onWorkSettled leaves a work's result to the abort
+  // meanwhile). Then the work no longer matters.
+  const waits = aborted.map((t) => Promise.race([moveDeadlineToWait(t), t.promise]));
   // 2. Each aborted work's signal aborts, and its listeners run inside abort().
   const reason = new TransitionAborted("aborted", "SF040", `aborted by ${name}`);
   for (const t of aborted) {

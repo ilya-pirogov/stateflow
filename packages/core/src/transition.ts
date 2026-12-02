@@ -9,8 +9,8 @@
  * The life of a transition. Its temp step, its end step and its failed end are each a step of step.ts.
  * - startTransition (transition-start.ts) makes it and runs its temp step (runTempStep). The temp step's commit makes
  *   it pending.
- * - startWork (transition-start.ts) runs its work. A refusal of the work, the end of the whole work, or the deadline
- *   ends it (endWhenDecided, onTimeout, in transition-start.ts). After an end, the queue drains.
+ * - startWork (transition-start.ts) runs its work. A refusal of the work, the end of the whole work, or a work's
+ *   deadline ends it (endWhenDecided, onDeadline, in transition-start.ts). After an end, the queue drains.
  * - endTransition (transition-end.ts) runs the end step (reachNext) or the failed end (failEnd).
  * - An accepted abort ends it in endAborted, and disposeFlow (flow.ts) in endPendingAtDispose, both in
  *   transition-end.ts. When an accepted abort commits the failed state: see completeAbort in abort.ts.
@@ -30,16 +30,11 @@ export type Transition = {
   /** Aborts the signal its work's handlers share, with a TransitionAborted: on an accepted abort, the timeout, a
    * failure, or disposeFlow. */
   controller: AbortController;
-  /** The timer of the deadline, which calls onDeadline (transition-start.ts). Every other end clears it. Set when the
-   * work starts. */
-  timer: unknown;
-  /** The end of the wait of an accepted abort that waits for this work (see moveDeadlineToWait). Null while no abort
-   * waits. */
+  /** The end of the wait of an accepted abort that waits for this work (see moveDeadlineToWait). Null until an abort
+   * waits. A call after the wait ended does nothing: it resolves a settled promise. */
   endAbortWait: (() => void) | null;
   /** The transition handlers called as its work, in the order of the end's enter calls. */
   works: WorkCall[];
-  /** Settles when every work has settled. Set when the work starts. */
-  settled: Promise<unknown>;
   /** Where it stands. newTransition sets it to declared, and only moveToStage changes it. */
   stage: Stage;
   startTime: number;
@@ -53,8 +48,15 @@ export type Transition = {
 
 /** A transition handler called as part of a transition's work (see startWork in transition-start.ts):
  * - `result`: the Result it settled to, null until it settles.
- * - `answered`: the outcome it answered, which its record reports, null while it has answered none. */
-export type WorkCall = PlannedWork & { result: Result | null; answered: Outcome | typeof noOutcome | null };
+ * - `answered`: the outcome it answered, which its record reports, null while it has answered none.
+ * - `timer`: the timer of its deadline, which calls onDeadline (transition-start.ts); null once it settled or its
+ *   deadline passed, and at every end (see clearDeadlines). Each work has its own: a handler may declare its own
+ *   bound, its timedOut. */
+export type WorkCall = PlannedWork & {
+  result: Result | null;
+  answered: Outcome | typeof noOutcome | null;
+  timer: unknown;
+};
 
 /**
  * A transition handler as the work calls it, on the node of `call`. The id of `ref` names it in the log; `spec`, its
@@ -97,14 +99,23 @@ export function moveToStage(t: Transition, stage: Stage): void {
 }
 
 /**
- * Moves `t` to abortWaits, so from now on its deadline ends the returned wait instead of `t` (see onDeadline in
- * transition-start.ts). abortTransition (abort.ts), its only caller, races the wait against the work, then clears the
- * timer and `endAbortWait`. The wait keeps the transition's timer: the flow's timers (FlowConfig.timers) cannot tell
- * how much of a timeout is left.
+ * Moves `t` to abortWaits, so from now on its works' deadlines end the returned wait instead of `t`. The wait ends
+ * once each work settled or passed its deadline (see onDeadline and onWorkSettled in transition-start.ts): it lasts
+ * no longer than the last deadline of a work that has not settled. abortTransition (abort.ts), its only caller, races
+ * the wait against disposeFlow. The wait keeps the works' timers: the flow's timers
+ * (FlowConfig.timers) cannot tell how much of a timeout is left.
  */
 export function moveDeadlineToWait(t: Transition): Promise<void> {
   moveToStage(t, "abortWaits");
   return new Promise((resolve) => {
     t.endAbortWait = resolve;
   });
+}
+
+/** Clears the timer of each work of `t` that still runs one. Every end of `t` does. */
+export function clearDeadlines(t: Transition): void {
+  for (const work of t.works) {
+    t.run.meta.timers.clearTimeout(work.timer);
+    work.timer = null;
+  }
 }

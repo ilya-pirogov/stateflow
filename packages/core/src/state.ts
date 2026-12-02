@@ -81,7 +81,8 @@ export type FlowSnapshot = Readonly<Record<string, StateInstance>>;
  * |---|---|---|---|---|---|
  * | rejected | the refusal of the step, or of a transition's work or end step, was a Rejected | the refusal's message: of a rejected outcome, its name, then the string form of its data where its declaration gives one | undefined | the id of the handler whose outcome refused | the name of the rejected outcome that refused and its data |
  * | error | that refusal was an Error: a handler threw, or an outcome did not fold | the error's message | the Error; an AggregateError when two merged | the id of the handler that threw, if a handler did | none |
- * | timeout | a transition's work outlasted its timeoutMs | the error's message | the TransitionAborted of kind timeout | none | none |
+ * | timeout | a handler of a transition's work outlasted its timeoutMs | the error's message | the TransitionAborted of kind timeout | none | none |
+ * | timeout | a handler outlasted its own timedOut(ms) | the outcome's name | undefined | the handler's id | the timedOut's name; no data |
  * | aborted | an accepted abort's own step was refused; the failed step ends the aborted transition in its failed state | as for rejected or error, by the refusal | as for rejected or error | as for rejected or error | as for rejected |
  *
  * - Where there is no handler or no outcome, the object has no `handler`, `outcome` or `data` key, rather than keys set

@@ -227,8 +227,9 @@ An entry that waits for the world under the lock is declared twice: on the varia
 transition handlers its `defineFlow` declares, and by the row that enters it, with `StateResult.transition(next, temp,
 failed, { timeoutMs })`. The temp state commits at once, and the transition handlers of the asynchronous variants the
 end enters are the work. The work answers outcomes, never a state: when each handler answered ok or ignored, next
-commits with the outcomes' data folded in by their rows; the first rejected outcome, throw, or the timeout commits
-failed, which takes the failure through its `failure` row.
+commits with the outcomes' data folded in by their rows; the first rejected outcome, throw, or handler late past its
+bound commits failed, which takes the failure through its `failure` row (a handler's bound is in
+[Declared handlers](/docs/api-reference#declared-handlers)).
 
 ```typescript
 const searchSignals = {
@@ -307,7 +308,7 @@ work's outcome will not commit, and its `reason` is a `TransitionAborted` whose 
 | `kind` | When | Message |
 |---|---|---|
 | `aborted` | an abort of the transition was accepted | `aborted by <signal>` |
-| `timeout` | the work outlasted `timeoutMs`; failed has committed | `<path> did not reach <variant> within <ms> ms` |
+| `timeout` | a handler of the work outlasted its bound, `timeoutMs` or its own `timedOut(ms)`; failed has committed | `<path> did not reach <variant> within <ms> ms` |
 | `disposed` | `disposeFlow` ran during the work | `flow disposed` |
 | `failed` | a handler of the work refused, or the end step did not commit; failed has committed | `failed: <the refusal's message>` |
 
@@ -319,9 +320,10 @@ While the transition is pending, the lock holder's other sends queue behind it a
 an abort passes. `find` holds the lock while it waits, so a cancel button aborts through a bare dispatch:
 `dispatch(finder, searchSignals.cancel(), { abort: true })`. The abort is accepted because the committed `loading` has
 a row for `cancel` that commits something: the work's signal aborts with `aborted by cancel`, the engine waits for the
-work to settle (no longer than what is left of its timeout), drops its outcome, and commits `idle`; the find's
-`done()` resolves to Rejected `aborted by cancel`. An abort whose rows change nothing is Rejected, and the transition
-continues. See [StateResult.transition](/docs/api-reference#state-result-transition) for every end.
+work to settle (no longer than the last bound of a handler of the work that has not answered), drops its outcome, and
+commits `idle`; the find's `done()` resolves to Rejected `aborted by cancel`. An abort whose rows change nothing is
+Rejected, and the transition continues. See [StateResult.transition](/docs/api-reference#state-result-transition) for
+every end.
 
 Unlike the abort above, a transition with work of its own that must end where the node started, such as a discard
 that tells a server, needs a variant of its own for that end. The work of a transition is every transition handler of
