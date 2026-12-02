@@ -10,7 +10,7 @@ import { ResultCollector } from "./log-entry";
 import { withGlobalLogHandlers } from "./logger";
 import type { DispatchOptions, StateFlowMeta } from "./meta";
 import type { OutcomeRecord } from "./outcomes";
-import type { Result } from "./result";
+import { type Result, ResultKind } from "./result";
 import type { Signal } from "./signal";
 import type { FlowSnapshot } from "./state";
 import { type FlowTapStep, taps, tellTaps } from "./taps";
@@ -30,8 +30,8 @@ export type DispatchRun = {
   target: object;
   meta: StateFlowMeta;
   signal: Signal;
-  /** Writes no entry; see {@link DispatchOptions}. */
-  mute: boolean;
+  /** Which of its entries are not written; see {@link DispatchOptions}. */
+  mute: boolean | "ignored";
   /** The entry its steps write. */
   collector: ResultCollector;
   /** Whether it was sent as an abort of a pending transition, accepted or refused (see FlowTapStep.abort). The ends
@@ -77,7 +77,7 @@ export function newRun(
     target,
     meta,
     signal,
-    mute: options.mute === true,
+    mute: options.mute ?? false,
     collector: new ResultCollector(meta.name, signal),
     abort: false,
     aborted: [],
@@ -90,11 +90,14 @@ export function newRun(
 /**
  * Tags `result` with the run's signal and the records of the outcomes its declared handlers answered, and returns it.
  * Before that, it finishes the run's entry with it and `snapshot`, its final states, and tells the taps the step
- * ended (see FlowTap.ended). Every entry, a muted one too, ends here.
+ * ended (see FlowTap.ended). Every entry, a muted one too, ends here; a muted one is not written.
  */
 export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result): Result {
   const tagged = result.withSignal(run.signal).withOutcomes(run.outcomes);
-  finishEntry(run.meta, run.collector, snapshot, tagged, run.mute);
+  const mute = run.mute === true || (run.mute === "ignored" && tagged.kind === ResultKind.Ignored);
+  if (!mute) {
+    finishEntry(run.meta, run.collector, snapshot, tagged);
+  }
   if (taps.size > 0) {
     const { entry } = run.collector;
     // The works of the transition this entry ends or drops have not settled since it wrote them: a work settles on a
@@ -117,18 +120,14 @@ export function finish(run: DispatchRun, snapshot: FlowSnapshot, result: Result)
 
 /**
  * Finishes `collector`'s entry with `result` and delivers it: buffered under a labeled lock, whose release flushes the
- * group, otherwise once the finish resolves. A muted dispatch writes none.
+ * group, otherwise once the finish resolves.
  */
 export function finishEntry(
   meta: StateFlowMeta,
   collector: ResultCollector,
   snapshot: FlowSnapshot,
   result: Result,
-  mute: boolean,
 ): void {
-  if (mute) {
-    return;
-  }
   const finished = collector.finish(snapshot, result);
   const group = meta.logGroup;
   if (group != null) {

@@ -198,7 +198,7 @@ export function applyFlow<TStates extends Array<object>>(
  * @param target - Object containing the states to be updated
  * @param signal - Signal object that triggers state transitions
  * @param options - `abort`: abort the pending transitions this signal's rows answer for (see DispatchOptions);
- *   `mute`: write no log entry
+ *   `mute`: write no log entry, or with `"ignored"` none for an Ignored result
  * @returns Result object indicating success, failure, or transition status. While a declared transition runs, a
  *   pending result whose `done()` resolves to the end it reached.
  * @throws StateFlowError

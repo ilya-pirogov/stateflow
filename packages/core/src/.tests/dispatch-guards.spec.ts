@@ -262,6 +262,46 @@ describe("dispatch guards", () => {
     expect(String(target.job)).toBe("job.idle(n=3)");
   });
 
+  it('{ mute: "ignored" } writes no entry for an Ignored result and the usual entries for any other', async () => {
+    const entries: StateFlowLogEntry[] = [];
+    const target = makeJob(defineJob(), entries);
+    // A lamp whose rows refuse: toggle by a Rejected, breakIt by a throw.
+    const lamp = defineState<{ n: number }>()
+      .name("lamp")
+      .signals({ toggle, breakIt })
+      .variant("off", { initial: true })
+      .build();
+    defineFlow(lamp.off, {
+      signals: {
+        toggle: () => StateResult.rejected("stuck"),
+        breakIt: () => {
+          throw new Error("burnt");
+        },
+      },
+    });
+    const stuck = { lamp: { n: 0 } };
+    applyFlow(stuck, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+
+    // idle has no row for bump.
+    expect(dispatch(target, bump(), { mute: "ignored" }).kind).toBe(ResultKind.Ignored);
+    {
+      await using send = await lock(target);
+      send(bump(), { mute: "ignored" });
+    }
+    dispatch(target, poke(), { mute: "ignored" });
+    dispatch(stuck, toggle(), { mute: "ignored" });
+    dispatch(stuck, breakIt(), { mute: "ignored" });
+    dispatch(target, start(), { mute: "ignored" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(entries.map((e) => `${e.signal} ${e.finalResult}`)).toEqual([
+      "poke{} OK",
+      "toggle{} Rejected: stuck",
+      "breakIt{} Error: burnt",
+      "start{} InTransition",
+      "start{} OK",
+    ]);
+  });
+
   it("disposeFlow from a handler inside the target's own step throws StateFlowError; the handler's result in the log entry carries it, the other handlers of its phase still run, and the dispatch is refused", async () => {
     // A light whose entry into on runs two enter handlers, disposer and then later.
     const light = defineState<{ n: number }>()

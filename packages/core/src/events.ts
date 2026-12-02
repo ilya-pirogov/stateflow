@@ -177,7 +177,7 @@ export function tellRelease(target: object, meta: StateFlowMeta): void {
   if (decided.length > 0) {
     const collector = new ResultCollector(meta.name, RELEASE);
     collector.logEvents(decided);
-    finishEntry(meta, collector, meta.statesAtLastDelivery, Verdict.ok(), false);
+    finishEntry(meta, collector, meta.statesAtLastDelivery, Verdict.ok());
   }
 }
 

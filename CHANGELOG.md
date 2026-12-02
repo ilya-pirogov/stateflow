@@ -106,6 +106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the answer goes on.
 - A call handler's answer takes commit delegates, `answer.<outcome>().onCommit(fn)`, as an exit, update, enter or
   transition handler's does.
+- `{ mute: "ignored" }` on `dispatch` and a lock's `send`: no log entry when the result is Ignored, the usual entry
+  for any other result.
 - The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the
   union of theirs. A row written as a function of its own annotates its data with it, and stops compiling when the
   declaration drops the name or the data the row reads.

@@ -226,8 +226,9 @@ export interface DispatchOptions {
    *   Rejected instead of throwing.
    */
   abort?: boolean;
-  /** Write no log entry for this dispatch (none of a transition it declares). */
-  mute?: boolean;
+  /** `true`: write no log entry for this dispatch (none of a transition it declares). `"ignored"`: write none only
+   * when its result is Ignored, so a frequent signal that rows mostly ignore is logged when a row acts on it. */
+  mute?: boolean | "ignored";
 }
 
 /** A lock's dispatch function; see lock (flow.ts). */

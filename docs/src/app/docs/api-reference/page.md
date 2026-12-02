@@ -1020,7 +1020,8 @@ function dispatch(target: object, signal: Signal, options?: DispatchOptions): Re
 
 interface DispatchOptions {
   abort?: boolean; // abort the pending declared transitions with this signal
-  mute?: boolean;  // write no log entry (none of a transition it declares either)
+  mute?: boolean | "ignored"; // true: write no log entry (none of a transition it declares either);
+                              // "ignored": write none only when the result is Ignored
 }
 ```
 
