@@ -427,7 +427,6 @@ describe("the call", () => {
     await send[Symbol.asyncDispose]();
   });
 
-  // The fixture declares its handlers in the variants' options and asks for a call by the handler's ref.
   it("the compile fixture fails exactly on its marked lines: outcomes with data, a promise or data from the implementation, undeclared arguments, a call of another variant, a handler that is no call, a builder on a call, and passedByCaller on another moment", () => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
     const file = join(repo, "src/.tests/fixtures/call-typing.ts");

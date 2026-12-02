@@ -7,7 +7,7 @@ import { defineState, type InstanceOf, StateResult } from "..";
 import { type DEF, IS_ASYNC, type VARIANT } from "../symbols";
 
 /**
- * Typing. A claim that something does not compile is pinned by a compile fixture: `fixtures/typing.ts`
+ * Typing. A claim that something does not compile is pinned by a compile fixture under `fixtures/`: it
  * marks each line that must fail with a trailing `// EXPECT ERROR`, and the fixture compiled through the
  * TypeScript compiler API with the repository's compiler options must report diagnostics on exactly those lines.
  * tsconfig.json leaves the fixtures directory out, so typecheck does not fail on them. Relations that hold are
@@ -34,8 +34,13 @@ describe("typing", () => {
     return { diagnosed, marked };
   }
 
-  it("the fixture fails to compile exactly on its marked lines", () => {
-    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures/typing.ts"));
+  // typing.ts declares handlers in defineFlow; options-handlers-typing.ts declares them the older way, in a variant's
+  // options, with what only that way can write.
+  it.each([
+    "typing.ts",
+    "options-handlers-typing.ts",
+  ])("the fixture fails to compile exactly on its marked lines: %s", (name) => {
+    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures", name));
 
     // The messages of unmarked lines show in the failure, so a wrong typing is readable from it.
     const unexpected = [...diagnosed].filter(([line]) => !marked.includes(line));

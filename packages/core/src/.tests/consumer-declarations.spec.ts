@@ -6,10 +6,14 @@ import { describe, expect, it } from "vitest";
 describe("a product's declarations", () => {
   // A product that emits declarations writes out the type of each of its exports, and can name a type of this
   // package only through the entry: package.json's `exports` gives it no other module. Compiled against the installed
-  // package, a type the entry does not export fails the product's build (TS2883).
-  it("name the package's types through the entry alone", () => {
+  // package, a type the entry does not export fails the product's build (TS2883). consumer.ts declares its handlers in
+  // defineFlow, options-handlers-consumer.ts the older way, in its variants' options.
+  it.each([
+    "consumer.ts",
+    "options-handlers-consumer.ts",
+  ])("name the package's types through the entry alone: %s", (name) => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-    const fixture = join(repo, "src/.tests/fixtures/consumer.ts");
+    const fixture = join(repo, "src/.tests/fixtures", name);
     const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);
     const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, repo);
     // Without its map, the declaration file is all the emit writes.
