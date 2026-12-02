@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { driverState, media, producer, transport } from "../../../core/examples/examples";
 import { microphoneState } from "../../../core/examples/microphone/microphone.state";
 import { drawStates } from "..";
-import { bell, dimmer, door, gate, hatch, lamp, lever, lift, pump, shutter, valve } from "./draw-states-door";
+import { bell, dimmer, door, flap, gate, hatch, lamp, lever, lift, pump, shutter, valve } from "./draw-states-door";
 import { meterState } from "./microphone-meter";
 
 /**
@@ -319,6 +319,26 @@ describe("drawStates", () => {
     meter.idle --> meter.measuring: gotStream
     meter.idle --> meter.measuring: gotFallbackStream
   }
+`);
+  });
+
+  it("draws as not read a variant given spread or typed as the bare StateVariant, and lists a call of a name typed bare as not followed", () => {
+    const file = fileURLToPath(new URL("./draw-states-door.ts", import.meta.url));
+    const line = readFileSync(file, "utf8").split("\n").indexOf("      anyDown(f);") + 1;
+    expect(drawStates([flap], { tsconfig: tools })).toBe(`stateDiagram-v2
+  state flap {
+    state "down" as flap.down
+    state "up" as flap.up
+    state "stuck" as flap.stuck
+    [*] --> flap.down
+    flap.down --> flap?: lift
+    flap.up --> flap.down: drop
+    flap.stuck --> flap?: lift
+  }
+%% not read, drawn to flap?: flap.down lift
+%% not followed in flap.up drop: ${file}:${line} anyDown
+%% not followed in flap.up drop: ${file}:${line + 1} anyFlap
+%% not read, drawn to flap?: flap.stuck lift
 `);
   });
 

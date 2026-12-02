@@ -117,18 +117,15 @@ const variantNameAt = 4;
 
 /**
  * The state's and the variant's names of a variant's type, recognized by the engine's name of the type, StateVariant;
- * undefined for any other type.
+ * undefined for any other type, and for a variant typed as the bare StateVariant, which names neither.
  */
 function variantNamesOf(type: ts.Type): [state: string, variant: string] | undefined {
   if (type.aliasSymbol?.name !== "StateVariant") {
     return undefined;
   }
-  // Casts: a variant's own type names its state and itself at these two places, each by a string literal. One typed
-  // as the bare StateVariant names neither, and the read throws.
-  return [
-    (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value,
-    (type.aliasTypeArguments?.[variantNameAt] as ts.StringLiteralType).value,
-  ];
+  const state = type.aliasTypeArguments?.[stateNameAt];
+  const variant = type.aliasTypeArguments?.[variantNameAt];
+  return state?.isStringLiteral() && variant?.isStringLiteral() ? [state.value, variant.value] : undefined;
 }
 
 /**
@@ -218,9 +215,16 @@ function takenRows(takes: ts.Type, checker: ts.TypeChecker): Array<[string, RowC
  * `signals` and `facts` by their names, and those of `handlers` and `takes` by `<handler id>:<outcome>`.
  */
 function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string, RowCode]> {
-  // Casts: a defineFlow call written with its two arguments has both. One written with a spread argument has not, and
-  // the read throws.
-  const [state, variant] = variantNamesOf(checker.getTypeAtLocation(call.arguments[0] as ts.Expression)) ?? [];
+  // A variant written as a spread argument, `defineFlow(...flow)`, is not shown apart from the rows, and one typed as
+  // the bare StateVariant names no variant: such a call gives no row, so its variant's rows are drawn as not read.
+  // Casts: a defineFlow call that compiles has a first argument, and when that is not a spread, a second; rows given
+  // as a spread, `defineFlow(variant, ...rows)`, are typed as the spread's element.
+  const first = call.arguments[0] as ts.Expression;
+  const names = ts.isSpreadElement(first) ? undefined : variantNamesOf(checker.getTypeAtLocation(first));
+  if (names === undefined) {
+    return [];
+  }
+  const [state, variant] = names;
   const variantId = `${state}.${variant}`;
   const rows = checker.getTypeAtLocation(call.arguments[1] as ts.Expression);
   const groupOf = (name: string) => {
@@ -282,12 +286,11 @@ interface Built {
 
 /**
  * The state's name of a definition's type, recognized by the engine's name of the type, StateDefinition; undefined for
- * any other type.
+ * any other type, and for a definition typed as the bare StateDefinition, which names no state.
  */
 function stateNameOfDefinition(type: ts.Type): string | undefined {
-  return type.aliasSymbol?.name === "StateDefinition"
-    ? (type.aliasTypeArguments?.[stateNameAt] as ts.StringLiteralType).value
-    : undefined;
+  const state = type.aliasSymbol?.name === "StateDefinition" ? type.aliasTypeArguments?.[stateNameAt] : undefined;
+  return state?.isStringLiteral() ? state.value : undefined;
 }
 
 /**

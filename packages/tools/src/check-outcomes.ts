@@ -33,8 +33,9 @@ interface UnansweredOutcome {
 
 /**
  * An implement call whose handler the check cannot read: a generic helper's type parameter types its ref
- * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler. It lists itself in `unfollowed`, and
- * registers nothing the check can see: a declared handler that only such calls register has its outcomes listed too.
+ * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler, or the ref is written as a spread
+ * argument (`implement(...pair)`). It lists itself in `unfollowed`, and registers nothing the check can see: a declared
+ * handler that only such calls register has its outcomes listed too.
  */
 type UnreadRegistration = { readonly kind: "unread" } & Pick<UnansweredOutcome, "registered" | "unfollowed">;
 
@@ -182,9 +183,10 @@ export function checkOutcomes(
   }
 
   const registrations = callsOf(program, registers).flatMap((call) => {
-    // A cast: an implement call written with its two arguments has both. One written with a spread argument has not,
-    // and the check throws.
-    const ref = checker.getTypeAtLocation(call.arguments[0] as ts.Expression);
+    // A cast: a call that compiles has a first argument. One written as a spread, `implement(...pair)`, shows no ref
+    // apart: it is read as unknown, which names no handler.
+    const first = call.arguments[0] as ts.Expression;
+    const ref = ts.isSpreadElement(first) ? checker.getUnknownType() : checker.getTypeAtLocation(first);
     // A ref chosen at run time, `first ? a : b`, has a union type: the implementation is registered for each.
     return (ref.isUnion() ? ref.types : [ref]).map((each) => ({ call, handler: handlerOf(each) }));
   });

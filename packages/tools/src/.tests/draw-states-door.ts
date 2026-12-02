@@ -15,7 +15,9 @@
  * whose next a function written in the row builds, which the row names before it calls it, and that row also writes a
  * function that nothing calls. The lever flips on by a row that counts in a `let`. The dimmer's low takes three
  * signals in place, and brighten also moves it to high. The pump primes by a transition whose temporary variant and
- * failed end are idle, the variant its row starts from.
+ * failed end are idle, the variant its row starts from. The flap's down is given to defineFlow with its rows as one
+ * spread argument, and its stuck by a name typed as the bare StateVariant; its up's drop calls a name typed so, and
+ * one typed as the bare StateDefinition, before it moves to down.
  */
 import {
   defineFact,
@@ -26,7 +28,9 @@ import {
   isIn,
   ok,
   rejected,
+  type StateDefinition,
   StateResult,
+  type StateVariant,
   timedOut,
 } from "@state-flow/core";
 
@@ -291,3 +295,35 @@ defineFlow(pump.idle, {
     tap: (p) => ({ strokes: p.strokes + 1 }),
   },
 });
+
+const flapSignals = { lift: defineSignal("lift"), drop: defineSignal("drop") };
+
+export const flap = defineState<{ angle: number }>()
+  .name("flap")
+  .signals(flapSignals)
+  .variant("down", { initial: true })
+  .variant("up")
+  .variant("stuck")
+  .build();
+
+const flapDownFlow = [flap.down, { signals: { lift: () => flap.up({ angle: 90 }) } }] as const;
+
+defineFlow(...flapDownFlow);
+
+const anyDown: StateVariant = flap.down;
+// A cast: a definition's own type does not fit the bare one.
+const anyFlap = flap as unknown as StateDefinition;
+
+defineFlow(flap.up, {
+  signals: {
+    drop: (f) => {
+      anyDown(f);
+      anyFlap(f);
+      return flap.down({ angle: 0 });
+    },
+  },
+});
+
+const anyStuck: StateVariant = flap.stuck;
+
+defineFlow(anyStuck, { signals: { lift: () => flap.up({ angle: 90 }) } });

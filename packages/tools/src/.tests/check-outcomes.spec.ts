@@ -364,6 +364,21 @@ export function setup(sm: StateManager) {
     ]);
   });
 
+  it("lists an implement call whose ref is spread as not read, in the form of a call not followed", () => {
+    const setup = `${imports}
+const latch: Implementation<typeof doorOpen.latch> = (_args, { answer }) => answer.done();
+const pair = [doorOpen.latch, latch] as const;
+
+export function setup(sm: StateManager) {
+  sm.implement(...pair);
+}
+`;
+    const registered = lineOf("setup.ts", setup, "...pair");
+    expect(check([], { "setup.ts": setup })).toEqual([
+      { kind: "unread", registered, unfollowed: [`${registered} sm.implement`] },
+    ]);
+  });
+
   it("reports each outcome of a declared handler that no implement call registers, with registered empty, not a timedOut", () => {
     expect(check([gate], {})).toEqual([
       unregistered("gate.open.lift", "lifted"),

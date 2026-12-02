@@ -2467,13 +2467,14 @@ listed in `unfollowed` too. A parameter's default is not read, and the calls in 
 only where a class written in the walked code is written. The walk reads no flow: a branch never taken and code after
 a return count as any other.
 
-Its limits: an `implement` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
-a finding of its own, of kind `unread`, never a pass, and the handler it registers is reported as registered by no
-call. An answer factory is told by where it is declared: in the type `Answers` of the engine's folder, so a type of the
-program's own by that name is no factory. The engine's folder is that of the `StateManager.implement` a call resolves
-to, an interface and a method told by their names. It throws while the program does not compile. In a program that
-maps two copies of the engine to their sources, a walk takes as the engine's the copy whose `implement` the call
-resolves to, and walks the other copy's functions as the program's own.
+Its limits: an `implement` call inside a generic helper, whose ref a type parameter types, names no one handler, nor
+does one whose ref is a spread argument, `implement(...pair)`: it is a finding of its own, of kind `unread`, never a
+pass, and the handler it registers is reported as registered by no call. An answer factory is told by where it is
+declared: in the type `Answers` of the engine's folder, so a type of the program's own by that name is no factory. The
+engine's folder is that of the `StateManager.implement` a call resolves to, an interface and a method told by their
+names. It throws while the program does not compile. In a program that maps two copies of the engine to their sources, a
+walk takes as the engine's the copy whose `implement` the call resolves to, and walks the other copy's functions as the
+program's own.
 
 ### drawStates
 
@@ -2501,11 +2502,13 @@ that is the variant its row starts from) are drawn as one arrow whose label list
 `lamp.on --> lamp.on: flick, dim`: Mermaid draws only one transition from a state to itself.
 
 A row it cannot read is drawn to a state `<state>?` and listed after the diagram, and each call it could not follow is
-listed once. A row's code is read as `checkOutcomes` reads an implementation: a function is read in the role of the
-call that reaches it, or, when the row only names it, wherever it is declared, of the code that names it; one that
-nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; an entry
-into another state carries no role except the failed end, so a nested node whose parent's row declares its transition
-shows its entries and not the way from its temporary variant to its end.
+listed once. A row's code is read as `checkOutcomes` reads an implementation: a function is read in the role of the call
+that reaches it, or, when the row only names it, wherever it is declared, of the code that names it; one that nothing
+refers to draws nothing. Its limits: a `defineFlow` call whose variant is a spread argument or typed as the bare
+`StateVariant` names no variant, so that variant's rows are drawn as not read; a call of a variant typed so, or of a
+definition typed as the bare `StateDefinition`, is listed as not followed; a helper called in two roles in one row is drawn in its first; an entry into another state carries no role
+except the failed end, so a nested node whose parent's row declares its transition shows its entries and not the way
+from its temporary variant to its end.
 
 ### flowReport and reportChanges
 

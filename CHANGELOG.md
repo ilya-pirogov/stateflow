@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InVariant`.
 - Tools: the package's source type-checks in a product that sets `noUncheckedIndexedAccess`. The package is published
   as TypeScript source, so a product's compiler checks it with the product's own options.
+- Tools: `checkOutcomes` and `drawStates` threw a TypeError on a call written with a spread argument,
+  `sm.implement(...pair)` or `defineFlow(...flow)`, and `drawStates` on a variant typed as the bare `StateVariant` and
+  on a call of a definition typed as the bare `StateDefinition`. `checkOutcomes` reports such a registration as
+  `unread`; `drawStates` draws such a variant's rows as not read and lists such a call as not followed.
 
 ## [2.1.0] - 2026-11-29
 
