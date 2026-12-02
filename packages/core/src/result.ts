@@ -478,18 +478,24 @@ export abstract class Result {
 declare const CALL: unique symbol;
 
 /**
- * The call a row asks for (see {@link StateResult.call}): the call handler `N`, its name or its ref, and `A`, the
- * arguments it passes. Type-only. Bare `CallOf` (its defaults) is any call.
+ * The call a row asks for (see {@link StateResult.call}): the call handler `N`, its name or its ref, `A`, the
+ * arguments it passes, and `K`, their names, always derived from `A` and never passed. Type-only. Bare `CallOf` (its
+ * defaults) is any call.
+ * - `K` holds the names of every member when `A` is a union (the conditional distributes over it; `keyof` of a union
+ *   gives only the names its members share). An object type admits more properties than it names, so a call that
+ *   passes an argument its handler does not declare fits `args`, but not the declared names.
+ * - `K` is a type parameter rather than a member computed from `A` so that TypeScript checks `A` in one direction
+ *   only: a call's arguments may be narrower than the declared ones (a literal, a class instance), and its names
+ *   fewer (an optional argument left out). A member computed from `A` makes TypeScript require `A` to fit both ways.
  */
-export interface CallOf<N extends string | HandlerRef = string | HandlerRef, A extends object = any> {
+export interface CallOf<
+  N extends string | HandlerRef = string | HandlerRef,
+  A extends object = any,
+  K extends PropertyKey = A extends unknown ? keyof A : never,
+> {
   readonly handler: N;
   readonly args: A;
-  /**
-   * The arguments' names, of every member when `A` is a union (the conditional distributes over it; `keyof` of a
-   * union gives only the names its members share). An object type admits more properties than it names, so a call
-   * that passes an argument its handler does not declare fits `args`, but not the declared names.
-   */
-  readonly argNames: A extends unknown ? keyof A : never;
+  readonly argNames: K;
 }
 
 /**
@@ -668,7 +674,9 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * ```
    */
   static call<R extends HandlerRef<string, CallSpec>>(handler: R, args: ArgsOf<R>): StateResult<CallOf<R, ArgsOf<R>>>;
-  static call<N extends string, A extends object>(handler: N, args: A): StateResult<CallOf<N, A>>;
+  // `const`: nothing at a call by name says what the handler declares, so the arguments keep the types they are written
+  // with ("low", not string), and the row's return type holds them to the declaration (ReadonlyDeep in rows.ts).
+  static call<N extends string, const A extends object>(handler: N, args: A): StateResult<CallOf<N, A>>;
   static call(handler: string | HandlerRef, args: object): StateResult<CallOf> {
     return new StateResult(ResultKind.OK, "", null, { handler, args });
   }

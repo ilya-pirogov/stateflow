@@ -148,18 +148,32 @@ type TypedHandlers<V, H> = H & { readonly [N in keyof H]: HandlerOf<V, CallsOf<H
 
 /**
  * The calls the rows of a flow whose handlers are `H` may ask for: one per call handler, by its name, with its
- * declared arguments. TypeScript checks defineFlow's argument twice: first with every function whose parameters are
- * untyped left out and `H` not inferred yet (it is then its constraint, keyed by any string), then whole, with `H`
- * inferred. A row written as a typed function, as a move function above the flow is, takes part in the first check;
- * there any call fits, and the second check holds it to the names and arguments `H` declares.
+ * declared arguments made readonly (ReadonlyDeep, below). TypeScript checks defineFlow's argument twice: first with
+ * every function whose parameters are untyped left out and `H` not inferred yet (it is then its constraint, keyed by
+ * any string), then whole, with `H` inferred. A row written as a typed function, as a move function above the flow
+ * is, takes part in the first check; there any call fits, and the second check holds it to the names and arguments `H`
+ * declares.
  */
 type CallsOf<H> = string extends keyof H
   ? CallOf
   : {
       [N in keyof H]: H[N] extends { readonly on: "call"; readonly args: PassedByCaller<infer A> }
-        ? CallOf<N & string, A>
+        ? CallOf<N & string, ReadonlyDeep<A>>
         : never;
     }[keyof H];
+
+/**
+ * The declared arguments `A` of a call, as a call by name is held to them: readonly at every depth. A call by name
+ * keeps its arguments' types as written (see StateResult.call), and an array written in it is a readonly tuple, which
+ * fits a readonly array and not `number[]`. A function or a constructor stays whole, since a mapped type would drop its
+ * signatures; anything else that is no object (a primitive, null, unknown) stays as it is. An instance of a class is
+ * compared by its public members, since a mapped type drops private ones.
+ */
+type ReadonlyDeep<A> = A extends ((...args: never[]) => unknown) | (abstract new (...args: never[]) => unknown)
+  ? A
+  : A extends object
+    ? { readonly [K in keyof A]: ReadonlyDeep<A[K]> }
+    : A;
 
 /** An outcome as its ref declares it: without its row. */
 type Declared<O> = O extends { readonly timeoutMs: number }
@@ -367,12 +381,13 @@ type HandlersOfVariant<V> = V extends { readonly handlers: infer Refs }
   : NoHandlers;
 
 /** The calls the rows of the variant `V` may answer (see StateResult.call): each call handler it declares, by its name
- * or by its ref, with its declared arguments. Example: for live, resetCanceller as "resetCanceller" and as
- * `microphone.live.handlers.resetCanceller`, each with `{ stream }`. */
+ * or by its ref, with its declared arguments: by ref as declared, since the ref types the arguments at the call; by
+ * name made readonly (ReadonlyDeep), since a call by name keeps them as written. Example: for live, resetCanceller as
+ * "resetCanceller" and as `microphone.live.handlers.resetCanceller`, each with `{ stream }`. */
 type CallsOfVariant<V> = V extends { readonly handlers: infer Refs }
   ? {
       [K in keyof Refs]: Refs[K] extends HandlerRef<string, CallSpec>
-        ? CallOf<Refs[K], ArgsOf<Refs[K]>> | CallOf<K & string, ArgsOf<Refs[K]>>
+        ? CallOf<Refs[K], ArgsOf<Refs[K]>> | CallOf<K & string, ReadonlyDeep<ArgsOf<Refs[K]>>>
         : never;
     }[keyof Refs]
   : never;
