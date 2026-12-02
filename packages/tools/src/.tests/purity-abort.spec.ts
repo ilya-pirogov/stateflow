@@ -91,7 +91,7 @@ const loaderDone = defineFlow(loader.done, {
     fetch: {
       on: "transition",
       args: () => ({}),
-      outcomes: { got: ok<{ v: number }>().row((s) => ({ ...s, at: now() })), refused: rejected("no") },
+      outcomes: { got: ok<{ v: number }>().row((s) => ({ ...s, at: now() })), refused: rejected() },
     },
   },
 });

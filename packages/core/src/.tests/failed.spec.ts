@@ -81,12 +81,12 @@ describe("failed", () => {
     change: {
       on: "update",
       args: (s: DoorProps) => ({ s }),
-      outcomes: { changed: ok(), changeStuck: rejected("stuck") },
+      outcomes: { changed: ok(), changeStuck: rejected() },
     },
     arrive: {
       on: "enter",
       args: (s: DoorProps) => ({ s }),
-      outcomes: { arrived: ok(), stuck: rejected("stuck"), jamRefuses: rejected("jam refuses") },
+      outcomes: { arrived: ok(), stuck: rejected(), jamRefuses: rejected() },
     },
     settle: { on: "commit", args: (s: DoorProps) => ({ s }), outcomes: { settled: ok() } },
   } as const;
@@ -225,7 +225,7 @@ describe("failed", () => {
       const doorClosed = defineFlow(door.closed, {
         signals: { push: (s) => StateResult.ok(door.open({ n: s.n + 1 })) },
         handlers: {
-          first: { on: "exit", args: () => ({}), outcomes: { refusedFirst: rejected("first") } },
+          first: { on: "exit", args: () => ({}), outcomes: { refusedFirst: rejected() } },
           second: { on: "exit", args: () => ({}), outcomes: { secondLeft: ok() } },
         },
       });
@@ -364,7 +364,7 @@ describe("failed", () => {
         },
       });
       const gateUp = defineFlow(gate.up, {
-        handlers: { raise: { on: "enter", args: () => ({}), outcomes: { gateStuck: rejected("gate stuck") } } },
+        handlers: { raise: { on: "enter", args: () => ({}), outcomes: { gateStuck: rejected() } } },
       });
       const calls: string[] = [];
       const target = { door: { n: 0 }, gate: { n: 0 } };
@@ -449,7 +449,7 @@ describe("failed", () => {
         arrive: {
           on: "enter",
           args: (l: object) => ({ variant: String(stateVar(l)) }),
-          outcomes: { lampArrived: ok(), noPower: rejected("no power") },
+          outcomes: { lampArrived: ok(), noPower: rejected() },
         },
       } as const;
       const lamp = defineState<{ watts: number }>()
@@ -598,7 +598,7 @@ describe("failed", () => {
           .build();
         const gateDown = defineFlow(gate.down, {
           signals: { push: (g) => ({ n: g.n + 1 }) },
-          handlers: { lift: { on: "update", args: (g) => ({ n: g.n }), outcomes: { stuck: rejected("stuck") } } },
+          handlers: { lift: { on: "update", args: (g) => ({ n: g.n }), outcomes: { stuck: rejected() } } },
         });
         const calls: string[] = [];
         const register = (sm: StateManager): void => {
@@ -683,23 +683,23 @@ describe("failed", () => {
           go: (s) => job.stopped(s),
         },
         handlers: {
-          release: { on: "exit", args: () => ({}), outcomes: { released: ok(), first: rejected("first") } },
-          unlock: { on: "exit", args: () => ({}), outcomes: { unlocked: ok(), second: rejected("second") } },
+          release: { on: "exit", args: () => ({}), outcomes: { released: ok(), first: rejected() } },
+          unlock: { on: "exit", args: () => ({}), outcomes: { unlocked: ok(), second: rejected() } },
         },
       });
       const jobRunning = defineFlow(job.running, {
         signals: { stop: (s) => job.stopped(s) },
-        handlers: { begin: { on: "enter", args: () => ({}), outcomes: { begun: ok(), busy: rejected("busy") } } },
+        handlers: { begin: { on: "enter", args: () => ({}), outcomes: { begun: ok(), busy: rejected() } } },
       });
       const jobDone = defineFlow(job.done, {
         handlers: {
-          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), noRoute: rejected("no route") } },
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), noRoute: rejected() } },
         },
       });
       const jobFailed = defineFlow(job.failed, {
         failure: (s, { reason }) => ({ ...s, reason }),
         handlers: {
-          mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), jamRefuses: rejected("jam refuses") } },
+          mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), jamRefuses: rejected() } },
         },
       });
       return { job, jobIdle, jobRunning, jobDone, jobFailed };
@@ -862,8 +862,8 @@ describe("failed", () => {
         const doorClosed = defineFlow(door.closed, {
           signals: { push: (s) => StateResult.ok(door.open({ n: s.n + 1 }), door.jammed(s)) },
           handlers: {
-            release: { on: "exit", args: () => ({}), outcomes: { first: rejected("first"), plain: rejected() } },
-            unlatch: { on: "exit", args: () => ({}), outcomes: { second: rejected("second"), unlatched: ok() } },
+            release: { on: "exit", args: () => ({}), outcomes: { first: rejected(), plain: rejected() } },
+            unlatch: { on: "exit", args: () => ({}), outcomes: { second: rejected(), unlatched: ok() } },
           },
         });
         defineFlow(door.jammed, {
@@ -1000,7 +1000,7 @@ describe("failed", () => {
         .build();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const doorOpen = defineFlow(door.open, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
       const doorJammed = defineFlow(door.jammed, {
         failure: (s, { reason }) => ({ ...s, reason }),
@@ -1049,7 +1049,7 @@ describe("failed", () => {
         .build();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const doorOpen = defineFlow(door.open, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
       const doorJammed = defineFlow(door.jammed, {
         failure: (s, { reason }) => ({ ...s, reason }),
@@ -1083,7 +1083,7 @@ describe("failed", () => {
         .build();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const doorOpen = defineFlow(door.open, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
       const doorJammed = defineFlow(door.jammed, {
         failure: () => {
@@ -1129,7 +1129,7 @@ describe("failed", () => {
         signals: { push: (p) => StateResult.ok(panel.busy(p), panel.idle({ lamp: lamp.broken(p.lamp) })) },
       });
       const { occupy } = defineFlow(panel.busy, {
-        handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected("no room") } } },
+        handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected() } } },
       });
       const target = { panel: { lamp: lamp.off({ watts: 1 }) } };
       applyFlow(target, [panel], (sm) => sm.implement(occupy, (_args, { answer }) => answer.noRoom()));
@@ -1261,7 +1261,7 @@ describe("failed", () => {
         .build();
       defineFlow(lamp.off, { signals: { go: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
       const lampOn = defineFlow(lamp.on, {
-        handlers: { light: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { noPower: rejected() } } },
       });
       return { lamp, lampOn };
     };
@@ -1278,7 +1278,7 @@ describe("failed", () => {
         .build();
       defineFlow(box.empty, { signals: { go: (b) => StateResult.ok(box.full({ n: b.n + 1 }), box.broken(b)) } });
       const boxFull = defineFlow(box.full, {
-        handlers: { fill: { on: "enter", args: () => ({}), outcomes: { tooHeavy: rejected("too heavy") } } },
+        handlers: { fill: { on: "enter", args: () => ({}), outcomes: { tooHeavy: rejected() } } },
       });
       return { box, boxFull };
     };
@@ -1360,7 +1360,7 @@ describe("failed", () => {
       const lampOn = defineFlow(lamp.on, {
         handlers: {
           ...lampHandlers,
-          arrive: { on: "enter", args: (l) => ({ lamp: String(l) }), outcomes: { noPower: rejected("no power") } },
+          arrive: { on: "enter", args: (l) => ({ lamp: String(l) }), outcomes: { noPower: rejected() } },
         },
       });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
@@ -1522,7 +1522,7 @@ describe("failed", () => {
       arrive: {
         on: "enter",
         args: (l: object) => ({ lamp: String(l) }),
-        outcomes: { lampArrived: ok(), noSwitch: rejected("no switch") },
+        outcomes: { lampArrived: ok(), noSwitch: rejected() },
       },
     } as const;
 
@@ -1767,11 +1767,11 @@ describe("failed", () => {
         .build();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const doorOpen = defineFlow(door.open, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
       const doorJammed = defineFlow(door.jammed, {
         handlers: {
-          arrive: { on: "enter", args: (s) => ({ s }), outcomes: { jamRefuses: rejected("jam refuses") } },
+          arrive: { on: "enter", args: (s) => ({ s }), outcomes: { jamRefuses: rejected() } },
           settle: { on: "commit", args: (s) => ({ s }), outcomes: { settled: ok() } },
         },
       });
@@ -1785,7 +1785,7 @@ describe("failed", () => {
       const { lower } = defineFlow(gate.down, {
         signals: { push: (s) => StateResult.ok(gate.down({ n: s.n + 1 }), gate.up(s)) },
         handlers: {
-          lower: { on: "exit", args: (s) => ({ s }), outcomes: { gateRefuses: rejected("gate refuses") } },
+          lower: { on: "exit", args: (s) => ({ s }), outcomes: { gateRefuses: rejected() } },
         },
       });
       // bell is updated by both steps, to two instances: a new update in the failed step.
@@ -1871,7 +1871,7 @@ describe("failed", () => {
         .build();
       defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
       const doorOpen = defineFlow(door.open, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
       const doorJammed = defineFlow(door.jammed, {
         handlers: {
@@ -1935,7 +1935,7 @@ describe("failed", () => {
       .variant("busy")
       .build();
     const { occupy } = defineFlow(host.busy, {
-      handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { busy: rejected("busy") } } },
+      handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { busy: rejected() } } },
     });
     const shared = el.on({ n: 1 });
     defineFlow(host.idle, {
@@ -1977,7 +1977,7 @@ describe("failed", () => {
       .build();
     defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open(s), door.jammed(s)) } });
     const { arrive } = defineFlow(door.open, {
-      handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { arrived: ok(), stuck: rejected("stuck") } } },
+      handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { arrived: ok(), stuck: rejected() } } },
     });
     defineFlow(door.jammed, { signals: { push: (s) => door.closed(s) } });
     const target = { door: { failure: null } };

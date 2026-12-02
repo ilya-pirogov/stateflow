@@ -93,7 +93,7 @@ defineFlow(job.idle, {
 defineFlow(job.starting, { signals: { back: (s) => job.idle(s) } });
 const jobRunning = defineFlow(job.running, {
   handlers: {
-    work: { on: "transition", args: () => ({}), outcomes: { started: ok(), refused: rejected("no") } },
+    work: { on: "transition", args: () => ({}), outcomes: { started: ok(), refused: rejected() } },
     noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } },
   },
 });

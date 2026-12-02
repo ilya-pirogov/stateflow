@@ -176,7 +176,7 @@ const playbackIdle = defineFlow(playbackState.idle, {
   },
   handlers: {
     // idle is the initial variant: its enter handler does not run for the initial instance, which no step entered.
-    detach: { on: "enter", args: () => ({}), outcomes: { detached: ok("the element holds no media") } },
+    detach: { on: "enter", args: () => ({}), outcomes: { detached: ok() } },
   },
 });
 
@@ -197,17 +197,15 @@ const playbackReady = defineFlow(playbackState.ready, {
       on: "transition",
       args: (s) => ({ url: s.mediaUrl }),
       outcomes: {
-        metadata: ok<{ duration: number }>("the element read the media's metadata").row((s, { duration }) => ({
-          ...s,
-          duration,
-        })),
+        metadata: ok<{ duration: number }>().row((s, { duration }) => ({ ...s, duration })),
       },
     },
     startTicker: {
       on: "enter",
       args: () => ({}),
       outcomes: {
-        tracking: ok<{ ticker: DisposableBox<Ticker> }>("the ticker reports progress").row((s, { ticker }) => ({
+        // The ticker reports progress.
+        tracking: ok<{ ticker: DisposableBox<Ticker> }>().row((s, { ticker }) => ({
           ...s,
           ticker,
         })),
@@ -241,7 +239,10 @@ const playbackPlaying = defineFlow(playbackState.playing, {
     startPlayback: {
       on: "transition",
       args: (s) => ({ playbackRate: s.playbackRate }),
-      outcomes: { started: ok("the element plays"), blocked: rejected("the browser refused to play") },
+      outcomes: {
+        started: ok(),
+        blocked: rejected(), // The browser refused to play.
+      },
     },
     // Each runs only when its own arguments changed.
     syncElement: {

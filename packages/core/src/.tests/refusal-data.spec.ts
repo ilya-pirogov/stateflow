@@ -22,7 +22,7 @@ import {
 } from "..";
 
 /**
- * A declared rejected outcome may carry plain data (`rejected<{ final: boolean }>("refused")`, answered as
+ * A declared rejected outcome may carry plain data (`rejected<{ final: boolean }>()`, answered as
  * `answer.no({ final: true })`). The failed end's `failure` row receives it as `data` beside the kind, the reason, the
  * outcome's name and the handler's id, and a tap is told it on the handler's result, so a recording of the session can
  * feed it back. A refusal without data gives the row no data key, and its result and log entry carry the reason alone.
@@ -57,7 +57,7 @@ describe("the data of a handler's refusal", () => {
       fetch: {
         on: "transition",
         args: () => ({}),
-        outcomes: { fetched: ok(), no: rejected<Refusal>("refused"), gone: rejected<Refusal>("gone for good") },
+        outcomes: { fetched: ok(), no: rejected<Refusal>(), gone: rejected<Refusal>() },
       },
     },
   });
@@ -68,12 +68,12 @@ describe("the data of a handler's refusal", () => {
         args: () => ({}),
         outcomes: {
           passed: ok(),
-          no: rejected<Refusal>("refused"),
-          first: rejected<Refusal>("first"),
-          bare: rejected("refused without data"),
+          no: rejected<Refusal>(),
+          first: rejected<Refusal>(),
+          bare: rejected(),
         },
       },
-      recheck: { on: "enter", args: () => ({}), outcomes: { fine: ok(), second: rejected<Refusal>("second") } },
+      recheck: { on: "enter", args: () => ({}), outcomes: { fine: ok(), second: rejected<Refusal>() } },
     },
   });
   // The failed end decides from the data alone: whether the refusal is for good.

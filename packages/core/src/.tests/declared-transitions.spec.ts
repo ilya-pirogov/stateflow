@@ -77,9 +77,9 @@ describe("declared transition handlers", () => {
           }),
           outcomes: {
             loaded: ok<{ size: number }>().row((j, { size }) => ({ ...j, size })),
-            cached: ok("from the cache"),
-            skipped: ignored("nothing new"),
-            refused: rejected<{ status: number }>("busy"),
+            cached: ok(),
+            skipped: ignored(),
+            refused: rejected<{ status: number }>(),
           },
         },
         probe: { on: "transition", args: () => ({}), outcomes: { probed: ok(), lost: rejected() } },

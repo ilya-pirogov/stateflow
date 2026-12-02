@@ -77,11 +77,11 @@ describe("addFlowTap", () => {
     },
   });
   const handledOn = defineFlow(handled.on, {
-    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } } },
+    handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected() } } },
   });
   const handledReady = defineFlow(handled.ready, {
     handlers: {
-      prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok(), unprepared: rejected("no") } },
+      prepare: { on: "transition", args: () => ({}), outcomes: { prepared: ok(), unprepared: rejected() } },
     },
   });
   const handledFailed = defineFlow(handled.failed, {

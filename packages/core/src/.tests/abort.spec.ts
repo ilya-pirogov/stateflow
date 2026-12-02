@@ -79,16 +79,16 @@ describe("abort", () => {
   const work = {
     on: "transition",
     args: (s: JobProps) => ({ n: s.n }),
-    outcomes: { worked: ok(), refused: rejected("no") },
+    outcomes: { worked: ok(), refused: rejected() },
   } as const;
 
   /** An enter handler that refuses for "cannot stop". */
-  const refuseStop = { on: "enter", args: () => ({}), outcomes: { cannotStop: rejected("cannot stop") } } as const;
+  const refuseStop = { on: "enter", args: () => ({}), outcomes: { cannotStop: rejected() } } as const;
   /** An enter handler that refuses for "cannot go back". */
   const refuseGoingBack = {
     on: "enter",
     args: () => ({}),
-    outcomes: { cannotGoBack: rejected("cannot go back") },
+    outcomes: { cannotGoBack: rejected() },
   } as const;
 
   /** A job whose idle declares done through running (transitional), with failed; running's reducers are the abort
@@ -218,7 +218,7 @@ describe("abort", () => {
           handlers: {
             first: { on: "transition", args: () => ({}), outcomes: { firstDone: ok() } },
             second: { on: "transition", args: () => ({}), outcomes: { secondDone: ok() } },
-            refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
+            refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } },
           },
         });
         const signals: AbortSignal[] = [];
@@ -345,7 +345,7 @@ describe("abort", () => {
       const jobDone = defineFlow(job.done, {
         handlers: {
           quick: { on: "transition", args: () => ({}), outcomes: { quickDone: ok() } },
-          refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } },
+          refuser: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } },
           slow: { on: "transition", args: () => ({}), outcomes: { slowDone: ok() } },
         },
       });
@@ -478,7 +478,7 @@ describe("abort", () => {
               }),
             },
           },
-          attach: { on: "enter", args: () => ({}), outcomes: { refused: rejected("cannot attach") } },
+          attach: { on: "enter", args: () => ({}), outcomes: { refused: rejected() } },
         },
       });
       let workSignal: AbortSignal | undefined;
@@ -1238,7 +1238,7 @@ describe("abort", () => {
               ),
           },
           handlers: {
-            refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
+            refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected() } },
           },
         });
         // Both keep the producer, whose own reducer answers too.
@@ -1310,7 +1310,7 @@ describe("abort", () => {
         .build();
       const mediaClosed = defineFlow(media.closed, {
         handlers: {
-          refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected("cannot close") } },
+          refuseClose: { on: "enter", args: () => ({}), outcomes: { cannotClose: rejected() } },
         },
       });
       // The producer's own row does not answer close: the parent's answer ends its transition.

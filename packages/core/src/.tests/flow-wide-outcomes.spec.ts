@@ -342,7 +342,7 @@ describe("an outcome with data reaches every state that takes it", () => {
             outcomes: {
               opened: ok<{ at: number }>().row((d, { at }) => ({ ...d, at })),
               swung: ok(),
-              stuck: rejected("stuck"),
+              stuck: rejected(),
             },
           },
         },
@@ -399,7 +399,7 @@ describe("an outcome with data reaches every state that takes it", () => {
           shine: {
             on: "enter",
             args: (l, ctx) => ({ since: l.since, door: String(ctx.read("door")) }),
-            outcomes: { lit: ok<{ since: number }>().row((l) => l), shone: ok(), noPower: rejected("no power") },
+            outcomes: { lit: ok<{ since: number }>().row((l) => l), shone: ok(), noPower: rejected() },
           },
           announce: { on: "commit", args: (l) => ({ since: l.since }), outcomes: { lightAnnounced: ok() } },
         },
@@ -1289,7 +1289,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const jobDone = defineFlow(job.done, {
         handlers: {
-          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected() } },
         },
       });
       defineFlow(tag.blank, {
@@ -1384,7 +1384,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         });
         const jobDone = defineFlow(job.done, {
           handlers: {
-            work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
+            work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected() } },
           },
         });
         const house = defineState<{ job: InstanceOf<typeof job>; note: string }>()

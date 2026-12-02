@@ -94,7 +94,7 @@ describe("FlowConfig.timers", () => {
   defineFlow(job.running, { signals: { stop: (s) => job.stopped(s) } });
   const jobDone = defineFlow(job.done, {
     handlers: {
-      work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no route") } },
+      work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected() } },
     },
   });
 

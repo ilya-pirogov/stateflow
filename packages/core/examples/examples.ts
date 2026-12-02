@@ -217,9 +217,9 @@ const secondGood = defineFlow(second.good, {
 
   handlers: {
     // runs in a step that enters good, before the commit
-    lightOn: { on: "enter", args: () => ({}), outcomes: { lit: ok("the light is on") } },
+    lightOn: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
     // runs in a step that leaves good, before the commit
-    lightOff: { on: "exit", args: () => ({}), outcomes: { dark: ok("the light is off") } },
+    lightOff: { on: "exit", args: () => ({}), outcomes: { dark: ok() } },
   },
 });
 
@@ -231,7 +231,7 @@ const secondDone = defineFlow(second.done, {
     notifyDone: {
       on: "commit",
       args: (s) => ({ counter: s.counter }),
-      outcomes: { told: ok("the application heard it") },
+      outcomes: { told: ok() },
     },
   },
 });
@@ -358,20 +358,17 @@ export const driverActive = defineFlow(driverState.active, {
       on: "transition",
       args: (s) => ({ url: s.url }),
       outcomes: {
-        loaded: ok<{ manifest: Manifest }>("the world gave the manifest").row((s, { manifest }) => ({
-          ...s,
-          manifest,
-        })),
-        noManifest: rejected("no manifest"),
+        loaded: ok<{ manifest: Manifest }>().row((s, { manifest }) => ({ ...s, manifest })),
+        noManifest: rejected(),
       },
     },
     // Runs in the transition's end step, after loaded folded, so the manifest is set.
     attach: {
       on: "enter",
       args: (s) => ({ manifest: s.manifest as Manifest }),
-      outcomes: { attached: ok("the media is on the screen") },
+      outcomes: { attached: ok() },
     },
-    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off the screen") } },
+    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok() } },
   },
 });
 defineFlow(driverState.failed, {
@@ -596,10 +593,7 @@ export const producerActive = defineFlow(producer.active, {
       on: "transition",
       args: (p) => ({ track: p.track }),
       outcomes: {
-        created: ok<{ producer: Box<RtpProducer> }>("the world created the producer").row((p, data) => ({
-          ...p,
-          producer: data.producer,
-        })),
+        created: ok<{ producer: Box<RtpProducer> }>().row((p, data) => ({ ...p, producer: data.producer })),
       },
     },
     // Runs only when its arguments changed, and within active only the flag does: pause and resume make the world's
@@ -607,14 +601,14 @@ export const producerActive = defineFlow(producer.active, {
     pauseOrResume: {
       on: "update",
       args: (p) => ({ rtp: p.producer as Box<RtpProducer>, paused: p.paused }),
-      outcomes: { applied: ok("the world's producer sends as the flag says") },
+      outcomes: { applied: ok() },
     },
     // Leaving active stops sending: the producer leaves on a removal or a close. An exit runs in every step that
     // leaves its variant, a refused one included, so the close waits for the step's commit.
     closeProducer: {
       on: "exit",
       args: (p) => ({ rtp: p.producer as Box<RtpProducer> }),
-      outcomes: { closed: ok("the world's producer closes once the step commits") },
+      outcomes: { closed: ok() },
     },
   },
 });
@@ -633,17 +627,14 @@ export const transportOpen = defineFlow(transport.open, {
       on: "transition",
       args: () => ({}),
       outcomes: {
-        opened: ok<{ socket: Box<WireSocket> }>("the world connected").row((t, data) => ({
-          ...t,
-          socket: data.socket,
-        })),
+        opened: ok<{ socket: Box<WireSocket> }>().row((t, data) => ({ ...t, socket: data.socket })),
       },
     },
     // Leaving open closes the socket once the step commits, as closeProducer closes its producer.
     closeSocket: {
       on: "exit",
       args: (t) => ({ socket: t.socket as Box<WireSocket> }),
-      outcomes: { disconnected: ok("the socket closes once the step commits") },
+      outcomes: { disconnected: ok() },
     },
   },
 });

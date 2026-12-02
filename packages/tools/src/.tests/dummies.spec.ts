@@ -52,12 +52,12 @@ describe("dummies", () => {
         on: "transition",
         args: (k) => ({ from: k.temp }),
         outcomes: {
-          boiled: ok<{ temp: number }>("the water boiled").row((k, { temp }) => ({ ...k, temp })),
-          dry: rejected("the kettle is empty"),
+          boiled: ok<{ temp: number }>().row((k, { temp }) => ({ ...k, temp })),
+          dry: rejected(),
         },
       },
       // on entering hot, inside the end step: tells the kitchen
-      beep: { on: "enter", args: () => ({}), outcomes: { beeped: ok("it beeped"), muted: ignored("it is muted") } },
+      beep: { on: "enter", args: () => ({}), outcomes: { beeped: ok(), muted: ignored() } },
       // while hot, with the lock free: waits for the water to cool down
       cool: {
         on: "background",

@@ -85,7 +85,7 @@ describe("outcomes with data", () => {
         check: {
           on: "enter",
           args: () => ({}),
-          outcomes: { checked: ok(), noted: ok<{ note: string }>().row(folds.noted), refusedCheck: rejected("no") },
+          outcomes: { checked: ok(), noted: ok<{ note: string }>().row(folds.noted), refusedCheck: rejected() },
         },
       },
     });

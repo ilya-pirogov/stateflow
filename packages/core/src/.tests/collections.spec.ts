@@ -225,7 +225,7 @@ describe("Items", () => {
             outcomes: {
               relabel: ok<{ id: string }>().row((t, { id }) => ({ ...t, id })),
               lit: ok(),
-              refused: rejected("not now"),
+              refused: rejected(),
             },
           },
         },

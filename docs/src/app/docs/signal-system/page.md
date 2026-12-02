@@ -267,8 +267,8 @@ const searchLoaded = defineFlow(search.loaded, {
       on: "transition",
       args: (s) => ({ query: s.query }),
       outcomes: {
-        fetched: ok<{ hits: readonly Hit[] }>("the server found the hits").row((s, { hits }) => ({ ...s, hits })),
-        refused: rejected<{ status: number }>("the server refused the search"),
+        fetched: ok<{ hits: readonly Hit[] }>().row((s, { hits }) => ({ ...s, hits })),
+        refused: rejected<{ status: number }>(),
       },
     },
   },
@@ -356,7 +356,7 @@ const uploadDiscarded = defineFlow(upload.discarded, {
     tellServer: {
       on: "transition",
       args: (u) => ({ file: u.file }),
-      outcomes: { forgotten: ok("the server dropped the file") },
+      outcomes: { forgotten: ok() },
     },
   },
 });

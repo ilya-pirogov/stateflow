@@ -7,6 +7,7 @@ import {
   defineState,
   ignored,
   type OutcomeData,
+  type OutcomeSpec,
   ok,
   rejected,
   type StateManager,
@@ -36,7 +37,7 @@ export const micLive = defineFlow(mic.live, {
       args: (m) => ({ constraints: m.constraints }),
       outcomes: {
         gotTrack: ok<{ track: DisposableBox<Track> }>().row((m, { track }) => mic.streaming({ ...m, track })),
-        nothingAsked: ignored("no audio"),
+        nothingAsked: ignored(),
         refused: rejected().row((m) => m),
       },
     },
@@ -144,4 +145,13 @@ defineFlow(latch.a, { handlers: { h: { on: "background", args: (_l, c) => ({ x: 
 defineFlow(latch.a, { handlers: { h: { on: "background", args: (_l, ctx) => ({ x: ctx.parent }), outcomes: {} } } }); // EXPECT ERROR
 
 // The string form an outcome declares for its data reads only the declared data.
-export const misread = ok<{ n: number }>("counted", (data) => String(data.m)); // EXPECT ERROR
+export const misread = ok<{ n: number }>((data) => String(data.m)); // EXPECT ERROR
+
+// Without a type argument, the data is the type of the string form's parameter.
+const refusal = rejected((refused: { name: string }) => refused.name);
+export const byName: OutcomeSpec<"rejected", { name: string }> = refusal;
+export const byCode: OutcomeSpec<"rejected", { code: number }> = refusal; // EXPECT ERROR
+
+// A declaration takes no sentence: a string is not a string form.
+export const sentence = rejected<{ name: string }>("the browser refused"); // EXPECT ERROR
+export const bareSentence = ok("the light is on"); // EXPECT ERROR

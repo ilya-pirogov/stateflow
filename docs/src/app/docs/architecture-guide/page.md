@@ -335,7 +335,7 @@ sm.implement(playerPlaying.loadPending, ({ url }, { answer }) => {
 | Hold a rule over several states | a plain function the rows call on `ctx` | inside each row |
 | Apply a state to the world on entry, exit or update | a handler `on: "enter"`, `"exit"` or `"update"` | before the commit; its refusal refuses the step |
 | Act once on a message, the state staying as it is | a handler `on: "call"`, which a row asks for with `StateResult.call` | inside the step |
-| Bring the world's data into props | an outcome's data, folded by the row on its declaration, `ok<D>("...").row(fn)` | in the step, before the commit |
+| Bring the world's data into props | an outcome's data, folded by the row on its declaration, `ok<D>().row(fn)` | in the step, before the commit |
 | Release what a refused step made | the step's `AbortSignal` (enter, update and call handlers) | when the step does not commit |
 | Release what a step replaces | a commit delegate, `answer.<outcome>(data).onCommit(fn)`, or a `DisposableBox` | after the commit |
 | Tell the world that a state was entered | a handler `on: "commit"` | right after the commit; cannot refuse |
@@ -392,8 +392,8 @@ const connectionConnected = defineFlow(connectionState.connected, {
       on: "transition",
       args: (c) => ({ url: c.url }),
       outcomes: {
-        opened: ok<{ socket: DisposableBox<Socket> }>("the socket is open").row((s, { socket }) => ({ ...s, socket })),
-        unauthorized: rejected("the server refused the token"),
+        opened: ok<{ socket: DisposableBox<Socket> }>().row((s, { socket }) => ({ ...s, socket })),
+        unauthorized: rejected(), // The server refused the token.
       },
     },
   },
@@ -464,10 +464,7 @@ const streamLive = defineFlow(stream.live, {
       on: "update",
       args: (s) => ({ codec: s.codec, old: s.decoder }),
       outcomes: {
-        decoding: ok<{ decoder: Box<Decoder> }>("a decoder of the codec is open").row((s, { decoder }) => ({
-          ...s,
-          decoder,
-        })),
+        decoding: ok<{ decoder: Box<Decoder> }>().row((s, { decoder }) => ({ ...s, decoder })),
       },
     },
   },

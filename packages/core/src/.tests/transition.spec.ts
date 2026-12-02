@@ -62,7 +62,7 @@ describe("transition", () => {
       touch: {
         on: "update",
         args: (p) => ({ v: p.v }),
-        outcomes: { touched: ok(), cannotTouch: rejected("end refuses") },
+        outcomes: { touched: ok(), cannotTouch: rejected() },
       },
       arrive: { on: "enter", args: (p, ctx) => ({ part: p, key: ctx.key }), outcomes: { partArrived: ok() } },
     },
@@ -72,7 +72,7 @@ describe("transition", () => {
       load: {
         on: "transition",
         args: (_p, ctx) => ({ key: ctx.key }),
-        outcomes: { loaded: ok(), noPart: rejected("no part") },
+        outcomes: { loaded: ok(), noPart: rejected() },
       },
     },
   });
@@ -114,7 +114,7 @@ describe("transition", () => {
   const work = {
     on: "transition",
     args: () => ({}),
-    outcomes: { worked: ok(), refused: rejected("nope") },
+    outcomes: { worked: ok(), refused: rejected() },
   } as const;
 
   /** An exit, update and enter handler whose arguments are the whole instance, so the update runs for every new one;
@@ -288,7 +288,7 @@ describe("transition", () => {
         .build();
       defineFlow(lamp.off, { signals: { start: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) } });
       const { light } = defineFlow(lamp.on, {
-        handlers: { light: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { noPower: rejected() } } },
       });
       const entries: StateFlowLogEntry[] = [];
       let worked = 0;
@@ -619,7 +619,7 @@ describe("transition", () => {
             plain: {
               on: "transition",
               args: () => ({}),
-              outcomes: { passed: ok(), skipped: ignored("nothing to load") },
+              outcomes: { passed: ok(), skipped: ignored() },
             },
             attach: { on: "enter", args: (s) => ({ notes: s.notes }), outcomes: { attached: ok() } },
           },
@@ -675,7 +675,7 @@ describe("transition", () => {
         .variant("failed")
         .build();
       const jobDone = defineFlow(job.done, {
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no route") } } },
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } } },
       });
       return { job, jobDone };
     };
@@ -854,7 +854,7 @@ describe("transition", () => {
       const arrive = {
         on: "enter",
         args: () => ({}),
-        outcomes: { arrived: ok(), cannotArrive: rejected("end refuses") },
+        outcomes: { arrived: ok(), cannotArrive: rejected() },
       } as const;
       const kept = part.items().with("k", part.a({ v: 0 }));
       const job = jobShape(true);
@@ -870,7 +870,7 @@ describe("transition", () => {
       });
       const jobRunning = defineFlow(job.running, {
         handlers: {
-          leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), cannotLeave: rejected("end refuses") } },
+          leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), cannotLeave: rejected() } },
         },
       });
       const jobDone = defineFlow(job.done, { ...resetting(job), handlers: { work, arrive } });
@@ -948,7 +948,7 @@ describe("transition", () => {
       const jobDone = defineFlow(job.done, {
         handlers: {
           work,
-          attach: { on: "enter", args: (s) => ({ s }), outcomes: { cannotAttach: rejected("cannot attach") } },
+          attach: { on: "enter", args: (s) => ({ s }), outcomes: { cannotAttach: rejected() } },
         },
       });
       const calls: string[] = [];
@@ -1096,7 +1096,7 @@ describe("transition", () => {
         .build();
       const jobDone = defineFlow(job.done, {
         handlers: {
-          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected() } },
         },
       });
 
@@ -1246,7 +1246,7 @@ describe("transition", () => {
       const jobDone = defineFlow(job.done, {
         ...resetting(job),
         handlers: {
-          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), cutOff: ignored("cut off") } },
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), cutOff: ignored() } },
         },
       });
       defineFlow(job.failed, resetting(job));
@@ -1361,13 +1361,13 @@ describe("transition", () => {
               loaded: ok<{ n: number }>().row(() => {
                 throw new Error("fold boom");
               }),
-              refused: rejected("no route"),
+              refused: rejected(),
             },
           },
           attach: {
             on: "enter",
             args: () => ({}),
-            outcomes: { attached: ok(), cannotAttach: rejected("cannot attach") },
+            outcomes: { attached: ok(), cannotAttach: rejected() },
           },
           show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
         },
@@ -1430,7 +1430,7 @@ describe("transition", () => {
         .build();
       const { warm } = defineFlow(lamp.on, {
         handlers: {
-          warm: { on: "transition", args: () => ({}), outcomes: { noPower: rejected("no power") } },
+          warm: { on: "transition", args: () => ({}), outcomes: { noPower: rejected() } },
         },
       });
       const job = defineState<{ n: number; lamp: InstanceOf<typeof lamp> }>()

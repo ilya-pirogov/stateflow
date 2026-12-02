@@ -57,22 +57,22 @@ describe("the step's AbortSignal", () => {
           args: () => ({}),
           outcomes: { started: ok<{ poll: Box<Poll> }>().row(started), begun: ok() },
         },
-        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), noElement: rejected("no element") } },
+        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), noElement: rejected() } },
         adjust: {
           on: "update",
           args: (s) => ({ n: s.n }),
           outcomes: {
             restarted: ok<{ poll: Box<Poll> }>().row(started),
             adjusted: ok(),
-            refused: rejected("refused"),
+            refused: rejected(),
           },
         },
         recheck: {
           on: "update",
           args: (s) => ({ n: s.n }),
-          outcomes: { stillFine: ok(), stillNoElement: rejected("no element") },
+          outcomes: { stillFine: ok(), stillNoElement: rejected() },
         },
-        release: { on: "exit", args: () => ({}), outcomes: { released: ok(), stuck: rejected("refused") } },
+        release: { on: "exit", args: () => ({}), outcomes: { released: ok(), stuck: rejected() } },
       },
     });
 
@@ -240,7 +240,7 @@ describe("the step's AbortSignal", () => {
       .variant("on")
       .build();
     const lampOn = defineFlow(lamp.on, {
-      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noBulb: rejected("no bulb") } } },
+      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noBulb: rejected() } } },
     });
     return { lamp, lampOn };
   }
@@ -372,7 +372,7 @@ describe("the step's AbortSignal", () => {
 
   it("a step into failed commits whatever its handlers answer, so its signal never aborts, while the refused step's has", () => {
     // begin's row is written in each flow, where its state is typed; check has no row, so both flows share it.
-    const check = { on: "enter", args: () => ({}), outcomes: { noElement: rejected("no element") } } as const;
+    const check = { on: "enter", args: () => ({}), outcomes: { noElement: rejected() } } as const;
     const poller = defineState<PollerProps>()
       .name("poller")
       .signals({ start })
@@ -456,7 +456,7 @@ describe("the step's AbortSignal", () => {
           args: () => ({}),
           outcomes: { started: ok<{ poll: Box<Poll> }>().row((s, { poll }) => ({ ...s, poll })) },
         },
-        check: { on: "enter", args: () => ({}), outcomes: { noWorker: rejected("no worker") } },
+        check: { on: "enter", args: () => ({}), outcomes: { noWorker: rejected() } },
       },
     });
 

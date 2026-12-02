@@ -51,8 +51,8 @@ const { work } = defineFlow(job.done, {
       on: "transition",
       args: () => ({}),
       outcomes: {
-        refused: rejected("the work turned the job down"),
-        refusedForGood: rejected<{ final: boolean }>("the work turned the job down for good"),
+        refused: rejected(),
+        refusedForGood: rejected<{ final: boolean }>(),
       },
     },
   },

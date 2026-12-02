@@ -88,19 +88,19 @@ describe("commit delegates", () => {
           outcomes: {
             lit: ok<{ level: number }>().row((s, { level }) => ({ ...s, level })),
             plain: ok(),
-            litAlready: ignored("lit already"),
-            noBulb: rejected("no bulb"),
+            litAlready: ignored(),
+            noBulb: rejected(),
           },
         },
-        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected("no bulb") } },
+        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected() } },
         leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } },
         announce,
       },
     });
     const broken = defineFlow(lamp.broken, {
       handlers: {
-        mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), stillBroken: rejected("still broken") } },
-        inspect: { on: "enter", args: () => ({}), outcomes: { inspected: ok(), noFuse: rejected("no fuse") } },
+        mend: { on: "enter", args: () => ({}), outcomes: { mended: ok(), stillBroken: rejected() } },
+        inspect: { on: "enter", args: () => ({}), outcomes: { inspected: ok(), noFuse: rejected() } },
       },
     });
 
@@ -370,10 +370,10 @@ describe("commit delegates", () => {
         second: {
           on: "transition",
           args: () => ({}),
-          outcomes: { passed: ok(), cached: ignored("cached"), noDisk: rejected("no disk") },
+          outcomes: { passed: ok(), cached: ignored(), noDisk: rejected() },
         },
         finish: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
-        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), diskFull: rejected("disk full") } },
+        check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), diskFull: rejected() } },
       },
     });
     const failed = defineFlow(job.failed, {

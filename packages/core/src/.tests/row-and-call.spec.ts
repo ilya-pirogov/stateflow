@@ -25,7 +25,7 @@ import { ROW } from "../symbols";
  */
 describe("an outcome's row", () => {
   it("row() returns a frozen copy of the declaration that carries the row, leaves the declaration as it was, and gives two rows on one shared declaration a copy each", () => {
-    const declared = ok<{ level: number }>("the lamp lit", ({ level }) => `${level} W`);
+    const declared = ok<{ level: number }>(({ level }) => `${level} W`);
     const full = (_state: unknown, { level }: { level: number }) => ({ level });
     const dim = (_state: unknown, { level }: { level: number }) => ({ level: level / 2 });
 

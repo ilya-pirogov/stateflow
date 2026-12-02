@@ -179,11 +179,11 @@ moment it runs at, how its arguments are built, and what it may answer, each out
 gives it one. `defineFlow` returns their refs.
 
 ```typescript {% shorthand=true %}
-function ok(reason?: string): OutcomeSpec<"ok", undefined>
-function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>
-function ignored(reason?: string): OutcomeSpec<"ignored", undefined>
-function rejected(reason?: string): OutcomeSpec<"rejected", undefined>
-function rejected<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"rejected", D>
+function ok(): OutcomeSpec<"ok", undefined>
+function ok<D extends object>(stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>
+function ignored(): OutcomeSpec<"ignored", undefined>
+function rejected(): OutcomeSpec<"rejected", undefined>
+function rejected<D extends object>(stringRepr?: (data: D) => string): OutcomeSpec<"rejected", D>
 function timedOut(ms: number): TimedOutSpec
 function passedByCaller<A extends object>(): PassedByCaller<A>
 
@@ -194,15 +194,21 @@ interface OutcomeSpec<K, D> {
 ```
 
 **Outcomes.** An outcome is a kind (`ok`: the world now matches the state; `ignored`: there was nothing to do;
-`rejected`: the world refused), a reason, and the type of the data it carries. The reason says what the outcome
-means, written once: every answer of it carries it, as the message of the handler's result and the `reason` of its
-records; what varies from one answer to the next is its data. One kind may have several outcomes:
-`ok<{ stream: Stream }>("got a stream")` and `ok<{ stream: Stream }>("got the default stream")`.
-An outcome with data may take the data's string form as its second argument, `({ stream }) => stream.id`: the log
-line of a background handler's answer prints it after the answer's name, `<handler id>:<outcome>{<data>}`;
-`serializeDebug` by default. A form that throws is the answer's Error. An outcome carries the row of its state on its
-declaration, `ok<D>("...").row((state, data, ctx) => ...)`; which outcomes take one, and what it does, depends on the
-handler's moment (see [Outcome rows](#outcome-rows)).
+`rejected`: the world refused) and the type of the data it carries; its name is the key it is declared under, and a
+comment says what it means where its name does not. One kind may have several outcomes: `gotStream: ok<{ stream: Stream }>()` and
+`gotDefaultStream: ok<{ stream: Stream }>()`. An outcome with data may take the data's string form,
+`ok<{ stream: Stream }>(({ stream }) => stream.id)`; with no type argument, its data is the type of the form's
+parameter, `rejected((refusal: { name: string }) => refusal.name)`.
+
+**Its message** is its name, then the string form of its data where the declaration gives one and the answer carries
+data: `refused: NotAllowedError`. It is the message of the handler's result, which prints as
+`Rejected: refused: NotAllowedError`, so it is the log line and the text `expect()` throws with, and the `reason` of a
+failure it leads to (see [Failed](#failed)). The log line of a background handler's answer prints the data by its
+string form, `<handler id>:<outcome>{<string form>}`; by `serializeDebug` without one. A form that throws gives no
+text: the throw goes to `console.error` and the answer goes on.
+
+An outcome carries the row of its state on its declaration, `ok<D>().row((state, data, ctx) => ...)`; which outcomes
+take one, and what it does, depends on the handler's moment (see [Outcome rows](#outcome-rows)).
 
 **Arguments.** `args` builds what the implementation gets, in row scope: `Box.deref()` throws there. Its first
 parameter is the node's instance; its second depends on the moment:
@@ -328,13 +334,8 @@ const linkUp = defineFlow(link.up, {
       on: "background",
       args: (l) => ({ url: l.url }),
       outcomes: {
-        connected: ok<{ conn: DisposableBox<Connection> }>("the connection is open").row((l, { conn }) => ({
-          ...l,
-          conn,
-        })),
-        refused: rejected<{ status: number }>("the server refused the connection").row((l, { status }) =>
-          link.closed({ ...l, reason: `HTTP ${status}` }),
-        ),
+        connected: ok<{ conn: DisposableBox<Connection> }>().row((l, { conn }) => ({ ...l, conn })),
+        refused: rejected<{ status: number }>().row((l, { status }) => link.closed({ ...l, reason: `HTTP ${status}` })),
         slow: timedOut(5000).row((l) => link.closed({ ...l, reason: "the server did not answer" })),
       },
     },
@@ -342,7 +343,7 @@ const linkUp = defineFlow(link.up, {
     sendPing: {
       on: "call",
       args: passedByCaller<{ conn: DisposableBox<Connection> }>(),
-      outcomes: { sent: ok("the ping is on the wire") },
+      outcomes: { sent: ok() },
     },
   },
 });
@@ -538,7 +539,7 @@ defineFlow(trigger.idle, {
 
 #### Outcome rows
 
-An outcome's row is written on its declaration, `ok<D>("...").row((state, data, ctx) => ...)`, with no annotation:
+An outcome's row is written on its declaration, `ok<D>().row((state, data, ctx) => ...)`, with no annotation:
 `state` is the node's instance typed as the variant's props, `data` the outcome's data as its declaration types it,
 and `ctx` a row's. An outcome without a row is its declaration alone. `.row()` returns a frozen copy of the
 declaration that carries the row and has no `.row()` of its own, so a set of outcomes several handlers share takes a
@@ -576,8 +577,8 @@ instance | StateResult`, which takes that outcome of every handler `from` return
 declarations, the union of theirs, and a name none of them hands on does not compile.
 
 - **`from` is a function**, called once every module has loaded: at `applyFlow`, or at the first send that reaches a
-  variant whose `defineFlow` ran later. State files of one product import each other, and a ref read while its module
-  loads may not exist yet. It returns an array literal, or a tuple written `as const` that several entries share
+  variant whose `defineFlow` ran later. It delays only the read of the refs; every other value a module reads while it
+  loads must exist by then. It returns an array literal, or a tuple written `as const` that several entries share
   (`const kindLoads = [hlsLoaded.load, webrtcLoaded.load] as const`); an array typed `HandlerRef[]` does not compile,
   nor does an empty one.
 - **What can be taken** is what a handler hands on to other states: every outcome of a background handler, in its own
@@ -622,17 +623,17 @@ const driverActive = defineFlow(driverState.active, {
       on: "transition",
       args: (d) => ({ url: d.url }),
       outcomes: {
-        loaded: ok<{ manifest: Manifest }>("the manifest arrived").row((d, { manifest }) => ({ ...d, manifest })),
-        noManifest: rejected("the url has no manifest"),
+        loaded: ok<{ manifest: Manifest }>().row((d, { manifest }) => ({ ...d, manifest })),
+        noManifest: rejected(), // The url has no manifest.
       },
     },
     // Put the media on the screen and take it off.
     attach: {
       on: "enter",
       args: (d) => ({ manifest: d.manifest }),
-      outcomes: { attached: ok("the media is on the screen"), nothingToAttach: rejected("no manifest to attach") },
+      outcomes: { attached: ok(), nothingToAttach: rejected() },
     },
-    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off the screen") } },
+    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok() } },
   },
 });
 // failed gets the reason of the failure that led to it, and shows it once committed.
@@ -1384,9 +1385,10 @@ interface OutcomeRecord {
 }
 ```
 
-A record of a declared outcome has the kind and the reason its declaration gives. Two records are the engine's, so
-their kind and their name are both `error`, or both `dropped`; a declaration may name an outcome `error` too, so the
-kind tells them apart, and `record.kind === "error"` narrows the type:
+A record of a declared outcome has its kind, its name, its data, and as `reason` the string form of its data where the
+declaration gives one. Two records are the engine's, so their kind and their name are both `error`, or both `dropped`; a
+declaration may name an outcome `error` too, so the kind tells them apart, and `record.kind === "error"` narrows the
+type:
 - `error`: the implementation or its arguments' builder threw, its promise rejected, or it answered what no factory
   made (`data` is what was thrown); or the engine ended a transition handler's transition without its outcome: a
   timeout or an abort, whatever it answered, or another handler's refusal before it answered (`data` is the
@@ -1441,7 +1443,7 @@ ctx) => props | instance`, where `FailureData` is `{ kind, reason?, error?, hand
 
 | `kind` | The failure | `reason` | `error` |
 |---|---|---|---|
-| `rejected` | the refusal of the step, of a transition's work or of its end step was a rejected outcome | the outcome's reason | `undefined` |
+| `rejected` | the refusal of the step, of a transition's work or of its end step was a rejected outcome | the refusal's message (see [Declared handlers](#declared-handlers)) | `undefined` |
 | `error` | that refusal was an Error: a handler threw or answered what no factory made, or an outcome did not fold | the error's message | the Error; an `AggregateError` when two merged |
 | `timeout` | the work outlasted `timeoutMs` | `<path> did not reach <variant> within <ms> ms [SF035] <fix>` | the `TransitionAborted` of kind `timeout` |
 | `aborted` | an accepted abort's own step was refused, and the step into failed ends the transition it aborted in that transition's failed | the refusal's | the refusal's |
@@ -1473,7 +1475,7 @@ const lamp = defineState<{ reason: string | null; crashed: boolean }>()
 defineFlow(lamp.off, { signals: { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) } });
 const lampOn = defineFlow(lamp.on, {
   handlers: {
-    powerUp: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected("the bulb is burnt out") } },
+    powerUp: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected() } },
   },
 });
 // broken takes the refusal's reason, and whether the handler threw rather than refused.
@@ -1637,7 +1639,7 @@ defineFlow(orderState.confirmed, {
 });
 const orderPaid = defineFlow(orderState.paid, {
   handlers: {
-    charge: { on: "transition", args: (o) => ({ total: o.total }), outcomes: { charged: ok("the payment went through") } },
+    charge: { on: "transition", args: (o) => ({ total: o.total }), outcomes: { charged: ok() } },
   },
 });
 defineFlow(orderState.payFailed, { failure: (o, { reason }) => ({ ...o, reason: reason ?? null }) });
@@ -1751,10 +1753,10 @@ applyFlow(tv, [driverState], playerHandlers);
 
 ### Refusal data
 
-A rejected outcome declared with data, `rejected<{ status: number }>("the server refused the page")`, refuses with
-that record beside its reason: the failed end's `failure` row gets it as `data`, with the outcome's name as `outcome`
-and its handler's id as `handler` (see [Failed](#failed)), and a tap reads it as `result.data` (see
-[addFlowTap](#add-flow-tap)). A row decides from the data, never from the reason's text.
+A rejected outcome declared with data, `rejected<{ status: number }>()`, refuses with that record beside its message:
+the failed end's `failure` row gets it as `data`, with the outcome's name as `outcome` and its handler's id as `handler`
+(see [Failed](#failed)), and a tap reads it as `result.data` (see [addFlowTap](#add-flow-tap)). A row decides from the
+data, never from the message's text.
 
 ```typescript
 const pageSignals = { load: defineSignal("load") };
@@ -1776,10 +1778,7 @@ const pageLoaded = defineFlow(page.loaded, {
     fetchPage: {
       on: "transition",
       args: (p) => ({ url: p.url }),
-      outcomes: {
-        fetched: ok("the page arrived"),
-        refused: rejected<{ status: number }>("the server refused the page"),
-      },
+      outcomes: { fetched: ok(), refused: rejected<{ status: number }>() },
     },
   },
 });
@@ -1834,9 +1833,7 @@ const sourceOnline = defineFlow(source.online, {
     repoll: {
       on: "update",
       args: (s) => ({ url: s.url, old: s.poll }),
-      outcomes: {
-        polling: ok<{ poll: Box<Poll> }>("a poll of the url started").row((s, { poll }) => ({ ...s, poll })),
-      },
+      outcomes: { polling: ok<{ poll: Box<Poll> }>().row((s, { poll }) => ({ ...s, poll })) },
     },
   },
 });

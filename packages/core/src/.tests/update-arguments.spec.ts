@@ -644,7 +644,7 @@ describe("update handlers run when their arguments changed", () => {
         .build();
       defineFlow(lamp.off, { signals: { push: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
       const lampOn = defineFlow(lamp.on, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected() } } },
       });
       defineFlow(lamp.broken, { failure: (l, { reason }) => ({ ...l, why: reason ?? "" }) });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
@@ -704,7 +704,7 @@ describe("update handlers run when their arguments changed", () => {
           },
         });
         const pairY = defineFlow(pair.y, {
-          handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { refused: rejected("no") } } },
+          handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { refused: rejected() } } },
         });
         const target = { pair: { a: 0, b: 0 } };
         const calls = { count: 0 };
@@ -883,7 +883,7 @@ describe("update handlers run when their arguments changed", () => {
         .build();
       defineFlow(lamp.off, { signals: { push: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
       const lampOn = defineFlow(lamp.on, {
-        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+        handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { noPower: rejected() } } },
       });
       const panel = defineState<{ lamp: InstanceOf<typeof lamp>; note: string }>()
         .name("panel")

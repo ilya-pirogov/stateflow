@@ -387,13 +387,13 @@ export const driverActive = defineFlow(driverState.active, {
       on: "transition",
       args: (d) => ({ url: d.url }),
       outcomes: {
-        loaded: ok<{ manifest: Manifest }>("the manifest arrived").row((d, { manifest }) => ({ ...d, manifest })),
-        noManifest: rejected("no manifest"),
+        loaded: ok<{ manifest: Manifest }>().row((d, { manifest }) => ({ ...d, manifest })),
+        noManifest: rejected(),
       },
     },
     // The end step's enter handlers run after the work's outcome folded, so the manifest is in props.
-    attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok("the media is on") } },
-    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off") } },
+    attach: { on: "enter", args: (d) => ({ manifest: d.manifest }), outcomes: { attached: ok() } },
+    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok() } },
   },
 });
 defineFlow(driverState.failed, {

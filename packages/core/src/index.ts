@@ -33,7 +33,7 @@
  * - fact: what the world reports to a target, such as a `trackEnded` from the browser. It is reduced as a signal is.
  * - row: what defineFlow gives a variant for one signal, fact or outcome, such as audio's row for `mute` in move 2. It
  *   decides what the node becomes. A signal's row is also called its reducer (rows.ts). An outcome's row is written on
- *   its declaration, `ok<D>("...").row(fn)`; another state's outcome is taken by a row under `takes`, as meter's is in
+ *   its declaration, `ok<D>().row(fn)`; another state's outcome is taken by a row under `takes`, as meter's is in
  *   move 5.
  * - declared handler: a handler that a variant's defineFlow declares by name, such as `muteTrack`. defineFlow returns
  *   its ref, `audioMuted.muteTrack` for `const audioMuted = defineFlow(audio.muted, ...)`, by which code names it
@@ -205,7 +205,7 @@
  * // defineFlow returns the refs of the handlers it declares.
  * const audioMuted = defineFlow(audio.muted, {
  *   handlers: {
- *     muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored("already muted") } },
+ *     muteEl: { on: "enter", args: () => ({}), outcomes: { muted: ok(), already: ignored() } },
  *   },
  * });
  *

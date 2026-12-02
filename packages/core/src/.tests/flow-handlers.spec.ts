@@ -77,17 +77,17 @@ describe("handlers declared in defineFlow", () => {
         heat: {
           on: "transition",
           args: (l) => ({ level: l.level }),
-          outcomes: { heated: ok<{ temp: number }>("warm").row((l, { temp }) => ({ ...l, temp })) },
+          outcomes: { heated: ok<{ temp: number }>().row((l, { temp }) => ({ ...l, temp })) },
         },
         shine: {
           on: "enter",
           args: (l) => ({ level: l.level }),
-          outcomes: { lit: ok<{ watts: number }>("lit").row((l, { watts }) => ({ ...l, watts })) },
+          outcomes: { lit: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, watts })) },
         },
         adjust: {
           on: "update",
           args: (l) => ({ level: l.level }),
-          outcomes: { adjusted: ok<{ watts: number }>("adjusted").row((l, { watts }) => ({ ...l, watts })) },
+          outcomes: { adjusted: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, watts })) },
         },
         cool: { on: "exit", args: (l) => ({ temp: l.temp }), outcomes: { cooled: ok() } },
         announce: { on: "commit", args: (l) => ({ watts: l.watts }), outcomes: { announced: ok() } },
@@ -196,10 +196,10 @@ describe("handlers declared in defineFlow", () => {
             on: "background",
             args: () => ({}),
             outcomes: {
-              boiled: ok<{ temp: number }>("boiled").row((k, { temp }) => kettle.off({ ...k, temp })),
-              pour: ok("pour").row((k) => StateResult.transition(kettle.poured(k), kettle.pouring(k), kettle.off(k))),
-              beep: ok("beep").row(() => StateResult.call("whistle", { loud: true })),
-              idle: ok("idle"),
+              boiled: ok<{ temp: number }>().row((k, { temp }) => kettle.off({ ...k, temp })),
+              pour: ok().row((k) => StateResult.transition(kettle.poured(k), kettle.pouring(k), kettle.off(k))),
+              beep: ok().row(() => StateResult.call("whistle", { loud: true })),
+              idle: ok(),
             },
           },
           whistle: { on: "call", args: passedByCaller<{ loud: boolean }>(), outcomes: { whistled: ok() } },
@@ -255,14 +255,14 @@ describe("handlers declared in defineFlow", () => {
           shine: {
             on: "enter",
             args: () => ({}),
-            outcomes: { lit: ok<{ watts: number }>("lit").row((s, { watts }) => ({ ...s, watts })) },
+            outcomes: { lit: ok<{ watts: number }>().row((s, { watts }) => ({ ...s, watts })) },
           },
           hum: {
             on: "background",
             args: () => ({}),
             outcomes: {
-              quiet: ignored("quiet"),
-              stalled: rejected<{ code: number }>("stalled").row((s) => s),
+              quiet: ignored(),
+              stalled: rejected<{ code: number }>().row((s) => s),
             },
           },
         },
@@ -430,7 +430,7 @@ describe("handlers declared in defineFlow", () => {
             on: "background",
             args: () => ({}),
             outcomes: {
-              stalled: rejected<{ code: number }>("stalled").row((s) => {
+              stalled: rejected<{ code: number }>().row((s) => {
                 ran.push("source's own row");
                 return s;
               }),
@@ -481,7 +481,7 @@ describe("handlers declared in defineFlow", () => {
         watch: {
           on: "background",
           args: (_t, { key }) => ({ key: key as string }),
-          outcomes: { done: ok<{ n: number }>("done").row((t, { n }) => ({ ...t, n })) },
+          outcomes: { done: ok<{ n: number }>().row((t, { n }) => ({ ...t, n })) },
         },
       },
     });
@@ -518,11 +518,11 @@ describe("handlers declared in defineFlow", () => {
       .variant("broken")
       .build();
     defineFlow(lamp.off, { signals: { switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
-    const broke = rejected<{ code: number }>("the bulb broke");
+    const broke = rejected<{ code: number }>();
     const lampOn = defineFlow(lamp.on, {
       handlers: {
-        shine: { on: "enter", args: () => ({}), outcomes: { lit: ok("lit"), broke } },
-        glow: { on: "enter", args: () => ({}), outcomes: { glowed: ok("glowed"), broke } },
+        shine: { on: "enter", args: () => ({}), outcomes: { lit: ok(), broke } },
+        glow: { on: "enter", args: () => ({}), outcomes: { glowed: ok(), broke } },
       },
     });
     defineFlow(lamp.broken, { failure: (l, failure) => ({ ...l, failure }) });

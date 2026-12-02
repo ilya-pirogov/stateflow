@@ -187,7 +187,7 @@ export const qualityActive = defineFlow(quality.active, {
     switchSource: {
       on: "update",
       args: (s) => ({ id: s.currentId }),
-      outcomes: { switched: ok("the player loads the quality's source") },
+      outcomes: { switched: ok() },
     },
   },
 });

@@ -41,7 +41,7 @@ describe("handler result", () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   /** What every handler of these lights may answer. */
-  const outcomes = { done: ok(), refused: rejected("not allowed") };
+  const outcomes = { done: ok(), refused: rejected() };
 
   /** What an implementation answers, from the factories of its handler's outcomes, by name. */
   type Answer = (answer: Readonly<Record<string, () => object>>) => unknown;
@@ -288,7 +288,7 @@ describe("handler result", () => {
     const fanOff = defineFlow(fan.off, {
       signals: { toggle: (s) => fan.on(s) },
       handlers: {
-        leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), refuses: rejected("fan refuses") } },
+        leave: { on: "exit", args: () => ({}), outcomes: { left: ok(), refuses: rejected() } },
       },
     });
     return { fan, fanOff };
@@ -310,15 +310,15 @@ describe("handler result", () => {
           args: () => ({}),
           outcomes: {
             passed: ok(),
-            skipped: ignored("skip"),
-            notNow: rejected("not now"),
-            lightRefuses: rejected("light refuses"),
+            skipped: ignored(),
+            notNow: rejected(),
+            lightRefuses: rejected(),
           },
         },
         second: {
           on: "exit",
           args: () => ({}),
-          outcomes: { passed: ok(), secondRefuses: rejected("second"), notNow: rejected("not now") },
+          outcomes: { passed: ok(), secondRefuses: rejected(), notNow: rejected() },
         },
       },
     });
@@ -483,7 +483,7 @@ describe("handler result", () => {
       .build();
     defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
     const lightOn = defineFlow(light.on, {
-      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ignored("already lit") } } },
+      handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ignored() } } },
     });
     const target = { light: { n: 0 } };
     applyFlow(target, [light], (sm) => sm.implement(lightOn.light, (_args, { answer }) => answer.lit()));

@@ -702,7 +702,7 @@ describe("DisposableBox", () => {
   });
 
   /** An enter handler that refuses for "no route". */
-  const route = { on: "enter", args: () => ({}), outcomes: { noRoute: rejected("no route") } } as const;
+  const route = { on: "enter", args: () => ({}), outcomes: { noRoute: rejected() } } as const;
 
   it("a box that a reducer placed from a payload in a step a handler refuses is disposed: the flow owns it once a reducer placed it", () => {
     const { link, linkUp } = defineLink({ route });
@@ -788,7 +788,7 @@ describe("DisposableBox", () => {
         takes: [{ from: () => [linkUp.open], rows: { opened: () => gate.open({ open: true }) } }],
       });
       const gateOpen = defineFlow(gate.open, {
-        handlers: { stick: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("gate stuck") } } },
+        handlers: { stick: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
       });
 
       const placed = new Conn();
@@ -893,11 +893,11 @@ describe("DisposableBox", () => {
   const hang = (): Promise<never> => new Promise<never>(() => {});
 
   /** A transition handler that answers worked, or jammed for "jammed". */
-  const work = { on: "transition", args: () => ({}), outcomes: { worked: ok(), jammed: rejected("jammed") } } as const;
+  const work = { on: "transition", args: () => ({}), outcomes: { worked: ok(), jammed: rejected() } } as const;
   /** A crane whose up's work is `work`, and whose entry into up refuses for "no room". */
   const defineRefusingCrane = () =>
     defineCrane({
-      up: { work, settle: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected("no room") } } },
+      up: { work, settle: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected() } } },
     });
   type Work = ReturnType<typeof defineRefusingCrane>["craneUp"]["work"];
 
@@ -929,7 +929,7 @@ describe("DisposableBox", () => {
 
   it("a box a reducer placed in a transition's next is disposed once the failed step committed, when the temp step is refused", () => {
     const { crane, craneLifting, craneFailed } = defineCrane({
-      lifting: { hook: { on: "enter", args: () => ({}), outcomes: { noHook: rejected("no hook") } } },
+      lifting: { hook: { on: "enter", args: () => ({}), outcomes: { noHook: rejected() } } },
       failed: { announce },
     });
     const placed = new Conn();
@@ -997,7 +997,7 @@ describe("DisposableBox", () => {
       });
       const socketLive = defineFlow(socket.live, {
         handlers: {
-          light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noPower: rejected("no power") } },
+          light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noPower: rejected() } },
         },
       });
       const socketDead = defineFlow(socket.dead, {

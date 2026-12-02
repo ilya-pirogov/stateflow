@@ -97,9 +97,9 @@ const doc = defineState<DocProps>()
 declares.
 
 - `handlers` declares each handler by name: `on`, the moment it runs at; `args`, which builds what it gets from the
-  instance; `outcomes`, what it may answer, each a kind (`ok`, `ignored`, `rejected`) with a reason and the type of its
-  data, and the row that takes it, `.row(...)`, where its moment gives it one (see
-  [Outcome rows](/docs/api-reference#outcome-rows)).
+  instance; `outcomes`, what it may answer, each a kind (`ok`, `ignored`, `rejected`) with the type of its data and a
+  comment where its name does not say what it means, and the row that takes it, `.row(...)`, where its moment gives it
+  one (see [Outcome rows](/docs/api-reference#outcome-rows)).
 - `takes` holds the rows of other states' handlers' outcomes, named by their refs (see
   [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
 - `failure` gets what led to a failed step (see [Refusals](/docs/refusals)).
@@ -130,8 +130,8 @@ const docSaved = defineFlow(doc.saved, {
       on: "transition",
       args: (d) => ({ text: d.text }),
       outcomes: {
-        stored: ok<{ revision: number }>("the server stored the text").row((d, { revision }) => ({ ...d, revision })),
-        tooLong: rejected<{ limit: number }>("the server refused a text that long"),
+        stored: ok<{ revision: number }>().row((d, { revision }) => ({ ...d, revision })),
+        tooLong: rejected<{ limit: number }>(),
       },
     },
   },
@@ -141,7 +141,7 @@ const docSaved = defineFlow(doc.saved, {
 const docFailed = defineFlow(doc.failed, {
   signals: { edit: (d, { text }) => editing(d, text) },
   handlers: {
-    showFailure: { on: "commit", args: (d) => ({ reason: d.reason }), outcomes: { shown: ok("the user was told") } },
+    showFailure: { on: "commit", args: (d) => ({ reason: d.reason }), outcomes: { shown: ok() } },
   },
   failure: (d, { reason }) => ({ ...d, reason: reason ?? null }),
 });
@@ -278,9 +278,10 @@ async function save(editor: Editor) {
 | `Error` | A row or a handler threw or broke a rule; as for Rejected. |
 
 A result also carries the outcome records of the handlers its steps ran: `outcomesOf(docSaved.upload)` gives upload's,
-each with its kind, name, reason and data. `.expect(...kinds)` throws for another kind. It checks the kind a result has
-when it is called, and `.done()` checks the final result: an `InTransition` result is checked at `.done()` only, and a
-send that waits for background handlers is checked at both.
+each with its kind, name, data and the data's string form as `reason` where the declaration gives one.
+`.expect(...kinds)` throws for another kind. It checks the kind a result has when it is called, and `.done()` checks
+the final result: an `InTransition` result is checked at `.done()` only, and a send that waits for background handlers
+is checked at both.
 
 ## Lock: The Dispatch Pathway
 
@@ -350,9 +351,8 @@ const presencePresent = defineFlow(presence.present, {
       on: "background",
       args: (p) => ({ room: p.room }),
       outcomes: {
-        subscribed: ok<{ sub: DisposableBox<Subscription> }>("the server sends the room's members").row(
-          (p, { sub }) => ({ ...p, sub }),
-        ),
+        // The server sends the room's members.
+        subscribed: ok<{ sub: DisposableBox<Subscription> }>().row((p, { sub }) => ({ ...p, sub })),
         slow: timedOut(5000).row((p) => presence.away({ ...p, sub: null })),
       },
     },

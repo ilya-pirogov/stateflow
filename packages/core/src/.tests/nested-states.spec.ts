@@ -82,7 +82,7 @@ describe("nested states", () => {
   const memberWaiting = defineFlow(member.waiting, {
     handlers: {
       ...recorders,
-      exit: { on: "exit", args: record, outcomes: { memberLeft: ok(), memberRefused: rejected("not now") } },
+      exit: { on: "exit", args: record, outcomes: { memberLeft: ok(), memberRefused: rejected() } },
     },
   });
   defineFlow(member.active, { handlers: recorders });
@@ -581,7 +581,7 @@ describe("nested states", () => {
             create: {
               on: "transition",
               args: (_p, ctx) => ({ key: ctx.key }),
-              outcomes: { created: ok(), refused: rejected("no camera") },
+              outcomes: { created: ok(), refused: rejected() },
             },
           },
         });

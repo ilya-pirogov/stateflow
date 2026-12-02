@@ -310,7 +310,7 @@ const load = defineState<{ code: number }>()
   .build();
 defineFlow(load.idle, { signals: { start: (s) => StateResult.transition(load.on(s), load.wait(s), load.off(s)) } });
 const loadOn = defineFlow(load.on, {
-  handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { gone: rejected<{ code: number }>("gone") } } },
+  handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { gone: rejected<{ code: number }>() } } },
 });
 defineFlow(load.off, { failure: (s, { data }) => ({ code: (data?.code as number | undefined) ?? s.code }) });
 /** A target of `load` on the flow config `flow`. */

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A handler is declared whole, once, in its variant's `defineFlow`, under `handlers`: its moment, its arguments'
   builder and its outcomes, each outcome with what the state does with it, its row, written on its declaration:
-  `ok<{ stream: Stream }>("got a stream").row((mic, { stream }) => ({ ...mic, stream }))`. An outcome that needs no
+  `ok<{ stream: Stream }>().row((mic, { stream }) => ({ ...mic, stream }))`. An outcome that needs no
   row is its declaration alone; a missing row and a row where none is allowed do not compile. `defineFlow` returns the
   refs of the handlers it declares, `const microphoneLive = defineFlow(microphone.live, { ... })`, by which
   `sm.implement(microphoneLive.openStream, implementation)` registers one; a handler's id stays
@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `listEffects` read `implement` calls.
 - A variant takes another state's outcome under `takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream:
   (meter, { stream }) => ... } }]`: the row names the handlers whose outcome it takes, and its data is typed from
-  their declarations. `from` is a function, called once every module has loaded, so state files may import each other.
-  A variant takes one handler's outcome once (SF105). A node of the handler's own state in another variant takes it
+  their declarations. `from` is a function, called once every module has loaded (at `applyFlow`, or at the first send
+  that reaches a flow defined later), so the refs are read only after the modules that declare them have run. A
+  variant takes one handler's outcome once (SF105). A node of the handler's own state in another variant takes it
   too when that variant's `takes` names the handler, which the rows by outcome name never let it.
 - A failed step's row is `failure: (next, failure, ctx) => ...`, and the failure it gets names the handler whose
   refusal failed the step, `failure.handler`.
@@ -63,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A background handler's answer whose outcome carries data prints as `<handler id>:<outcome>{<data>}` wherever its
   message is printed: the log entry's `signal` and `message`, `FlowChange.signal`, and the text of `expect()`'s
   error. One without data, and the answer's name (its string tag, SF064, the tools), are unchanged.
+- An outcome takes no reason: `ok()`, `ok<D>(stringRepr?)`, `ignored()`, `rejected()`, `rejected<D>(stringRepr?)`; what
+  it means is written in a comment on it where its name does not say it. The message of an exit, update, enter, call,
+  commit or transition handler's result is the outcome's name, then `: ` and the string form of its data where the
+  declaration gives one; it is the handler's line in the log, the send's `message` and the text `expect()` throws with
+  when the outcome refuses the step, and a failure's `reason`. A record's `reason` is the string form alone, `undefined`
+  without one. The form `Rejected(<outcome>): <reason>` is gone: an outcome declared `burntOut: rejected()` logs
+  `switchOn{} - Rejected: burntOut`.
 
 ### Added
 
@@ -71,9 +79,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so; SF102 names every listed state. A row that puts in an instance of another listed state exits the old node and
   enters the new one; at that position the old state's events get `(old, undefined)` and the new one's
   `(undefined, next)`.
-- `ok<D>(reason, stringRepr)` and `rejected<D>(reason, stringRepr)`: the string form of an outcome's data in the log
-  line of a background handler's answer, as `defineSignal`'s `stringRepr` is its payload's; `serializeDebug` by
-  default. Only an outcome with data takes one.
+- `ok<D>(stringRepr)` and `rejected<D>(stringRepr)`: the string form of an outcome's data, as `defineSignal`'s
+  `stringRepr` is its payload's. It follows the outcome's name in the answer's message: declared
+  ``blown: rejected<{ watts: number }>(({ watts }) => `${watts} W`)``, the outcome logs `Rejected: blown: 60 W`. The
+  log line of a background handler's answer prints the data by it; `serializeDebug` by default. Only an outcome with
+  data takes one. A form with no type argument types the data by its parameter,
+  `rejected((error: Error) => error.message)`. A form that throws gives no text: the throw goes to `console.error` and
+  the answer goes on.
 - A call handler's answer takes commit delegates, `answer.<outcome>().onCommit(fn)`, as an exit, update, enter or
   transition handler's does.
 - The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the

@@ -44,12 +44,12 @@ describe("MockStateFlowLogger", () => {
       checkCount: {
         on: "enter",
         args: (state) => ({ count: state.count }),
-        outcomes: { fine: ok(), tooHigh: rejected("count too high") },
+        outcomes: { fine: ok(), tooHigh: rejected() },
       },
       noteUpdate: {
         on: "update",
         args: (state) => ({ count: state.count }),
-        outcomes: { nothing: ignored("noting to do") },
+        outcomes: { nothing: ignored() },
       },
     },
   });

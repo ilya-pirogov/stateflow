@@ -31,14 +31,14 @@ const lampOn = defineFlow(lamp.on, {
     shine: {
       on: "enter",
       args: (l) => ({ level: l.level }),
-      outcomes: { lit: ok<{ watts: number }>("lit").row((l, { watts }) => ({ ...l, level: watts })) },
+      outcomes: { lit: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, level: watts })) },
     },
     hum: {
       on: "background",
       args: (l) => ({ level: l.level }),
-      outcomes: { hummed: ok<{ pitch: number }>("hummed").row((l, { pitch }) => ({ ...l, level: pitch })) },
+      outcomes: { hummed: ok<{ pitch: number }>().row((l, { pitch }) => ({ ...l, level: pitch })) },
     },
-    blink: { on: "call", args: passedByCaller<{ times: number }>(), outcomes: { blinked: ok("blinked") } },
+    blink: { on: "call", args: passedByCaller<{ times: number }>(), outcomes: { blinked: ok() } },
   },
 });
 
@@ -51,7 +51,7 @@ defineFlow(lamp.on, {
       args: (l) => ({ level: l.level }),
       outcomes: {
         // the row reads `wats`, a field the declaration's data has not
-        lit: ok<{ watts: number }>("lit").row((l, { wats }) => ({ ...l, level: wats })), // EXPECT ERROR
+        lit: ok<{ watts: number }>().row((l, { wats }) => ({ ...l, level: wats })), // EXPECT ERROR
       },
     },
   },
@@ -60,28 +60,28 @@ defineFlow(lamp.on, {
 defineFlow(lamp.on, {
   handlers: {
     // a required row is missing: lit, an enter handler's ok with data, folds into its node
-    shine: { on: "enter", args: () => ({}), outcomes: { lit: ok<{ watts: number }>("lit") } }, // EXPECT ERROR
+    shine: { on: "enter", args: () => ({}), outcomes: { lit: ok<{ watts: number }>() } }, // EXPECT ERROR
   },
 });
 
 defineFlow(lamp.on, {
   handlers: {
     // a required row is missing: broke, a background refusal, decides a step only its row can say
-    hum: { on: "background", args: () => ({}), outcomes: { broke: rejected("broke") } }, // EXPECT ERROR
+    hum: { on: "background", args: () => ({}), outcomes: { broke: rejected() } }, // EXPECT ERROR
   },
 });
 
 defineFlow(lamp.on, {
   handlers: {
     // a row where none is allowed: done, an update handler's ok without data, folds nothing
-    adjust: { on: "update", args: () => ({}), outcomes: { done: ok("done").row((l) => l) } }, // EXPECT ERROR
+    adjust: { on: "update", args: () => ({}), outcomes: { done: ok().row((l) => l) } }, // EXPECT ERROR
   },
 });
 
 defineFlow(lamp.on, {
   handlers: {
     // a row where none is allowed: an exit handler's outcome folds nothing
-    cool: { on: "exit", args: () => ({}), outcomes: { cooled: ok("cooled").row((l) => l) } }, // EXPECT ERROR
+    cool: { on: "exit", args: () => ({}), outcomes: { cooled: ok().row((l) => l) } }, // EXPECT ERROR
   },
 });
 
@@ -118,7 +118,7 @@ defineFlow(lamp.warming, {
 defineFlow(lamp.on, {
   handlers: {
     // a transition handler only on an asynchronous variant; on is not
-    heat: { on: "transition", args: (l) => ({ level: l.level }), outcomes: { heated: ok("heated") } }, // EXPECT ERROR
+    heat: { on: "transition", args: (l) => ({ level: l.level }), outcomes: { heated: ok() } }, // EXPECT ERROR
   },
 });
 
@@ -197,14 +197,14 @@ const lampLit = defineFlow(lamp.on, {
       on: "enter",
       args: (l) => ({ level: l.level }),
       outcomes: {
-        lit: ok<{ watts: number }>("lit").row((l, { watts }) => ({ ...l, level: watts })),
-        dim: ok("dim"),
-        broke: rejected<{ code: number }>("broke"),
-        skipped: ignored("skipped"),
+        lit: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, level: watts })),
+        dim: ok(),
+        broke: rejected<{ code: number }>(),
+        skipped: ignored(),
       },
     },
-    cool: { on: "exit", args: (l) => ({ level: l.level }), outcomes: { cooled: ok("cooled") } },
-    wink: { on: "call", args: passedByCaller<{ times: number }>(), outcomes: { winked: ok("winked") } },
+    cool: { on: "exit", args: (l) => ({ level: l.level }), outcomes: { cooled: ok() } },
+    wink: { on: "call", args: passedByCaller<{ times: number }>(), outcomes: { winked: ok() } },
   },
 });
 

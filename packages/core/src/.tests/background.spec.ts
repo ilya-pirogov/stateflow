@@ -86,10 +86,10 @@ describe("a background handler, which does not hold the lock", () => {
           args: (m) => ({ constraints: m.constraints }),
           outcomes: {
             // The data's string form: a box's own prints a number that counts the boxes made before.
-            gotTrack: ok<{ track: DisposableBox<Track> }>(undefined, () => "a track").row((m, { track }) =>
+            gotTrack: ok<{ track: DisposableBox<Track> }>(() => "a track").row((m, { track }) =>
               mic.streaming({ ...m, track }),
             ),
-            nothingAsked: ignored("no audio").row(() => StateResult.rejected("nothing to open")),
+            nothingAsked: ignored().row(() => StateResult.rejected("nothing to open")),
             alreadyOpen: ignored(),
             refused: rejected<{ name: string }>().row((m, { name }) => mic.failed({ ...m, error: name })),
           },
@@ -229,7 +229,7 @@ describe("a background handler, which does not hold the lock", () => {
             args: (m) => ({ constraints: m.constraints }),
             outcomes: { gotTrack: ok() },
           },
-          check: { on: "enter", args: () => ({}), outcomes: { noDevice: rejected("no device") } },
+          check: { on: "enter", args: () => ({}), outcomes: { noDevice: rejected() } },
         },
       });
       const { calls, implementation } = controlled<typeof micLive.openTrack>();
@@ -423,7 +423,7 @@ describe("a background handler, which does not hold the lock", () => {
             on: "background",
             args: (m) => ({ constraints: m.constraints }),
             outcomes: {
-              gotLabel: ok<{ label: string; track: DisposableBox<Track> }>(undefined, () => {
+              gotLabel: ok<{ label: string; track: DisposableBox<Track> }>(() => {
                 throw new Error("no form");
               }).row((m, { label, track }) => ({ ...m, label, track })),
             },
@@ -1856,7 +1856,7 @@ describe("a background handler, which does not hold the lock", () => {
       >();
     });
 
-    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent; a string form that reads what the data lacks; and for OutcomeData, a member the data lacks, a name the handler does not declare, a member only one handler of a union carries, or a name only one declares", () => {
+    it("the compile fixture fails exactly on its marked lines: a misspelled ref, a ref written by hand, an undeclared argument or outcome, wrong data, a missing row for an outcome with data or a refusal, or a timedOut answered by the implementation or without a row, or a builder that reads another state or the parent; a string form that reads what the data lacks, data other than its parameter's type, or a string where a string form goes; and for OutcomeData, a member the data lacks, a name the handler does not declare, a member only one handler of a union carries, or a name only one declares", () => {
       const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
       const file = join(repo, "src/.tests/fixtures/background-typing.ts");
       const config = ts.readConfigFile(join(repo, "tsconfig.json"), ts.sys.readFile);

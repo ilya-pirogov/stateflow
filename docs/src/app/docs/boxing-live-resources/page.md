@@ -99,19 +99,14 @@ const linkUp = defineFlow(link.up, {
       on: "enter",
       args: (s) => ({ url: s.url }),
       outcomes: {
-        connected: ok<{ conn: DisposableBox<Connection> }>("a connection to the url is open").row((s, { conn }) => ({
-          ...s,
-          conn,
-        })),
+        connected: ok<{ conn: DisposableBox<Connection> }>().row((s, { conn }) => ({ ...s, conn })),
       },
     },
     reopen: {
       on: "update",
       args: (s) => ({ url: s.url }),
       outcomes: {
-        reconnected: ok<{ conn: DisposableBox<Connection> }>("a connection to the new url is open").row(
-          (s, { conn }) => ({ ...s, conn }),
-        ),
+        reconnected: ok<{ conn: DisposableBox<Connection> }>().row((s, { conn }) => ({ ...s, conn })),
       },
     },
   },
@@ -170,7 +165,7 @@ const transportOpen = defineFlow(transport.open, {
       on: "transition",
       args: () => ({}),
       outcomes: {
-        opened: ok<{ wire: DisposableBox<Connection> }>("the connection is open").row((t, { wire }) => ({ ...t, wire })),
+        opened: ok<{ wire: DisposableBox<Connection> }>().row((t, { wire }) => ({ ...t, wire })),
       },
     },
   },

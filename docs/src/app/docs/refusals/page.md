@@ -42,10 +42,7 @@ const printerPrinting = defineFlow(printer.printing, {
     feed: {
       on: "enter",
       args: (p) => ({ pages: p.pages }),
-      outcomes: {
-        fed: ok("the paper is in"),
-        jammed: rejected<Jam>("the paper jammed"),
-      },
+      outcomes: { fed: ok(), jammed: rejected<Jam>() },
     },
   },
 });
@@ -68,8 +65,8 @@ throw, refuses the step: the other handlers of its moment still run, no handler 
 updates, enters and calls run in that order), and the step's
 AbortSignal aborts, so the handlers that made something release it. Without a failed, nothing commits and the result
 is the refusal. With one, `StateResult.ok(next, failed)`, the node goes to its failed in the same send, and the failed
-variant's `failure` row gets what led there: the kind (`rejected` here), the outcome's reason, the id of its handler,
-its name and its data.
+variant's `failure` row gets what led there: the kind (`rejected` here), the refusal's message, the id of its handler,
+the outcome's name and its data.
 
 ```typescript
 defineFlow(printer.jammed, {
@@ -149,10 +146,7 @@ const reportSubmitted = defineFlow(report.submitted, {
     upload: {
       on: "transition",
       args: () => ({}),
-      outcomes: {
-        stored: ok("the server stored the report"),
-        refused: rejected<Refusal>("the server refused the report"),
-      },
+      outcomes: { stored: ok(), refused: rejected<Refusal>() },
     },
   },
 });
@@ -204,8 +198,8 @@ A background handler runs with the lock free, and its answer is a message of its
 a signal's row decides. A rejected outcome is no exception: it refuses nothing by itself, and its row says what it
 means: the node may go back, fail, try again or stay. A rejected outcome or one that carries data must have a row,
 since only a row can say what a refusal means for the state or put data into props; the type of `defineFlow` asks for
-it. Its reason stays on its record (`outcomesOf`), while the reason of an outcome that refuses a step or a transition
-is also the message of the refused result.
+it. Its record stays in `outcomesOf`, while an outcome that refuses a step or a transition also gives the refused
+result its message.
 
 ```typescript
 type Conn = { [Symbol.dispose](): void };
@@ -229,10 +223,8 @@ const linkOpening = defineFlow(link.opening, {
       on: "background",
       args: () => ({}),
       outcomes: {
-        connected: ok<{ conn: DisposableBox<Conn> }>("the connection is open").row((l, { conn }) =>
-          link.open({ ...l, conn }),
-        ),
-        refused: rejected<{ status: number }>("the server refused the connection").row((l, { status }) =>
+        connected: ok<{ conn: DisposableBox<Conn> }>().row((l, { conn }) => link.open({ ...l, conn })),
+        refused: rejected<{ status: number }>().row((l, { status }) =>
           link.closed({ ...l, reason: `the server answered ${status}` }),
         ),
         slow: timedOut(5000).row((l) => link.closed({ ...l, reason: "the server did not answer" })),

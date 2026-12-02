@@ -50,8 +50,7 @@ interface OutcomeFields<K extends OutcomeKind, D> {
 
 /**
  * One declared outcome: its kind, in its type the data it carries, `undefined` for none, and `.row()`. Its name is the
- * key it is declared under; the message of the handler's result that answers it is that name, then the string form of
- * its data where there is one (see stringRepr).
+ * key it is declared under (see stringRepr for its message).
  */
 export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> extends OutcomeFields<K, D> {
   /**
@@ -110,33 +109,29 @@ function declaration<S extends OutcomeSpec>(fields: Omit<S, "row">): S {
   return Object.freeze(Object.defineProperty({ ...fields }, "row", { value: row })) as unknown as S;
 }
 
-// `reason`, the first parameter of ok, ignored and rejected, is unused and goes once no caller passes it.
-
 /**
  * An outcome of kind ok: the world now matches the state. `D`, an object, is what the state takes from it;
- * `stringRepr` is the data's string form (see OutcomeSpec.stringRepr).
+ * `stringRepr` is the data's string form (see OutcomeSpec.stringRepr), from whose parameter `D` is inferred when no
+ * type argument is given.
  * - Two overloads, so `ok()` carries no data wherever it is written: a single generic signature would infer `D` from
  *   the type the call is assigned to.
  */
-export function ok(reason?: string): OutcomeSpec<"ok", undefined>;
-export function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>;
-export function ok(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"ok"> {
+export function ok(): OutcomeSpec<"ok", undefined>;
+export function ok<D extends object>(stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>;
+export function ok(stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"ok"> {
   return declaration({ kind: "ok", stringRepr });
 }
 
 /** An outcome of kind ignored: the handler did nothing, and refuses nothing. */
-export function ignored(reason?: string): OutcomeSpec<"ignored", undefined> {
+export function ignored(): OutcomeSpec<"ignored", undefined> {
   return declaration({ kind: "ignored" });
 }
 
 /** An outcome of kind rejected: the world refused. `D`, an object, is what the state needs to know of the refusal;
  * `stringRepr` is as ok's (see ok for the overloads). */
-export function rejected(reason?: string): OutcomeSpec<"rejected", undefined>;
-export function rejected<D extends object>(
-  reason?: string,
-  stringRepr?: (data: D) => string,
-): OutcomeSpec<"rejected", D>;
-export function rejected(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"rejected"> {
+export function rejected(): OutcomeSpec<"rejected", undefined>;
+export function rejected<D extends object>(stringRepr?: (data: D) => string): OutcomeSpec<"rejected", D>;
+export function rejected(stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"rejected"> {
   return declaration({ kind: "rejected", stringRepr });
 }
 

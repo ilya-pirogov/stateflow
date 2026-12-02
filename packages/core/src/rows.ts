@@ -62,7 +62,7 @@ export type Rows<V, H = Record<never, never>, T extends readonly RefsInPlaceOrAs
  * One handler as defineFlow takes it under `handlers`, by its moment: what its builder gets, and its outcomes' rule.
  * Written with the variant `V`, so each builder's and each row's parameters are typed with no annotation. A transition
  * handler only on an asynchronous variant. `Calls` are the calls a background outcome's row may ask for.
- * Example: for live, `openStream: { on: "background", args: (mic) => ..., outcomes: { gotStream: ok<D>("...").row(...)
+ * Example: for live, `openStream: { on: "background", args: (mic) => ..., outcomes: { gotStream: ok<D>().row(...)
  * } }` is the background member.
  */
 type HandlerOf<V, Calls extends CallOf> =
@@ -102,7 +102,7 @@ type FoldOutcome<V> =
  * The outcomes of a background handler: each is a step of its own, which its row decides as a signal's row does, a
  * call of `Calls` included. One with data and a refusal need a row; without one, ok and ignored change nothing: no
  * row takes the step, which is Ignored as a signal no row takes is (SF064).
- * Example: live's `refused: rejected<{ name: string }>("...").row((mic, { name }) => microphoneState.failed(...))`.
+ * Example: live's `refused: rejected<{ name: string }>().row((mic, { name }) => microphoneState.failed(...))`.
  */
 type StepOutcome<V, Calls extends CallOf> =
   | OutcomeWithRow<OutcomeKind, any, StepPlace<V>, ReducerReturn<Infer<V>, Calls>>
@@ -205,9 +205,9 @@ export type RefsInPlaceOrAsConst = readonly [HandlerRef, ...HandlerRef[]];
 
 /**
  * What the variant `V` takes from other states' handlers: per entry, `from` returns the refs of the handlers that
- * declare the outcomes, and `rows` has one row per outcome taken. `from` is a function so that it is read after every
- * module has loaded: a state file may import another that imports it back. Example: a meter that takes live's
- * gotStream: `takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream: (meter, { stream }) => ... } }]`.
+ * declare the outcomes, and `rows` has one row per outcome taken. `from` is a function so that it is read once every
+ * module has loaded. Example: a meter that takes live's gotStream:
+ * `takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream: (meter, { stream }) => ... } }]`.
  */
 type Takes<V, T extends readonly RefsInPlaceOrAsConst[]> = {
   readonly [I in keyof T]: { readonly from: () => T[I]; readonly rows: TakenRows<V, T[I][number]> };

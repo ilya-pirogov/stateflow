@@ -460,7 +460,7 @@ describe("FlowConfig.equalAnswers", () => {
     });
     const lampOn = defineFlow(lamp.on, {
       handlers: {
-        light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("unpowered") } },
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected() } },
       },
     });
     const calls: string[] = [];

@@ -78,7 +78,10 @@ const bufferFilling = defineFlow(buffer.filling, {
     reserve: {
       on: "enter",
       args: () => ({}),
-      outcomes: { reserved: ok("the network gave the bandwidth"), offline: rejected("no network") },
+      outcomes: {
+        reserved: ok(), // The network gave the bandwidth.
+        offline: rejected(),
+      },
     },
   },
 });
@@ -123,7 +126,7 @@ const pollerPolling = defineFlow(poller.polling, {
       on: "enter",
       args: (s) => ({ url: s.url }),
       outcomes: {
-        started: ok<{ poll: Box<Poll> }>("a poll of the url started").row((s, { poll }) => ({ ...s, poll })),
+        started: ok<{ poll: Box<Poll> }>().row((s, { poll }) => ({ ...s, poll })),
       },
     },
     // `old` is the poll the instance still holds: the row kept it, and the new one folds in after this handler.
@@ -131,7 +134,7 @@ const pollerPolling = defineFlow(poller.polling, {
       on: "update",
       args: (s) => ({ url: s.url, old: s.poll }),
       outcomes: {
-        restarted: ok<{ poll: Box<Poll> }>("a poll of the new url started").row((s, { poll }) => ({ ...s, poll })),
+        restarted: ok<{ poll: Box<Poll> }>().row((s, { poll }) => ({ ...s, poll })),
       },
     },
   },
@@ -181,7 +184,7 @@ const lampOn = defineFlow(lamp.on, {
     light: {
       on: "enter",
       args: (l) => ({ watts: l.watts }),
-      outcomes: { glowing: ok("the bulb glows"), blown: rejected("the bulb blew") },
+      outcomes: { glowing: ok(), blown: rejected() },
     },
   },
 });

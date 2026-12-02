@@ -24,7 +24,7 @@
  *   handler   what a variant asks of the world (the browser here), declared under `handlers` in its defineFlow: when
  *             it runs (`on`), what it gets (`args`), and its outcomes. defineFlow returns the handlers' refs, such as
  *             microphoneLive.openStream, by which microphone.handlers.ts registers their implementations
- *   outcome   what a handler answers: its name, its kind, the reason that says what it means, and its data's type
+ *   outcome   what a handler answers: its name, its kind and its data's type; a comment says what its name does not
  *   on        the moment: when a handler runs, and what its outcomes' rows do. This file uses three of the seven:
  *               "background"  after the step that entered live committed, with the lock free. Each outcome is a step
  *                             of its own, decided by its row: required on an outcome with data and on a rejected one,
@@ -43,7 +43,7 @@
  *             nothing (refused)
  *
  * Another state, such as a level meter, takes an outcome of openStream under `takes` in its own defineFlow. `from` is
- * a function so that it may name the refs of a module that imports this one back:
+ * a function, which the engine calls once every module has loaded:
  *   takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream: (meter, { stream }) => ... } }]
  *
  * Besides openStream's outcomes the engine records two of its own, whose kind and name are both `error` or both
@@ -180,19 +180,24 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "background",
       args: (mic) => ({ constraints: mic.constraints }),
       outcomes: {
-        gotStream: ok<{ stream: DisposableBox<OpenStream> }>(
-          "the browser opened a stream that meets the constraints",
-        ).row((mic, { stream }) => ({ ...mic, stream, fallback: false })),
+        // The browser opened a stream that meets the constraints.
+        gotStream: ok<{ stream: DisposableBox<OpenStream> }>().row((mic, { stream }) => ({
+          ...mic,
+          stream,
+          fallback: false,
+        })),
 
-        gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>(
-          "the device could not meet the constraints, so the browser opened its default stream",
-        ).row((mic, { stream }) => ({ ...mic, stream, fallback: true })),
+        // The device could not meet the constraints, so the browser opened its default stream.
+        gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>().row((mic, { stream }) => ({
+          ...mic,
+          stream,
+          fallback: true,
+        })),
 
-        nothingAsked: ignored("the constraints ask for no audio").row((mic) =>
-          microphoneState.off({ ...mic, ...released }),
-        ),
+        // The constraints ask for no audio.
+        nothingAsked: ignored().row((mic) => microphoneState.off({ ...mic, ...released })),
 
-        refused: rejected<{ name: string }>("the browser refused").row((mic, { name }) =>
+        refused: rejected<{ name: string }>().row((mic, { name }) =>
           microphoneState.failed({ ...mic, ...released, error: name }),
         ),
       },
@@ -202,9 +207,9 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "update",
       args: (mic) => ({ stream: mic.stream, enabled: mic.enabled }),
       outcomes: {
-        applied: ok("the track sends sound as the app wants"),
-        noStream: ignored("the stream has not opened yet; it gets the sound when it lands"),
-        ended: ignored("the track has ended; streamEnded fails the microphone"),
+        applied: ok(), // The track sends sound as the app wants.
+        noStream: ignored(), // The stream has not opened yet; it gets the sound when it lands.
+        ended: ignored(), // The track has ended; streamEnded fails the microphone.
       },
     },
 
@@ -212,8 +217,8 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "call",
       args: passedByCaller<{ stream: DisposableBox<OpenStream> }>(),
       outcomes: {
-        reset: ok("the echo canceller forgot the room"),
-        noCanceller: rejected("the device has no echo canceller"),
+        reset: ok(), // The echo canceller forgot the room.
+        noCanceller: rejected(),
       },
     },
   },

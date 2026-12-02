@@ -111,7 +111,7 @@ interface StateFlowLogEntry {
 
 - **One entry per step.** A send writes one, its failed step included, and a background handler's answer writes one for the step it makes (`messageKind` `outcome`). A declared transition writes one for its temp step (`transition: "temp"`, `finalResult` `InTransition`), also when the temp changes nothing, and one for its end (`"final"` or `"failed"`). An accepted abort writes one with `aborted` set. A muted send (`send(signal, { mute: true })`) writes none, nor does a transition it declares.
 - **State changes.** One per node that changed, named by its path (`media`, `media.transport`, `media.producers[cam]`), with `(none)` on the side where a nested position is empty. A step that commits shows what committed, outcomes folded in; a refused step shows what it attempted.
-- **Handler results.** An enter, exit, update or call handler's outcome, as `OK(<outcome>)` or `Rejected(<outcome>): <reason>`, or the error it threw, named by the handler's id. A `commit` result is a commit handler's, or the error a commit delegate threw, named by the handler that answered it. A `transition` result, in the entry that ends a transition, is what the work settled to: its outcome, `unsettled at timeout`, `unsettled at failure`, or, in an abort's entry, `dropped after abort: <result>`. A work that settles after an abort's entry was written goes to `console.error`; after a timeout, a failure or `disposeFlow`, it is dropped.
+- **Handler results.** An enter, exit, update or call handler's outcome, as any result prints, `OK: <outcome>` or `Rejected: <outcome>: <string form>` (the string form of its data where the outcome declares one), or the error it threw, named by the handler's id. A `commit` result is a commit handler's, or the error a commit delegate threw, named by the handler that answered it. A `transition` result, in the entry that ends a transition, is what the work settled to: its outcome, `unsettled at timeout`, `unsettled at failure`, or, in an abort's entry, `dropped after abort: <result>`. A work that settles after an abort's entry was written goes to `console.error`; after a timeout, a failure or `disposeFlow`, it is dropped.
 - **Events.** The events the entry's delivery point decided, by id and by the node's path; one whose builder threw carries `error`. A step made with no lock held is a delivery point, and so are a transition's temp step and the step that ends it; a lock's release that decided events writes an entry of its own, whose `messageKind` and `signal` are `release`.
 - **Order.** `dispatchOrder` is the order in which steps started, not the order of their commits: a handler's send to another target starts after the outer step and commits before it. Entries are delivered in the order they finish.
 
@@ -149,7 +149,7 @@ const lamp = defineState<{ watts: number }>()
 
 defineFlow(lamp.off, { signals: { switchOn: (s) => lamp.on(s) } });
 const lampOn = defineFlow(lamp.on, {
-  handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected("the bulb is out") } } },
+  handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), burntOut: rejected() } } },
 });
 
 const entries: StateFlowLogEntry[] = [];
@@ -171,9 +171,9 @@ entries[0].finalResult; // "Rejected: burntOut"
 The console handler is silent under vitest; `setConsoleLogSilenced(false)` turns it on, and `null` restores the default. Its output for one entry:
 
 ```
-[SF/Object] switchOn{} - Rejected: the bulb is out
+[SF/Object] switchOn{} - Rejected: burntOut
   State: lamp.off(watts=60) => lamp.on(watts=60)
-  	enter lamp.on.light() => Rejected(burntOut): the bulb is out
+  	enter lamp.on.light() => Rejected: burntOut
   
   Final States:
   	lamp: lamp.off(watts=60)

@@ -54,7 +54,7 @@ describe("the call", () => {
         beep: {
           on: "call",
           args: passedByCaller<{ id: string }>(),
-          outcomes: { beeped: ok(), quiet: ignored("nothing to send"), refused: rejected("no route") },
+          outcomes: { beeped: ok(), quiet: ignored(), refused: rejected() },
         },
       },
     });

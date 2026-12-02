@@ -586,7 +586,7 @@ defineFlow(task.idle, {
   },
 });
 const taskDone = defineFlow(task.done, {
-  handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } } },
+  handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } } },
 });
 defineFlow(task.failed, {
   failure: (s, { data }) => ({ ...s, why: (data as { why: string }).why.toUpperCase() }),
@@ -841,7 +841,7 @@ it("answers a background outcome declared in a flow with no row of its own that 
     .build();
   defineFlow(heater.idle, { signals: { start: (s) => heater.warming(s) } });
   const heaterWarming = defineFlow(heater.warming, {
-    handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok("the water is hot") } } },
+    handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok() } } },
   });
   defineFlow(alarm.quiet, { takes: [{ from: () => [heaterWarming.warm], rows: { hot: (s) => alarm.ringing(s) } }] });
   const subject: WalkSubject<{ heater: Infer<typeof heater>; alarm: Infer<typeof alarm> }> = {

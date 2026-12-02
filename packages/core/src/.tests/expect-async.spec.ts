@@ -69,9 +69,9 @@ describe("expect() on async dispatch transitions", () => {
           args: () => ({}),
           outcomes: {
             worked: ok(),
-            refused: rejected("nope"),
-            skipped: ignored("skipped"),
-            expected: rejected("expected"),
+            refused: rejected(),
+            skipped: ignored(),
+            expected: rejected(),
           },
         },
       },

@@ -41,7 +41,7 @@ export const lampWarming = defineFlow(lamp.warming, {
     heat: {
       on: "transition",
       args: (l) => ({ level: l.level }),
-      outcomes: { heated: ok(), cold: rejected<{ why: string }>("no power") },
+      outcomes: { heated: ok(), cold: rejected<{ why: string }>() },
     },
   },
 });

@@ -867,7 +867,7 @@ export function isFlowDefined(variant: StateVariant): boolean {
  * - `signals` and `facts`: a row per signal or fact its state takes, which decides what the node becomes (see
  *   {@link ReducerReturn}).
  * - `handlers`: the variant's handlers, each `{ on, args, outcomes }`: when it runs (see each member of HandlerSpec),
- *   how its arguments are built, and what it may answer, each outcome with its row (`ok<D>("...").row(fn)`) where its
+ *   how its arguments are built, and what it may answer, each outcome with its row (`ok<D>().row(fn)`) where its
  *   moment gives it one:
  *   - an ok outcome with data of an enter, update or transition handler: the row folds the data into the node. Each
  *     such outcome needs one.
@@ -887,7 +887,7 @@ export function isFlowDefined(variant: StateVariant): boolean {
  *     shine: {
  *       on: "enter",
  *       args: (l) => ({ level: l.level }),
- *       outcomes: { lit: ok<{ watts: number }>("the bulb lit").row((l, { watts }) => ({ ...l, watts })) },
+ *       outcomes: { lit: ok<{ watts: number }>().row((l, { watts }) => ({ ...l, watts })) },
  *     },
  *   },
  * });

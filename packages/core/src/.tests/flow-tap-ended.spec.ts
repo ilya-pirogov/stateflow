@@ -101,7 +101,7 @@ describe("FlowTap.ended", () => {
   });
   const handledOn = defineFlow(handled.on, {
     handlers: {
-      light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected("no") } },
+      light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected() } },
       show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
     },
   });
@@ -367,7 +367,7 @@ describe("FlowTap.ended", () => {
     });
     const checkedReady = defineFlow(checked.ready, {
       handlers: {
-        check: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } },
+        check: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } },
         work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
       },
     });

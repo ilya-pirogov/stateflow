@@ -45,7 +45,7 @@ describe("a failed that holds the instance the step before it entered or updated
     const power = {
       on: "enter",
       args: () => ({}),
-      outcomes: { powered: ok(), noPower: rejected("no power") },
+      outcomes: { powered: ok(), noPower: rejected() },
     } as const;
     const room = defineState<{ lamp: InstanceOf<typeof lamp> }>()
       .name("room")
@@ -229,7 +229,7 @@ describe("a failed that holds the instance the step before it entered or updated
       .build();
     defineFlow(fuse.whole, { signals: { switchOn: (f) => fuse.blown(f) } });
     const { blow } = defineFlow(fuse.blown, {
-      handlers: { blow: { on: "enter", args: () => ({}), outcomes: { noPower: rejected("no power") } } },
+      handlers: { blow: { on: "enter", args: () => ({}), outcomes: { noPower: rejected() } } },
     });
 
     const world: string[] = [];
@@ -267,7 +267,7 @@ describe("a failed that holds the instance the step before it entered or updated
       .variant("busy")
       .build();
     const { occupy } = defineFlow(host.busy, {
-      handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { busy: rejected("busy") } } },
+      handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { busy: rejected() } } },
     });
     const shared = el.on({ n: 1 });
     defineFlow(host.idle, {

@@ -86,7 +86,7 @@ tools. They come in the order they are written.
  *   handler   what a variant asks of the world (the browser here), declared under `handlers` in its defineFlow: when
  *             it runs (`on`), what it gets (`args`), and its outcomes. defineFlow returns the handlers' refs, such as
  *             microphoneLive.openStream, by which microphone.handlers.ts registers their implementations
- *   outcome   what a handler answers: its name, its kind, the reason that says what it means, and its data's type
+ *   outcome   what a handler answers: its name, its kind and its data's type; a comment says what its name does not
  *   on        the moment: when a handler runs, and what its outcomes' rows do. This file uses three of the seven:
  *               "background"  after the step that entered live committed, with the lock free. Each outcome is a step
  *                             of its own, decided by its row: required on an outcome with data and on a rejected one,
@@ -105,7 +105,7 @@ tools. They come in the order they are written.
  *             nothing (refused)
  *
  * Another state, such as a level meter, takes an outcome of openStream under `takes` in its own defineFlow. `from` is
- * a function so that it may name the refs of a module that imports this one back:
+ * a function, which the engine calls once every module has loaded:
  *   takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream: (meter, { stream }) => ... } }]
  *
  * Besides openStream's outcomes the engine records two of its own, whose kind and name are both `error` or both
@@ -242,19 +242,24 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "background",
       args: (mic) => ({ constraints: mic.constraints }),
       outcomes: {
-        gotStream: ok<{ stream: DisposableBox<OpenStream> }>(
-          "the browser opened a stream that meets the constraints",
-        ).row((mic, { stream }) => ({ ...mic, stream, fallback: false })),
+        // The browser opened a stream that meets the constraints.
+        gotStream: ok<{ stream: DisposableBox<OpenStream> }>().row((mic, { stream }) => ({
+          ...mic,
+          stream,
+          fallback: false,
+        })),
 
-        gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>(
-          "the device could not meet the constraints, so the browser opened its default stream",
-        ).row((mic, { stream }) => ({ ...mic, stream, fallback: true })),
+        // The device could not meet the constraints, so the browser opened its default stream.
+        gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>().row((mic, { stream }) => ({
+          ...mic,
+          stream,
+          fallback: true,
+        })),
 
-        nothingAsked: ignored("the constraints ask for no audio").row((mic) =>
-          microphoneState.off({ ...mic, ...released }),
-        ),
+        // The constraints ask for no audio.
+        nothingAsked: ignored().row((mic) => microphoneState.off({ ...mic, ...released })),
 
-        refused: rejected<{ name: string }>("the browser refused").row((mic, { name }) =>
+        refused: rejected<{ name: string }>().row((mic, { name }) =>
           microphoneState.failed({ ...mic, ...released, error: name }),
         ),
       },
@@ -264,9 +269,9 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "update",
       args: (mic) => ({ stream: mic.stream, enabled: mic.enabled }),
       outcomes: {
-        applied: ok("the track sends sound as the app wants"),
-        noStream: ignored("the stream has not opened yet; it gets the sound when it lands"),
-        ended: ignored("the track has ended; streamEnded fails the microphone"),
+        applied: ok(), // The track sends sound as the app wants.
+        noStream: ignored(), // The stream has not opened yet; it gets the sound when it lands.
+        ended: ignored(), // The track has ended; streamEnded fails the microphone.
       },
     },
 
@@ -274,8 +279,8 @@ export const microphoneLive = defineFlow(microphoneState.live, {
       on: "call",
       args: passedByCaller<{ stream: DisposableBox<OpenStream> }>(),
       outcomes: {
-        reset: ok("the echo canceller forgot the room"),
-        noCanceller: rejected("the device has no echo canceller"),
+        reset: ok(), // The echo canceller forgot the room.
+        noCanceller: rejected(),
       },
     },
   },
@@ -539,9 +544,9 @@ browser, does. `drawStates` of the tools draws the microphone's diagram from the
 | --- | --- |
 | **Signal and fact** | A typed message: a signal is what the application asks for (`defineSignal`), a fact what the world reports (`defineFact`). The engine takes both alike; `.signals()` takes only signals and `.facts()` only facts. |
 | **State** | An immutable definition with named variants, made with `defineState`: `.variant(name, { initial, transitional, async })` (a `transitional` variant is held only while a transition runs; an `async` one is entered only as a transition's next), `.holds()` for the props that hold nested states, `.events()`. |
-| **Row** | What a variant does with one signal, fact or outcome: a pure function from the instance to props (the variant stays), an instance of its state, or a `StateResult`. `defineFlow(variant, { signals, facts, handlers, takes, failure })` gives a variant its rows and its handlers; an outcome's row is written on its declaration, `ok<D>("reason").row(fn)`, and another state's outcome is taken under `takes`. |
+| **Row** | What a variant does with one signal, fact or outcome: a pure function from the instance to props (the variant stays), an instance of its state, or a `StateResult`. `defineFlow(variant, { signals, facts, handlers, takes, failure })` gives a variant its rows and its handlers; an outcome's row is written on its declaration, `ok<D>().row(fn)`, and another state's outcome is taken under `takes`. |
 | **Step** | One message taken by a target: the rows decide, the handlers inside the step run, and the instances commit. A refused step commits nothing, or the failed its row named. |
-| **Declared handler** | `{ on, args, outcomes }` under `handlers` in a variant's `defineFlow`. `on` is `enter`, `update`, `exit`, `commit`, `transition`, `background` or `call`; `args` builds what it gets from the instance; `outcomes` are what it may answer: `ok`, `ignored`, `rejected`, each with a reason and the type of its data, and `timedOut(ms)`, which only a background handler declares. |
+| **Declared handler** | `{ on, args, outcomes }` under `handlers` in a variant's `defineFlow`. `on` is `enter`, `update`, `exit`, `commit`, `transition`, `background` or `call`; `args` builds what it gets from the instance; `outcomes` are what it may answer: `ok`, `ignored`, `rejected`, each with the type of its data and a comment where its name does not say what it means, and `timedOut(ms)`, which only a background handler declares. |
 | **`implement`** | Registers the implementation of a declared handler by its ref, which `defineFlow` returns (`microphoneLive.openStream`), in `applyFlow`'s setup. The first send throws while one is missing (SF103). |
 | **Declared transition** | `StateResult.transition(next, temp, failed, options?)`: temp commits at once, the transition handlers of the asynchronous variant next enters do the work under the lock, then next or failed commits. |
 | **Background handler** | Work that does not hold the lock: started once its variant is entered, aborted when the node leaves it; its outcome is a step of its own, and `done()` of the send whose step, or whose transition's end, started it waits for that step. |

@@ -170,7 +170,7 @@ describe("error codes", () => {
   });
   const { work, check } = defineFlow(wired.on, {
     handlers: {
-      work: { on: "transition", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("no power") } },
+      work: { on: "transition", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected() } },
       check: { on: "transition", args: () => ({}), outcomes: { checked: ok() } },
     },
   });

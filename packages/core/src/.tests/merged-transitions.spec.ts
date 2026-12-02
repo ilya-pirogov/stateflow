@@ -38,12 +38,12 @@ describe("transitions declared in one dispatch", () => {
     job: {
       on: "transition",
       args: (s: { n: number }) => ({ n: s.n }),
-      outcomes: { jobDone: ok(), jobRefused: rejected("no camera") },
+      outcomes: { jobDone: ok(), jobRefused: rejected() },
     },
     aux: {
       on: "transition",
       args: (s: { n: number }) => ({ n: s.n }),
-      outcomes: { auxDone: ok(), auxRefused: rejected("no camera") },
+      outcomes: { auxDone: ok(), auxRefused: rejected() },
     },
   } as const;
 

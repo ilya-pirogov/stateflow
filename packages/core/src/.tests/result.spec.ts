@@ -28,12 +28,12 @@ describe("Result", () => {
   const other = defineState<{ n: number }>().name("other").signals({ go }).variant("a", { initial: true }).build();
 
   /**
-   * The result a step takes of an outcome of `kind` named `name` and declared with `reason`: what the engine makes of
-   * an implementation's `answer.<name>()`. The result is made from the outcome alone, so the id `job.idle.check`, which
-   * no state declares, stands in for the handler's.
+   * The result a step takes of an outcome of `kind` named `name`: what the engine makes of an implementation's
+   * `answer.<name>()`. The result is made from the outcome alone, so the id `job.idle.check`, which no state declares,
+   * stands in for the handler's.
    */
-  function answered(kind: OutcomeKind, name: string, reason?: string): Result {
-    const declared = { ok, ignored, rejected }[kind](reason);
+  function answered(kind: OutcomeKind, name: string): Result {
+    const declared = { ok, ignored, rejected }[kind]();
     return HandlerResult.of(answersOf("job.idle.check", { [name]: declared })[name]());
   }
 
@@ -72,13 +72,12 @@ describe("Result", () => {
     });
 
     it("a handler's ignored and rejected answers are Ignored and Rejected results whose message is their outcome's name; a handler fails with an Error by throwing", () => {
-      const skipped = answered("ignored", "skipped", "test message");
+      const skipped = answered("ignored", "skipped");
       expect(skipped.kind).toBe(ResultKind.Ignored);
       expect(skipped.message).toBe("skipped");
       expect(skipped.error).toBeNull();
-      expect(answered("ignored", "skipped").message).toBe("skipped");
 
-      const refused = answered("rejected", "refused", "rejection reason");
+      const refused = answered("rejected", "refused");
       expect(refused.kind).toBe(ResultKind.Rejected);
       expect(refused.message).toBe("refused");
 
@@ -337,19 +336,19 @@ describe("Result", () => {
       // The receiver of a winning merge is a new result too, a handler's answer as a reducer's.
       const refused = StateResult.rejected("no");
       expect(refused.merge(okResult())).not.toBe(refused);
-      const answer = answered("rejected", "refused", "no");
+      const answer = answered("rejected", "refused");
       expect(answer.merge(okResult())).not.toBe(answer);
     });
 
     it("of one kind the first wins", () => {
       const first = StateResult.rejected("first");
-      const second = answered("rejected", "second", "second");
+      const second = answered("rejected", "second");
       expect(first.merge(second).message).toBe("first");
       expect(second.merge(first).message).toBe("second");
     });
 
     it("two Ignored join their messages, leaving out an empty one", () => {
-      const first = answered("ignored", "first", "first message");
+      const first = answered("ignored", "first");
       vi.advanceTimersByTime(100);
       const second = StateResult.ignored("second message");
 
@@ -382,7 +381,7 @@ describe("Result", () => {
     });
 
     it("the merged result keeps the winner's handler and state, so its expect() names them", () => {
-      const winner = answered("rejected", "notNow", "not now").withHandlerName("guard").withStateUpdating("exit light");
+      const winner = answered("rejected", "notNow").withHandlerName("guard").withStateUpdating("exit light");
       const loser = answered("ok", "fine").withHandlerName("other").withStateUpdating("enter light");
 
       for (const merged of [winner.merge(loser), loser.merge(winner)]) {
@@ -421,7 +420,7 @@ describe("Result", () => {
         );
       }
       // Of two Ignored the first keeps its handler.
-      const first = answered("ignored", "skipped", "a").withHandlerName("first");
+      const first = answered("ignored", "skipped").withHandlerName("first");
       expect(() => mergeResults([first, StateResult.ignored("b")]).expect(ResultKind.OK)).toThrow(
         "[SF] Result in handler 'first()' was ignored: Message: skipped; b",
       );
@@ -432,7 +431,7 @@ describe("Result", () => {
       const pending = Verdict.pending(Promise.resolve(Verdict.ok()));
       const refusal = "a pending or declared transition result cannot be merged or copied";
       expect(() => declared.merge(okResult())).toThrow(refusal);
-      expect(() => answered("ignored", "skipped", "x").merge(pending)).toThrow(refusal);
+      expect(() => answered("ignored", "skipped").merge(pending)).toThrow(refusal);
       expect(() => mergeResults([declared])).toThrow(refusal);
       expect(() => mergeResults([pending])).toThrow(refusal);
     });
@@ -460,9 +459,9 @@ describe("Result", () => {
     it("a merge of merges spans every result", () => {
       const first = answered("ok", "fine");
       vi.advanceTimersByTime(50);
-      const second = answered("ignored", "skipped", "test");
+      const second = answered("ignored", "skipped");
       vi.advanceTimersByTime(50);
-      const third = answered("rejected", "refused", "reject");
+      const third = answered("rejected", "refused");
 
       const merged = first.merge(second).merge(third);
 
@@ -487,7 +486,7 @@ describe("Result", () => {
     });
 
     it("done() of any other result resolves to the result itself", async () => {
-      const result = answered("rejected", "refused", "no");
+      const result = answered("rejected", "refused");
       expect(await result.done()).toBe(result);
     });
   });
@@ -495,7 +494,7 @@ describe("Result", () => {
   it("the string form is the kind, with the message of an Ignored or a Rejected, or the error of an Error; a handler's answer names its outcome after the kind", () => {
     expect(String(answered("ok", "fine"))).toBe("OK: fine");
     expect(String(StateResult.ok(job.done({ n: 1 })))).toBe("OK");
-    expect(String(answered("ignored", "skipped", "test message"))).toBe("Ignored: skipped");
+    expect(String(answered("ignored", "skipped"))).toBe("Ignored: skipped");
     expect(String(StateResult.rejected("rejection reason"))).toBe("Rejected: rejection reason");
     expect(String(StateResult.error(new Error("test error")))).toBe("Error: test error");
   });

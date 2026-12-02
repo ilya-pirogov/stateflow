@@ -159,7 +159,7 @@ function rowsByName(group: ts.Type, checker: ts.TypeChecker): Array<[string, Row
 }
 
 /**
- * The function that the outcome declared by `declared` carries as its row, `ok("...").row(fn)`: the argument of its
+ * The function that the outcome declared by `declared` carries as its row, `ok().row(fn)`: the argument of its
  * `.row` call, written in place under `outcomes` of a handler. Undefined for an outcome declared bare, or by a name or
  * a call written elsewhere, which the diagram does not follow: such a row is drawn as not read (see drawRow).
  */

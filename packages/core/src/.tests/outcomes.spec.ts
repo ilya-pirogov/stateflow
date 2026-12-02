@@ -71,7 +71,7 @@ describe("outcomes of declared synchronous handlers", () => {
             opened: ok<{ track: string }>().row((s, { track }) => ({ ...s, track })),
             none: ignored(),
             plain: ok(),
-            refused: rejected<{ code: number }>("the browser refused"),
+            refused: rejected<{ code: number }>(),
           },
         },
         check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected() } },
@@ -80,8 +80,8 @@ describe("outcomes of declared synchronous handlers", () => {
           args: (s) => ({ volume: s.volume }),
           outcomes: {
             applied: ok<{ volume: number }>().row((s, { volume }) => ({ ...s, applied: volume })),
-            skipped: ignored("same volume"),
-            ended: rejected("the track ended"),
+            skipped: ignored(),
+            ended: rejected(),
           },
         },
         close: {
@@ -92,7 +92,7 @@ describe("outcomes of declared synchronous handlers", () => {
         announce: {
           on: "commit",
           args: (s) => ({ track: s.track }),
-          outcomes: { announced: ok(), quiet: ignored("nobody listens") },
+          outcomes: { announced: ok(), quiet: ignored() },
         },
         watch: { on: "background", args: () => ({}), outcomes: { watched: ok() } },
       },
@@ -346,7 +346,7 @@ describe("outcomes of declared synchronous handlers", () => {
         .build();
       defineFlow(lamp.off, { signals: { start: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
       const { bulb } = defineFlow(lamp.on, {
-        handlers: { bulb: { on: "enter", args: () => ({}), outcomes: { blown: rejected("the bulb blew") } } },
+        handlers: { bulb: { on: "enter", args: () => ({}), outcomes: { blown: rejected() } } },
       });
       defineFlow(lamp.broken, { failure: undefined });
       const target = { lamp: { watts: 60 } };
@@ -695,10 +695,10 @@ describe("outcomes of declared synchronous handlers", () => {
               done: ok(),
               refused: rejected(),
               skipped: ignored(),
-              litAt: ok<BulbProps>(undefined, inWatts).row((_s, { watts }) => ({ watts })),
-              blown: rejected<BulbProps>(undefined, inWatts),
-              garbled: ok<BulbProps>(undefined, noForm).row((_s, { watts }) => ({ watts })),
-              flickered: ok<{ glow: DisposableBox<Glow> }>(undefined, noForm).row((s, { glow }) => ({ ...s, glow })),
+              litAt: ok<BulbProps>(inWatts).row((_s, { watts }) => ({ watts })),
+              blown: rejected<BulbProps>(inWatts),
+              garbled: ok<BulbProps>(noForm).row((_s, { watts }) => ({ watts })),
+              flickered: ok<{ glow: DisposableBox<Glow> }>(noForm).row((s, { glow }) => ({ ...s, glow })),
             },
           },
           adjust: { on: "update", args: (s) => ({ watts: s.watts }), outcomes: { done: ok(), refused: rejected() } },
@@ -714,7 +714,7 @@ describe("outcomes of declared synchronous handlers", () => {
             outcomes: {
               done: ok(),
               refused: rejected(),
-              garbled: ok<BulbProps>(undefined, noForm).row((_s, { watts }) => ({ watts })),
+              garbled: ok<BulbProps>(noForm).row((_s, { watts }) => ({ watts })),
             },
           },
         },
