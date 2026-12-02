@@ -46,8 +46,8 @@ export type Move<T> = WalkAction<T> | Answer;
  * - one per outcome of a background handler that its own variant or another state has a row for.
  *
  * One sample per outcome name: the walk gives it to each outcome of that name it answers that carries data (see
- * carriesData in held-calls.ts), and answers the others with none. Handlers that declare one name with different data share its
- * sample, so it must fit each of them.
+ * carriesData in held-calls.ts), and answers the others with none. Handlers that declare one name with different data
+ * share its sample, so it must fit each of them.
  *
  * None is needed for a fact an action is named after, nor for a timedOut: the walk advances the clock to it. The walk
  * refuses to start while one is missing. It checks them before its first build, so it cannot tell which handlers the

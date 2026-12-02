@@ -388,7 +388,9 @@ function readRow(
 ):
   | {
       built: Built[];
-      /** Whether it calls StateResult's ok or transition, which take an instance the row's return type does not show. */
+      /**
+       * Whether it calls StateResult's ok or transition, which take an instance the row's return type does not show.
+       */
       callsOkOrTransition: boolean;
       unfollowed: ts.Node[];
     }
@@ -440,7 +442,8 @@ interface ArrowLine {
 interface Drawing {
   /**
    * The lines of the arrows by the state they are drawn in: drawStates gives each listed state its Map. An arrow from a
-   * variant to itself is keyed by its ends, `<from> --> <to>`, so all of them are one line; any other by its whole text.
+   * variant to itself is keyed by its ends, `<from> --> <to>`, so all of them are one line; any other by its whole
+   * text.
    */
   readonly arrows: Map<string, Map<string, ArrowLine>>;
   /** The lines listed after the diagram. */
@@ -497,9 +500,9 @@ function stayArrow(variantId: string, row: string): Arrow {
 }
 
 /**
- * Adds `arrow` to the lines of `state`'s arrows, in the order first added; a state that is not drawn has no arrows.
- * Two arrows between two different variants are two lines. The arrows from a variant to itself are one line, which
- * lists their labels in the order added: Mermaid draws only one transition from a state to itself, the last one written.
+ * Adds `arrow` to the lines of `state`'s arrows, in the order first added; a state that is not drawn has no arrows. Two
+ * arrows between two different variants are two lines. The arrows from a variant to itself are one line, which lists
+ * their labels in the order added: Mermaid draws only one transition from a state to itself, the last one written.
  */
 function drawArrow(drawing: Drawing, state: string, { from, to, label }: Arrow): void {
   const lines = drawing.arrows.get(state);

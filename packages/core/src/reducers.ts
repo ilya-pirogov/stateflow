@@ -247,10 +247,10 @@ function takeOutcome(
 }
 
 /**
- * `decision`, of a row by which another state takes an outcome, when it is a next only. An Error (SF056) when it is more:
- * a transition, a failed state or a call. The transition and the call belong to the signal reducers. A node that takes
- * an outcome stays as it was when its step is refused, as a node whose reducer declared no failed state does. `where`
- * names the row.
+ * `decision`, of a row by which another state takes an outcome, when it is a next only. An Error (SF056) when it is
+ * more: a transition, a failed state or a call. The transition and the call belong to the signal reducers. A node that
+ * takes an outcome stays as it was when its step is refused, as a node whose reducer declared no failed state does.
+ * `where` names the row.
  */
 function asNextOnly(decision: Decision, where: () => string): Decision | Result {
   if (decision.transition === null && decision.failed === undefined && decision.call === undefined) {

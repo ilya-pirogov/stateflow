@@ -496,7 +496,8 @@ class StateBuilder<
    * - A prop names the state, or a function that returns it where the state is not built yet: a state that holds
    *   itself, directly or through other states (`.holds({ children: () => folder })`).
    * - A prop may name a list of states instead, and holds an instance of one of them or null:
-   *   `.holds({ driver: [webrtcDriver, hlsDriver] })`, or `() => [...]` for states not built yet. A list holds no Items.
+   *   `.holds({ driver: [webrtcDriver, hlsDriver] })`, or `() => [...]` for states not built yet. A list holds no
+   *   Items.
    * - It compiles only when each key is a prop typed as what it names: that state's instance, its Items, an instance
    *   of a listed state, null or undefined.
    * - Building an instance checks it (checkHeld in seal-props.ts). A prop holds a nested state or an Items only where

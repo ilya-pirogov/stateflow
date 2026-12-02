@@ -269,8 +269,8 @@ export function workResults(works: readonly WorkCall[]): OkToFold[] {
 }
 
 /**
- * Ends `t`, which the accepted abort of `abortRun` aborted with `reason`, once the abort's wait ended (see completeAbort
- * in abort.ts):
+ * Ends `t`, which the accepted abort of `abortRun` aborted with `reason`, once the abort's wait ended (see
+ * completeAbort in abort.ts):
  * - `t` is no longer pending, and resolves Rejected "aborted by <signal>". Its handlers' records carry `reason` (see
  *   workRecords).
  * - The abort's entry lists every work of `t` as dropped.

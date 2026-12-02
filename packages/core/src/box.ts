@@ -110,7 +110,10 @@ export class Box<T> {
     return `Box#${this.#n}`;
   }
 
-  /** The resolved display name (`opts.displayName` → `value.constructor.displayName` → `value.constructor.name` → `"Box"`). */
+  /**
+   * The resolved display name (`opts.displayName` → `value.constructor.displayName` → `value.constructor.name` →
+   * `"Box"`).
+   */
   get displayName(): string {
     return this.#displayName;
   }

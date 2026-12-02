@@ -18,7 +18,9 @@ import type { ReducerContext } from "./signal";
 import { ROW } from "./symbols";
 import { checkTimeout, StateFlowError } from "./utils";
 
-/** What an outcome says of the world: it now matches the state (ok), there was nothing to do (ignored), or it refused. */
+/**
+ * What an outcome says of the world: it now matches the state (ok), there was nothing to do (ignored), or it refused.
+ */
 export type OutcomeKind = "ok" | "ignored" | "rejected";
 
 // Type-only keys: no object holds them at run time.
@@ -489,7 +491,9 @@ export interface OutcomeRecord<
   readonly data: Data;
 }
 
-/** Any record of the declared handler `R`: of one of its outcomes, typed by it, or the engine's `error` or `dropped`. */
+/**
+ * Any record of the declared handler `R`: of one of its outcomes, typed by it, or the engine's `error` or `dropped`.
+ */
 export type RecordOf<R> =
   | {
       [N in keyof OutcomesOf<R> & string]: OutcomeRecord<N, DataOf<OutcomesOf<R>[N]>, OutcomesOf<R>[N]["kind"]>;
