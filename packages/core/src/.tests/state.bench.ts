@@ -100,20 +100,21 @@ const dim = defineSignal<{ level: number }>("dim");
 const dimmer = defineState<{ level: number; shown: number }>()
   .name("dimmer")
   .signals({ dim })
-  .variant("on", {
-    initial: true,
-    handlers: {
-      apply: { on: "update", args: (d) => ({ level: d.level }), outcomes: { applied: ok<{ level: number }>() } },
-    },
-  })
+  .variant("on", { initial: true })
   .build();
-defineFlow(dimmer.on, {
+const dimmerOn = defineFlow(dimmer.on, {
   signals: { dim: (d, { level }) => ({ ...d, level }) },
-  outcomes: { applied: (d, { level }) => ({ ...d, shown: level }) },
+  handlers: {
+    apply: {
+      on: "update",
+      args: (d) => ({ level: d.level }),
+      outcomes: { applied: ok<{ level: number }>().row((d, { level }) => ({ ...d, shown: level })) },
+    },
+  },
 });
 const lights = { dimmer: { level: 0, shown: 0 } };
 applyFlow(lights, [dimmer], (sm) =>
-  sm.addHandler(dimmer.on.handlers.apply, ({ level }, { answer }) => answer.applied({ level })),
+  sm.addHandler(dimmerOn.apply, ({ level }, { answer }) => answer.applied({ level })),
 );
 let level = 0;
 

@@ -16,7 +16,17 @@ import {
   stateVar,
 } from "..";
 import { getInitialState, getName } from "../state";
-import { ANSWER_ROWS, FACT_REDUCERS, FACTS, FOLD_ROWS, IS_ASYNC, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
+import {
+  ANSWER_ROWS,
+  FACT_REDUCERS,
+  FACTS,
+  FOLD_ROWS,
+  HANDLERS,
+  IS_ASYNC,
+  SIGNAL_REDUCERS,
+  SIGNALS,
+  VARIANT,
+} from "../symbols";
 
 describe("State Management Module", () => {
   describe("defineState", () => {
@@ -110,22 +120,18 @@ describe("State Management Module", () => {
       expect(stateVar(target.s)).toBe(s.b);
     });
 
-    it("variant(name, { handlers }) declares the handlers of that variant only: build() puts a ref per handler on its handlers", () => {
-      const s = defineState<{ n: number }>()
-        .name("s")
-        .variant("a", {
-          initial: true,
-          handlers: {
-            done: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
-            noted: { on: "update", args: (x) => ({ n: x.n }), outcomes: { written: ok() } },
-          },
-        })
-        .variant("b")
-        .build();
+    it("defineFlow(variant, { handlers }) declares the handlers of that variant only: it returns a ref per handler", () => {
+      const s = defineState<{ n: number }>().name("s").variant("a", { initial: true }).variant("b").build();
+      const sA = defineFlow(s.a, {
+        handlers: {
+          done: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
+          noted: { on: "update", args: (x) => ({ n: x.n }), outcomes: { written: ok() } },
+        },
+      });
 
-      expect(Object.keys(s.a.handlers)).toEqual(["done", "noted"]);
-      expect(Object.keys(s.b.handlers)).toEqual([]);
-      expect(s.a.handlers.done.id).toBe("s.a.done");
+      expect(Object.keys(sA)).toEqual(["done", "noted"]);
+      expect(Object.keys(s.b[HANDLERS])).toEqual([]);
+      expect(sA.done.id).toBe("s.a.done");
     });
 
     it("build() refuses a variant named items, name, length, caller or arguments, members the definition has already (SF091)", () => {

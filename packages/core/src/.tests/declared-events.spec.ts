@@ -94,10 +94,7 @@ describe("declared events", () => {
     .signals({ warm, cut })
     .variant("off", { initial: true })
     .variant("warming", { transitional: true })
-    .variant("on", {
-      async: true,
-      handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmedUp: ok(), burnt: rejected() } } },
-    })
+    .variant("on", { async: true })
     .events({ variant: entered })
     .build();
   defineFlow(lamp.off, {
@@ -106,7 +103,9 @@ describe("declared events", () => {
     },
   });
   defineFlow(lamp.warming, { signals: { cut: (l) => lamp.off(l) } });
-  defineFlow(lamp.on, {});
+  const lampOn = defineFlow(lamp.on, {
+    handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmedUp: ok(), burnt: rejected() } } },
+  });
 
   /** A microphone: open enters live, whose background handler, the test's, answers opened, which takes it to
    * streaming. */
@@ -114,12 +113,16 @@ describe("declared events", () => {
     .name("mic")
     .signals({ open })
     .variant("off", { initial: true })
-    .variant("live", { handlers: { openTrack: { on: "background", args: () => ({}), outcomes: { opened: ok() } } } })
+    .variant("live")
     .variant("streaming")
     .events({ variant: entered })
     .build();
   defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-  defineFlow(mic.live, { outcomes: { opened: (m) => mic.streaming(m) } });
+  const micLive = defineFlow(mic.live, {
+    handlers: {
+      openTrack: { on: "background", args: () => ({}), outcomes: { opened: ok().row((m) => mic.streaming(m)) } },
+    },
+  });
   defineFlow(mic.streaming, {});
 
   /** A clock that nothing changes: its event reads the room at the two points. */
@@ -158,7 +161,7 @@ describe("declared events", () => {
       [room, lamp, mic, clock],
       (sm) => {
         sm.addHandler(
-          lamp.on.handlers.heat,
+          lampOn.heat,
           (_args, { answer }) =>
             new Promise((resolve) => {
               warmUps.push(() => resolve(answer.warmedUp()));
@@ -166,7 +169,7 @@ describe("declared events", () => {
             }),
         );
         sm.addHandler(
-          mic.live.handlers.openTrack,
+          micLive.openTrack,
           (_args, { answer }) => new Promise((resolve) => answers.push(() => resolve(answer.opened()))),
         );
       },
@@ -298,10 +301,7 @@ describe("declared events", () => {
         .name("kiln")
         .signals({ fire })
         .variant("cold", { initial: true })
-        .variant("firing", {
-          transitional: true,
-          handlers: { ignite: { on: "enter", args: () => ({}), outcomes: { wet: rejected() } } },
-        })
+        .variant("firing", { transitional: true })
         .variant("hot", { async: true })
         .variant("cracked")
         .events({ variant: entered })
@@ -309,14 +309,14 @@ describe("declared events", () => {
       defineFlow(kiln.cold, {
         signals: { fire: (k) => StateResult.transition(kiln.hot(k), kiln.firing(k), kiln.cracked(k)) },
       });
+      const kilnFiring = defineFlow(kiln.firing, {
+        handlers: { ignite: { on: "enter", args: () => ({}), outcomes: { wet: rejected() } } },
+      });
       const target = { kiln: { n: 0 } };
       const entries: StateFlowLogEntry[] = [];
-      applyFlow(
-        target,
-        [kiln],
-        (sm) => sm.addHandler(kiln.firing.handlers.ignite, (_args, { answer }) => answer.wet()),
-        { logHandlers: [(entry) => entries.push(entry)] },
-      );
+      applyFlow(target, [kiln], (sm) => sm.addHandler(kilnFiring.ignite, (_args, { answer }) => answer.wet()), {
+        logHandlers: [(entry) => entries.push(entry)],
+      });
       const state = heard(target, kiln.events.variant);
       const send = await lock(target);
       send(fire());
@@ -350,7 +350,7 @@ describe("declared events", () => {
         [lamp],
         (sm) => {
           sm.addHandler(
-            lamp.on.handlers.heat,
+            lampOn.heat,
             (_args, { answer }) =>
               new Promise((resolve) => {
                 const started = () => setTimeout(() => order.push("what the delegate started"), 0);

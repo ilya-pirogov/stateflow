@@ -18,9 +18,8 @@ import errorCodes from "../error-codes.json";
 
 /**
  * Facts: what the world reports, beside the signals the application sends. A state lists the facts it takes with
- * `.facts()`, and a variant's rows for them go under `facts` in defineFlow's grouped form, `{ signals, facts, outcomes }`,
- * where `outcomes` holds every other row: its handlers' outcomes, FAILURE and other states' outcomes. The engine
- * reduces a fact as a signal; the log entry of a step names the kind of its message. Definitions are made inside each test, because defineFlow binds once per variant.
+ * `.facts()`, and a variant's rows for them go under `facts` in defineFlow's grouped form, beside `signals`, the
+ * `handlers` the variant declares, whose outcomes carry their rows, `takes` and `failure`. The engine reduces a fact as a signal; the log entry of a step names the kind of its message. Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("facts", () => {
   const open = defineSignal("open");
@@ -29,42 +28,44 @@ describe("facts", () => {
   type Props = { label: string; reason: string | null };
   const blank: Props = { label: "", reason: null };
 
-  /** A microphone: open makes it live, whose background handler openTrack answers gotTrack, which its row under
-   * outcomes takes to streaming; the fact trackEnded takes a live or streaming microphone to failed. */
+  /** A microphone: open makes it live, whose background handler openTrack answers gotTrack, which the row of its
+   * declaration takes to streaming; the fact trackEnded takes a live or streaming microphone to failed. */
   function defineMic() {
     const mic = defineState<Props>()
       .name("mic")
       .signals({ open })
       .facts({ trackEnded })
       .variant("off", { initial: true })
-      .variant("live", {
-        handlers: {
-          openTrack: { on: "background", args: () => ({}), outcomes: { gotTrack: ok<{ label: string }>() } },
-        },
-      })
+      .variant("live")
       .variant("streaming")
       .variant("failed")
       .build();
     const ended = (m: Props, { reason }: { reason: string }) => mic.failed({ ...m, reason });
     defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-    defineFlow(mic.live, {
+    const micLive = defineFlow(mic.live, {
       facts: { trackEnded: ended },
-      outcomes: { gotTrack: (m, { label }) => mic.streaming({ ...m, label }) },
+      handlers: {
+        openTrack: {
+          on: "background",
+          args: () => ({}),
+          outcomes: { gotTrack: ok<{ label: string }>().row((m, { label }) => mic.streaming({ ...m, label })) },
+        },
+      },
     });
     defineFlow(mic.streaming, { facts: { trackEnded: ended } });
     defineFlow(mic.failed, {});
-    return mic;
+    return { mic, micLive };
   }
   type Mic = ReturnType<typeof defineMic>;
 
   /** A target of `mic` whose openTrack answers gotTrack with `label`, and the entries it logs. */
-  function applyMic(mic: Mic, label = "usb") {
+  function applyMic({ mic, micLive }: Mic, label = "usb") {
     const entries: StateFlowLogEntry[] = [];
     const target = { mic: blank };
     applyFlow(
       target,
       [mic],
-      (sm) => sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => answer.gotTrack({ label })),
+      (sm) => sm.addHandler(micLive.openTrack, async (_args, { answer }) => answer.gotTrack({ label })),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
     return { target, entries };
@@ -74,8 +75,7 @@ describe("facts", () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("a fact is reduced as a signal: the row under facts of the node's variant decides its step, with the fact's payload, and a variant with no row for it ignores it", async () => {
-    const mic = defineMic();
-    const { target } = applyMic(mic);
+    const { target } = applyMic(defineMic());
 
     const early = dispatch(target, trackEnded({ reason: "unplugged" }));
     await dispatch(target, open()).done();
@@ -134,9 +134,8 @@ describe("facts", () => {
     expect(listStates([mic])[0].variants[0]).toMatchObject({ signals: ["open"], facts: ["trackEnded"] });
   });
 
-  it("a background handler's outcome is decided by the variant's row of its name under outcomes, which may move the node", async () => {
-    const mic = defineMic();
-    const { target } = applyMic(mic, "headset");
+  it("a background handler's outcome is decided by the row its declaration carries, which may move the node", async () => {
+    const { target } = applyMic(defineMic(), "headset");
 
     const done = await dispatch(target, open()).done();
 
@@ -146,8 +145,7 @@ describe("facts", () => {
   });
 
   it("each log entry names the kind of its message: signal for a signal, outcome for a background handler's answer, fact for a fact", async () => {
-    const mic = defineMic();
-    const { target, entries } = applyMic(mic);
+    const { target, entries } = applyMic(defineMic());
 
     await dispatch(target, open()).done();
     dispatch(target, trackEnded({ reason: "unplugged" }));
@@ -167,26 +165,20 @@ describe("facts", () => {
       .facts({ go })
       .variant("idle", { initial: true })
       .variant("running", { transitional: true })
-      .variant("done", {
-        async: true,
-        handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
-      })
+      .variant("done", { async: true })
       .variant("failed")
       .build();
     defineFlow(job.idle, { facts: { go: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) } });
     defineFlow(job.running, {});
-    defineFlow(job.done, {});
+    const jobDone = defineFlow(job.done, {
+      handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
+    });
     defineFlow(job.failed, {});
     const entries: StateFlowLogEntry[] = [];
     const target = { job: { n: 0 } };
-    applyFlow(
-      target,
-      [job],
-      (sm) => sm.addHandler(job.done.handlers.load, async (_args, { answer }) => answer.loaded()),
-      {
-        logHandlers: [(entry) => entries.push(entry)],
-      },
-    );
+    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.load, async (_args, { answer }) => answer.loaded()), {
+      logHandlers: [(entry) => entries.push(entry)],
+    });
 
     await dispatch(target, go()).done();
     await tick();

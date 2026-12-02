@@ -1,16 +1,6 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import {
-  applyFlow,
-  type DispatchFn,
-  defineFlow,
-  dispatch,
-  HandlerResult,
-  ignored,
-  ok,
-  passedByCaller,
-  rejected,
-} from "..";
+import { applyFlow, type DispatchFn, defineFlow, dispatch, HandlerResult, ignored, ok, rejected } from "..";
 import { answersOf, type OutcomeKind } from "../outcomes";
 import { mergeResults, Result, ResultKind, StateResult, Verdict } from "../result";
 import { defineSignal } from "../signal";
@@ -97,12 +87,15 @@ describe("Result", () => {
         .name("lamp")
         .signals({ go })
         .variant("off", { initial: true })
-        .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
+        .variant("on")
         .build();
       defineFlow(lamp.off, { signals: { go: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+      });
       const target = { lamp: { n: 0 } };
       applyFlow(target, [lamp], (sm) =>
-        sm.addHandler(lamp.on.handlers.light, () => {
+        sm.addHandler(lampOn.light, () => {
           throw error;
         }),
       );
@@ -129,14 +122,17 @@ describe("Result", () => {
         .name("lamp")
         .signals({ go })
         .variant("off", { initial: true })
-        .variant("on", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
+        .variant("on")
         .build();
       defineFlow(lamp.off, { signals: { go: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+      });
       /** The result of entering on when its enter handler throws `thrown`. */
       const throwing = (thrown: unknown) => {
         const target = { lamp: { thrown: null } };
         applyFlow(target, [lamp], (sm) =>
-          sm.addHandler(lamp.on.handlers.light, () => {
+          sm.addHandler(lampOn.light, () => {
             throw thrown;
           }),
         );
@@ -204,22 +200,15 @@ describe("Result", () => {
       }
     });
 
-    it("StateResult.call(ref, args) is an OK that asks for the call with those arguments and carries no instance; every other answer asks for none", () => {
-      const socket = defineState<{ ws: string }>()
-        .name("socket")
-        .variant("live", {
-          initial: true,
-          handlers: { ping: { on: "call", args: passedByCaller<{ ws: string }>(), outcomes: { pinged: ok() } } },
-        })
-        .build();
+    it("StateResult.call(name, args) is an OK that asks for the call with those arguments and carries no instance; every other answer asks for none", () => {
       const args = { ws: "w1" };
 
-      const result = StateResult.call(socket.live.handlers.ping, args);
+      const result = StateResult.call("ping", args);
 
       expect(result).toBeInstanceOf(StateResult);
       expect(String(result)).toBe("OK");
       expect(result.answer).toBeNull();
-      expect(result.call).toEqual({ handler: socket.live.handlers.ping, args });
+      expect(result.call).toEqual({ handler: "ping", args });
       expect(result.call?.args).toBe(args);
       expect(StateResult.ok(job.done({ n: 1 })).call).toBeNull();
       expect(StateResult.ignored().call).toBeNull();

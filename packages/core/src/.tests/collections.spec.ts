@@ -8,7 +8,6 @@ import {
   defineState,
   definitionOf,
   dispatch,
-  FAILURE,
   Items,
   ok,
   ResultKind,
@@ -161,17 +160,15 @@ describe("Items", () => {
     const tag = defineState<{ id: string; n: number }>()
       .name("tag")
       .signals({ rename, bump })
-      .variant("on", {
-        initial: true,
-        handlers: {
-          note: { on: "update", args: (t, { key }) => ({ key, element: t }), outcomes: { noted: ok() } },
-        },
-      })
+      .variant("on", { initial: true })
       .build();
-    defineFlow(tag.on, {
+    const tagOn = defineFlow(tag.on, {
       signals: {
         rename: (t, { id, to }, ctx) => (ctx.key === id ? { ...t, id: to } : t),
         bump: (t, { id }, ctx) => (ctx.key === id ? { ...t, n: t.n + 1 } : t),
+      },
+      handlers: {
+        note: { on: "update", args: (t, { key }) => ({ key, element: t }), outcomes: { noted: ok() } },
       },
     });
     const board = defineState<{ tags: Items<typeof tag> }>()
@@ -183,7 +180,7 @@ describe("Items", () => {
     const target = { board: { tags } };
     const updates: unknown[] = [];
     applyFlow(target, [board], (sm) => {
-      sm.addHandler(tag.on.handlers.note, ({ key, element }, { answer }) => {
+      sm.addHandler(tagOn.note, ({ key, element }, { answer }) => {
         updates.push([key, String(element)]);
         return answer.noted();
       });
@@ -210,38 +207,43 @@ describe("Items", () => {
 
     /**
      * A board of tags keyed by id; tag.on's rename reducer is left to the test, and so is how lit's enter handler
-     * light answers: relabel, which carries an id, lit, or refused.
+     * light answers: relabel, whose row takes the id it carries, lit, or refused.
      */
     function defineBoard() {
       const tag = defineState<{ id: string; n: number }>()
         .name("tag")
         .signals({ rename })
         .variant("on", { initial: true })
-        .variant("lit", {
-          handlers: {
-            light: {
-              on: "enter",
-              args: () => ({}),
-              outcomes: { relabel: ok<{ id: string }>(), lit: ok(), refused: rejected("not now") },
-            },
-          },
-        })
+        .variant("lit")
         .variant("off")
         .build();
+      const tagLit = defineFlow(tag.lit, {
+        handlers: {
+          light: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              relabel: ok<{ id: string }>().row((t, { id }) => ({ ...t, id })),
+              lit: ok(),
+              refused: rejected("not now"),
+            },
+          },
+        },
+      });
       const board = defineState<{ tags: Items<typeof tag> }>()
         .name("board")
         .holds({ tags: tag })
         .variant("open", { initial: true })
         .build();
-      return { tag, board };
+      return { tag, tagLit, board };
     }
     type Board = ReturnType<typeof defineBoard>;
-    type Light = Board["tag"]["lit"]["handlers"]["light"];
+    type Light = Board["tagLit"]["light"];
 
-    function makeBoard({ tag, board }: Board, enterLit: (answer: Answers<Light>) => AnswerOf<Light>) {
+    function makeBoard({ tag, tagLit, board }: Board, enterLit: (answer: Answers<Light>) => AnswerOf<Light>) {
       const target = { board: { tags: tag.items({ key: (t) => t.id }).with(tag.on({ id: "a", n: 0 })) } };
       applyFlow(target, [board], (sm) => {
-        sm.addHandler(tag.lit.handlers.light, (_args, { answer }) => enterLit(answer));
+        sm.addHandler(tagLit.light, (_args, { answer }) => enterLit(answer));
       });
       return target;
     }
@@ -250,7 +252,6 @@ describe("Items", () => {
       const made = defineBoard();
       const { tag } = made;
       defineFlow(tag.on, { signals: { rename: (t, { id }, ctx) => (ctx.key === id ? tag.lit(t) : t) } });
-      defineFlow(tag.lit, { outcomes: { relabel: (t, { id }) => ({ ...t, id }) } });
       const target = makeBoard(made, (answer) => answer.relabel({ id: "z" }));
       const before = target.board;
 
@@ -288,13 +289,13 @@ describe("Items", () => {
       expect(target.board).toBe(before);
     });
 
-    it("through a FAILURE reducer: the failed step skips it, so failed commits as its reducer declared it, and the Error joins the result", () => {
+    it("through a failure row: the failed step skips it, so failed commits as its reducer declared it, and the Error joins the result", () => {
       const made = defineBoard();
       const { tag } = made;
       defineFlow(tag.on, {
         signals: { rename: (t, { id }, ctx) => (ctx.key === id ? StateResult.ok(tag.lit(t), tag.off(t)) : t) },
       });
-      defineFlow(tag.off, { outcomes: { [FAILURE]: (t) => ({ ...t, id: "z" }) } });
+      defineFlow(tag.off, { failure: (t) => ({ ...t, id: "z" }) });
       const target = makeBoard(made, (answer) => answer.refused());
 
       const r = dispatch(target, rename({ id: "a" }));

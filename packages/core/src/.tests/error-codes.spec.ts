@@ -152,20 +152,8 @@ describe("error codes", () => {
     .name("lamp")
     .signals({ go, stop, refuse })
     .variant("off", { initial: true })
-    .variant("warming", {
-      transitional: true,
-      handlers: {
-        first: { on: "enter", args: () => ({}), outcomes: { warmed: ok() } },
-        second: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
-      },
-    })
-    .variant("on", {
-      async: true,
-      handlers: {
-        work: { on: "transition", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("no power") } },
-        check: { on: "transition", args: () => ({}), outcomes: { checked: ok() } },
-      },
-    })
+    .variant("warming", { transitional: true })
+    .variant("on", { async: true })
     .build();
   defineFlow(wired.off, {
     signals: {
@@ -173,15 +161,24 @@ describe("error codes", () => {
       refuse: () => StateResult.rejected("not now"),
     },
   });
-  defineFlow(wired.warming, { signals: { stop: (() => Promise.resolve()) as never } });
-  defineFlow(wired.on, {});
+  const { first, second } = defineFlow(wired.warming, {
+    signals: { stop: (() => Promise.resolve()) as never },
+    handlers: {
+      first: { on: "enter", args: () => ({}), outcomes: { warmed: ok() } },
+      second: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
+    },
+  });
+  const { work, check } = defineFlow(wired.on, {
+    handlers: {
+      work: { on: "transition", args: () => ({}), outcomes: { lit: ok(), unpowered: rejected("no power") } },
+      check: { on: "transition", args: () => ({}), outcomes: { checked: ok() } },
+    },
+  });
 
   // An implementation as addHandler takes it: an enter handler answers at once, a transition handler by a promise.
   type Tools<R extends HandlerRef> = { answer: Answers<R>; signal: AbortSignal };
   type Enter<R extends HandlerRef> = (args: object, tools: Tools<R>) => AnswerOf<R>;
   type Work<R extends HandlerRef> = (args: object, tools: Tools<R>) => Promise<AnswerOf<R>>;
-  const { first, second } = wired.warming.handlers;
-  const { work, check } = wired.on.handlers;
 
   /** A fresh wired lamp with the implementations `given`, each other handler answering its ok outcome, and the entries
    * it logs. */
@@ -398,17 +395,16 @@ describe("error codes", () => {
       .signals({ go, quiet })
       .variant("off", { initial: true })
       .variant("warming", { transitional: true })
-      .variant("on", {
-        async: true,
-        handlers: { work: { on: "transition", args: () => ({}), outcomes: { lit: ok() } } },
-      })
+      .variant("on", { async: true })
       .build();
     defineFlow(bulb.off, { signals: { go: (s) => StateResult.transition(bulb.on(s), bulb.warming(s), bulb.off(s)) } });
     defineFlow(bulb.warming, { signals: { quiet: (s) => bulb.off(s) } });
-    defineFlow(bulb.on, {});
+    const bulbOn = defineFlow(bulb.on, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { lit: ok() } } },
+    });
     const target = { bulb: { n: 0 } };
     applyFlow(target, [bulb], (sm) =>
-      sm.addHandler(bulb.on.handlers.work, (_args, { answer, signal }) => {
+      sm.addHandler(bulbOn.work, (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => reasons.push(signal.reason));
         return Promise.resolve(answer.lit());
       }),

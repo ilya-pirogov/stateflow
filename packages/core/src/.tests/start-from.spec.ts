@@ -34,14 +34,7 @@ describe("a flow that starts from a given state", () => {
     .variant("off", { initial: true })
     .variant("warming", { transitional: true })
     .variant("starting")
-    .variant("on", {
-      async: true,
-      handlers: {
-        power: { on: "transition", args: () => ({}), outcomes: { powered: ok() } },
-        glow: { on: "enter", args: () => ({}), outcomes: { glowing: ok() } },
-        show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
-      },
-    })
+    .variant("on", { async: true })
     // The lamp entered on.
     .events({ lit: (before, after) => (isIn(after, "on") && !isIn(before, "on") ? after.watts : undefined) })
     .build();
@@ -50,22 +43,29 @@ describe("a flow that starts from a given state", () => {
   });
   defineFlow(lamp.warming, {});
   defineFlow(lamp.starting, { signals: { stop: (s) => lamp.off(s) } });
-  defineFlow(lamp.on, { signals: { bump: (s) => ({ watts: s.watts + 1 }), stop: (s) => lamp.off(s) } });
+  const lampOn = defineFlow(lamp.on, {
+    signals: { bump: (s) => ({ watts: s.watts + 1 }), stop: (s) => lamp.off(s) },
+    handlers: {
+      power: { on: "transition", args: () => ({}), outcomes: { powered: ok() } },
+      glow: { on: "enter", args: () => ({}), outcomes: { glowing: ok() } },
+      show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
+    },
+  });
 
   /** Registers lamp's handlers, each answering its ok outcome after it called `ran`: a flow refuses its first send while
    * a declared handler is unset. */
   const lampHandlers =
     (ran: () => void = () => {}) =>
     (sm: StateManager): void => {
-      sm.addHandler(lamp.on.handlers.power, async (_args, { answer }) => {
+      sm.addHandler(lampOn.power, async (_args, { answer }) => {
         ran();
         return answer.powered();
       });
-      sm.addHandler(lamp.on.handlers.glow, (_args, { answer }) => {
+      sm.addHandler(lampOn.glow, (_args, { answer }) => {
         ran();
         return answer.glowing();
       });
-      sm.addHandler(lamp.on.handlers.show, (_args, { answer }) => {
+      sm.addHandler(lampOn.show, (_args, { answer }) => {
         ran();
         return answer.shown();
       });
@@ -182,12 +182,13 @@ describe("a flow that starts from a given state", () => {
       .name("pump")
       .signals(signals)
       .variant("idle", { initial: true })
-      .variant("running", {
-        handlers: { prime: { on: "background", args: (p) => ({ rate: p.rate }), outcomes: { primed: ok() } } },
-      })
+      .variant("running")
       .build();
     defineFlow(pump.idle, { signals: { light: (p) => pump.running(p) } });
-    defineFlow(pump.running, { signals: { stop: (p) => pump.idle(p) } });
+    const pumpRunning = defineFlow(pump.running, {
+      signals: { stop: (p) => pump.idle(p) },
+      handlers: { prime: { on: "background", args: (p) => ({ rate: p.rate }), outcomes: { primed: ok() } } },
+    });
     const station = defineState<{ pumps: ReturnType<typeof pump.items> }>()
       .name("station")
       .holds({ pumps: pump })
@@ -200,7 +201,7 @@ describe("a flow that starts from a given state", () => {
       target,
       [pump, station],
       (sm) =>
-        sm.addHandler(pump.running.handlers.prime, (args) => {
+        sm.addHandler(pumpRunning.prime, (args) => {
           primed.push(args);
           return new Promise(() => {});
         }),
