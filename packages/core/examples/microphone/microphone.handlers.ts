@@ -4,7 +4,7 @@ import {
   type AudioConstraints,
   type AudioTrack,
   microphoneFacts,
-  microphoneState,
+  microphoneLive,
   OpenStream,
 } from "./microphone.state";
 
@@ -19,7 +19,7 @@ export function microphoneHandlers(browser: Browser) {
   return (sm: StateManager, mic: Microphone): void => {
     // live, entered: the browser opens the stream from the constraints, or from its defaults when the device cannot
     // meet them (it then rejects with an OverconstrainedError)
-    sm.addHandler(microphoneState.live.handlers.openStream, async ({ constraints }, { answer }) => {
+    sm.addHandler(microphoneLive.openStream, async ({ constraints }, { answer }) => {
       if (constraints === false) {
         return answer.nothingAsked();
       }
@@ -40,7 +40,7 @@ export function microphoneHandlers(browser: Browser) {
     });
 
     // live, changed: the track sends sound or not
-    sm.addHandler(microphoneState.live.handlers.applyEnabled, ({ stream, enabled }, { answer }) => {
+    sm.addHandler(microphoneLive.applyEnabled, ({ stream, enabled }, { answer }) => {
       if (stream === null) {
         return answer.noStream();
       }
@@ -54,7 +54,7 @@ export function microphoneHandlers(browser: Browser) {
     });
 
     // live, called: the echo canceller forgets the room
-    sm.addHandler(microphoneState.live.handlers.resetCanceller, ({ stream }, { answer }) => {
+    sm.addHandler(microphoneLive.resetCanceller, ({ stream }, { answer }) => {
       const canceller = stream.deref().track.echoCanceller;
       if (canceller === null) {
         return answer.noCanceller();

@@ -10,12 +10,18 @@
  *   its handlers   openStream, by its outcome once the browser answered
  *
  * The words of this page
- *   step   the microphone takes one signal, fact or outcome: its row decides the next instance, the handlers that run
- *          inside the step run, and the instance commits
- *   lock   one sender at a time: a sender takes the microphone's lock, and its steps run while it holds it;
- *          openStream's outcome waits for the lock like a sender, unless the open that started it still holds it
- *   row    what a variant does with one signal, fact or outcome (the blocks of defineFlow below); a variant ignores one
- *          it has no row for, as live ignores open
+ *   step     the microphone takes one signal, fact or outcome: its row decides the next instance, the handlers that
+ *            run inside the step run, and the instance commits
+ *   lock     one sender at a time: a sender takes the microphone's lock, and its steps run while it holds it;
+ *            openStream's outcome waits for the lock like a sender, unless the open that started it still holds it
+ *   handler  what a variant asks of the world (the browser here), declared in its defineFlow: when it runs (`on`),
+ *            what it gets (`args`), and the outcomes it may answer, each with what it means and its row, if any
+ *   on       when a handler runs: "background" once the step that entered the variant committed, without the lock,
+ *            each outcome then a step of its own; "update" inside a step that changed its arguments; "call" inside a
+ *            step whose row asked for it with StateResult.call
+ *   row      what a variant does with one signal, fact or outcome: a function under the message's name, or, for an
+ *            outcome, the function its declaration's `.row()` takes. A background outcome's row decides its step as a
+ *            signal's row does; a variant ignores a message it has no row for, as live ignores open
  *
  * Besides openStream's outcomes the engine records two of its own: `error` when it threw, which leaves the microphone
  * live without a stream until the app closes it, and `dropped` when the microphone left live before the browser
@@ -103,51 +109,7 @@ export const microphoneState = defineState<MicrophoneProps>()
   .variant("off", { initial: true })
 
   // the app opened the microphone: first while the browser answers, then holding the stream it opened
-  .variant("live", {
-    handlers: {
-      // Starts once the step that entered live committed, and waits for the browser without holding the lock. It would
-      // start again only if its arguments changed while it waits, and no row of live changes the constraints.
-      openStream: {
-        on: "background",
-        args: (mic) => ({ constraints: mic.constraints }),
-        outcomes: {
-          gotStream: ok<{ stream: DisposableBox<OpenStream> }>(
-            "the browser opened a stream that meets the constraints",
-          ),
-          gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>(
-            "the device could not meet the constraints, so the browser opened its default stream",
-          ),
-          nothingAsked: ignored("the constraints ask for no audio"),
-          // Unlike a refusal inside a step, it refuses nothing: it is a step of its own, and its row says what it
-          // means: the microphone fails.
-          refused: rejected<{ name: string }>("the browser refused"),
-        },
-      },
-
-      // Inside the step, whenever live's stream or `enabled` changed, not on entering live: sets the track's sound.
-      applyEnabled: {
-        on: "update",
-        args: (mic) => ({ stream: mic.stream, enabled: mic.enabled }),
-        outcomes: {
-          applied: ok("the track sends sound as the app wants"),
-          noStream: ignored("the stream has not opened yet; it gets the sound when it lands"),
-          ended: ignored("the track has ended; streamEnded fails the microphone"),
-        },
-      },
-
-      // Called by resetEcho's row, inside its step, with the open stream. While no stream is open, the row ignores
-      // resetEcho.
-      resetCanceller: {
-        on: "call",
-        args: passedByCaller<{ stream: DisposableBox<OpenStream> }>(),
-        outcomes: {
-          reset: ok("the echo canceller forgot the room"),
-          // Refuses resetEcho's step, so nothing changes.
-          noCanceller: rejected("the device has no echo canceller"),
-        },
-      },
-    },
-  })
+  .variant("live")
 
   // the browser refused the microphone, or its track ended; `error` says why
   .variant("failed")
@@ -163,8 +125,6 @@ export const microphoneState = defineState<MicrophoneProps>()
   })
   .build();
 
-const { resetCanceller } = microphoneState.live.handlers;
-
 // off: the app opens it, and may turn the sound off before it does
 defineFlow(microphoneState.off, {
   signals: {
@@ -173,15 +133,19 @@ defineFlow(microphoneState.off, {
   },
 });
 
-// live: the browser answers, then the microphone holds the stream until the app closes it or the track ends
-defineFlow(microphoneState.live, {
+// live: the browser answers, then the microphone holds the stream until the app closes it or the track ends.
+// defineFlow returns live's handler refs, by which microphone.handlers.ts registers them.
+export const microphoneLive = defineFlow(microphoneState.live, {
   signals: {
     close: (mic) => microphoneState.off({ ...mic, ...released }),
     setEnabled: (mic, { enabled }) => ({ ...mic, enabled }),
+    // "resetCanceller" names the call handler live declares below under `handlers`: the engine runs it in this step,
+    // with these arguments. Its ref does not exist yet inside this defineFlow; the name and the arguments are checked
+    // against live's call handlers all the same.
     resetEcho: (mic) =>
       mic.stream === null
         ? StateResult.ignored("the stream has not opened")
-        : StateResult.call(resetCanceller, { stream: mic.stream }),
+        : StateResult.call("resetCanceller", { stream: mic.stream }),
   },
 
   facts: {
@@ -192,12 +156,57 @@ defineFlow(microphoneState.live, {
         : StateResult.ignored("a stream the microphone no longer holds"),
   },
 
-  // openStream's outcomes, each a step of its own
-  outcomes: {
-    gotStream: (mic, { stream }) => ({ ...mic, stream, fallback: false }),
-    gotFallbackStream: (mic, { stream }) => ({ ...mic, stream, fallback: true }),
-    nothingAsked: (mic) => microphoneState.off({ ...mic, ...released }),
-    refused: (mic, { name }) => microphoneState.failed({ ...mic, ...released, error: name }),
+  handlers: {
+    // Starts once the step that entered live committed, and waits for the browser without holding the lock. It would
+    // start again only if its arguments changed while it waits, and no row of live changes the constraints.
+    openStream: {
+      on: "background",
+      args: (mic) => ({ constraints: mic.constraints }),
+      outcomes: {
+        gotStream: ok<{ stream: DisposableBox<OpenStream> }>(
+          "the browser opened a stream that meets the constraints",
+        ).row((mic, { stream }) => ({ ...mic, stream, fallback: false })),
+
+        gotFallbackStream: ok<{ stream: DisposableBox<OpenStream> }>(
+          "the device could not meet the constraints, so the browser opened its default stream",
+        ).row((mic, { stream }) => ({ ...mic, stream, fallback: true })),
+
+        nothingAsked: ignored("the constraints ask for no audio").row((mic) =>
+          microphoneState.off({ ...mic, ...released }),
+        ),
+
+        // Unlike a refusal inside a step, it refuses nothing: it is a step of its own, and its row says what it
+        // means: the microphone fails.
+        refused: rejected<{ name: string }>("the browser refused").row((mic, { name }) =>
+          microphoneState.failed({ ...mic, ...released, error: name }),
+        ),
+      },
+    },
+
+    // Inside the step, whenever live's stream or `enabled` changed, not on entering live: sets the track's sound. It
+    // runs inside a step, so only an ok outcome with data has a row, which puts the data into live; these carry none.
+    applyEnabled: {
+      on: "update",
+      args: (mic) => ({ stream: mic.stream, enabled: mic.enabled }),
+      outcomes: {
+        applied: ok("the track sends sound as the app wants"),
+        noStream: ignored("the stream has not opened yet; it gets the sound when it lands"),
+        ended: ignored("the track has ended; streamEnded fails the microphone"),
+      },
+    },
+
+    // Called by resetEcho's row, inside its step, with the open stream. While no stream is open, the row ignores
+    // resetEcho.
+    resetCanceller: {
+      on: "call",
+      args: passedByCaller<{ stream: DisposableBox<OpenStream> }>(),
+      // A call's outcomes carry no data, so none has a row. noCanceller refuses resetEcho's step, and the microphone
+      // stays as it was.
+      outcomes: {
+        reset: ok("the echo canceller forgot the room"),
+        noCanceller: rejected("the device has no echo canceller"),
+      },
+    },
   },
 });
 

@@ -1,13 +1,13 @@
 /**
  * Three worked examples, each a scenario a test can run: the counter, reducers and three handlers; the player, whose
  * activation waits for the world through a declared transition; and the session, whose media holds a transport and a
- * map of producers as nested states. The definitions sit at module level. Each variant declares its handlers; the
- * driver and the producer also declare the events an application hears. Each run function sets up a new target, plays
- * its signals, and returns the states it ends in. A run reaches the world only through the `world` it is given, and
- * only from a handler. So with every handler stood in by one that does nothing (handlersOff of @state-flow/tools) a
- * run changes nothing outside StateFlow, which packages/tools/src/.tests/examples-simulation.spec.ts checks;
- * packages/core/src/.tests/examples.spec.ts tests the player and the session through their own methods on stand-ins
- * that give the world's answers.
+ * map of producers as nested states. The definitions sit at module level. The counter's flows declare its handlers,
+ * and the player's and the session's variants theirs; the driver and the producer also declare the events an
+ * application hears. Each run function sets up a new target, plays its signals, and returns the states it ends in. A
+ * run reaches the world only through the `world` it is given, and only from a handler. So with every handler stood in
+ * by one that does nothing (handlersOff of @state-flow/tools) a run changes nothing outside StateFlow, which
+ * packages/tools/src/.tests/examples-simulation.spec.ts checks; packages/core/src/.tests/examples.spec.ts tests the
+ * player and the session through their own methods on stand-ins that give the world's answers.
  */
 import {
   applyFlow,
@@ -151,27 +151,8 @@ const second = defineState<{ counter: number; msg: string }>()
   .name("second")
   .signals(signals)
   .variant("initial", { initial: true })
-  // a variant declares its handlers by name: when each runs (`on`), what it is given (`args`, built from the
-  // instance) and what it may answer (`outcomes`)
-  .variant("good", {
-    handlers: {
-      // runs in a step that enters good, before the commit
-      lightOn: { on: "enter", args: () => ({}), outcomes: { lit: ok("the light is on") } },
-      // runs in a step that leaves good, before the commit
-      lightOff: { on: "exit", args: () => ({}), outcomes: { dark: ok("the light is off") } },
-    },
-  })
-  .variant("done", {
-    handlers: {
-      // runs right after a step that entered done committed, so it cannot refuse it; its outcome is not logged and
-      // names what the handler did
-      notifyDone: {
-        on: "commit",
-        args: (s) => ({ counter: s.counter }),
-        outcomes: { told: ok("the application heard it") },
-      },
-    },
-  })
+  .variant("good")
+  .variant("done")
   .stringRepr((v) => `c=${v.counter};m=${v.msg}`)
   .build();
 // A rule of a group of states is a plain function the reducers call. `second` moves on only while `first`
@@ -214,9 +195,11 @@ defineFlow(second.initial, {
   },
 });
 
-// flow can be defined only once
-// it will trigger an error if we try to define it again
-defineFlow(second.good, {
+// A flow can be defined only once: defining it again throws.
+//
+// Besides its rows, good's flow declares its handlers by name: when each runs (`on`), what it is given (`args`, built
+// from the instance) and what it may answer (`outcomes`). It returns their refs, which runCounterExample registers.
+const secondGood = defineFlow(second.good, {
   signals: {
     next(x, p, ctx) {
       const counter = p.incr ? x.counter + 1 : x.counter;
@@ -232,6 +215,26 @@ defineFlow(second.good, {
       return { ...x, msg: "still bad state" };
     },
   },
+
+  handlers: {
+    // runs in a step that enters good, before the commit
+    lightOn: { on: "enter", args: () => ({}), outcomes: { lit: ok("the light is on") } },
+    // runs in a step that leaves good, before the commit
+    lightOff: { on: "exit", args: () => ({}), outcomes: { dark: ok("the light is off") } },
+  },
+});
+
+// done takes no signal: its flow declares only its handler
+const secondDone = defineFlow(second.done, {
+  handlers: {
+    // runs right after a step that entered done committed, so it cannot refuse it; its outcome is only logged, and
+    // names what the handler did
+    notifyDone: {
+      on: "commit",
+      args: (s) => ({ counter: s.counter }),
+      outcomes: { told: ok("the application heard it") },
+    },
+  },
 });
 
 /**
@@ -245,18 +248,18 @@ export async function runCounterExample(world: World): Promise<string[]> {
   const target = { first: { perm: false }, second: { counter: 0, msg: "" } };
 
   // the order of the states is the order their reducers run and their handlers are called in, within each
-  // moment. The callback registers an implementation for each handler the states declare, by its name: it gets the
+  // moment. The callback registers an implementation for each handler the flows declare, by its ref: it gets the
   // arguments its declaration builds and answers one of its outcomes
   applyFlow(target, [first, second] as const, (sm) => {
-    sm.addHandler(second.good.handlers.lightOn, (_args, { answer }) => {
+    sm.addHandler(secondGood.lightOn, (_args, { answer }) => {
       world.light(true);
       return answer.lit();
     });
-    sm.addHandler(second.good.handlers.lightOff, (_args, { answer }) => {
+    sm.addHandler(secondGood.lightOff, (_args, { answer }) => {
       world.light(false);
       return answer.dark();
     });
-    sm.addHandler(second.done.handlers.notifyDone, ({ counter }, { answer }) => {
+    sm.addHandler(secondDone.notifyDone, ({ counter }, { answer }) => {
       world.notify(`counter done at ${counter}`);
       return answer.told();
     });

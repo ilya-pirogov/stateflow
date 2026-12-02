@@ -4,8 +4,8 @@ driverState.active.handlers.fetchManifest: world.fetchManifest
 producer.active.handlers.closeProducer:
 producer.active.handlers.pauseOrResume:
 producer.active.handlers.produce: world.produce
-second.done.handlers.notifyDone: world.notify
-second.good.handlers.lightOff: world.light
-second.good.handlers.lightOn: world.light
+secondDone.notifyDone: world.notify
+secondGood.lightOff: world.light
+secondGood.lightOn: world.light
 transport.open.handlers.closeSocket:
 transport.open.handlers.connect: world.connect

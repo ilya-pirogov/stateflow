@@ -30,7 +30,7 @@ describe("the list of effects", () => {
       .map(({ variant, name }) => `${variant.slice(variant.indexOf(".") + 1)} ${name}`);
     const statics = listed(source)
       // The counter registers its handlers inside its run function, on a target no caller reaches.
-      .filter((line) => !line.startsWith("second."))
+      .filter((line) => !line.startsWith("second"))
       .map((line) => {
         const [, variant, , name] = line.slice(0, line.indexOf(":")).split(".");
         return `${variant} ${name}`;
@@ -49,16 +49,16 @@ describe("the list of effects", () => {
     // The list is read from syntax alone, so the handler a new registration names need not be declared.
     const handler = listedOn(
       microphone.replace(
-        "sm.addHandler(microphoneState.live.handlers.applyEnabled,",
-        "sm.addHandler(microphoneState.failed.handlers.announce, () => browser.announce());\n    sm.addHandler(microphoneState.live.handlers.applyEnabled,",
+        "sm.addHandler(microphoneLive.applyEnabled,",
+        "sm.addHandler(microphoneFailed.announce, () => browser.announce());\n    sm.addHandler(microphoneLive.applyEnabled,",
       ),
     );
     expect([added(before, call), added(call, before)]).toEqual([
-      ["microphoneState.live.handlers.resetCanceller: browser.forgetRoom"],
-      ["microphoneState.live.handlers.resetCanceller:"],
+      ["microphoneLive.resetCanceller: browser.forgetRoom"],
+      ["microphoneLive.resetCanceller:"],
     ]);
     expect([added(before, handler), added(handler, before)]).toEqual([
-      ["microphoneState.failed.handlers.announce: browser.announce"],
+      ["microphoneFailed.announce: browser.announce"],
       [],
     ]);
   });

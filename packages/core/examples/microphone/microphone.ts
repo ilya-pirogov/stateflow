@@ -1,5 +1,5 @@
 import { applyFlow, type InstanceOf, lock, type Result, ResultKind, type Signal, type StateManager } from "../../src";
-import { type AudioConstraints, microphoneSignals, microphoneState } from "./microphone.state";
+import { type AudioConstraints, microphoneLive, microphoneSignals, microphoneState } from "./microphone.state";
 
 /** The app's microphone. */
 export class Microphone {
@@ -29,7 +29,7 @@ export class Microphone {
    */
   async open(constraints: AudioConstraints) {
     const opening = (await this.#send(microphoneSignals.open({ constraints }))).expect(ResultKind.OK);
-    const [opened] = (await opening.done()).outcomesOf(microphoneState.live.handlers.openStream);
+    const [opened] = (await opening.done()).outcomesOf(microphoneLive.openStream);
     if (opened.kind === "error") {
       throw opened.data;
     }
@@ -49,9 +49,7 @@ export class Microphone {
   /** Has the echo canceller forget the room. Resolves to false when there is no open stream or no canceller. */
   async resetEcho(): Promise<boolean> {
     // A call runs inside its step, so its outcome is on the send's result at once.
-    const records = (await this.#send(microphoneSignals.resetEcho())).outcomesOf(
-      microphoneState.live.handlers.resetCanceller,
-    );
+    const records = (await this.#send(microphoneSignals.resetEcho())).outcomesOf(microphoneLive.resetCanceller);
     return records.some(({ name }) => name === "reset");
   }
 

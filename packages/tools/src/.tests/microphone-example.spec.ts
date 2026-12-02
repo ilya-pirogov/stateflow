@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { Microphone } from "../../../core/examples/microphone/microphone";
 import {
   microphoneFacts,
+  microphoneLive,
   microphoneSignals,
   microphoneState,
   type OpenStream,
@@ -17,7 +18,7 @@ import { dummies, recordEvents, standInBox } from "..";
  * the handlers' own test, on a fake browser, does (microphone-example-handlers.spec.ts in core).
  */
 describe("the microphone, on its dummies", () => {
-  const { openStream, applyEnabled, resetCanceller } = microphoneState.live.handlers;
+  const { openStream, applyEnabled, resetCanceller } = microphoneLive;
   const { opened, failed } = microphoneState.events;
 
   it("got a stream: the microphone holds it, the app hears it opened, and closing stops it", async () => {
