@@ -185,6 +185,7 @@ function ignored(): OutcomeSpec<"ignored", undefined>
 function rejected(): OutcomeSpec<"rejected", undefined>
 function rejected<D extends object>(stringRepr?: (data: D) => string): OutcomeSpec<"rejected", D>
 function timedOut(ms: number): TimedOutSpec
+function threw(): ThrewSpec
 function passedByCaller<A extends object>(): PassedByCaller<A>
 
 interface OutcomeSpec<K, D> {
@@ -294,6 +295,14 @@ throws is the handler's Error. A call's arguments are not built: the row that as
     outcome: the failure has kind `timeout`, the outcome's name as `outcome` and `reason`, and the handler's id; the
     handler's record is that outcome, and `done()` resolves Rejected, as for a handler's refusal. A handler late past
     `timeoutMs` ends it as a timeout always has (SF035, no outcome).
+- `threw()`, among a background handler's outcomes, is answered by the engine when the handler's run fails: the
+  implementation throws, its promise rejects, it answers what no factory made (SF053), or its arguments' builder throws.
+  It is of kind rejected and carries `{ error }`, what was thrown. It is taken as the handler's answer would be: a step
+  of its own, decided by its row, which it needs, and by the rows of the states that take it. The run's timedOut is
+  cleared, and `done()` of the send that started the handler gets the threw's record. A failure after the run's signal
+  aborted is dropped. Only the first threw of a handler is answered; the implementation has no factory for it. Among the
+  outcomes of any other handler, where a throw has its own meaning, it does not compile. A background handler that
+  declares none records its failure as `error`, and its node stays as it is. The link below declares one.
 
 Each handler of a variant runs for every node of the target's tree in that variant, in the order its `defineFlow`
 declares them. A name declared on two variants is two handlers; a move between those variants is an exit and an
@@ -312,7 +321,7 @@ interface HandlerRef<Id extends string = string> {
 }
 
 type Answers<R extends HandlerRef> = {
-  // one factory per declared outcome except a timedOut: answer.loaded({ manifest }), answer.noManifest()
+  // one factory per declared outcome except a timedOut and a threw: answer.loaded({ manifest }), answer.noManifest()
 };
 ```
 
@@ -351,6 +360,7 @@ const linkUp = defineFlow(link.up, {
         connected: ok<{ conn: DisposableBox<Connection> }>().row((l, { conn }) => ({ ...l, conn })),
         refused: rejected<{ status: number }>().row((l, { status }) => link.closed({ ...l, reason: `HTTP ${status}` })),
         slow: timedOut(5000).row((l) => link.closed({ ...l, reason: "the server did not answer" })),
+        broke: threw().row((l, { error }) => link.closed({ ...l, reason: String(error) })),
       },
     },
     // Runs in ping's step, with the connection the row passes.
@@ -773,7 +783,7 @@ type Implementation<R extends HandlerRef> = (
   **commit** handler answers either way.
 - At every moment, an answer that no answer factory of the handler made, another handler's outcome included, is an
   Error (SF053) and counts as a throw of that moment: the step is refused, the transition ends in its failed, a
-  background handler's record is `error`, a commit handler's is logged.
+  background handler's `threw()` answers it or its record is `error`, a commit handler's is logged.
 - `signal` is the AbortSignal of the handler's moment. An enter, update or call handler gets the step's, which aborts
   when the step does not commit, whatever kept it from committing; nothing undoes what the handler did, so on the abort
   it releases what it made in that call. Once the step commits the signal never aborts, also in a step into failed. A
@@ -1405,9 +1415,9 @@ declaration gives one. Two records are the engine's, so their kind and their nam
 declaration may name an outcome `error` too, so the kind tells them apart, and `record.kind === "error"` narrows the
 type:
 - `error`: the implementation or its arguments' builder threw, its promise rejected, or it answered what no factory
-  made (`data` is what was thrown); or the engine ended a transition handler's transition without its outcome: the
-  transition's `timeoutMs` or an abort, whatever it answered, or another handler's refusal, a timedOut included, before
-  it answered (`data` is the `TransitionAborted` its signal aborts with).
+  made (`data` is what was thrown), and no `threw()` answered it; or the engine ended a transition handler's
+  transition without its outcome: the transition's `timeoutMs` or an abort, whatever it answered, or another handler's
+  refusal, a timedOut included, before it answered (`data` is the `TransitionAborted` its signal aborts with).
 - `dropped`: a background handler ended unanswered, as its node left the variant, its arguments changed or the flow
   was disposed (`reason` says which).
 
@@ -2363,7 +2373,8 @@ moves by, answered with its sample:
   `<handler id>:(deadline) at <node path>`, taken by moving the clock until the engine ends the call, with no sample;
   each earlier timer of the object runs on the way;
 - each outcome of a background handler that has a row, on its declaration or under a `takes` that names the handler, a
-  timedOut by moving the clock to it; a transition handler's timedOut, among its outcomes above, the same way.
+  timedOut by moving the clock to it, a threw by failing the held call, with no sample; a transition handler's
+  timedOut, among its outcomes above, the same way.
 
 The walk holds the call of each such handler whether its own stand-in left it open or the object's dummies did: an
 object whose build gives it dummies keeps them. A dummy the build scripts answers by its script and gives no move, and
@@ -2429,7 +2440,8 @@ function checkOutcomes(definitions: readonly StateDefinition[], options: { reado
 >
 ```
 
-Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers: each outcome that the
+Lists the declared outcomes that nothing answers, a `timedOut` and a `threw` aside, which the engine answers: each
+outcome that the
 implementation an `implement` call registers does not answer, whatever handler it registers, and each outcome of a
 handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `implement` call
 registers. It builds the TypeScript program of the files `tsconfig` names, test files left out, takes each

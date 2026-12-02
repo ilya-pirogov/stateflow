@@ -20,7 +20,7 @@ import type {
   HandlerRef,
   HandlerSpec,
   KeyContext,
-  NotTimedOut,
+  NotEngineAnswered,
   OutcomeData,
   OutcomeKind,
   OutcomeSpec,
@@ -100,7 +100,7 @@ type Outcomes<O> = { readonly [name: string]: O };
  */
 type FoldOutcome<V> =
   | OutcomeWithRow<"ok", object, FoldPlace<V>, FoldPlace<V>["returns"]>
-  | NotTimedOut<Bare<"ok" | "ignored", undefined> | Bare<"rejected">>;
+  | NotEngineAnswered<Bare<"ok" | "ignored", undefined> | Bare<"rejected">>;
 
 /**
  * The outcomes of a background handler: each is a step of its own, which its row decides as a signal's row does, a
@@ -113,13 +113,13 @@ type StepOutcome<V, Calls extends CallOf> =
   | Bare<"ok" | "ignored", undefined>;
 
 /** The outcomes of an exit handler: it folds nothing, so it answers no data, and may refuse. */
-type ExitOutcome = NotTimedOut<Bare<"ok" | "ignored", undefined> | Bare<"rejected">>;
+type ExitOutcome = NotEngineAnswered<Bare<"ok" | "ignored", undefined> | Bare<"rejected">>;
 
 /** The outcomes of a commit handler: its step has committed, so it neither carries data nor refuses. */
 type CommitOutcome = Bare<"ok" | "ignored", undefined>;
 
 /** The outcomes of a call: they carry no data, so they fold nowhere. */
-type CallOutcome = NotTimedOut<Bare<OutcomeKind, undefined>>;
+type CallOutcome = NotEngineAnswered<Bare<OutcomeKind, undefined>>;
 
 /** An outcome written bare, without a row. */
 type Bare<K extends OutcomeKind, D = unknown> = OutcomeSpec<K, D> & { readonly [ROW]?: never };
@@ -170,12 +170,11 @@ type ReadonlyDeep<A> = A extends ((...args: never[]) => unknown) | (abstract new
     ? { readonly [K in keyof A]: ReadonlyDeep<A[K]> }
     : A;
 
-/** An outcome as its ref declares it: without its row. */
-type Declared<O> = O extends { readonly timeoutMs: number }
-  ? TimedOutSpec
-  : O extends { readonly kind: infer K extends OutcomeKind }
-    ? OutcomeSpec<K, DataOf<O>>
-    : never;
+/** An outcome as its ref declares it: without its row, with the mark of an outcome the engine answers, a timedOut's
+ * `timeoutMs` or a threw's `threw`, which keeps its name out of the implementation's answers (see Answers). */
+type Declared<O> = O extends { readonly kind: infer K extends OutcomeKind }
+  ? OutcomeSpec<K, DataOf<O>> & { readonly [M in Extract<keyof O, "timeoutMs" | "threw">]: O[M] }
+  : never;
 
 /** The declaration the ref of a handler written as `X` carries: its moment, its builder or passedByCaller, and its
  * outcomes without their rows. */

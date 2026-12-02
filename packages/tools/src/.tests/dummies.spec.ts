@@ -14,6 +14,7 @@ import {
   ResultKind,
   rejected,
   StateResult,
+  threw,
 } from "@state-flow/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
@@ -59,11 +60,14 @@ describe("dummies", () => {
       },
       // on entering hot, inside the end step: tells the kitchen
       beep: { on: "enter", args: () => ({}), outcomes: { beeped: ok(), muted: ignored() } },
-      // while hot, with the lock free: waits for the water to cool down
+      // while hot, with the lock free: waits for the water to cool down; a broken thermometer empties the kettle
       cool: {
         on: "background",
         args: (k) => ({ temp: k.temp }),
-        outcomes: { cooled: ok<{ temp: number }>().row((k, { temp }) => kettle.cold({ ...k, temp })) },
+        outcomes: {
+          cooled: ok<{ temp: number }>().row((k, { temp }) => kettle.cold({ ...k, temp })),
+          broken: threw().row((k) => kettle.cold({ ...k, temp: 0 })),
+        },
       },
     },
   });
@@ -227,6 +231,21 @@ describe("dummies", () => {
     expect(ended.outcomesOf(boil)).toMatchObject([{ name: "error", data: thrown }]);
   });
 
+  it("a script of a background handler that throws is a handler that threw: the engine answers its threw", async () => {
+    const k = kettleOn();
+    using world = dummies(k);
+    const thrown = new Error("no thermometer");
+    world.answer(boil, (_args, answer) => answer.boiled({ temp: 100 }));
+    world.answer(cool, () => {
+      throw thrown;
+    });
+
+    const ended = await dispatch(k, signals.boil()).done();
+
+    expect([isIn(k.kettle, "cold"), k.kettle.temp]).toEqual([true, 0]);
+    expect(ended.outcomesOf(cool)).toMatchObject([{ kind: "rejected", name: "broken", data: { error: thrown } }]);
+  });
+
   it("its dispose takes the dummies out, and the target's next send checks again that every handler is set", () => {
     const k = kettleOn();
     {
@@ -282,11 +301,11 @@ describe("dummies", () => {
   });
 
   it("a call the subject resolves through pending gives the walk no move afterwards", async () => {
-    // The 14 steps:
+    // The 16 steps:
     // - the first;
     // - from cold: "switch on" and "boil to 90";
     // - from heating with "switch on" running: "switch on", "boil to 90", boiled, dry and the silence to the deadline;
-    // - from hot at 100 and at 90, with cool open: "switch on", "boil to 90" and cooled.
+    // - from hot at 100 and at 90, with cool open: "switch on", "boil to 90", cooled and broken.
     // Were boil's call still held at 90, its answers would add moves.
     const boilTo90 = (world: Dummies) => world.pending(boil)[0]?.resolve((answer) => answer.boiled({ temp: 90 }));
     expect(
@@ -296,7 +315,7 @@ describe("dummies", () => {
       ),
     ).toMatchObject({
       failure: null,
-      steps: 14,
+      steps: 16,
     });
   });
 

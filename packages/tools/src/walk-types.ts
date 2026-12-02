@@ -28,10 +28,12 @@ type DeclaredOutcome = ReturnType<
 >[number]["variants"][number]["handlers"][number]["outcomes"][number];
 
 /** An outcome the walk answers a waiting handler with, as listStates lists it: its kind, whether its declaration
- * carries a row, and a timedOut's deadline. Also the walk's own entry for a transition's deadline (see deadline in
- * walk.ts), which is no declared outcome, so it has no kind and no row. The walk reads whether `timeoutMs` is there,
- * and from `kind` and `row` whether the outcome carries data (see carriesData in held-calls.ts). */
-export type ListedOutcome = { name: string; timeoutMs?: number } & Partial<Pick<DeclaredOutcome, "kind" | "row">>;
+ * carries a row, a timedOut's deadline and a threw's mark. Also the walk's own entry for a transition's deadline (see
+ * deadline in walk.ts), which is no declared outcome, so it has no kind and no row. The walk reads whether `timeoutMs`
+ * or `threw` is there, and from `kind` and `row` whether the outcome carries data (see carriesData in held-calls.ts). */
+export type ListedOutcome = { name: string; timeoutMs?: number } & Partial<
+  Pick<DeclaredOutcome, "kind" | "row" | "threw">
+>;
 
 /** A move that answers the held call whose key is `answers` (see heldCallKey) with `outcome`. */
 export type Answer = { answers: string; outcome: ListedOutcome };
@@ -49,8 +51,8 @@ export type Move<T> = WalkAction<T> | Answer;
  * carriesData in held-calls.ts), and answers the others with none. Handlers that declare one name with different data
  * share its sample, so it must fit each of them.
  *
- * None is needed for a fact an action is named after, nor for a timedOut: the walk advances the clock to it. The walk
- * refuses to start while one is missing. It checks them before its first build, so it cannot tell which handlers the
+ * None is needed for a fact an action is named after, a timedOut or a threw: the walk moves the clock to a timedOut
+ * and fails the held call of a threw. The walk refuses to start while one is missing. It checks them before its first build, so it cannot tell which handlers the
  * build's dummies script: their outcomes need samples too. A fact the definitions declare (defineFact) needs no
  * action: the walk sends it with its sample.
  */

@@ -18,6 +18,7 @@ import {
   type InstanceOf,
   ignored,
   lock,
+  type OutcomeData,
   ok,
   type ReducerReturn,
   type Result,
@@ -30,6 +31,7 @@ import {
   settled,
   stateVar,
   TransitionAborted,
+  threw,
   timedOut,
 } from "..";
 import errorCodes from "../error-codes.json";
@@ -1338,6 +1340,249 @@ describe("a background handler, which does not hold the lock", () => {
         }
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("threw", () => {
+    /**
+     * A door whose open enters opening, whose background handler swing answers swung, or the engine jammed with what it
+     * threw, or tooSlow after `bound` ms. jammed moves the door to stuck, or keeps it opening when `jammedTo` says so;
+     * alsoJammed, a second threw, moves it to shut. Its builder throws `builderThrows` when that is set.
+     */
+    function defineDoor({
+      bound = 60_000,
+      builderThrows,
+      jammedTo = "stuck",
+    }: {
+      bound?: number;
+      builderThrows?: Error;
+      jammedTo?: "stuck" | "opening";
+    } = {}) {
+      const door = defineState<{ error: unknown }>()
+        .name("door")
+        .signals({ open, close })
+        .variant("shut", { initial: true })
+        .variant("opening")
+        .variant("open")
+        .variant("stuck")
+        .build();
+      defineFlow(door.shut, { signals: { open: (d) => door.opening(d) } });
+      const { swing } = defineFlow(door.opening, {
+        signals: { close: (d) => door.shut(d) },
+        handlers: {
+          swing: {
+            on: "background",
+            args: () => {
+              if (builderThrows !== undefined) {
+                throw builderThrows;
+              }
+              return {};
+            },
+            outcomes: {
+              swung: ok().row((d) => door.open(d)),
+              jammed: threw().row((d, { error }) =>
+                jammedTo === "stuck" ? door.stuck({ ...d, error }) : { ...d, error },
+              ),
+              alsoJammed: threw().row((d) => door.shut(d)),
+              tooSlow: timedOut(bound).row((d) => door.shut(d)),
+            },
+          },
+        },
+      });
+      defineFlow(door.open, {});
+      defineFlow(door.stuck, {});
+      return { door, swing };
+    }
+
+    /** A target of a door whose swing is `implementation`, and the entries it logs. */
+    function applyDoor({ door, swing }: ReturnType<typeof defineDoor>, implementation: Implementation<typeof swing>) {
+      const entries: StateFlowLogEntry[] = [];
+      const target = { door: { error: null as unknown } };
+      applyFlow(target, [door], (sm) => sm.implement(swing, implementation), {
+        logHandlers: [(entry) => entries.push(entry)],
+      });
+      return { target, entries };
+    }
+
+    it("a run that fails gets its threw from the engine: the row moves the node with { error }, done() records the threw, and the answer's entry is logged; whether the implementation throws at once, its promise rejects, it answers a value no answer factory made (SF053), or its builder throws", async () => {
+      const thrown = new Error("hinge broke");
+      const cases = {
+        "throws at once": {
+          door: defineDoor(),
+          implementation: () => {
+            throw thrown;
+          },
+        },
+        rejects: {
+          door: defineDoor(),
+          implementation: async () => {
+            throw thrown;
+          },
+        },
+        "answers no factory's value": { door: defineDoor(), implementation: () => ({ kind: "ok", name: "swung" }) },
+        "its builder throws": {
+          door: defineDoor({ builderThrows: thrown }),
+          implementation: () => {
+            throw new Error("not called");
+          },
+        },
+      };
+      for (const [name, { door, implementation }] of Object.entries(cases)) {
+        // Untyped on purpose: the third answers a value no answer factory made, which only a cast lets through.
+        const { target, entries } = applyDoor(door, implementation as unknown as Implementation<typeof door.swing>);
+
+        const done = await dispatch(target, open()).done();
+        await tick();
+
+        const error = name === "answers no factory's value" ? expect.objectContaining({ code: "SF053" }) : thrown;
+        expect(String(stateVar(target.door)), name).toBe("door.stuck");
+        expect(target.door.error, name).toEqual(error);
+        expect(done.kind, name).toBe(ResultKind.OK);
+        expect(done.outcomesOf(door.swing), name).toEqual([
+          {
+            handler: "door.opening.swing",
+            path: "door",
+            kind: "rejected",
+            name: "jammed",
+            reason: undefined,
+            data: { error },
+          },
+        ]);
+        expect(
+          entries.map((entry) => entry.signal),
+          name,
+        ).toEqual([String(open()), expect.stringMatching(/^door\.opening\.swing:jammed\{/)]);
+      }
+    });
+
+    it("beside a timedOut, a throw answers threw and clears the bound: with the node still in the variant, moving the clock past it answers nothing more", async () => {
+      vi.useFakeTimers();
+      try {
+        const door = defineDoor({ bound: 50, jammedTo: "opening" });
+        const { calls, implementation } = controlled<typeof door.swing>();
+        const { target, entries } = applyDoor(door, implementation);
+        const thrown = new Error("hinge broke");
+        const opened = dispatch(target, open());
+
+        await vi.advanceTimersByTimeAsync(10);
+        calls[0].fail(thrown);
+        await opened.done();
+        const logged = entries.length;
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(Object.keys(calls[0].tools.answer)).toEqual(["swung"]);
+        expect(String(stateVar(target.door))).toBe("door.opening");
+        expect(target.door.error).toBe(thrown);
+        expect(entries).toHaveLength(logged);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a throw after the node left the variant is dropped: no step runs, and done() keeps its dropped record", async () => {
+      const door = defineDoor();
+      const { calls, implementation } = controlled<typeof door.swing>();
+      const { target, entries } = applyDoor(door, implementation);
+      const opened = dispatch(target, open());
+
+      dispatch(target, close());
+      calls[0].fail(new Error("hinge broke"));
+      const done = await opened.done();
+      await tick();
+
+      expect(String(stateVar(target.door))).toBe("door.shut");
+      expect(done.outcomesOf(door.swing)).toMatchObject([{ kind: "dropped" }]);
+      expect(entries.map((entry) => entry.signal)).toEqual([String(open()), String(close())]);
+    });
+
+    it("its data is typed { error: unknown }", () => {
+      const { swing } = defineDoor();
+      expectTypeOf<OutcomeData<typeof swing, "jammed">>().toEqualTypeOf<{ error: unknown }>();
+    });
+
+    describe("a run that fails at once, on a handler that declares no threw, ends there: the step sent next finds it ended", () => {
+      /**
+       * A door whose swing declares tooSlow after 10 ms and no threw, and whose arguments are its label; relabel keeps it
+       * opening with another label. The swing's builder throws when `where` is "builder", else its implementation
+       * throws. `ran` lists the builder's and the implementation's runs.
+       */
+      function failingDoor(where: "builder" | "implementation") {
+        const door = defineState<{ label: string }>()
+          .name("door")
+          .signals({ open, close, relabel })
+          .variant("shut", { initial: true })
+          .variant("opening")
+          .variant("open")
+          .build();
+        defineFlow(door.shut, { signals: { open: (d) => door.opening(d) } });
+        const { swing } = defineFlow(door.opening, {
+          signals: { close: (d) => door.shut(d), relabel: (d, { label }) => ({ ...d, label }) },
+          handlers: {
+            swing: {
+              on: "background",
+              args: ({ label }) => {
+                ran.push("builder");
+                if (where === "builder") {
+                  throw new Error("no hinge");
+                }
+                return { label };
+              },
+              outcomes: { swung: ok().row((d) => door.open(d)), tooSlow: timedOut(10).row((d) => door.shut(d)) },
+            },
+          },
+        });
+        defineFlow(door.open, {});
+        const ran: string[] = [];
+        const target = { door: { label: "front" } };
+        applyFlow(target, [door], (sm) =>
+          sm.implement(swing, () => {
+            ran.push("implementation");
+            throw new Error("no hinge");
+          }),
+        );
+        return { target, swing, ran };
+      }
+
+      for (const where of ["implementation", "builder"] as const) {
+        it(`its ${where} throws, and the node leaves the variant: done() records the error`, async () => {
+          const { target, swing } = failingDoor(where);
+          const opened = dispatch(target, open());
+          dispatch(target, close());
+
+          const done = await opened.done();
+
+          expect(done.outcomesOf(swing)).toMatchObject([{ kind: "error" }]);
+        });
+
+        it(`its ${where} throws, and a step changes its arguments: it does not start again`, async () => {
+          const { target, swing, ran } = failingDoor(where);
+          const opened = dispatch(target, open());
+          dispatch(target, relabel({ label: "back" }));
+
+          const done = await opened.done();
+          await tick();
+
+          expect(ran).toEqual(where === "builder" ? ["builder"] : ["builder", "implementation"]);
+          expect(done.outcomesOf(swing)).toMatchObject([{ kind: "error" }]);
+        });
+
+        it(`its ${where} throws, and the clock moves past its timedOut: nothing answers`, async () => {
+          vi.useFakeTimers();
+          try {
+            const { target, swing } = failingDoor(where);
+            const opened = dispatch(target, open());
+            vi.advanceTimersByTime(20);
+
+            const done = await opened.done();
+
+            expect(String(stateVar(target.door))).toBe("door.opening");
+            expect(done.outcomesOf(swing)).toMatchObject([{ kind: "error" }]);
+          } finally {
+            vi.useRealTimers();
+          }
+        });
       }
     });
   });

@@ -187,7 +187,12 @@ async function sendSteps(
       // The outcome is declared: a record that names one its handler does not declare was refused before the build.
       const deadline = deadlines.get(step.signal);
       if (call !== undefined && deadline === undefined) {
-        call.settle((call.answer[outcome as string] as Factories[string])(data));
+        // An outcome without a factory is a threw: a timedOut is taken below, and a name the handler does not declare
+        // was refused before the build. The call rejects with what the record kept of the thrown value, and the engine
+        // answers the threw again.
+        call.settle(
+          (call.answer[outcome as string] ?? (() => Promise.reject((data as { error: unknown }).error)))(data),
+        );
       } else if (call !== undefined) {
         // A timedOut, which its declaration tells by its deadline: the engine answers it on the background handler's
         // own timer and aborts its signal then, which the clock reaches as it moves from one timer to the next.

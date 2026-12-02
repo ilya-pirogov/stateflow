@@ -28,7 +28,7 @@ import { declaredTree } from "./tree";
  *   rows for; its declared handlers; and `takes`: one per ref an entry of its `takes` lists, the handler's id with the
  *   outcomes taken.
  * - Per handler: its name, its id, its moment, and its outcomes' names, kinds and whether each carries a row (`row`); a
- *   timedOut's with `timeoutMs`.
+ *   timedOut's with `timeoutMs`, a threw's with `threw: true`.
  *
  * Everything comes in the order it was declared. Variants come as JavaScript orders an object's keys, integer names
  * first. Transitions are not listed: they exist only as what a row returns.
@@ -54,9 +54,10 @@ export function listStates(states: readonly AnyDefinition[]) {
         outcomes: Object.entries(spec.outcomes).map(([outcome, declared]) => ({
           name: outcome,
           kind: declared.kind,
-          // Only a timedOut's spec has the key, which its type here does not say, hence the cast. An entry of another
-          // outcome has no key, rather than one set to undefined.
+          // Only a timedOut's spec has `timeoutMs`, which its type here does not say, hence the cast, and only a threw's
+          // has `threw`. An entry of another outcome has no such key, rather than one set to undefined.
           ...("timeoutMs" in declared && { timeoutMs: (declared as TimedOutSpec).timeoutMs }),
+          ...("threw" in declared && { threw: true }),
           row: rowOf(declared) !== undefined,
         })),
       })),

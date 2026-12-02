@@ -257,15 +257,17 @@ The record of the refusal is on the result its `done()` resolves to.
 
 ## A Throw
 
-A throw is no outcome, so no row takes it, and what it does follows the moment:
+A throw is no outcome, so no row takes it unless a background handler declares `threw()` (see
+[Declared handlers](/docs/api-reference#declared-handlers)), and what it does follows the moment:
 
 - **Inside a step** (`enter`, `update`, `exit`, `call`, an arguments builder): the step is refused as by a rejected
   outcome, and the result is an Error; the failed's `failure` row gets kind `error`, with the Error.
 - **A transition handler's**: the transition ends at its failed, as the report above shows.
 - **A commit handler's**: logged as its result; the step it follows committed already.
-- **A background handler's**: no step runs and the node stays where it is; the `done()` of the send that started it
-  gets a record of kind `error`, whose data is what was thrown. Something else must move the node: a signal, a fact,
-  or leaving the variant.
+- **A background handler's**: answered by its `threw()` when it declares one (see
+  [Declared handlers](/docs/api-reference#declared-handlers)); otherwise no step runs and the node stays where it is; the
+  `done()` of the send that started it gets a record of kind `error`, whose data is what was thrown. Something else
+  must move the node: a signal, a fact, or leaving the variant.
 
 ```typescript
 const throwing = newLink(clock);

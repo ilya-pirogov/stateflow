@@ -137,10 +137,10 @@ function carriesData({ kind, row }: ListedOutcome): boolean {
 
 /**
  * Takes an answer move: answers its held call with its outcome, with the outcome's sample when it carries data (see
- * carriesData, inertPayload). The engine answers a timedOut itself, on the handler's own timer, and ends a call of a
- * transition handler that declares none at the transition's deadline. So for either, it advances `clock` from one
- * timer to the next until the engine has ended the call. Each earlier timer of the object runs on the way, another
- * handler's deadline included.
+ * carriesData, inertPayload). For a threw it rejects the call, and the engine answers the threw. The engine answers a
+ * timedOut itself, on the handler's own timer, and ends a call of a transition handler that declares none at the
+ * transition's deadline. So for either, it advances `clock` from one timer to the next until the engine has ended the
+ * call. Each earlier timer of the object runs on the way, another handler's deadline included.
  */
 export async function answerHeld(
   { answers, outcome }: Answer,
@@ -151,6 +151,10 @@ export async function answerHeld(
   // A cast: a move names a call open where the move was taken, and the same moves from the same start leave the same
   // calls open. Answered or aborted, the call leaves `held` by itself (see holdCall).
   const call = held.get(answers) as WalkCall;
+  if (outcome.threw) {
+    call.settle(Promise.reject(new Error(`the walk failed ${call.handler}'s call`)));
+    return;
+  }
   if (outcome.timeoutMs === undefined) {
     const data = carriesData(outcome) ? inertPayload(samples?.outcomes[outcome.name]) : undefined;
     // A cast: a move answers with an outcome its call's handler declares, so the call has that factory.

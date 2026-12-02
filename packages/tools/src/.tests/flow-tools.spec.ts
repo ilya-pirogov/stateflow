@@ -22,6 +22,7 @@ import {
   ok,
   ResultKind,
   StateResult,
+  threw,
   timedOut,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
@@ -128,7 +129,11 @@ describe("the flow report", () => {
         warm: {
           on: "background",
           args: () => ({}),
-          outcomes: { lit: ok().row((s) => lamp.off(s)), cold: timedOut(1000).row((s) => lamp.off(s)) },
+          outcomes: {
+            lit: ok().row((s) => lamp.off(s)),
+            cold: timedOut(1000).row((s) => lamp.off(s)),
+            fused: threw().row((s) => lamp.off(s)),
+          },
         },
       },
     });
@@ -146,10 +151,12 @@ describe("the flow report", () => {
         "lamp.warming handler glow enter",
         "lamp.warming handler warm background",
         "lamp.warming reducer lamp.warming.warm:cold",
+        "lamp.warming reducer lamp.warming.warm:fused",
         "lamp.warming reducer lamp.warming.warm:lit",
         "lamp.warming.glow outcome dim ignored",
         "lamp.warming.glow outcome glowing ok",
         "lamp.warming.warm outcome cold rejected timedOut 1000",
+        "lamp.warming.warm outcome fused rejected",
         "lamp.warming.warm outcome lit ok",
         "",
       ].join("\n"),

@@ -229,7 +229,7 @@ handler has no implementation, naming each one missing.
 | `call` | inside the step of a row that answered `StateResult.call` | inside the step | refuses the step | the step commits, as with ok; no row takes it |
 | `commit` | right after a step that entered the variant committed | inside the step, after its commit | cannot refuse: only `ok` or `ignored`; a throw is logged | logged |
 | `transition` | as the work of a declared transition into the variant (`async: true`), after its temp committed | held until the transition ends: the holder's sends queue | ends the transition at its failed | the transition ends at its next, as with ok; no row takes it |
-| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw changes nothing | a step of its own, which its row decides; with no row it changes nothing |
+| `background` | once a step that entered the variant committed | free: the node keeps taking messages | a rejected outcome is a step of its own, which its row decides; a throw is answered by its `threw()` or changes nothing (see [Declared handlers](/docs/api-reference#declared-handlers)) | a step of its own, which its row decides; with no row it changes nothing |
 
 - **Entering a variant is no update.** The round that enters a variant at a node runs its enter handlers there, not
   its update ones.
@@ -251,7 +251,7 @@ handler has no implementation, naming each one missing.
 - **A refusal carries data.** A rejected outcome declared with data, such as `tooLong`, hands it to the failed step,
   whose `failure` row decides from it (see [Refusals](/docs/refusals)).
 - **Two records are the engine's.** Beside the declared outcomes, a result may hold a record of kind `error`, a
-  handler that threw or answered what no factory made, or a transition handler whose transition a timeout, an abort or
+  handler that threw or answered what no factory made and declares no `threw()`, or a transition handler whose transition a timeout, an abort or
   another handler's refusal ended first; and of kind `dropped`, a background handler that ended unanswered because its
   node left the variant, its arguments changed or the flow was disposed (`reason` says which).
 

@@ -60,10 +60,11 @@ export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> e
    *   definitions its ctx reads, and what the row may return (see RowPlace). So the row's parameters need no
    *   annotation.
    * - `R` is what the row returns, kept so that defineFlow checks a call it asks for against the calls it declares.
+   * - The copy keeps the mark of an outcome the engine answers, a timedOut's `timeoutMs` or a threw's `threw`.
    */
   row<P extends RowPlace, R extends P["returns"]>(
     row: (state: P["state"], data: D, ctx: ReducerContext<P["defs"]>) => R,
-  ): OutcomeWithRow<K, D, P, R>;
+  ): OutcomeWithRow<K, D, P, R> & Pick<this, Extract<keyof this, "timeoutMs" | "threw">>;
 }
 
 /**
@@ -136,12 +137,9 @@ export function rejected(stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"r
 }
 
 /** A refusal of a background or transition handler that the engine answers in the implementation's place (see
- * {@link timedOut}). Its row keeps its `timeoutMs`. */
+ * {@link timedOut}). */
 export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
   readonly timeoutMs: number;
-  row<P extends RowPlace, R extends P["returns"]>(
-    row: (state: P["state"], data: undefined, ctx: ReducerContext<P["defs"]>) => R,
-  ): OutcomeWithRow<"rejected", undefined, P, R> & { readonly timeoutMs: number };
 }
 
 /**
@@ -158,6 +156,34 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
 export function timedOut(ms: number): TimedOutSpec {
   checkTimeout("timedOut", ms);
   return declaration<TimedOutSpec>({ kind: "rejected", timeoutMs: ms });
+}
+
+/** A refusal of a background handler that the engine answers in the implementation's place (see {@link threw}). */
+export interface ThrewSpec extends OutcomeSpec<"rejected", { error: unknown }> {
+  readonly threw: true;
+}
+
+/**
+ * An outcome of kind rejected that the engine answers for a background handler whose run failed: the implementation or
+ * its arguments' builder threw, its promise rejected, or it answered a value no answer factory made (SF053). Its data
+ * is `{ error }`, what was thrown. Its step runs as the handler's answer would (startBackgroundRun in background.ts).
+ * - Only a background handler declares it.
+ * - Of several, only the first declared is answered. No implementation has a factory for one.
+ */
+export function threw(): ThrewSpec {
+  return declaration<ThrewSpec>({ kind: "rejected", threw: true });
+}
+
+/**
+ * @internal The outcome the engine answers for the handler `id`, whose outcomes are `outcomes`, when its run failed
+ * with `error`: the first threw `outcomes` declare, with `{ error }` and no commit delegates (see {@link threw}).
+ * Undefined when they declare none.
+ */
+export function threwOf(id: string, outcomes: HandlerSpec["outcomes"], error: unknown): Outcome | undefined {
+  const name = Object.keys(outcomes).find((key) => "threw" in outcomes[key]);
+  return name === undefined
+    ? undefined
+    : outcome({ handler: id, name, kind: "rejected", data: { error }, reason: undefined }, []);
 }
 
 /**
@@ -188,7 +214,7 @@ export function timedOutOf(id: string, outcomes: HandlerSpec["outcomes"]): { ms:
 interface EnterSpec {
   readonly on: "enter";
   readonly args: (state: any, ctx: ReducerContext) => object;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+  readonly outcomes: Readonly<Record<string, NotEngineAnswered<OutcomeSpec>>>;
 }
 
 /**
@@ -210,7 +236,7 @@ interface EnterSpec {
 export interface UpdateSpec {
   readonly on: "update";
   readonly args: (state: any, ctx: ReducerContext) => object;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
+  readonly outcomes: Readonly<Record<string, NotEngineAnswered<OutcomeSpec>>>;
 }
 
 /**
@@ -225,7 +251,7 @@ export interface UpdateSpec {
 interface ExitSpec {
   readonly on: "exit";
   readonly args: (state: any, ctx: ReducerContext) => object;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<Plain | OutcomeSpec<"rejected">>>>;
+  readonly outcomes: Readonly<Record<string, NotEngineAnswered<Plain | OutcomeSpec<"rejected">>>>;
 }
 
 /**
@@ -273,8 +299,8 @@ interface TransitionSpec {
  * - Its answer, at once or by a promise, is a step of its own, decided by the row the outcome's declaration carries
  *   and the rows under `takes` that name the handler (see defineFlow). The `done()` of the send that started it waits
  *   for that step.
- * - A throw of it or of its builder, or a rejection, is recorded as its `error` (see OutcomeRecord) and changes
- *   nothing.
+ * - A throw of it or of its builder, or a rejection, is answered by its declared `threw()`; without one it is recorded
+ *   as its `error` (see OutcomeRecord) and changes nothing.
  * - Its signal aborts, with a TransitionAborted whose kind says why, on leaving the variant, a restart, disposeFlow,
  *   and the engine answering its declared `timedOut(ms)`. No step takes its answer after that.
  * - An answer that was waiting for its turn under the lock when its run ended is Ignored (SF095, dispatchAnswer in
@@ -296,8 +322,9 @@ export interface KeyContext {
 /** An outcome that carries no data and does not refuse: all a commit handler may answer. */
 type Plain = OutcomeSpec<"ok" | "ignored", undefined>;
 
-/** The outcome `O`, except a timedOut, which the engine answers for a background or transition handler only. */
-export type NotTimedOut<O extends OutcomeSpec> = O & { readonly timeoutMs?: never };
+/** The outcome `O`, except those the engine answers: a timedOut, for a background or transition handler only, and a
+ * threw, for a background handler only. */
+export type NotEngineAnswered<O extends OutcomeSpec> = O & { readonly timeoutMs?: never; readonly threw?: never };
 
 // Type-only key: no object holds it at run time.
 declare const BY_CALLER: unique symbol;
@@ -325,7 +352,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 export interface CallSpec {
   readonly on: "call";
   readonly args: PassedByCaller<object>;
-  readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec<OutcomeKind, undefined>>>>;
+  readonly outcomes: Readonly<Record<string, NotEngineAnswered<OutcomeSpec<OutcomeKind, undefined>>>>;
 }
 
 /** A handler a variant declares: one member per {@link Moment}, each stating when it runs and what its outcomes do. */
@@ -397,14 +424,15 @@ export interface DelegatingOutcome<Id extends string = string, Name extends stri
   onCommit(...delegates: Array<() => void>): DelegatingOutcome<Id, Name>;
 }
 
-/** The names of the outcomes `O` that an implementation answers: all except a timedOut, which the engine answers. */
-type AnsweredNames<O> = { [N in keyof O]: O[N] extends TimedOutSpec ? never : N }[keyof O] & string;
+/** The names of the outcomes `O` that an implementation answers: all except a timedOut and a threw, which the engine
+ * answers. */
+type AnsweredNames<O> = { [N in keyof O]: O[N] extends TimedOutSpec | ThrewSpec ? never : N }[keyof O] & string;
 
 /** Any outcome an implementation of the declared handler `R` may answer. */
 export type AnswerOf<R> = Outcome<IdOf<R>, AnsweredNames<OutcomesOf<R>>>;
 
 /**
- * The factories by which an implementation of `R` answers, one per declared outcome except a timedOut:
+ * The factories by which an implementation of `R` answers, one per declared outcome except a timedOut and a threw:
  * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. A factory takes the
  * outcome's reason (see OutcomeSpec.stringRepr).
  */
@@ -426,7 +454,7 @@ type AnswerMade<R, N extends string> =
     : Outcome<IdOf<R>, N>;
 
 /** @internal The answer factories of the handler `id`, whose declared outcomes are `outcomes`: one per outcome, except
- * a timedOut, which the engine answers (see {@link Answers}). */
+ * a timedOut and a threw, which the engine answers (see {@link Answers}). */
 export function answersOf(
   id: string,
   outcomes: HandlerSpec["outcomes"],
@@ -434,7 +462,7 @@ export function answersOf(
   return Object.freeze(
     Object.fromEntries(
       Object.entries(outcomes)
-        .filter(([, spec]) => !("timeoutMs" in spec))
+        .filter(([, spec]) => !("timeoutMs" in spec || "threw" in spec))
         .map(([name, { kind, stringRepr }]) => [
           name,
           (data?: unknown) => {
@@ -506,7 +534,8 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
  * outcome's fields (see OutcomeSpec.stringRepr for its reason). Two records are the engine's: their name and kind are
  * both `error`, or both `dropped`. No declaration has those kinds, so test the kind, not the name: a declaration may
  * give an outcome either name.
- * - `error`: the implementation or its arguments' builder threw or its promise rejected (`data` is what was thrown), or
+ * - `error`: the implementation or its arguments' builder threw or its promise rejected (`data` is what was thrown) and
+ *   no `threw()` answered it, or
  *   the engine ended a transition handler's transition without its outcome: a timeout or an abort, whatever it
  *   answered, or another handler's refusal before it answered (`data` is the TransitionAborted its signal aborts with).
  * - `dropped`: a background handler ended unanswered, as its node left the variant, its arguments changed or the flow

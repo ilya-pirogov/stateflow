@@ -11,6 +11,7 @@ import {
   ok,
   rejected,
   type StateManager,
+  threw,
   timedOut,
 } from "../..";
 
@@ -136,6 +137,23 @@ sm.implement(doorOpening.swing, async (_args, { answer }) => answer.tooSlow()); 
 // A timedOut refuses, so its row is required.
 defineFlow(door.opening, {
   handlers: { swing: { on: "background", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } }, // EXPECT ERROR
+});
+
+// The engine answers a threw for a background handler whose run failed: with its row it compiles, and no
+// implementation has a factory for it.
+const doorJammed = defineFlow(door.opening, {
+  handlers: {
+    swing: {
+      on: "background",
+      args: () => ({}),
+      outcomes: { jammed: threw().row((d, { error }) => door.shut({ n: error ? 1 : 0 })) },
+    },
+  },
+});
+sm.implement(doorJammed.swing, async (_args, { answer }) => answer.jammed()); // EXPECT ERROR
+// A threw refuses with data, so its row is required.
+defineFlow(door.opening, {
+  handlers: { swing: { on: "background", args: () => ({}), outcomes: { swung: ok(), jammed: threw() } } }, // EXPECT ERROR
 });
 
 // A background handler's builder gets the node's instance and its key: it reads no other state, nor the parent.

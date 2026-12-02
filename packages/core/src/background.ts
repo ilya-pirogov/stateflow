@@ -23,6 +23,7 @@ import {
   type noOutcome,
   type Outcome,
   type OutcomeRecord,
+  threwOf,
   timedOutOf,
 } from "./outcomes";
 import { prepareDispatch, type Step } from "./plan";
@@ -151,7 +152,8 @@ function nodeArgs(spec: BackgroundSpec, instance: StateInstance, call: HandlerCa
  * - The implementation gets the background run's signal and the arguments its builder makes from the node's committed
  *   instance (see nodeArgs).
  * - Its answer goes to onBackgroundRunAnswered.
- * - A throw, a rejection, or an answer that no answer factory made (SF053) goes to onBackgroundRunFailed.
+ * - A throw of it or of its builder, a rejection, or an answer that no answer factory made (SF053) is a failure. It
+ *   goes to onBackgroundRunAnswered as the first threw its outcomes declare, else to onBackgroundRunFailed.
  * - The first timedOut its outcomes declare sets the background run's timer on the flow's timers, once the
  *   implementation returned (see onBackgroundRunTimedOut).
  */
@@ -179,8 +181,14 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
       isNoOutcome(value) ? value : checkedOutcome(value, ref.id),
     );
   } catch (error) {
-    onBackgroundRunFailed(meta, backgroundRun, error);
-    return;
+    // The implementation or its builder threw at once.
+    const threw = threwOf(ref.id, spec.outcomes, error);
+    if (threw === undefined) {
+      onBackgroundRunFailed(meta, backgroundRun, error);
+      return;
+    }
+    // The threw is taken as an answer of the implementation would be: after the step that is committing now.
+    answered = Promise.resolve(threw);
   }
   const timedOut = timedOutOf(ref.id, spec.outcomes);
   if (timedOut !== undefined) {
@@ -191,12 +199,18 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
   }
   answered.then(
     (outcome) => onBackgroundRunAnswered(target, meta, backgroundRun, outcome),
-    (error: unknown) => onBackgroundRunFailed(meta, backgroundRun, error),
+    (error: unknown) => {
+      const threw = threwOf(ref.id, spec.outcomes, error);
+      return threw === undefined
+        ? onBackgroundRunFailed(meta, backgroundRun, error)
+        : onBackgroundRunAnswered(target, meta, backgroundRun, threw);
+    },
   );
 }
 
 /**
- * A background run answered: takes `outcome`, the answer of `backgroundRun`.
+ * A background run answered: takes `outcome`, the answer of `backgroundRun`, or the first threw its handler declares
+ * when the run failed (see startBackgroundRun).
  * - After the background run's signal aborted (it ended, or its timedOut answered), the answer is dropped and its
  *   DisposableBoxes are disposed.
  * - {@link noOutcome} ends the background run with no step and no record.
@@ -346,9 +360,9 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
 }
 
 /**
- * A background run failed: takes `error`, what `backgroundRun` threw or rejected with. No step runs and the node stays
- * as it is. The done() of the send that started the background run gets a record of kind error. Does nothing once the
- * background run's signal aborted: it ended, or its timedOut answered.
+ * A background run whose handler declares no threw failed: takes `error`, what `backgroundRun` threw or rejected with.
+ * No step runs and the node stays as it is. The done() of the send that started the background run gets a record of
+ * kind error. Does nothing once the background run's signal aborted: it ended, or its timedOut answered.
  */
 function onBackgroundRunFailed(meta: StateFlowMeta, backgroundRun: BackgroundRun, error: unknown): void {
   if (backgroundRun.controller.signal.aborted) {

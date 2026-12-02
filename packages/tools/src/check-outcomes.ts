@@ -63,8 +63,8 @@ const handlerIdAt = 0;
 const declarationAt = 1;
 
 /**
- * Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers, and the registrations
- * it cannot read. Each finding says its `kind`:
+ * Lists the declared outcomes that nothing answers, a `timedOut` and a `threw` aside, which the engine answers, and the
+ * registrations it cannot read. Each finding says its `kind`:
  * - `unanswered`: an outcome that the implementation an `implement` call registers does not answer, whatever handler
  *   it registers;
  * - `unanswered` with `registered` empty: an outcome of a handler of `definitions`, or of the definitions they hold at
@@ -98,12 +98,16 @@ export function checkOutcomes(
   }
 
   /**
-   * Whether `outcome`, a property of a declaration's `outcomes`, is a `timedOut`: the engine answers one itself, at its
-   * deadline, so no implementation answers it. It is recognized by its `timeoutMs`, which the engine's `TimedOutSpec`
-   * declares (outcomes.ts).
+   * Whether `outcome`, a property of a declaration's `outcomes`, is a `timedOut` or a `threw`: the engine answers one
+   * itself, at its deadline or on the run's failure, so no implementation answers it. It is recognized by its mark,
+   * `timeoutMs` or `threw`, which the engine's `TimedOutSpec` and `ThrewSpec` declare (outcomes.ts).
    */
-  function isTimedOut(outcome: ts.Symbol): boolean {
-    return checker.getPropertyOfType(checker.getTypeOfSymbol(outcome), "timeoutMs") !== undefined;
+  function isEngineAnswered(outcome: ts.Symbol): boolean {
+    const type = checker.getTypeOfSymbol(outcome);
+    return (
+      checker.getPropertyOfType(type, "timeoutMs") !== undefined ||
+      checker.getPropertyOfType(type, "threw") !== undefined
+    );
   }
 
   /**
@@ -157,7 +161,7 @@ export function checkOutcomes(
     const unfollowed = [...new Set(sites.map((site) => `${placeOf(site)} ${site.getText()}`))];
     return checker
       .getPropertiesOfType(outcomes)
-      .filter((outcome) => !isTimedOut(outcome))
+      .filter((outcome) => !isEngineAnswered(outcome))
       .filter((outcome) => !found.has(outcome.name))
       .map(
         (outcome): UnansweredOutcome => ({
@@ -199,8 +203,8 @@ export function checkOutcomes(
     .filter((handler) => !registeredIds.has(handler.id))
     .flatMap((handler) =>
       handler.outcomes
-        // A timedOut lists its deadline, as its type declares it (see isTimedOut).
-        .filter((outcome) => outcome.timeoutMs === undefined)
+        // A timedOut lists its deadline and a threw its mark, as their types declare them (see isEngineAnswered).
+        .filter((outcome) => outcome.timeoutMs === undefined && outcome.threw === undefined)
         .map(
           (outcome): UnansweredOutcome => ({
             kind: "unanswered",

@@ -13,6 +13,7 @@ import {
   type Result,
   rejected,
   StateResult,
+  threw,
   timedOut,
 } from "../..";
 
@@ -61,6 +62,7 @@ export const lampOn = defineFlow(lamp.on, {
       outcomes: {
         hummed: ok<{ pitch: number }>().row((l, { pitch }) => ({ ...l, level: pitch })),
         late: timedOut(50).row((l) => lamp.off(l)),
+        broke: threw().row((l) => lamp.off(l)),
       },
     },
   },

@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `threw()`, an outcome a background handler may declare: the engine answers it when the handler's run fails (it or
+  its builder throws, its promise rejects, or it answers what no factory made, SF053), with `{ error }`, and its row
+  decides the step. A handler that declares none is unchanged. The tools' walk takes it by failing the held call; a
+  replay rejects the call with what the record kept of the error.
 - A transition handler may declare `timedOut(ms)` among its outcomes, as a background handler does; it takes no row.
   Each handler of a transition's work has exactly one bound: its own `timedOut(ms)` when it declares one, and the
   transition's `timeoutMs` (given in the options, or the default 500 ms) when it declares none. A handler late past its

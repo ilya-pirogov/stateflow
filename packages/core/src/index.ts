@@ -264,7 +264,9 @@ export {
   passedByCaller,
   RecordOf,
   rejected,
+  ThrewSpec,
   TimedOutSpec,
+  threw,
   timedOut,
 } from "./outcomes";
 export {

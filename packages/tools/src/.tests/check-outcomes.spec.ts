@@ -12,9 +12,9 @@ const types = fileURLToPath(new URL("../../../../node_modules/@types/", import.m
 
 /**
  * The door every fixture registers handlers of: its open declares two entry handlers that both declare `done`, and a
- * background one with a timedOut. It is never handed to checkOutcomes as a definition.
+ * background one with a timedOut and a threw. It is never handed to checkOutcomes as a definition.
  */
-const door = `import { defineFlow, defineState, ignored, ok, rejected, timedOut } from "@state-flow/core";
+const door = `import { defineFlow, defineState, ignored, ok, rejected, threw, timedOut } from "@state-flow/core";
 
 export const door = defineState().name("door").variant("shut", { initial: true }).variant("open").build();
 
@@ -22,7 +22,11 @@ export const doorOpen = defineFlow(door.open, {
   handlers: {
     latch: { on: "enter", args: () => ({}), outcomes: { done: ok(), jammed: rejected() } },
     release: { on: "enter", args: () => ({}), outcomes: { done: ok(), stuck: ignored() } },
-    sense: { on: "background", args: () => ({}), outcomes: { seen: ok(), late: timedOut(100).row((d) => door.shut(d)) } },
+    sense: {
+      on: "background",
+      args: () => ({}),
+      outcomes: { seen: ok(), late: timedOut(100).row((d) => door.shut(d)), broke: threw().row((d) => door.shut(d)) },
+    },
   },
 });
 `;
@@ -147,7 +151,7 @@ export function setup(sm: StateManager) {
     expect(check([], { "setup.ts": setup })).toEqual([]);
   });
 
-  it("reports an outcome no walked body answers, not a timedOut, and not an answer in a test or bench file", () => {
+  it("reports an outcome no walked body answers, not a timedOut or a threw, and not an answer in a test or bench file", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
   sm.implement(doorOpen.latch, (_args, { answer }) => answer.done());
@@ -379,7 +383,7 @@ export function setup(sm: StateManager) {
     ]);
   });
 
-  it("reports each outcome of a declared handler that no implement call registers, with registered empty, not a timedOut", () => {
+  it("reports each outcome of a declared handler that no implement call registers, with registered empty, not a timedOut or a threw", () => {
     expect(check([gate], {})).toEqual([
       unregistered("gate.open.lift", "lifted"),
       unregistered("gate.open.lift", "stuck"),

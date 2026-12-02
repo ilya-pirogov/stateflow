@@ -18,6 +18,7 @@ import {
   rejected,
   type StateManager,
   StateResult,
+  threw,
   timedOut,
 } from "../..";
 
@@ -153,6 +154,13 @@ defineFlow(p.a, { handlers: { h: { on: "update", args: () => ({}), outcomes: { l
 defineFlow(p.a, { handlers: { h: { on: "exit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
 defineFlow(p.a, { handlers: { h: { on: "commit", args: () => ({}), outcomes: { late: timedOut(5) } } } }); // EXPECT ERROR
+// The engine answers a threw for a background handler only: a throw at any other moment has its own meaning.
+defineFlow(p.a, { handlers: { h: { on: "enter", args: () => ({}), outcomes: { failed: threw() } } } }); // EXPECT ERROR
+defineFlow(p.a, { handlers: { h: { on: "update", args: () => ({}), outcomes: { failed: threw() } } } }); // EXPECT ERROR
+defineFlow(p.a, { handlers: { h: { on: "exit", args: () => ({}), outcomes: { failed: threw() } } } }); // EXPECT ERROR
+defineFlow(p.a, { handlers: { h: { on: "call", args: passedByCaller(), outcomes: { failed: threw() } } } }); // EXPECT ERROR
+defineFlow(p.a, { handlers: { h: { on: "commit", args: () => ({}), outcomes: { failed: threw() } } } }); // EXPECT ERROR
+defineFlow(p.b, { handlers: { h: { on: "transition", args: () => ({}), outcomes: { failed: threw() } } } }); // EXPECT ERROR
 // An update handler's builder gets a row's ctx, as an enter handler's: it reads other states, the parent and the key.
 defineFlow(p.a, {
   handlers: { h: { on: "update", args: (_n, c) => ({ x: c.read("lamp"), up: c.parent, k: c.key }), outcomes: {} } },

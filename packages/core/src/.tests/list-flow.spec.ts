@@ -15,6 +15,7 @@ import {
   rejected,
   replaceHandlers,
   StateResult,
+  threw,
   timedOut,
 } from "..";
 
@@ -202,7 +203,8 @@ describe("listStates and listHandlers", () => {
     const ping = defineSignal("ping");
     const linkLost = defineFact("linkLost");
 
-    /** A socket nested in a link: open declares an enter handler, a background handler with a timedOut, and a call. */
+    /** A socket nested in a link: open declares an enter handler, a background handler with a timedOut and a threw, and
+     * a call. */
     function defineSocket() {
       const socket = defineState<{ url: string }>()
         .name("socket")
@@ -224,6 +226,7 @@ describe("listStates and listHandlers", () => {
             outcomes: {
               seen: ok<{ at: number }>().row((s) => s),
               late: timedOut(10).row((s) => socket.closed(s)),
+              broke: threw().row((s) => socket.closed(s)),
             },
           },
           sendPing: { on: "call", args: passedByCaller<{ n: number }>(), outcomes: { pinged: ok() } },
@@ -245,7 +248,7 @@ describe("listStates and listHandlers", () => {
       return link;
     }
 
-    it("listStates lists the states its definitions declare they hold, what each holds, its facts and events, each variant's rows by group, and its declared handlers with their ids, moments and outcomes, a timedOut with its deadline", () => {
+    it("listStates lists the states its definitions declare they hold, what each holds, its facts and events, each variant's rows by group, and its declared handlers with their ids, moments and outcomes, a timedOut with its deadline, a threw with its mark", () => {
       const { socket } = defineSocket();
       const link = defineLink(socket);
 
@@ -282,6 +285,7 @@ describe("listStates and listHandlers", () => {
           outcomes: [
             { name: "seen", kind: "ok", row: true },
             { name: "late", kind: "rejected", timeoutMs: 10, row: true },
+            { name: "broke", kind: "rejected", threw: true, row: true },
           ],
         },
         {

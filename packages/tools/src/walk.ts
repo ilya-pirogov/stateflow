@@ -86,7 +86,7 @@ function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): L
 }
 
 /**
- * Checks that `samples` has a sample for each fact and each outcome of `listed`, a timedOut and a transition's
+ * Checks that `samples` has a sample for each fact and each outcome of `listed`, a timedOut, a threw and a transition's
  * deadline apart.
  * @throws Error naming each one it has none for
  */
@@ -99,7 +99,7 @@ function checkSamples(listed: Listed, samples: WalkSamples = { facts: {}, outcom
       ...new Set(
         [...listed.outcomes.values()]
           .flat()
-          .filter(({ timeoutMs }) => timeoutMs === undefined)
+          .filter(({ timeoutMs, threw }) => timeoutMs === undefined && threw === undefined)
           .map(({ name }) => name),
       ),
     ]

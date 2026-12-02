@@ -31,6 +31,7 @@ import {
   type StateDefinition,
   StateResult,
   type StateVariant,
+  threw,
   timedOut,
 } from "@state-flow/core";
 
@@ -70,7 +71,11 @@ defineFlow(door.jammed, {
     listen: {
       on: "background",
       args: () => ({}),
-      outcomes: { heard: ok().row((d) => door.shut(d)), late: timedOut(500).row((d) => ({ ...d })) },
+      outcomes: {
+        heard: ok().row((d) => door.shut(d)),
+        late: timedOut(500).row((d) => ({ ...d })),
+        broke: threw().row((d) => ({ ...d })),
+      },
     },
   },
 });

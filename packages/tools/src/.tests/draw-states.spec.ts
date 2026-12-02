@@ -50,13 +50,13 @@ describe("drawStates", () => {
     door.open --> door.jammed: close (failed end)
     door.open --> door?: kick
     door.jammed --> door.shut: kick
-    door.jammed --> door.jammed: kick, late
+    door.jammed --> door.jammed: kick, late, broke
     door.jammed --> door.shut: heard
     note right of door.open
       swing on transition: swung ok, stuck rejected
     end note
     note right of door.jammed
-      listen on background: heard ok, late rejected after 500 ms
+      listen on background: heard ok, late rejected after 500 ms, broke rejected
     end note
   }
   note right of door

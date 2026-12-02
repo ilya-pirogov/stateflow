@@ -18,6 +18,7 @@ import {
   type Signal,
   StateResult,
   stateVar,
+  threw,
   timedOut,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
@@ -651,6 +652,7 @@ defineFlow(lamp.warming, {
         // The bulb is dropped, and the engine disposes what a state drops.
         burnt: rejected().row((s) => lamp.broken({ ...s, bulb: null })),
         cold: timedOut(1000).row((s) => lamp.off(s)),
+        shorted: threw().row((s) => lamp.broken(s)),
         flicker: ok(),
       },
     },
@@ -691,7 +693,7 @@ function lampSubject(samples: WalkSamples | undefined, withDummies = false): Wal
   };
 }
 
-it("refuses to start while a fact or a background outcome it moves by has no sample, naming each, a timedOut and an outcome with no row needing none", async () => {
+it("refuses to start while a fact or a background outcome it moves by has no sample, naming each, a timedOut, a threw and an outcome with no row needing none", async () => {
   let builds = 0;
   const subject = lampSubject({ facts: { mains: { volts: 230 } }, outcomes: { burnt: undefined } });
   const build = subject.build;
@@ -707,10 +709,19 @@ it("refuses to start while a fact or a background outcome it moves by has no sam
 
 it("moves by each fact a current variant has a row for, and by each outcome of an open background call that has a row, a timedOut by the clock", async () => {
   // The steps counted: the first state, then from off plug and mains (fitted has no row there); at depth 2, from
-  // warming with the call open, plug, fitted and the answers lit, burnt and cold (flicker has no row, and mains none in
-  // warming), then plug and mains from off at 230.
+  // warming with the call open, plug, fitted and the answers lit, burnt, cold and shorted (flicker has no row, and
+  // mains none in warming), then plug and mains from off at 230.
   expect(await walk(lampSubject(lampSamples), bfs(1))).toMatchObject({ failure: null, steps: 3 });
-  expect(await walk(lampSubject(lampSamples), bfs(2))).toMatchObject({ failure: null, steps: 10 });
+  expect(await walk(lampSubject(lampSamples), bfs(2))).toMatchObject({ failure: null, steps: 11 });
+});
+
+it("moves by a background handler's threw by failing its held call, with no sample, and the engine answers the threw; on dummies too", async () => {
+  for (const withDummies of [false, true]) {
+    const subject = lampSubject(lampSamples, withDummies);
+    subject.invariants = { "never broken": (t) => String(stateVar(t.lamp)) !== "lamp.broken" };
+    const path = ["plug", "lamp.warming.warm:shorted at lamp"];
+    expect(await walkPath(subject, path), String(withDummies)).toEqual({ check: "never broken", path });
+  }
 });
 
 it("names an answer by its handler, outcome and node, and replays a path through it alone", async () => {
@@ -1064,7 +1075,7 @@ it("moves by the answer of each state a prop may hold, when they share a backgro
 
 it("on dummies, moves by each outcome of an unscripted background handler that a row takes, as with no stand-in", async () => {
   // The same steps as with no stand-in: the walk holds the call the dummy leaves open.
-  expect(await walk(lampSubject(lampSamples, true), bfs(2))).toMatchObject({ failure: null, steps: 10 });
+  expect(await walk(lampSubject(lampSamples, true), bfs(2))).toMatchObject({ failure: null, steps: 11 });
   const subject = lampSubject(lampSamples, true);
   subject.invariants = { "never broken": (t) => String(stateVar(t.lamp)) !== "lamp.broken" };
   expect((await walk(subject, bfs(3))).failure).toEqual({

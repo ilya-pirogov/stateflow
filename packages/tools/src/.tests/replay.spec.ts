@@ -21,6 +21,7 @@ import {
   rejected,
   StateResult,
   stateVar,
+  threw,
   timedOut,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
@@ -377,10 +378,11 @@ const tray = defineState<{ cups: Items<typeof cup> }>()
   .variant("on", { initial: true })
   .build();
 defineFlow(tray.on, { signals: { put: (s, { key }) => ({ cups: s.cups.with(key, cup.hot({ key, n: 0 })) }) } });
-// A kiln that, once lit, waits in the background for a reading that never comes, until its timedOut after a minute.
+// A kiln that, once lit, waits in the background for a reading that never comes, until its timedOut after a minute; or
+// whose reading fails, and the engine answers its threw, whose row keeps what was thrown as the crack.
 const light = defineSignal("light");
 const minute = 60_000;
-const kiln = defineState<{ n: number }>()
+const kiln = defineState<{ n: number; crack: unknown }>()
   .name("kiln")
   .signals({ light })
   .variant("off", { initial: true })
@@ -393,14 +395,33 @@ const kilnLit = defineFlow(kiln.lit, {
     read: {
       on: "background",
       args: () => ({}),
-      outcomes: { reading: ok(), late: timedOut(minute).row((s) => kiln.cold({ n: s.n + 1 })) },
+      outcomes: {
+        reading: ok(),
+        late: timedOut(minute).row((s) => kiln.cold({ ...s, n: s.n + 1 })),
+        cracked: threw().row((s, { error }) => kiln.cold({ n: s.n + 10, crack: error })),
+      },
     },
   },
 });
 /** A target of `kiln` on the flow config `flow`, whose reading never comes. */
-function kilnOf(flow: FlowConfig): { kiln: { n: number } } {
-  const target = { kiln: { n: 0 } };
+function kilnOf(flow: FlowConfig): { kiln: { n: number; crack: unknown } } {
+  const target = { kiln: { n: 0, crack: null } };
   applyFlow(target, [kiln], (sm) => sm.implement(kilnLit.read, neverAnswering), flow);
+  return target;
+}
+/** A target of `kiln` on the flow config `flow`, whose reading fails with a plain object, which a record keeps as
+ * data. */
+function crackingKilnOf(flow: FlowConfig): { kiln: { n: number; crack: unknown } } {
+  const target = { kiln: { n: 0, crack: null } };
+  applyFlow(
+    target,
+    [kiln],
+    (sm) =>
+      sm.implement(kilnLit.read, async () => {
+        throw { side: "left" };
+      }),
+    flow,
+  );
   return target;
 }
 // An oven that, once lit, heats as a transition whose one handler never answers, until its timedOut after a minute.
@@ -881,6 +902,15 @@ describe("recordSessions and replay", () => {
     expect(differences).toEqual([]);
     expect(replayClock?.now).toBe(minute);
   });
+  it("replays a background handler's threw by failing its call with the recorded error, and the engine answers it with that error", async () => {
+    using recording = recordSessions();
+    const target = crackingKilnOf({});
+    await dispatch(target, light()).done();
+    expect(target.kiln.crack).toEqual({ side: "left" });
+    const record = recording.record(target);
+    expect(record).toContain('"signal":"kiln.lit.read:cracked"');
+    expect(await replay(record, [kiln], crackingKilnOf)).toMatchObject({ differences: [] });
+  });
   it("replays a transition handler's timedOut by moving its clock until the engine answers it", async () => {
     const clock = new TestClock();
     using recording = recordSessions();
@@ -932,7 +962,7 @@ describe("recordSessions and replay", () => {
     // The record starts with the kiln lit, so the replay starts it lit, and no background handler runs for a start.
     let answerReading: (() => void) | undefined;
     const readingKilnOf = (flow: FlowConfig) => {
-      const target = { kiln: { n: 0 } };
+      const target = { kiln: { n: 0, crack: null } };
       applyFlow(
         target,
         [kiln],
