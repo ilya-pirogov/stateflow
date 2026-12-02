@@ -81,13 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the step went to, so a node that left in the step in which another state dropped a value it used read that value as
   dropped. Now `ctx.read` and `ctx.parent` give them as they stood beside the instance, so a box another state drops
   in that step reaches the exit handler, still usable.
+- Tools: the canonical print writes an Error as `{"$error":{"message":"<message>","name":"<name>"}}`; it was a
+  reference, `{"$ref":<n>}`. `replay` and `parsePrint` read it back as an Error of that name and message, not of
+  its class, so a row that keeps a thrown error's text replays as recorded.
 
 ### Added
 
 - `threw()`, an outcome a background handler may declare: the engine answers it when the handler's run fails (it or
   its builder throws, its promise rejects, or it answers what no factory made, SF053), with `{ error }`, and its row
   decides the step. A handler that declares none is unchanged. The tools' walk takes it by failing the held call; a
-  replay rejects the call with what the record kept of the error.
+  replay rejects the call with the recorded error.
 - A transition handler may declare `timedOut(ms)` among its outcomes, as a background handler does; it takes no row.
   Each handler of a transition's work has exactly one bound: its own `timedOut(ms)` when it declares one, and the
   transition's `timeoutMs` (given in the options, or the default 500 ms) when it declares none. A handler late past its

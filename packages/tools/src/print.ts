@@ -118,6 +118,14 @@ function write(value: unknown, numbers: Map<unknown, number>, out: string[]): vo
     writeProps(value as object, Object.keys(value as object), numbers, out);
     return;
   }
+  if (value instanceof Error) {
+    // By its name and message, which a row may keep as text. What is thrown comes from outside the program's types, so
+    // either may be no string: String() keeps the print valid JSON.
+    out.push(
+      `{"$error":{"message":${JSON.stringify(String(value.message))},"name":${JSON.stringify(String(value.name))}}}`,
+    );
+    return;
+  }
   out.push(`{"$ref":${numberOf(value, numbers)}}`);
 }
 /** Pushes an object of the values `props` holds under `keys`, in the order given. */

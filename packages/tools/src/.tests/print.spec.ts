@@ -170,8 +170,9 @@ describe("printStates", () => {
     expect(noted({ a: Object.setPrototypeOf(() => {}, null) })).toBe(
       '{"note":{"$state":"note.kept","props":{"a":{"$ref":0}}}}',
     );
-    expect(noted({ a: fn, b: Symbol("s"), c: new Error("e"), d: fn })).toBe(
-      '{"note":{"$state":"note.kept","props":{"a":{"$ref":0},"b":{"$ref":1},"c":{"$ref":2},"d":{"$ref":0}}}}',
+    expect(noted({ a: fn, b: Symbol("s"), c: new RangeError("e"), d: fn })).toBe(
+      '{"note":{"$state":"note.kept","props":{"a":{"$ref":0},"b":{"$ref":1},' +
+        '"c":{"$error":{"message":"e","name":"RangeError"}},"d":{"$ref":0}}}}',
     );
     expect(
       noted({ u: undefined, n: Number.NaN, p: Infinity, m: -Infinity, i: BigInt(12), h: holed, $k: "\u0001é\n" }),
@@ -184,6 +185,14 @@ describe("printStates", () => {
     // Across two prints a box or a reference is told apart only by where it repeats, and NaN equals NaN.
     expect(noted({ a: Box.of({}) })).toBe(noted({ a: Box.of({}) }));
     expect(noted({ a: () => 1 })).toBe(noted({ a: () => 2 }));
+    // An Error is written by its name and message alone, though the engine compares two of them by identity.
+    expect(noted({ a: new Error("e") })).toBe(noted({ a: Object.assign(new Error("e"), { code: 7 }) }));
+    expect(noted({ a: new Error("e") })).not.toBe(noted({ a: new Error("f") }));
+    // What is thrown may hold a name that is no string: the print stays JSON.
+    expect(noted({ a: Object.assign(new Error("e"), { name: undefined }) })).toBe(
+      '{"note":{"$state":"note.kept","props":{"a":{"$error":{"message":"e","name":"undefined"}}}}}',
+    );
+    expect(heldEqual(() => ({ a: new Error("e") }))).toBe(false);
     expect(noted({ a: Number.NaN })).toBe(noted({ a: Number.NaN }));
     // The engine holds NaN equal to NaN as a prop, a map value, a set element and a map key, as the print does.
     expect(heldEqual(() => ({ a: Number.NaN }))).toBe(true);

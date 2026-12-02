@@ -2594,7 +2594,8 @@ background handler started by a send made inside `build` is not answered from th
 `printStates(target)` and `printValue(value)` write the canonical print of a target's states or of a value, in which
 states the engine holds equal print alike; `parsePrint` reads one back as a flow takes it, each boxed or referenced
 value as a fake value that holds nothing and whose dispose does nothing, one per value the print numbers, so two boxes
-of one value hold one fake value.
+of one value hold one fake value. An Error is written by its name and message and read back as an Error of that name
+and message.
 
 A print marks a keyed set but cannot hold its key function, so each keyed set is rebuilt with the key function of a
 keyed set of its definition: `parsePrint` takes those from `sets`, and `replay`, when the record holds a keyed set,

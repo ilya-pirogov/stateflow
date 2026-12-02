@@ -188,8 +188,8 @@ async function sendSteps(
       const deadline = deadlines.get(step.signal);
       if (call !== undefined && deadline === undefined) {
         // An outcome without a factory is a threw: a timedOut is taken below, and a name the handler does not declare
-        // was refused before the build. The call rejects with what the record kept of the thrown value, and the engine
-        // answers the threw again.
+        // was refused before the build. The call rejects with the recorded error, and the engine answers the threw
+        // again.
         call.settle(
           (call.answer[outcome as string] ?? (() => Promise.reject((data as { error: unknown }).error)))(data),
         );
@@ -245,11 +245,11 @@ function namesOf(definitions: Parameters<typeof listStates>[0]): (name: string) 
 /**
  * The value `print`, one canonical print (docs/canonical-print.md; printStates and printValue write it), holds, as a
  * flow takes it: a state rebuilt by its variant in `definitions` (the definitions the flow is applied with, and those
- * their `.holds()` declare), an Items as its definition's, a variant as the one named, and each boxed or referenced
- * value a new fake value, one per number, in a box of the kind written. Plain JSON is a print of itself, except for a
- * key that starts with "$", which the print writes with one more and this reads back with one less. A print holds no
- * key function, so a keyed set is rebuilt with the key function of the keyed sets of its definition in `sets`; a print
- * with no keyed set needs none.
+ * their `.holds()` declare), an Items as its definition's, a variant as the one named, an Error as a new Error of its
+ * name and message, and each boxed or referenced value a new fake value, one per number, in a box of the kind
+ * written. Plain JSON is a print of itself, except for a key that starts with "$", which the print writes with one
+ * more and this reads back with one less. A print holds no key function, so a keyed set is rebuilt with the key
+ * function of the keyed sets of its definition in `sets`; a print with no keyed set needs none.
  * @throws Error naming a variant or a definition the print names that neither `definitions` nor what they hold has;
  *   or naming the definition of a keyed set of which `sets` holds no keyed set, or keyed sets with different key
  *   functions, or one whose key function files an item elsewhere than the print has it
@@ -343,6 +343,8 @@ function decode(
       return BigInt(x.$bigint);
     case "$undefined":
       return undefined;
+    case "$error":
+      return Object.assign(new Error(x.$error.message), { name: x.$error.name });
     case "$box":
       return Box.of(decode({ $ref: x.$box }, named, fakes, keyFunctionFor));
     case "$disposableBox":

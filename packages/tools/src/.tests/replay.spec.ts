@@ -409,21 +409,22 @@ function kilnOf(flow: FlowConfig): { kiln: { n: number; crack: unknown } } {
   applyFlow(target, [kiln], (sm) => sm.implement(kilnLit.read, neverAnswering), flow);
   return target;
 }
-/** A target of `kiln` on the flow config `flow`, whose reading fails with a plain object, which a record keeps as
- * data. */
-function crackingKilnOf(flow: FlowConfig): { kiln: { n: number; crack: unknown } } {
-  const target = { kiln: { n: 0, crack: null } };
-  applyFlow(
-    target,
-    [kiln],
-    (sm) =>
-      sm.implement(kilnLit.read, async () => {
-        throw { side: "left" };
-      }),
-    flow,
-  );
-  return target;
-}
+/** A build of a target of `kiln` whose reading fails with `thrown`. */
+const crackingKilnOf =
+  (thrown: unknown) =>
+  (flow: FlowConfig): { kiln: { n: number; crack: unknown } } => {
+    const target = { kiln: { n: 0, crack: null } };
+    applyFlow(
+      target,
+      [kiln],
+      (sm) =>
+        sm.implement(kilnLit.read, async () => {
+          throw thrown;
+        }),
+      flow,
+    );
+    return target;
+  };
 // An oven that, once lit, heats as a transition whose one handler never answers, until its timedOut after a minute.
 const oven = defineState<{ n: number }>()
   .name("oven")
@@ -902,14 +903,21 @@ describe("recordSessions and replay", () => {
     expect(differences).toEqual([]);
     expect(replayClock?.now).toBe(minute);
   });
-  it("replays a background handler's threw by failing its call with the recorded error, and the engine answers it with that error", async () => {
+  // A plain object is data, which a record keeps whole; an Error comes back with its name and message.
+  it.each([
+    [{ side: "left" }, '"crack":{"side":"left"}'],
+    [new RangeError("too hot"), '"crack":{"$error":{"message":"too hot","name":"RangeError"}}'],
+  ])("replays a background handler's threw by failing its call with the recorded error, and the engine answers it with that error: %o", async (thrown, crack) => {
     using recording = recordSessions();
-    const target = crackingKilnOf({});
+    const build = crackingKilnOf(thrown);
+    const target = build({});
     await dispatch(target, light()).done();
-    expect(target.kiln.crack).toEqual({ side: "left" });
+    expect(target.kiln.crack).toEqual(thrown);
     const record = recording.record(target);
     expect(record).toContain('"signal":"kiln.lit.read:cracked"');
-    expect(await replay(record, [kiln], crackingKilnOf)).toMatchObject({ differences: [] });
+    const { differences, replayed } = await replay(record, [kiln], build);
+    expect(differences).toEqual([]);
+    expect(replayed).toContain(crack);
   });
   it("replays a transition handler's timedOut by moving its clock until the engine answers it", async () => {
     const clock = new TestClock();
