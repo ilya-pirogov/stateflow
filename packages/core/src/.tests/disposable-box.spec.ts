@@ -711,7 +711,7 @@ describe("DisposableBox", () => {
       sm.implement(linkUp.route, (_args, { answer }) => answer.noRoute());
     });
 
-    expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).message).toBe("no route");
+    expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).message).toBe("noRoute");
 
     expect(String(target.link)).toMatch(/^link\.down/);
     expect(conn.disposed).toBe(1);
@@ -806,7 +806,7 @@ describe("DisposableBox", () => {
         { logHandlers: [() => {}] },
       );
 
-      expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("gate stuck");
+      expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("stuck");
 
       expect(String(target.link)).toMatch(/^link\.down/);
       expect([placed.disposed, opened.disposed]).toEqual([1, 1]);
@@ -942,7 +942,7 @@ describe("DisposableBox", () => {
       });
     });
 
-    expect(dispatch(target, hoist({ conn: DisposableBox.of(placed) })).message).toBe("no hook");
+    expect(dispatch(target, hoist({ conn: DisposableBox.of(placed) })).message).toBe("noHook");
 
     expect(String(target.crane)).toMatch(/^crane\.failed/);
     expect(seen).toEqual([0]);
@@ -1055,7 +1055,7 @@ describe("DisposableBox", () => {
 
       const result = await run(target, { conn: DisposableBox.of(conn), meter: DisposableBox.of(meter) });
 
-      expect(String(result)).toBe("Rejected: no power");
+      expect(String(result)).toBe("Rejected: noPower");
       expect(String(target.socket)).toMatch(/^socket\.dead\(conn=Box\(Conn#\d+\) meter=N\)$/);
       expect(seen).toEqual([0, 0]);
       expect([conn.disposed, meter.disposed]).toEqual([0, 1]);
@@ -1133,7 +1133,7 @@ describe("DisposableBox", () => {
       { logHandlers: [() => {}] },
     );
 
-    expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("no route");
+    expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("noRoute");
 
     expect([before, placed, made, opened, elsewhere].map((conn) => conn.disposed)).toEqual([0, 1, 1, 1, 0]);
   });

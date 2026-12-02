@@ -293,7 +293,7 @@ describe("a background handler, which does not hold the lock", () => {
           path: "mic",
           kind: "ok",
           name: "gotTrack",
-          reason: undefined,
+          reason: "a track",
           data: { track: box },
         },
       ]);
@@ -302,7 +302,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(entries.map((entry) => entry.signal)).toEqual([String(open()), "mic.live.openTrack:gotTrack{a track}"]);
     });
 
-    it("done()'s kind merges the kind of the answer's step: a row that refuses makes it Rejected, with the outcome's reason in its record", async () => {
+    it("done()'s kind merges the kind of the answer's step: a row that refuses makes it Rejected, and the outcome's record has no reason without a string form", async () => {
       const { mic, openTrack } = defineMic();
       const { target } = applyMic({ mic, openTrack }, async (_args, { answer }) => answer.nothingAsked());
       await using send = await lock(target);
@@ -318,7 +318,7 @@ describe("a background handler, which does not hold the lock", () => {
           path: "mic",
           kind: "ignored",
           name: "nothingAsked",
-          reason: "no audio",
+          reason: undefined,
           data: undefined,
         },
       ]);
@@ -408,7 +408,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(entries[1].signal).toBe("mic.live.openTrack:nothingAsked");
     });
 
-    it("an outcome's string form that throws is the answer's Error, and the background run is over: a later change of its arguments starts no handler", async () => {
+    it("an outcome's string form that throws gives no string form: the answer's step runs by its row, its line prints the data's default form, the box the state took is kept, the throw goes to console.error, and the answered background run is over: a later change of its arguments starts no handler", async () => {
       const mic = defineState<Props>()
         .name("mic")
         .signals({ open, constrain })
@@ -423,29 +423,45 @@ describe("a background handler, which does not hold the lock", () => {
             on: "background",
             args: (m) => ({ constraints: m.constraints }),
             outcomes: {
-              gotLabel: ok<{ label: string }>(undefined, () => {
+              gotLabel: ok<{ label: string; track: DisposableBox<Track> }>(undefined, () => {
                 throw new Error("no form");
-              }).row((m, { label }) => ({ ...m, label })),
+              }).row((m, { label, track }) => ({ ...m, label, track })),
             },
           },
         },
       });
       let calls = 0;
+      const track = new Track();
       const target = { mic: blank };
-      applyFlow(target, [mic], (sm) =>
-        sm.implement(micLive.openTrack, async (_args, { answer }) => {
-          calls += 1;
-          return answer.gotLabel({ label: "headset" });
-        }),
-      );
+      const entries: StateFlowLogEntry[] = [];
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        applyFlow(
+          target,
+          [mic],
+          (sm) =>
+            sm.implement(micLive.openTrack, async (_args, { answer }) => {
+              calls += 1;
+              return answer.gotLabel({ label: "headset", track: DisposableBox.of(track) });
+            }),
+          { logHandlers: [(entry) => entries.push(entry)] },
+        );
 
-      const done = await dispatch(target, open()).done();
-      expect(done.kind).toBe(ResultKind.Error);
-      expect(done.error?.message).toBe("no form");
-      expect(target.mic.label).toBe("");
+        const done = await dispatch(target, open()).done();
+        await tick();
+        expect(done.kind).toBe(ResultKind.OK);
+        expect(done.outcomesOf(micLive.openTrack).map(({ kind, reason }) => [kind, reason])).toEqual([
+          ["ok", undefined],
+        ]);
+        expect(entries[1].signal).toBe(`mic.live.openTrack:gotLabel{label=headset track=${String(target.mic.track)}}`);
+        expect([target.mic.label, target.mic.track?.deref(), track.disposed]).toEqual(["headset", track, 0]);
+        expect(logged).toHaveBeenCalledTimes(1);
 
-      await dispatch(target, constrain({ constraints: "other" })).done();
-      expect(calls).toBe(1);
+        await dispatch(target, constrain({ constraints: "other" })).done();
+        expect(calls).toBe(1);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it("the answer keeps its name: the message a tap is told is named by the handler and the outcome alone", async () => {

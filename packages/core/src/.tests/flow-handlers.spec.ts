@@ -544,7 +544,7 @@ describe("handlers declared in defineFlow", () => {
       "lamp.broken",
       {
         kind: "rejected",
-        reason: "the bulb broke",
+        reason: "broke",
         error: undefined,
         handler: "lamp.on.glow",
         outcome: "broke",
@@ -720,7 +720,7 @@ describe("handlers declared in defineFlow", () => {
       const refused = dispatch(without, microphoneSignals.resetEcho());
 
       expect([reset.kind, withCanceller.resets]).toEqual([ResultKind.OK, 1]);
-      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "the device has no echo canceller"]);
+      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "noCanceller"]);
       expect(variantOf(without.microphone)).toBe("microphone.live");
     });
   });

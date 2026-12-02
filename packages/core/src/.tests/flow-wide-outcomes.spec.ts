@@ -704,7 +704,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       await tick();
 
       expect(result.kind).toBe(ResultKind.Rejected);
-      expect(result.message).toBe("no power");
+      expect(result.message).toBe("noPower");
       // The door goes to the failed its reducer declared; the light stays as it was, and what its exit did stays done.
       expect(String(target.door)).toBe("door.jammed(at=0)");
       expect(target.light).toBe(before);
@@ -1188,8 +1188,8 @@ describe("an outcome with data reaches every state that takes it", () => {
       expect(calls).toEqual(["update dial.set 0 -> 1", "enter lamp.on at 10, dial dial.set(at=1 shown=10)"]);
       expect(entries).toHaveLength(1);
       expect(entries[0].handlerResults.map((line) => `${line.type} ${line.stateName} ${line.result}`)).toEqual([
-        "update dial OK(turned)",
-        "enter lamp OK(lampOn)",
+        "update dial OK: turned",
+        "enter lamp OK: lampOn",
       ]);
       expect(entries[0].stateChanges).toEqual([
         { stateName: "dial", oldState: "dial.set(at=0 shown=0)", newState: "dial.set(at=1 shown=10)" },
@@ -1242,8 +1242,8 @@ describe("an outcome with data reaches every state that takes it", () => {
       // The update phase runs before the enter phase, so the dial's outcome had folded when the gauge's folded.
       expect(typed.gauge.shown).toBe("needle at 10");
       expect(entries[0].handlerResults.map((line) => `${line.type} ${line.stateName} ${line.result}`)).toEqual([
-        "update dial OK(turned)",
-        "enter gauge OK(read)",
+        "update dial OK: turned",
+        "enter gauge OK: read",
       ]);
     });
   });

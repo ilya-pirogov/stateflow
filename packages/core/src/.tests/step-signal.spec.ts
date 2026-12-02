@@ -155,7 +155,7 @@ describe("the step's AbortSignal", () => {
 
     const result = dispatch(target, start());
 
-    expect(result.message).toBe("no element");
+    expect(result.message).toBe("noElement");
     expect(target.poller).toBe(before);
 
     expect(polls).toEqual([{ running: false }]);
@@ -178,7 +178,7 @@ describe("the step's AbortSignal", () => {
 
     const result = dispatch(target, bump());
 
-    expect(result.message).toBe("no element");
+    expect(result.message).toBe("stillNoElement");
     expect(target.poller).toBe(before);
 
     expect(polls).toEqual([{ running: false }]);
@@ -255,7 +255,7 @@ describe("the step's AbortSignal", () => {
     [
       "a handler of the further round that another state's answer adds refuses, since the step, not the round, commits or not",
       (lamp) => lamp.on({ on: true }),
-      "no bulb",
+      "noBulb",
     ],
   ])("the poll stops when %s, and nothing commits", (_what, lampAnswer, refusal) => {
     const poller = definePoller();
@@ -483,7 +483,7 @@ describe("the step's AbortSignal", () => {
 
     const result = await dispatch(target, start()).done();
 
-    expect(result.message).toBe("no worker");
+    expect(result.message).toBe("noWorker");
     expect(String(target.job)).toBe("job.failed(poll=N)");
 
     expect(poll.running).toBe(false);

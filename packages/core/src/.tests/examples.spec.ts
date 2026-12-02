@@ -122,11 +122,11 @@ describe("acceptance", () => {
         scripted(fetchManifest, async (_args, { answer }) => answer.noManifest()),
       );
 
-      await expect(player.play(url)).rejects.toThrow("no manifest");
+      await expect(player.play(url)).rejects.toThrow("noManifest");
 
       expect(stateVar(player.driver)).toBe(driverState.failed);
       // Put there by failed's `failure` row, with the kind of the failure.
-      expect(player.driver.reason).toBe("no manifest");
+      expect(player.driver.reason).toBe("noManifest");
       expect(player.driver.failure).toBe("rejected");
     });
 

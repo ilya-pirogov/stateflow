@@ -164,8 +164,8 @@ applyFlow(desk, [lamp], (sm) => sm.implement(lampOn.light, (_args, { answer }) =
 }
 await new Promise((resolve) => setTimeout(resolve, 0)); // entries are delivered after the send returns
 entries[0].handlerResults;
-// [{ type: "enter", handlerName: "lamp.on.light", stateName: "lamp", result: "Rejected(burntOut): the bulb is out" }]
-entries[0].finalResult; // "Rejected: the bulb is out"
+// [{ type: "enter", handlerName: "lamp.on.light", stateName: "lamp", result: "Rejected: burntOut" }]
+entries[0].finalResult; // "Rejected: burntOut"
 ```
 
 The console handler is silent under vitest; `setConsoleLogSilenced(false)` turns it on, and `null` restores the default. Its output for one entry:

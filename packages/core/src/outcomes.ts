@@ -31,25 +31,27 @@ declare const SPEC: unique symbol;
 // answer factory made: checkedOutcome refuses any other value (SF053).
 const DELEGATES = Symbol("DELEGATES");
 
-/** What every declared outcome has, with its row or without: its kind, its reason, and in its type the data it
- * carries. */
+/** What every declared outcome has, with its row or without: its kind, the string form of its data, and in its type
+ * the data it carries. */
 interface OutcomeFields<K extends OutcomeKind, D> {
   readonly kind: K;
-  readonly reason: string | undefined;
   readonly [DATA]?: D;
   /**
-   * The string form of the data in the log line of a background handler's answer, `<handler id>:<outcome>{<data>}`;
-   * serializeDebug by default. A method, not a property of function type: TypeScript checks a method's parameter both
-   * ways, so a spec with data stays assignable to the bare OutcomeSpec.
+   * The string form of the data. The answer factory takes it when the implementation answers with data; a throw of it
+   * goes to console.error and gives none. It is the answered outcome's `reason`, and its record's. It follows the
+   * outcome's name in the message of the handler's result, `<outcome>: <string form>`, and the log line of a background
+   * handler's answer prints the data by it, `<handler id>:<outcome>{<string form>}`. Without one, the reason is
+   * undefined, the message the bare name, and that line prints the data by serializeDebug. A method, not a property of
+   * function type: TypeScript checks a method's parameter both ways, so a spec with data stays assignable to the bare
+   * OutcomeSpec.
    */
   stringRepr?(data: D): string;
 }
 
 /**
- * One declared outcome: its kind, its reason, in its type the data it carries, `undefined` for none, and `.row()`.
- * - The reason is what the outcome means, written once in the declaration.
- * - Every answer of the outcome carries it, as the message of the handler's result and the `reason` of its records.
- * - What varies from one answer to the next is its data.
+ * One declared outcome: its kind, in its type the data it carries, `undefined` for none, and `.row()`. Its name is the
+ * key it is declared under; the message of the handler's result that answers it is that name, then the string form of
+ * its data where there is one (see stringRepr).
  */
 export interface OutcomeSpec<K extends OutcomeKind = OutcomeKind, D = unknown> extends OutcomeFields<K, D> {
   /**
@@ -108,32 +110,34 @@ function declaration<S extends OutcomeSpec>(fields: Omit<S, "row">): S {
   return Object.freeze(Object.defineProperty({ ...fields }, "row", { value: row })) as unknown as S;
 }
 
+// `reason`, the first parameter of ok, ignored and rejected, is unused and goes once no caller passes it.
+
 /**
- * An outcome of kind ok: the world now matches the state. `D`, an object, is what the state takes from it; `reason` is
- * what the outcome means; `stringRepr` is the data's string form in the log (see OutcomeSpec.stringRepr).
+ * An outcome of kind ok: the world now matches the state. `D`, an object, is what the state takes from it;
+ * `stringRepr` is the data's string form (see OutcomeSpec.stringRepr).
  * - Two overloads, so `ok()` carries no data wherever it is written: a single generic signature would infer `D` from
  *   the type the call is assigned to.
  */
 export function ok(reason?: string): OutcomeSpec<"ok", undefined>;
 export function ok<D extends object>(reason?: string, stringRepr?: (data: D) => string): OutcomeSpec<"ok", D>;
 export function ok(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"ok"> {
-  return declaration({ kind: "ok", reason, stringRepr });
+  return declaration({ kind: "ok", stringRepr });
 }
 
-/** An outcome of kind ignored: the handler did nothing, and refuses nothing. `reason` says what the outcome means. */
+/** An outcome of kind ignored: the handler did nothing, and refuses nothing. */
 export function ignored(reason?: string): OutcomeSpec<"ignored", undefined> {
-  return declaration({ kind: "ignored", reason });
+  return declaration({ kind: "ignored" });
 }
 
 /** An outcome of kind rejected: the world refused. `D`, an object, is what the state needs to know of the refusal;
- * `reason` and `stringRepr` are as ok's (see ok for the overloads). */
+ * `stringRepr` is as ok's (see ok for the overloads). */
 export function rejected(reason?: string): OutcomeSpec<"rejected", undefined>;
 export function rejected<D extends object>(
   reason?: string,
   stringRepr?: (data: D) => string,
 ): OutcomeSpec<"rejected", D>;
 export function rejected(reason?: string, stringRepr?: OutcomeSpec["stringRepr"]): OutcomeSpec<"rejected"> {
-  return declaration({ kind: "rejected", reason, stringRepr });
+  return declaration({ kind: "rejected", stringRepr });
 }
 
 /** A background handler's refusal that the engine answers in the implementation's place (see {@link timedOut}). Its
@@ -151,12 +155,11 @@ export interface TimedOutSpec extends OutcomeSpec<"rejected", undefined> {
  * - The outcome's step runs as the handler's answer would. Then the handler's signal aborts with a TransitionAborted
  *   of kind timeout.
  * - Of several, only the first declared is answered. No implementation has a factory for one.
- * - It declares no reason: the TransitionAborted says what happened.
  * @throws StateFlowError SF076 unless `ms` is a positive finite number up to 2_147_483_647, as a transition's timeoutMs
  */
 export function timedOut(ms: number): TimedOutSpec {
   checkTimeout("timedOut", ms);
-  return declaration<TimedOutSpec>({ kind: "rejected", reason: undefined, timeoutMs: ms });
+  return declaration<TimedOutSpec>({ kind: "rejected", timeoutMs: ms });
 }
 
 /**
@@ -354,6 +357,7 @@ export interface Outcome<Id extends string = string, Name extends string = strin
   readonly name: Name;
   readonly kind: OutcomeKind;
   readonly data: unknown;
+  /** The string form of `data`, where its declaration gives one (see OutcomeSpec.stringRepr). */
   readonly reason: string | undefined;
 }
 
@@ -384,8 +388,8 @@ export type AnswerOf<R> = Outcome<IdOf<R>, AnsweredNames<OutcomesOf<R>>>;
 
 /**
  * The factories by which an implementation of `R` answers, one per declared outcome except a timedOut:
- * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. The answer carries the
- * reason its outcome declares.
+ * `answer.gotStream({ stream })` for one with data, `answer.nothingAsked()` for one without. A factory takes the
+ * outcome's reason (see OutcomeSpec.stringRepr).
  */
 export type Answers<R extends HandlerRef> = {
   readonly [N in AnsweredNames<OutcomesOf<R>>]: [DataOf<OutcomesOf<R>[N]>] extends [undefined]
@@ -414,9 +418,21 @@ export function answersOf(
     Object.fromEntries(
       Object.entries(outcomes)
         .filter(([, spec]) => !("timeoutMs" in spec))
-        .map(([name, { kind, reason }]) => [
+        .map(([name, { kind, stringRepr }]) => [
           name,
-          (data?: unknown) => outcome({ handler: id, name, kind, data, reason }, []),
+          (data?: unknown) => {
+            let reason: string | undefined;
+            try {
+              // An outcome declared with data is answered without it by a walk of the tools that has no sample of it
+              // (answerHeld in held-calls.ts).
+              reason = data === undefined ? undefined : stringRepr?.(data);
+            } catch (error) {
+              // The form is called while the engine takes an answer whose data may hold resources: a formatting
+              // function's throw must not lose the answer, so it goes on with no string form.
+              console.error(`[SF] the string form of ${id}'s outcome ${name} threw:`, error);
+            }
+            return outcome({ handler: id, name, kind, data, reason }, []);
+          },
         ]),
     ),
   );
@@ -469,9 +485,10 @@ export function delegatesOf(answered: Outcome): ReadonlyArray<() => void> {
 
 /**
  * One handler's outcome as a send's result reports it (see Result.outcomesOf): the handler's id, the node's path as the
- * log names it, and the outcome's kind, name, reason and data. A record of a declared outcome has the kind and the
- * reason its declaration gives. Two records are the engine's: their name and kind are both `error`, or both `dropped`.
- * No declaration has those kinds, so test the kind, not the name: a declaration may give an outcome either name.
+ * log names it, and the outcome's kind, name, reason and data. A record of a declared outcome has the answered
+ * outcome's fields (see OutcomeSpec.stringRepr for its reason). Two records are the engine's: their name and kind are
+ * both `error`, or both `dropped`. No declaration has those kinds, so test the kind, not the name: a declaration may
+ * give an outcome either name.
  * - `error`: the implementation or its arguments' builder threw or its promise rejected (`data` is what was thrown), or
  *   the engine ended a transition handler's transition without its outcome: a timeout or an abort, whatever it
  *   answered, or another handler's refusal before it answered (`data` is the TransitionAborted its signal aborts with).

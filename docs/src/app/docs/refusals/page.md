@@ -96,7 +96,7 @@ let jam: Result | undefined;
   jam = send(printerSignals.print({ pages: 5 }));
 }
 nothing.message; // "nothing to print"
-jam.message; // "the paper jammed"
+jam.message; // "jammed"
 jam.outcomeName; // "jammed"
 String(stateVar(office.printer)); // "printer.jammed"
 office.printer.jammedAt; // 3
@@ -178,7 +178,7 @@ const clock = new TestClock();
 const refusedReport = newReport(clock, async (_args, { answer }) => answer.refused({ status: 503 }));
 const refusedEnd = await clock.send(refusedReport, reportSignals.submit());
 ResultKind[refusedEnd.kind]; // "Rejected"
-refusedEnd.message; // "the server refused the report"
+refusedEnd.message; // "refused"
 refusedReport.report.retryable; // true
 
 const thrownReport = newReport(clock, async () => {

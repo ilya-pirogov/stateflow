@@ -183,14 +183,14 @@ describe("the call", () => {
         path: "socket",
         kind: "ignored",
         name: "quiet",
-        reason: "nothing to send",
+        reason: undefined,
         data: undefined,
       },
     ]);
-    expect(told).toEqual([["call", "socket", "Ignored(quiet): nothing to send"]]);
+    expect(told).toEqual([["call", "socket", "Ignored: quiet"]]);
     await delivered();
     expect(entries[0].handlerResults).toEqual([
-      { type: "call", handlerName: "socket.live.beep", stateName: "socket", result: "Ignored(quiet): nothing to send" },
+      { type: "call", handlerName: "socket.live.beep", stateName: "socket", result: "Ignored: quiet" },
     ]);
   });
 
@@ -211,7 +211,7 @@ describe("the call", () => {
     const result = dispatch(target, tick());
 
     expect(result.kind).toBe(ResultKind.Rejected);
-    expect(result.message).toBe("no route");
+    expect(result.message).toBe("refused");
     expect(target.socket).toBe(socketBefore);
     expect([variantOf(target.lamp), target.lamp.outcome]).toEqual(["lamp.broken", "refused"]);
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);

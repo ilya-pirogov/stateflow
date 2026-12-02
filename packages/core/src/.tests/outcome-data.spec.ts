@@ -464,7 +464,7 @@ describe("outcomes with data", () => {
         },
       ]);
       expect(entries[0].finalStates).toEqual({ driver: "driver.active(url=u manifest.url=m seen=[])" });
-      expect(entries[0].handlerResults.map((line) => line.result)).toEqual(["OK(loaded)", "OK(checked)"]);
+      expect(entries[0].handlerResults.map((line) => line.result)).toEqual(["OK: loaded", "OK: checked"]);
       // Refused: the attempt, as the reducer declared it, before any fold.
       expect(entries[2].stateChanges).toEqual([
         {
@@ -531,7 +531,7 @@ describe("outcomes with data", () => {
       expect(typed.driver.seen).toEqual(["u!"]);
       // The second load's entry: one step, whose update handler's result names the outcome it answered.
       expect(entries).toHaveLength(2);
-      expect(entries[1].handlerResults.map((line) => `${line.type} ${line.result}`)).toEqual(["update OK(noted)"]);
+      expect(entries[1].handlerResults.map((line) => `${line.type} ${line.result}`)).toEqual(["update OK: noted"]);
       expect(entries[1].stateChanges).toEqual([
         {
           stateName: "driver",

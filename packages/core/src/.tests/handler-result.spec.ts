@@ -130,8 +130,8 @@ describe("handler result", () => {
       "answers a rejected outcome",
       (answer) => answer.refused(),
       ResultKind.Rejected,
-      "Rejected: not allowed",
-      "Rejected(refused): not allowed",
+      "Rejected: refused",
+      "Rejected: refused",
     ],
     [
       "throws an Error",
@@ -232,7 +232,7 @@ describe("handler result", () => {
     [
       "answers a rejected outcome",
       (answer) => answer.refused(),
-      "StateFlowError: not allowed [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
+      "StateFlowError: refused [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
     ],
     [
       "throws an Error",
@@ -271,8 +271,8 @@ describe("handler result", () => {
     // The failed step's failure outranks the step's Rejected: an Error stays itself, a Rejected becomes an Error.
     expect(result.kind).toBe(ResultKind.Error);
     expect(String(result)).toBe(
-      text === "Rejected: not allowed"
-        ? "StateFlowError: not allowed [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal."
+      text === "Rejected: refused"
+        ? "StateFlowError: refused [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal."
         : text,
     );
   });
@@ -373,7 +373,7 @@ describe("handler result", () => {
 
     const result = dispatch(target, toggle());
 
-    expect(String(result)).toBe("Rejected: not now");
+    expect(String(result)).toBe("Rejected: notNow");
     expect(ran).toEqual(["light exit 1", "light exit 2", "fan exit"]);
     expect([String(target.light), String(target.fan)]).toEqual(["light.off(n=0)", "fan.off(n=0)"]);
   });
@@ -386,7 +386,12 @@ describe("handler result", () => {
     const cases: Array<[string, Answer, Answer, string]> = [
       ["Rejected, Error", (answer) => answer.notNow(), throws("boom"), "Error: boom"],
       ["Error, Rejected", throws("boom"), (answer) => answer.secondRefuses(), "Error: boom"],
-      ["Ignored, Rejected", (answer) => answer.skipped(), (answer) => answer.secondRefuses(), "Rejected: second"],
+      [
+        "Ignored, Rejected",
+        (answer) => answer.skipped(),
+        (answer) => answer.secondRefuses(),
+        "Rejected: secondRefuses",
+      ],
     ];
     for (const [label, first, second, text] of cases) {
       const exits = defineTwoExits();
@@ -413,7 +418,7 @@ describe("handler result", () => {
       );
     });
 
-    expect(String(dispatch(target, toggle()))).toBe("Rejected: light refuses");
+    expect(String(dispatch(target, toggle()))).toBe("Rejected: lightRefuses");
   });
 
   it("the refusal names the handler that refused and the state change it refused", () => {
@@ -432,7 +437,7 @@ describe("handler result", () => {
     const result = dispatch(target, toggle());
 
     expect(() => result.expect(ResultKind.OK)).toThrow(
-      "[SF] Signal 'toggle{}' in handler 'light.off.first()' was rejected while trying to exit light: Message: not now",
+      "[SF] Signal 'toggle{}' in handler 'light.off.first()' was rejected while trying to exit light: Message: notNow",
     );
   });
 
@@ -460,12 +465,12 @@ describe("handler result", () => {
     const result = dispatch(target, toggle());
 
     expect(() => result.expect(ResultKind.OK)).toThrow(
-      "[SF] Signal 'toggle{}' in handler 'light.off.first()' was rejected while trying to exit light: Message: not now",
+      "[SF] Signal 'toggle{}' in handler 'light.off.first()' was rejected while trying to exit light: Message: notNow",
     );
     expect(answered.map((outcome) => Object.isFrozen(outcome))).toEqual([true, true]);
     expect(answered).toEqual([
-      expect.objectContaining({ handler: "light.off.first", name: "notNow", kind: "rejected", reason: "not now" }),
-      expect.objectContaining({ handler: "light.off.second", name: "notNow", kind: "rejected", reason: "not now" }),
+      expect.objectContaining({ handler: "light.off.first", name: "notNow", kind: "rejected" }),
+      expect.objectContaining({ handler: "light.off.second", name: "notNow", kind: "rejected" }),
     ]);
   });
 

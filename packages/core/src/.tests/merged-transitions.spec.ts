@@ -213,7 +213,7 @@ describe("transitions declared in one dispatch", () => {
       expect([signals.job.aborted, signals.aux.aborted]).toEqual([true, false]);
       await vi.advanceTimersByTimeAsync(15);
       expect(String(target.aux)).toBe("aux.done(n=1)");
-      expect(String(await r.done())).toBe("Rejected: no camera");
+      expect(String(await r.done())).toBe("Rejected: jobRefused");
     });
 
     it("each transition times out at its own deadline, in its failed, with an Error whose code is SF035; the other is still pending then", async () => {

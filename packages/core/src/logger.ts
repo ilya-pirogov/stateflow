@@ -45,7 +45,7 @@ export interface StateFlowLogEntry {
   // after abort: unsettled". A "commit" handler result is that of a commit handler: "OK" when it returned, the error
   // when it threw; or the error a commit delegate threw (see DelegatingOutcome.onCommit), named by the handler that
   // returned it. A "call" handler result is that of a call a reducer asked for (see StateResult.call): the outcome it
-  // answered, as `OK(pinged)`, or its Error.
+  // answered, as `OK: pinged`, or its Error.
   handlerResults: Array<{
     type: "enter" | "exit" | "update" | "commit" | "transition" | "call";
     handlerName: string;

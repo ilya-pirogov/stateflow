@@ -71,16 +71,16 @@ describe("Result", () => {
       expect(failed.message).toBeNull();
     });
 
-    it("a handler's ignored and rejected answers are Ignored and Rejected results whose message is the reason their outcome declares; a handler fails with an Error by throwing", () => {
+    it("a handler's ignored and rejected answers are Ignored and Rejected results whose message is their outcome's name; a handler fails with an Error by throwing", () => {
       const skipped = answered("ignored", "skipped", "test message");
       expect(skipped.kind).toBe(ResultKind.Ignored);
-      expect(skipped.message).toBe("test message");
+      expect(skipped.message).toBe("skipped");
       expect(skipped.error).toBeNull();
-      expect(answered("ignored", "skipped").message).toBeNull();
+      expect(answered("ignored", "skipped").message).toBe("skipped");
 
       const refused = answered("rejected", "refused", "rejection reason");
       expect(refused.kind).toBe(ResultKind.Rejected);
-      expect(refused.message).toBe("rejection reason");
+      expect(refused.message).toBe("refused");
 
       const error = new Error("test error");
       const lamp = defineState<{ n: number }>()
@@ -150,10 +150,10 @@ describe("Result", () => {
       expect(noStringForm.error?.cause).toBe(thrown);
     });
 
-    it("a handler's ok answer is an OK with no message when its outcome declares no reason", () => {
+    it("a handler's ok answer is an OK whose message is its outcome's name", () => {
       const result = answered("ok", "fine");
       expect(result.kind).toBe(ResultKind.OK);
-      expect(result.message).toBeNull();
+      expect(result.message).toBe("fine");
       expect(result.error).toBeNull();
     });
 
@@ -356,9 +356,9 @@ describe("Result", () => {
       const merged = first.merge(second);
 
       expect(merged.kind).toBe(ResultKind.Ignored);
-      expect(merged.message).toBe("first message; second message");
-      expect(answered("ignored", "skipped").merge(second).message).toBe("second message");
-      expect(answered("ignored", "skipped").merge(StateResult.ignored()).message).toBeNull();
+      expect(merged.message).toBe("first; second message");
+      expect(answered("ignored", "skipped").merge(second).message).toBe("skipped; second message");
+      expect(answered("ignored", "skipped").merge(StateResult.ignored()).message).toBe("skipped");
     });
 
     // Verdict.error makes an Error as the engine does of a handler's throw: no outcome factory answers one.
@@ -387,7 +387,7 @@ describe("Result", () => {
 
       for (const merged of [winner.merge(loser), loser.merge(winner)]) {
         expect(() => merged.expect(ResultKind.OK)).toThrow(
-          "[SF] Result in handler 'guard()' was rejected while trying to exit light: Message: not now",
+          "[SF] Result in handler 'guard()' was rejected while trying to exit light: Message: notNow",
         );
       }
     });
@@ -423,7 +423,7 @@ describe("Result", () => {
       // Of two Ignored the first keeps its handler.
       const first = answered("ignored", "skipped", "a").withHandlerName("first");
       expect(() => mergeResults([first, StateResult.ignored("b")]).expect(ResultKind.OK)).toThrow(
-        "[SF] Result in handler 'first()' was ignored: Message: a; b",
+        "[SF] Result in handler 'first()' was ignored: Message: skipped; b",
       );
     });
 
@@ -493,9 +493,9 @@ describe("Result", () => {
   });
 
   it("the string form is the kind, with the message of an Ignored or a Rejected, or the error of an Error; a handler's answer names its outcome after the kind", () => {
-    expect(String(answered("ok", "fine"))).toBe("OK(fine)");
+    expect(String(answered("ok", "fine"))).toBe("OK: fine");
     expect(String(StateResult.ok(job.done({ n: 1 })))).toBe("OK");
-    expect(String(answered("ignored", "skipped", "test message"))).toBe("Ignored(skipped): test message");
+    expect(String(answered("ignored", "skipped", "test message"))).toBe("Ignored: skipped");
     expect(String(StateResult.rejected("rejection reason"))).toBe("Rejected: rejection reason");
     expect(String(StateResult.error(new Error("test error")))).toBe("Error: test error");
   });

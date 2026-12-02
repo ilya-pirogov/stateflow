@@ -150,7 +150,7 @@ describe("commit handlers", () => {
       type: "commit",
       handlerName: "lamp.on.announce",
       stateName: "lamp",
-      result: "OK(announced)",
+      result: "OK: announced",
     });
   });
 
@@ -229,7 +229,7 @@ describe("commit handlers", () => {
       type: "commit",
       handlerName: "lamp.on.afterExplode",
       stateName: "lamp",
-      result: "OK(ran)",
+      result: "OK: ran",
     });
   });
 

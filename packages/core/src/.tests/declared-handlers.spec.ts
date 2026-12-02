@@ -146,8 +146,8 @@ describe("declared synchronous handlers", () => {
       expect(order).toEqual(["second", "first"]);
       return tick().then(() => {
         expect(entries[0].handlerResults.map(({ handlerName, result }) => [handlerName, result])).toEqual([
-          ["lamp.on.second", "OK(done)"],
-          ["lamp.on.first", "OK(done)"],
+          ["lamp.on.second", "OK: done"],
+          ["lamp.on.first", "OK: done"],
         ]);
       });
     });

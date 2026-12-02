@@ -189,7 +189,6 @@ function passedByCaller<A extends object>(): PassedByCaller<A>
 
 interface OutcomeSpec<K, D> {
   readonly kind: K;                   // "ok", "ignored" or "rejected"
-  readonly reason: string | undefined;
   row(row: (state, data: D, ctx) => unknown): OutcomeWithRow<K, D>; // not exported; see Outcome rows
 }
 ```
@@ -1491,7 +1490,7 @@ applyFlow(desk, [lamp], (sm) => {
   send(lampSignals.switchOn());
 }
 String(stateVar(desk.lamp)); // "lamp.broken"
-desk.lamp.reason; // "the bulb is burnt out"
+desk.lamp.reason; // "burntOut"
 ```
 
 For `StateResult.ok(next, failed?)`:

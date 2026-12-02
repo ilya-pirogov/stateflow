@@ -263,11 +263,7 @@ describe("declared transition handlers", () => {
             entries.flatMap((entry) => entry.handlerResults.map(({ result }) => result)),
             `${keys} ${answered}`,
           ).toEqual(
-            keys.flatMap(() => [
-              answered === "cached" ? "OK(cached): from the cache" : "Ignored(skipped): nothing new",
-              "OK(probed)",
-              "OK(shown)",
-            ]),
+            keys.flatMap(() => [answered === "cached" ? "OK: cached" : "Ignored: skipped", "OK: probed", "OK: shown"]),
           );
         }
       }
@@ -300,7 +296,7 @@ describe("declared transition handlers", () => {
         expect(failures, String(keys)).toEqual([
           {
             kind: "rejected",
-            reason: "busy",
+            reason: "refused",
             error: undefined,
             outcome: "refused",
             data: { status: 503 },
@@ -310,7 +306,7 @@ describe("declared transition handlers", () => {
         await vi.advanceTimersByTimeAsync(15);
         expect(variants(), String(keys)).toEqual(["job.failed", "job.ready"].slice(0, keys.length));
         const done = await r.done();
-        expect([done.kind, done.message], String(keys)).toEqual([ResultKind.Rejected, "busy"]);
+        expect([done.kind, done.message], String(keys)).toEqual([ResultKind.Rejected, "refused"]);
         expect([target.panel.sizes, taken], String(keys)).toEqual([keys.length === 2 ? [2] : [], []]);
       }
     });
@@ -337,7 +333,7 @@ describe("declared transition handlers", () => {
 
         const loads = [
           { kind: "ok", name: "loaded", reason: undefined, data: { size: 1 } },
-          { kind: "ok", name: "cached", reason: "from the cache", data: undefined },
+          { kind: "ok", name: "cached", reason: undefined, data: undefined },
         ];
         const records = keys.flatMap((key, i) => [
           { handler: "job.ready.load", path: `desk.jobs[${key}]`, ...loads[i] },

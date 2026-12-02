@@ -44,8 +44,6 @@ import { deferred, serializeDebug, TransitionAborted } from "./utils";
  */
 export type BackgroundRun = {
   ref: HandlerRef;
-  /** Its handler's declared outcomes: answerMessage prints an answer's data by its outcome's stringRepr. */
-  outcomes: BackgroundSpec["outcomes"];
   /** The enter or update call of the step that started it: the node's path, its name in the log, its key. */
   call: HandlerCall;
   /** Aborts the signal of its handler when it ends unanswered (see endBackgroundRun) or its timedOut answers (see
@@ -154,7 +152,6 @@ function startBackgroundRun(run: DispatchRun, call: HandlerCall, declared: Decla
   const backgroundRun: BackgroundRun = {
     ref,
     call,
-    outcomes: spec.outcomes,
     controller: new AbortController(),
     timer: undefined,
     lockId: run.lockId,
@@ -252,7 +249,8 @@ function onBackgroundRunTimedOut(
 function takeAnswer(target: object, meta: StateFlowMeta, backgroundRun: BackgroundRun, outcome: Outcome): void {
   const message = answerMessage(backgroundRun, outcome);
   sendAnswer(target, meta, backgroundRun, message)
-    // A string form that threw as the step logged, a state's `.stringRepr()` or the outcome's: the answer's Error.
+    // A string form that threw as the step logged: a state's `.stringRepr()`, or serializeDebug of the answer's data
+    // in its line (see answerMessage). It is the answer's Error.
     .catch((error: unknown) => Verdict.error(error).withSignal(message))
     .then((result) => {
       disposeAnswer(target, meta, backgroundRun, outcome);
@@ -325,7 +323,8 @@ function dispatchAnswer(target: object, meta: StateFlowMeta, message: AnswerMess
   const key = backgroundRunKey(backgroundRun.call, backgroundRun.ref);
   const stillRuns = meta.backgroundRuns.get(key) === backgroundRun;
   // Its turn takes the answer now, so the background run is over: a step that leaves the variant has nothing to abort.
-  // Before the entry starts, which prints the message: an outcome's stringRepr that throws there ends the run too.
+  // Before the entry starts, which prints the message: serializeDebug of data the answer gives no reason for throws
+  // there on a getter, a Proxy trap or a Symbol.toPrimitive of the data that throws, and the run ends then too.
   if (stillRuns) {
     meta.backgroundRuns.delete(key);
   }
@@ -417,20 +416,21 @@ export function awaitBackgroundRuns(result: Result, started: readonly Background
 /**
  * The message that carries `outcome`, an answer of `backgroundRun`, to its step (see AnswerMessage).
  * - Its name, `<handler id>:<outcome>`, is its string tag. SF064, SF095 and the tools name the answer by it.
- * - Its string form, its log line, adds the data in braces (see OutcomeSpec.stringRepr); without data, the bare name.
+ * - Its string form, its log line, adds the data in braces: the outcome's reason, or serializeDebug of the data when it
+ *   has none (see OutcomeSpec.stringRepr); without data, the bare name.
  */
 function answerMessage(backgroundRun: BackgroundRun, outcome: Outcome): AnswerMessage {
   const name = `${backgroundRun.ref.id}:${outcome.name}`;
-  const { stringRepr = serializeDebug } = backgroundRun.outcomes[outcome.name];
+  const { data, reason } = outcome;
   return Object.freeze({
     [MESSAGE_KIND]: "outcome" as const,
     [Symbol.toStringTag]: name,
-    [Symbol.toPrimitive]: () => (outcome.data === undefined ? name : `${name}{${stringRepr(outcome.data)}}`),
+    [Symbol.toPrimitive]: () => (data === undefined ? name : `${name}{${reason ?? serializeDebug(data)}}`),
     // What taps and logs read (see OutcomeMessage); the engine takes the answer from [ANSWER].
     handler: backgroundRun.ref.id,
     path: backgroundRun.call.name,
     outcome: outcome.name,
-    data: outcome.data,
+    data,
     [ANSWER]: { backgroundRun, outcome },
   });
 }

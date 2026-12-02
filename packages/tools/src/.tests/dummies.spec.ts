@@ -293,7 +293,7 @@ describe("dummies", () => {
 
     expect([isIn(mic.microphone, "live"), mic.microphone.stream]).toEqual([true, stream]);
     expect(world.calls(microphoneLive.applyEnabled)).toEqual([{ stream, enabled: true }]);
-    expect([reset.kind, reset.message]).toEqual([ResultKind.Rejected, "the device has no echo canceller"]);
+    expect([reset.kind, reset.message]).toEqual([ResultKind.Rejected, "noCanceller"]);
   });
 
   it("standInBox stands for a world object a state holds and counts how often the engine disposed it", () => {

@@ -209,7 +209,7 @@ describe("FlowTap.ended", () => {
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 go{}",
-        "#1 handled enter c1 job job.on: OK(lit)",
+        "#1 handled enter c1 job job.on: OK: lit",
         "#1 ended s1 go{}: OK | changes job job.off->job.on",
       ]
     `);
@@ -267,9 +267,9 @@ describe("FlowTap.ended", () => {
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 risky{}",
-        "#1 handled enter c1 job job.on: Rejected(dark): no",
-        "#1 handled enter c2 job job.failed: OK(noted)",
-        "#1 ended s1 risky{}: Rejected: no | changes job job.off->job.failed",
+        "#1 handled enter c1 job job.on: Rejected: dark",
+        "#1 handled enter c2 job job.failed: OK: noted",
+        "#1 ended s1 risky{}: Rejected: dark | changes job job.off->job.failed",
       ]
     `);
   });
@@ -293,7 +293,7 @@ describe("FlowTap.ended", () => {
 
     expect(lines.slice(2)).toMatchInlineSnapshot(`
       [
-        "#1 handled transition c1 job job.ready: OK(worked)",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
       ]
     `);
@@ -343,7 +343,7 @@ describe("FlowTap.ended", () => {
         "#1 dispatched s1 slow{}",
         "#1 ended s1 slow{} temp: InTransition | changes job job.off->job.busy",
         "#1 ended s1 slow{} failed: TransitionAborted: job did not reach job.ready within 5 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort. | changes job job.busy->job.failed | unsettled c1 job",
-        "#1 handled transition c1 job job.ready: OK(worked)",
+        "#1 handled transition c1 job job.ready: OK: worked",
       ]
     `);
     expect(steps[1].result.code).toBe("SF035");
@@ -391,9 +391,9 @@ describe("FlowTap.ended", () => {
       [
         "#1 dispatched s1 start{}",
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
-        "#1 handled transition c1 job job.ready: Rejected(refused): no",
-        "#1 ended s1 start{} failed: Rejected: no | changes job job.busy->job.failed | unsettled c1 job",
-        "#1 handled transition c1 job job.ready: OK(worked)",
+        "#1 handled transition c1 job job.ready: Rejected: refused",
+        "#1 ended s1 start{} failed: Rejected: refused | changes job job.busy->job.failed | unsettled c1 job",
+        "#1 handled transition c1 job job.ready: OK: worked",
       ]
     `);
   });
@@ -452,7 +452,7 @@ describe("FlowTap.ended", () => {
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
         "#1 dispatched s2 go{}",
         "#1 ended s2 go{} abort: Rejected: go changes nothing; the transition continues",
-        "#1 handled transition c1 job job.ready: OK(worked)",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
       ]
     `);
@@ -517,7 +517,7 @@ describe("FlowTap.ended", () => {
       [
         "#1 dispatched s1 start{}",
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
-        "#1 handled transition c1 job job.ready: OK(worked)",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
         "#1 dispatched s2 go{}",
         "#1 ended s2 go{}: Ignored: no reducer for go in job.ready",
@@ -559,7 +559,7 @@ describe("FlowTap.ended", () => {
         "#1 dispatched s1 go{}",
         "#2 dispatched s2 go{}",
         "#2 ended s2 go{}: OK | changes job job.off->job.on",
-        "#1 handled enter c1 job job.on: OK(lit)",
+        "#1 handled enter c1 job job.on: OK: lit",
         "#1 ended s1 go{}: OK | changes job job.off->job.on",
       ]
     `);

@@ -1011,7 +1011,7 @@ describe("nested states", () => {
           type: "exit",
           handlerName: "member.waiting.exit",
           stateName: "room.members[a]",
-          result: "Rejected(memberRefused): not now",
+          result: "Rejected: memberRefused",
         },
       ]);
     });

@@ -60,7 +60,7 @@ describe("harness", () => {
     playerWorld.pending(fetchManifest)[0].resolve((answer) => answer.noManifest());
     await refused;
     // send ran the clock, so its events were delivered.
-    expect(playerEvents).toEqual([["driver.failed", { reason: "no manifest" }]]);
+    expect(playerEvents).toEqual([["driver.failed", { reason: "noManifest" }]]);
     // One wait for both: the session adds mic while the player waits for an answer that never comes.
     const playing = clock.send(player, play({ url: "https://example.com/b", timeoutMs: 500 }));
     await clock.send(session, addProducer({ key: "mic", track: Box.of({ id: "mic" }) }));
@@ -86,7 +86,7 @@ describe("harness", () => {
     expect(worldCalls).toEqual([]);
     expect(playerWorld.calls(attach)).toEqual([{ manifest }]);
     expect(playerEvents).toEqual([
-      ["driver.failed", { reason: "no manifest" }],
+      ["driver.failed", { reason: "noManifest" }],
       [
         "driver.failed",
         {

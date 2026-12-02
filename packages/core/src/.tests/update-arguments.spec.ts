@@ -665,10 +665,10 @@ describe("update handlers run when their arguments changed", () => {
         });
       });
 
-      expect(String(dispatch(target, push()))).toBe("Rejected: no power");
+      expect(String(dispatch(target, push()))).toBe("Rejected: noPower");
 
-      expect(String(target.panel.lamp)).toBe("lamp.broken(why='no power')");
-      expect(followed).toEqual([{ why: "no power" }]);
+      expect(String(target.panel.lamp)).toBe("lamp.broken(why=noPower)");
+      expect(followed).toEqual([{ why: "noPower" }]);
     });
 
     describe("a step whose folds keep changing its handlers' arguments", () => {
@@ -904,7 +904,7 @@ describe("update handlers run when their arguments changed", () => {
         });
       });
 
-      expect(String(dispatch(target, push()))).toBe("Rejected: no power");
+      expect(String(dispatch(target, push()))).toBe("Rejected: noPower");
 
       // The refused step rebuilt the panel around lamp.on, the failed step around lamp.broken.
       expect(followed).toEqual([{ lamp: "lamp.on(watts=1)" }, { lamp: "lamp.broken(watts=1)" }]);

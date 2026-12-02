@@ -207,7 +207,7 @@ describe("a failed that holds the instance the step before it entered or updated
     // A transition without work ends inside the call, so every case has its result here.
     const result = dispatch(target, switchOn());
 
-    expect(String(result)).toBe("Rejected: no power");
+    expect(String(result)).toBe("Rejected: noPower");
     expect(String(target.room)).toBe(committed);
     expect(target.room.lamp).toBe(shared);
 
@@ -245,7 +245,7 @@ describe("a failed that holds the instance the step before it entered or updated
 
     const result = dispatch(target, switchOn());
 
-    expect(String(result)).toBe("Rejected: no power");
+    expect(String(result)).toBe("Rejected: noPower");
     expect(target.lamp).toBe(on);
     expect(String(target.fuse)).toBe("fuse.whole(amps=10)");
 
@@ -306,7 +306,7 @@ describe("a failed that holds the instance the step before it entered or updated
 
     const result = dispatch(target, switchOn());
 
-    expect(String(result)).toBe("Rejected: no power");
+    expect(String(result)).toBe("Rejected: noPower");
     expect(String(target.room)).toBe("room.broken(lamp=lamp.off(watts=0))");
     expect(target.room.lamp).toBe(committed);
 
@@ -328,7 +328,7 @@ describe("a failed that holds the instance the step before it entered or updated
 
     const result = dispatch(target, switchOn());
 
-    expect(String(result)).toBe("Rejected: no power");
+    expect(String(result)).toBe("Rejected: noPower");
     expect(String(target.room)).toBe("room.broken(lamp=lamp.on(watts=40))");
 
     // The refused step switched its own bulb on and off again; the failed step switched on the bulb it holds.

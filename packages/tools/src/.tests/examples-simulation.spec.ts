@@ -84,7 +84,7 @@ describe("simulation of the examples", () => {
       player: {
         ends: [
           "driver.active(https://example.com/ok)",
-          "driver.failed(https://example.com/missing: no manifest)",
+          "driver.failed(https://example.com/missing: noManifest)",
           "driver.failed(https://example.com/slow: driver did not reach driver.active within 50 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.)",
           "driver.idle()",
         ],

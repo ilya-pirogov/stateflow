@@ -437,7 +437,7 @@ export async function runPlayerExample(world: World): Promise<string[]> {
   // Nothing is pending, so stop is an ordinary dispatch: detach takes the media off the screen
   await player.stop();
 
-  // The world has no manifest: play rejects with "no manifest", which failed holds as its reason. The rejections
+  // The world has no manifest: play rejects with noManifest, which failed holds as its reason. The rejections
   // below are what the scenario plays, and the ends record them.
   await player.play("https://example.com/missing").catch(() => {});
   ends.push(String(player.driver));

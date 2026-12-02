@@ -35,13 +35,9 @@ describe("an outcome's row", () => {
     expect(inKitchen).not.toBe(declared);
     expect(Object.isFrozen(inKitchen)).toBe(true);
     expect([inKitchen[ROW], inHall[ROW]]).toEqual([full, dim]);
-    expect([inKitchen.kind, inKitchen.reason, inKitchen.stringRepr]).toEqual([
-      "ok",
-      "the lamp lit",
-      declared.stringRepr,
-    ]);
+    expect([inKitchen.kind, inKitchen.stringRepr]).toEqual(["ok", declared.stringRepr]);
     expect(ROW in declared).toBe(false);
-    expect(Object.keys(declared)).toEqual(["kind", "reason", "stringRepr"]);
+    expect(Object.keys(declared)).toEqual(["kind", "stringRepr"]);
   });
 });
 

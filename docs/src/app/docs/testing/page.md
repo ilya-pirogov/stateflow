@@ -473,9 +473,9 @@ describe("the player's logic, on its dummies", () => {
     using world = dummies(player);
     world.answer(fetchManifest, (_args, answer) => answer.noManifest());
 
-    await expect(player.play("https://example.com/missing")).rejects.toThrow("no manifest");
+    await expect(player.play("https://example.com/missing")).rejects.toThrow("noManifest");
     expect(isIn(player.driver, "failed")).toBe(true);
-    expect(player.driver.reason).toBe("no manifest");
+    expect(player.driver.reason).toBe("noManifest");
   });
 
   it("play times out when the test moves the clock to its timeout, and not before", async () => {

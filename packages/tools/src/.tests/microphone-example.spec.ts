@@ -205,7 +205,7 @@ describe("the microphone, on its dummies", () => {
     {
       await using send = await lock(mic);
       const refused = send(microphoneSignals.resetEcho());
-      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "the device has no echo canceller"]);
+      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "noCanceller"]);
     }
 
     expect(world.calls(resetCanceller)).toEqual([{ stream }, { stream }, { stream }]);

@@ -208,7 +208,7 @@ describe("abort", () => {
         ],
         [
           "failed",
-          "failed: no route [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+          "failed: refused [SF034] Read the refusal in the message; stop the work and release what it acquired.",
           () => {},
         ],
       ];
@@ -385,13 +385,12 @@ describe("abort", () => {
       await vi.advanceTimersByTimeAsync(10);
 
       const outcome = await r.done();
-      expect(String(outcome)).toBe("Rejected: no route");
+      expect(String(outcome)).toBe("Rejected: refused");
       expect((await queued.done()).kind).toBe(ResultKind.OK);
       expect(workSignal?.reason).toBeInstanceOf(TransitionAborted);
       expect(workSignal?.reason).toMatchObject({
         kind: "failed",
-        message:
-          "failed: no route [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+        message: "failed: refused [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       });
       expect(seenAtAbort).toBe("job.idle(n=0)");
       // The transition's timer went with it; the slow work's sleep is left.
@@ -400,8 +399,8 @@ describe("abort", () => {
       await flush();
       expect(entries.map((e) => e.transition)).toEqual(["temp", "failed", undefined]);
       expect(entries[1].handlerResults.map((line) => [line.handlerName, line.result])).toEqual([
-        ["job.done.quick", "OK(quickDone)"],
-        ["job.done.refuser", "Rejected(refused): no route"],
+        ["job.done.quick", "OK: quickDone"],
+        ["job.done.refuser", "Rejected: refused"],
         ["job.done.slow", "unsettled at failure"],
       ]);
 
@@ -447,7 +446,7 @@ describe("abort", () => {
       [
         "the end step is refused",
         "refused",
-        "failed: cannot attach [SF034] Read the refusal in the message; stop the work and release what it acquired.",
+        "failed: refused [SF034] Read the refusal in the message; stop the work and release what it acquired.",
       ],
       [
         "an ok outcome of the work with data does not fold",
@@ -677,7 +676,7 @@ describe("abort", () => {
       expect(String(t.job)).toBe("job.stopped(n=0)");
       expect(error).toHaveBeenCalledTimes(1);
       expect(error).toHaveBeenCalledWith(
-        "[SF/Object] transition handler job.done.work on job: dropped after abort: OK(worked)",
+        "[SF/Object] transition handler job.done.work on job: dropped after abort: OK: worked",
       );
       await flush();
       expect(entries).toHaveLength(2);
@@ -793,7 +792,7 @@ describe("abort", () => {
     });
 
     it("an aborting reducer whose transition keeps the committed temp as its own temp is accepted: its temp step changes nothing and writes the abort's entry, after the dropped work, and its end writes one of its own", async () => {
-      for (const outcome of ["OK", "Rejected: no"] as const) {
+      for (const outcome of ["OK", "Rejected: refused"] as const) {
         const job = jobShape();
         const jobDone = defineFlow(job.done, { handlers: { work } });
         defineFlow(job.idle, {
@@ -903,7 +902,7 @@ describe("abort", () => {
 
       await flush();
       const a = await aborting.done();
-      expect(String(a)).toBe("Rejected: cannot stop");
+      expect(String(a)).toBe("Rejected: cannotStop");
       expect((await original.done()).message).toBe("aborted by stop");
       expect([String(target.job), String(target.lamp)]).toEqual(["job.failed(n=0)", "lamp.broken(n=0)"]);
       // Nothing is pending, so the holder's send is reduced at once.
@@ -952,9 +951,9 @@ describe("abort", () => {
       const aborting = send(stop(), { abort: true });
       await flush();
 
-      expect(String(await aborting.done())).toBe("Rejected: cannot stop");
-      expect([stateVar(typed.job), typed.job.reason]).toEqual([job.failed, "cannot stop"]);
-      expect([stateVar(typed.lamp), typed.lamp.reason]).toEqual([lamp.broken, "cannot stop"]);
+      expect(String(await aborting.done())).toBe("Rejected: cannotStop");
+      expect([stateVar(typed.job), typed.job.reason]).toEqual([job.failed, "cannotStop"]);
+      expect([stateVar(typed.lamp), typed.lamp.reason]).toEqual([lamp.broken, "cannotStop"]);
       await send[Symbol.asyncDispose]();
     });
 
@@ -1015,7 +1014,14 @@ describe("abort", () => {
       await aborting.done();
 
       expect([String(target.job), String(target.lamp)]).toEqual(["job.failed(n=0)", "lamp.broken(n=0)"]);
-      const data = { kind: "aborted", reason: "cannot stop", error, outcome, handler: "job.stopped.refuseStop" };
+      // The reason is the refusal's message: the outcome's name for a Rejected, the error's message for a throw.
+      const data = {
+        kind: "aborted",
+        reason: outcome ?? stopBoom.message,
+        error,
+        outcome,
+        handler: "job.stopped.refuseStop",
+      };
       expect(seen).toEqual([
         ["job", data],
         ["lamp", data],
@@ -1046,7 +1052,7 @@ describe("abort", () => {
       const aborting = send(stop(), { abort: true });
       await flush();
 
-      expect(String(await aborting.done())).toBe("Rejected: cannot go back");
+      expect(String(await aborting.done())).toBe("Rejected: cannotGoBack");
       expect((await original.done()).message).toBe("aborted by stop");
       expect([String(target.job), String(target.lamp)]).toEqual(["job.stopped(n=0)", "lamp.broken(n=0)"]);
       expect(seen).toEqual([
@@ -1054,7 +1060,7 @@ describe("abort", () => {
           "lamp",
           {
             kind: "rejected",
-            reason: "cannot go back",
+            reason: "cannotGoBack",
             error: undefined,
             outcome: "cannotGoBack",
             handler: "job.idle.refuseGoingBack",
@@ -1093,7 +1099,7 @@ describe("abort", () => {
       const aborting = send(stop(), { abort: true });
       await flush();
 
-      expect(String(await aborting.done())).toBe("Rejected: cannot go back");
+      expect(String(await aborting.done())).toBe("Rejected: cannotGoBack");
       expect((await original.done()).message).toBe("aborted by stop");
       expect(String(typed.job)).toBe("job.stopped(n=0)");
       expect(send(poke()).kind).toBe(ResultKind.OK);
@@ -1135,7 +1141,7 @@ describe("abort", () => {
       const aborting = send(stop(), { abort: true });
       await flush();
 
-      expect(String(await aborting.done())).toBe("Rejected: cannot go back");
+      expect(String(await aborting.done())).toBe("Rejected: cannotGoBack");
       expect(String((target as unknown as Target).job)).toBe("job.stopped(n=0)");
       // The temp step entered stopped; the abort's refused step exited it.
       expect(calls).toEqual(["enter job.stopped(n=0)", "exit job.stopped(n=0)"]);
@@ -1177,7 +1183,7 @@ describe("abort", () => {
       const stopping = send(stop(), { abort: true });
       await flush();
 
-      expect(String(await stopping.done())).toBe("Rejected: cannot stop");
+      expect(String(await stopping.done())).toBe("Rejected: cannotStop");
       expect((await retried.done()).message).toBe("aborted by stop");
       expect((await started.done()).message).toBe("aborted by retry");
       expect(String(t.job)).toBe("job.failed(n=7)");
@@ -1254,7 +1260,7 @@ describe("abort", () => {
         await flush();
 
         if (childFailed === "an instance") {
-          expect(String(await closing.done())).toBe("Rejected: cannot close");
+          expect(String(await closing.done())).toBe("Rejected: cannotClose");
           expect(String(typed.media)).toBe("media.broken(producer=producer.failed(id=cam))");
         } else {
           expect(closing.kind, childFailed).toBe(ResultKind.Error);
@@ -1339,7 +1345,7 @@ describe("abort", () => {
         const closing = send(close(), { abort: true });
         await flush();
 
-        expect(String(await closing.done())).toBe("Rejected: cannot close");
+        expect(String(await closing.done())).toBe("Rejected: cannotClose");
         expect((await creating.done()).message).toBe("aborted by close");
         expect([stateVar(typed.media), typed.media.producers.size]).toEqual([media.broken, 0]);
         await send[Symbol.asyncDispose]();

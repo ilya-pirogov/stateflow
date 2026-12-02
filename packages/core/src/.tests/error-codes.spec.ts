@@ -370,7 +370,7 @@ describe("error codes", () => {
     expect(reasons).toHaveLength(2);
     expect(reasons[0]).toBeInstanceOf(TransitionAborted);
     expect(reasons[0]).toMatchObject({ kind: "failed", code: "SF034" });
-    expect(reasons[1]).toMatchObject({ kind: "failed", code: "SF034", message: `failed: no power${suffix("SF034")}` });
+    expect(reasons[1]).toMatchObject({ kind: "failed", code: "SF034", message: `failed: unpowered${suffix("SF034")}` });
   });
 
   it("an abort whose reducer fails is refused with its own code, the reducer's error its cause", async () => {

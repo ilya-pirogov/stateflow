@@ -131,7 +131,7 @@ type ResultContext = {
 export abstract class Result {
   readonly kind: ResultKind;
 
-  // The text of a result that is no Error (an ok outcome's reason included), or the error of an Error result.
+  // The text of a result that is no Error (an ok outcome's message included), or the error of an Error result.
   readonly #reason: string | Error;
 
   // The code of a refusal whose text the engine wrote, or of a merge of Errors (see `code`); null otherwise.
@@ -227,8 +227,8 @@ export abstract class Result {
   }
 
   /**
-   * The message of a result that is no Error: a refusal's or an ignore's text, or the reason a handler's outcome
-   * declares. Null for an Error result and for a result with no text.
+   * The message of a result that is no Error: a refusal's or an ignore's text, or a handler's outcome as
+   * {@link HandlerResult} writes it. Null for an Error result and for a result with no text.
    */
   get message(): string | null {
     if (typeof this.#reason === "string" && this.#reason !== "") {
@@ -259,7 +259,7 @@ export abstract class Result {
    *   3. per background handler, in the order they started: its own record, then those of its fold's step.
    * - A commit handler's outcome is only logged.
    *
-   * A record gives the outcome's kind, its name, the reason its declaration gives, and its data. The engine adds two
+   * A record gives the outcome's kind, its name, its reason (see OutcomeRecord), and its data. The engine adds two
    * kinds of record (see OutcomeRecord):
    * - `error`: the handler threw, or its step refused its outcome;
    * - `dropped`: a background handler ended unanswered.
@@ -696,7 +696,9 @@ const KIND_OF_OUTCOME = { ok: ResultKind.OK, ignored: ResultKind.Ignored, reject
 
 /**
  * What a handler's outcome becomes in its step (see HandlerResult.of): a Result of the outcome's kind.
- * - Its message is the reason the outcome's declaration gives, and its `outcomeName` the outcome's name.
+ * - Its message is the outcome's name, then the string form of its data where its declaration gives one:
+ *   `playRefused: NotAllowedError`. So it prints as `Rejected: playRefused: NotAllowedError`, or `OK: lit`.
+ * - Its `outcomeName` is the outcome's name.
  * - It carries the data an ok outcome folds, and the commit delegates the outcome carries.
  * A tap is told it as the handler's result. A tap or a tool tells it by `instanceof` from a result the engine made in
  * the handler's place.
@@ -734,7 +736,7 @@ export class HandlerResult extends Result {
     const { kind, name, data, reason } = outcome;
     return new HandlerResult(
       KIND_OF_OUTCOME[kind],
-      reason ?? "",
+      reason === undefined ? name : `${name}: ${reason}`,
       kind === "ok" && data !== undefined ? { name, data } : null,
       delegatesOf(outcome),
       kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
@@ -755,15 +757,6 @@ export class HandlerResult extends Result {
   /** @internal The commit delegates, read by the engine, in the order they run. */
   get delegates(): ReadonlyArray<() => void> {
     return this.#delegates;
-  }
-
-  /** `Rejected(trackEnded): <reason>`, so the handler result in a log entry names the outcome. One that names no
-   * outcome (see none) prints as any result does. */
-  [Symbol.toPrimitive](): string {
-    const name = this.outcomeName;
-    return name === undefined
-      ? super[Symbol.toPrimitive]()
-      : `${ResultKind[this.kind]}(${name})${this.message !== null ? `: ${this.message}` : ""}`;
   }
 }
 

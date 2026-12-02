@@ -311,7 +311,7 @@ describe("dispatch guards", () => {
         result:
           "StateFlowError: Cannot dispose Object from inside its own dispatch [SF043] Dispose after the dispatch returns.",
       }),
-      expect.objectContaining({ handlerName: "light.on.later", result: "OK(ran)" }),
+      expect.objectContaining({ handlerName: "light.on.later", result: "OK: ran" }),
     ]);
   });
 

@@ -1,17 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   applyFlow,
+  DisposableBox,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
   type FailureData,
   type HandlerRef,
+  type Implementation,
   type Items,
   ignored,
   lock,
   ok,
+  passedByCaller,
+  type Result,
   ResultKind,
   rejected,
   type StateFlowLogEntry,
@@ -198,12 +202,12 @@ describe("outcomes of declared synchronous handlers", () => {
       expect(
         entries.flatMap((entry) => entry.handlerResults.map(({ handlerName, result }) => [handlerName, result])),
       ).toEqual([
-        ["stream.live.open", "OK(plain)"],
-        ["stream.live.check", "OK(fine)"],
+        ["stream.live.open", "OK: plain"],
+        ["stream.live.check", "OK: fine"],
         // announce's default (see withTheRest).
-        ["stream.live.announce", "OK(announced)"],
-        ["stream.live.apply", "Ignored(skipped): same volume"],
-        ["stream.live.close", "Ignored(left)"],
+        ["stream.live.announce", "OK: announced"],
+        ["stream.live.apply", "Ignored: skipped"],
+        ["stream.live.close", "Ignored: left"],
       ]);
     });
 
@@ -263,7 +267,7 @@ describe("outcomes of declared synchronous handlers", () => {
       const atExit = refusing("close");
       dispatch(atExit, start());
 
-      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "the browser refused"]);
+      expect([refused.kind, refused.message]).toEqual([ResultKind.Rejected, "refused"]);
       expect(dispatch(atUpdate, change({ volume: 2 })).kind).toBe(ResultKind.Rejected);
       // The failed step leaves live too, so close refuses again there. A failed step commits whatever its handlers
       // answer, and its own refusal makes the send's result an Error.
@@ -277,7 +281,7 @@ describe("outcomes of declared synchronous handlers", () => {
       expect(failures).toEqual([
         {
           kind: "rejected",
-          reason: "the browser refused",
+          reason: "refused",
           error: undefined,
           outcome: "refused",
           data: { code: 7 },
@@ -285,14 +289,14 @@ describe("outcomes of declared synchronous handlers", () => {
         },
         {
           kind: "rejected",
-          reason: "the track ended",
+          reason: "ended",
           error: undefined,
           outcome: "ended",
           handler: "stream.live.apply",
         },
         {
           kind: "rejected",
-          reason: undefined,
+          reason: "stuck",
           error: undefined,
           outcome: "stuck",
           data: { why: "busy" },
@@ -352,7 +356,7 @@ describe("outcomes of declared synchronous handlers", () => {
 
       const result = dispatch(target, start());
 
-      expect([result.kind, result.message]).toEqual([ResultKind.Rejected, "the bulb blew"]);
+      expect([result.kind, result.message]).toEqual([ResultKind.Rejected, "blown"]);
       expect(variantOf(target.lamp)).toBe("lamp.broken");
     });
   });
@@ -369,13 +373,13 @@ describe("outcomes of declared synchronous handlers", () => {
       await tick();
       // open's and check's defaults (see withTheRest), then the case's own.
       expect(entries[0].handlerResults).toEqual([
-        { type: "enter", handlerName: "stream.live.open", stateName: "stream", result: "Ignored(none)" },
-        { type: "enter", handlerName: "stream.live.check", stateName: "stream", result: "OK(fine)" },
+        { type: "enter", handlerName: "stream.live.open", stateName: "stream", result: "Ignored: none" },
+        { type: "enter", handlerName: "stream.live.check", stateName: "stream", result: "OK: fine" },
         {
           type: "commit",
           handlerName: "stream.live.announce",
           stateName: "stream",
-          result: "Ignored(quiet): nobody listens",
+          result: "Ignored: quiet",
         },
       ]);
     });
@@ -509,7 +513,7 @@ describe("outcomes of declared synchronous handlers", () => {
           path: "stream",
           kind: "rejected",
           name: "refused",
-          reason: "the browser refused",
+          reason: undefined,
           data: { code: 2 },
         },
         { handler: "stream.live.check", path: "stream", kind: "ok", name: "fine", reason: undefined, data: undefined },
@@ -629,6 +633,276 @@ describe("outcomes of declared synchronous handlers", () => {
       expect(dispatch(checking(false), start()).kind).toBe(ResultKind.OK);
 
       expect(ran).toEqual(["first", "second", "commit"]);
+    });
+  });
+
+  describe("an outcome's message", () => {
+    const switchOn = defineSignal("switchOn");
+    const dim = defineSignal("dim");
+    const switchOff = defineSignal("switchOff");
+    const ping = defineSignal("ping");
+    const warm = defineSignal("warm");
+
+    type BulbProps = { watts: number; glow?: DisposableBox<Glow> };
+    /** The string form of a bulb's data, in the outcomes that declare one. */
+    const inWatts = ({ watts }: BulbProps): string => `${watts} W`;
+    /** A string form that throws. */
+    const noForm = (): string => {
+      throw new Error("no form");
+    };
+    /** What a bulb's flicker carries in a box. */
+    class Glow {
+      disposed = 0;
+      [Symbol.dispose](): void {
+        this.disposed += 1;
+      }
+    }
+
+    /**
+     * A bulb: switchOn enters on, dim gives on another instance, switchOff leaves it, ping asks for on's call beep, and
+     * warm is a declared transition into warm through warming. switchOn, dim and warm name failed as their failed,
+     * whose `failure` row `failures` collects. Every handler declares done and refused, neither with a string form;
+     * on's enter handler light also declares outcomes with data and a string form, and garbled and flickered, whose
+     * string form throws, as warm's heat's garbled does; flickered folds the box it carries.
+     */
+    function defineBulb(failures: FailureData[]) {
+      const bulb = defineState<BulbProps>()
+        .name("bulb")
+        .signals({ switchOn, dim, switchOff, ping, warm })
+        .variant("off", { initial: true })
+        .variant("on")
+        .variant("warming", { transitional: true })
+        .variant("warm", { async: true })
+        .variant("failed")
+        .build();
+      defineFlow(bulb.off, {
+        signals: {
+          switchOn: (s) => StateResult.ok(bulb.on(s), bulb.failed(s)),
+          warm: (s) => StateResult.transition(bulb.warm(s), bulb.warming(s), bulb.failed(s)),
+        },
+      });
+      const bulbOn = defineFlow(bulb.on, {
+        signals: {
+          dim: (s) => StateResult.ok(bulb.on({ watts: s.watts - 1 }), bulb.failed(s)),
+          switchOff: (s) => bulb.off(s),
+          ping: () => StateResult.call("beep", {}),
+        },
+        handlers: {
+          light: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              done: ok(),
+              refused: rejected(),
+              skipped: ignored(),
+              litAt: ok<BulbProps>(undefined, inWatts).row((_s, { watts }) => ({ watts })),
+              blown: rejected<BulbProps>(undefined, inWatts),
+              garbled: ok<BulbProps>(undefined, noForm).row((_s, { watts }) => ({ watts })),
+              flickered: ok<{ glow: DisposableBox<Glow> }>(undefined, noForm).row((s, { glow }) => ({ ...s, glow })),
+            },
+          },
+          adjust: { on: "update", args: (s) => ({ watts: s.watts }), outcomes: { done: ok(), refused: rejected() } },
+          leave: { on: "exit", args: () => ({}), outcomes: { done: ok(), refused: rejected() } },
+          beep: { on: "call", args: passedByCaller<object>(), outcomes: { done: ok(), refused: rejected() } },
+        },
+      });
+      const bulbWarm = defineFlow(bulb.warm, {
+        handlers: {
+          heat: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: {
+              done: ok(),
+              refused: rejected(),
+              garbled: ok<BulbProps>(undefined, noForm).row((_s, { watts }) => ({ watts })),
+            },
+          },
+        },
+      });
+      defineFlow(bulb.failed, {
+        failure: (s, failure) => {
+          failures.push(failure);
+          return s;
+        },
+      });
+      return { bulb, bulbOn, bulbWarm };
+    }
+    type Bulb = ReturnType<typeof defineBulb>;
+    type BulbOn = Bulb["bulbOn"];
+    /** The implementations a case gives, by handler; each one it leaves out answers done. */
+    type BulbImplementations = {
+      light?: Implementation<BulbOn["light"]>;
+      adjust?: Implementation<BulbOn["adjust"]>;
+      leave?: Implementation<BulbOn["leave"]>;
+      beep?: Implementation<BulbOn["beep"]>;
+      heat?: Implementation<Bulb["bulbWarm"]["heat"]>;
+    };
+
+    /**
+     * A bulb of 60 W, off, with `implementations`. Returns the target, its log entries, what its failure row got, and
+     * the refs of its handlers.
+     */
+    function applyBulb(implementations: BulbImplementations) {
+      const failures: FailureData[] = [];
+      const defined = defineBulb(failures);
+      const { bulb, bulbOn, bulbWarm } = defined;
+      const entries: StateFlowLogEntry[] = [];
+      const target = { bulb: bulb.off({ watts: 60 }) };
+      const { light, adjust, leave, beep, heat } = implementations;
+      applyFlow(
+        target,
+        [bulb],
+        (sm) => {
+          sm.implement(bulbOn.light, light ?? ((_args, { answer }) => answer.done()));
+          sm.implement(bulbOn.adjust, adjust ?? ((_args, { answer }) => answer.done()));
+          sm.implement(bulbOn.leave, leave ?? ((_args, { answer }) => answer.done()));
+          sm.implement(bulbOn.beep, beep ?? ((_args, { answer }) => answer.done()));
+          sm.implement(bulbWarm.heat, heat ?? (async (_args, { answer }) => answer.done()));
+        },
+        { logHandlers: [(entry) => entries.push(entry)] },
+      );
+      return { target, entries, failures, ...defined };
+    }
+
+    // Each case: the moment, the refusing implementation, the send, whether the bulb is switched on first, and the
+    // send's own result.
+    it.each<[string, BulbImplementations, (target: object) => Result, boolean, string]>([
+      [
+        "an enter",
+        { light: (_args, { answer }) => answer.refused() },
+        (target) => dispatch(target, switchOn()),
+        false,
+        "Rejected: refused",
+      ],
+      [
+        "an update",
+        { adjust: (_args, { answer }) => answer.refused() },
+        (target) => dispatch(target, dim()),
+        true,
+        "Rejected: refused",
+      ],
+      [
+        "an exit",
+        { leave: (_args, { answer }) => answer.refused() },
+        (target) => dispatch(target, switchOff()),
+        true,
+        "Rejected: refused",
+      ],
+      [
+        "a call",
+        { beep: (_args, { answer }) => answer.refused() },
+        (target) => dispatch(target, ping()),
+        true,
+        "Rejected: refused",
+      ],
+      [
+        "a transition",
+        { heat: async (_args, { answer }) => answer.refused() },
+        (target) => dispatch(target, warm()),
+        false,
+        "InTransition",
+      ],
+    ])("%s handler's rejected outcome with no string form refuses its step with the outcome's name as its message: the send's result, its done() and the log line carry it", async (_moment, implementations, send, on, sent) => {
+      const { target, entries } = applyBulb(implementations);
+      if (on) {
+        dispatch(target, switchOn());
+      }
+
+      const result = send(target);
+      const done = await result.done();
+      await tick();
+
+      expect([String(result), String(done), done.message]).toEqual([sent, "Rejected: refused", "refused"]);
+      const last = entries[entries.length - 1];
+      expect(last.finalResult).toBe("Rejected: refused");
+      expect(last.handlerResults.map(({ result }) => result)).toContain("Rejected: refused");
+    });
+
+    it("with a string form, a rejected outcome's message is its name, then the string form of its data: expect() throws with it, and the failed step's failure row gets it as its reason, beside the outcome, its data and the handler", () => {
+      const { target, failures } = applyBulb({ light: (_args, { answer }) => answer.blown({ watts: 60 }) });
+
+      const result = dispatch(target, switchOn());
+
+      expect([String(result), result.message]).toEqual(["Rejected: blown: 60 W", "blown: 60 W"]);
+      expect(() => result.expect(ResultKind.OK)).toThrow("Message: blown: 60 W");
+      expect(failures).toEqual([
+        {
+          kind: "rejected",
+          reason: "blown: 60 W",
+          error: undefined,
+          outcome: "blown",
+          data: { watts: 60 },
+          handler: "bulb.on.light",
+        },
+      ]);
+    });
+
+    it("an ok and an ignored outcome print their name as their handler's result in the step's log entry, and an ok outcome with data and a string form its name and that form", async () => {
+      const done = applyBulb({ light: (_args, { answer }) => answer.done() });
+      const skipped = applyBulb({ light: (_args, { answer }) => answer.skipped() });
+      const litAt = applyBulb({ light: (_args, { answer }) => answer.litAt({ watts: 60 }) });
+
+      for (const { target } of [done, skipped, litAt]) {
+        dispatch(target, switchOn());
+      }
+      await tick();
+
+      expect(
+        [done, skipped, litAt].map(({ entries }) => entries[0].handlerResults.map(({ result }) => result)),
+      ).toEqual([["OK: done"], ["Ignored: skipped"], ["OK: litAt: 60 W"]]);
+    });
+
+    it("an outcome's record has as its reason the string form of its data where its declaration gives one, and undefined otherwise", () => {
+      const plain = applyBulb({ light: (_args, { answer }) => answer.done() });
+      const withForm = applyBulb({ light: (_args, { answer }) => answer.litAt({ watts: 60 }) });
+
+      const records = [plain, withForm].flatMap(({ target, bulbOn }) =>
+        dispatch(target, switchOn()).outcomesOf(bulbOn.light),
+      );
+
+      expect(records).toEqual([
+        { handler: "bulb.on.light", path: "bulb", kind: "ok", name: "done", reason: undefined, data: undefined },
+        { handler: "bulb.on.light", path: "bulb", kind: "ok", name: "litAt", reason: "60 W", data: { watts: 60 } },
+      ]);
+    });
+
+    it("a string form that throws gives no string form: the handler's answer goes on with its name alone as its message, at a step's handler and a transition handler, and the throw goes to console.error", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const entering = applyBulb({ light: (_args, { answer }) => answer.garbled({ watts: 1 }) });
+        const warming = applyBulb({ heat: async (_args, { answer }) => answer.garbled({ watts: 1 }) });
+
+        const entered = dispatch(entering.target, switchOn());
+        const warmed = await dispatch(warming.target, warm()).done();
+        await tick();
+
+        expect([entered.kind, String(entering.target.bulb)]).toEqual([ResultKind.OK, "bulb.on(watts=1)"]);
+        expect(entering.entries[0].handlerResults.map(({ result }) => result)).toContain("OK: garbled");
+        expect(entered.outcomesOf(entering.bulbOn.light).map(({ reason }) => reason)).toEqual([undefined]);
+        expect([warmed.kind, String(warming.target.bulb)]).toEqual([ResultKind.OK, "bulb.warm(watts=1)"]);
+        expect(logged).toHaveBeenCalledTimes(2);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("a string form that throws keeps the answer's boxes: the one its row folds into the state is not disposed", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const glow = new Glow();
+        const { target, entries } = applyBulb({
+          light: (_args, { answer }) => answer.flickered({ glow: DisposableBox.of(glow) }),
+        });
+
+        const entered = dispatch(target, switchOn());
+        await tick();
+
+        expect([entered.kind, target.bulb.glow?.deref(), glow.disposed]).toEqual([ResultKind.OK, glow, 0]);
+        expect(entries[0].handlerResults.map(({ result }) => result)).toEqual(["OK: flickered"]);
+        expect(logged).toHaveBeenCalledTimes(1);
+      } finally {
+        logged.mockRestore();
+      }
     });
   });
 });

@@ -388,7 +388,7 @@ describe("failed", () => {
 
       const result = dispatch(target, push());
 
-      expect(String(result)).toBe("Rejected: gate stuck");
+      expect(String(result)).toBe("Rejected: gateStuck");
       expect(String(typed.door)).toBe("door.jammed(n=0)");
       expect(target.gate).toBe(gateBefore);
       expect(calls).toEqual([
@@ -422,11 +422,11 @@ describe("failed", () => {
         { stateName: "door", oldState: "door.closed(n=0)", newState: "door.jammed(n=0)" },
       ]);
       expect(entry.handlerResults.map((line) => [line.type, line.result])).toEqual([
-        ["exit", "OK(left)"],
-        ["enter", "Rejected(stuck): stuck"],
-        ["exit", "OK(left)"],
-        ["enter", "OK(arrived)"],
-        ["commit", "OK(settled)"],
+        ["exit", "OK: left"],
+        ["enter", "Rejected: stuck"],
+        ["exit", "OK: left"],
+        ["enter", "OK: arrived"],
+        ["commit", "OK: settled"],
       ]);
     });
   });
@@ -540,7 +540,7 @@ describe("failed", () => {
 
         const result = dispatch(target, push());
 
-        expect(String(result), String(lampFailed)).toBe("Rejected: no power");
+        expect(String(result), String(lampFailed)).toBe("Rejected: noPower");
         expect(stateVar(typed.panel), String(lampFailed)).toBe(panel.idle);
         expect(String(typed.door), String(lampFailed)).toBe("door.jammed(n=0)");
         const failedStep = calls.slice(calls.indexOf("enter lamp.on") + 1);
@@ -768,7 +768,7 @@ describe("failed", () => {
 
     it("the work refused, or outlasted its timeout: failed commits with the refusal's message or the timeout's as its reason, and the result is the refusal, or an Error whose error is the TransitionAborted of kind timeout", async () => {
       for (const [work, text, reason] of [
-        ["refuses", "Rejected: no route", "no route"],
+        ["refuses", "Rejected: noRoute", "noRoute"],
         [
           "never answers",
           "TransitionAborted: job did not reach job.done within 100 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort.",
@@ -803,9 +803,9 @@ describe("failed", () => {
 
       expect(outcome.kind).toBe(ResultKind.Error);
       expect(outcome.error?.message).toBe(
-        "jam refuses [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
+        "jamRefuses [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
       );
-      expect(String(t.job)).toBe("job.failed(n=0 reason='no route')");
+      expect(String(t.job)).toBe("job.failed(n=0 reason=noRoute)");
     });
 
     it("an abort was accepted: the state is the abort reducer's; the transition's result is Rejected 'aborted by stop', the abort's that of its step", async () => {
@@ -846,10 +846,10 @@ describe("failed", () => {
     /** The failure row that puts the reason in props. */
     const withReason = (s: DoorProps, { reason }: { reason?: string }): DoorProps => ({ ...s, reason });
 
-    it("a failed step folds { kind, reason, outcome: the rejected outcome's name, handler: its handler's id } into failed through its variant's failure row: kind rejected, and the reason of a rejected outcome, the first of two that merged; a rejected outcome without a reason gives none", () => {
+    it("a failed step folds { kind, reason, outcome: the rejected outcome's name, handler: its handler's id } into failed through its variant's failure row: kind rejected, and as its reason the message of a rejected outcome, its name, the first of two that merged", () => {
       for (const [answers, reason] of [
         [["first", "second"], "first"],
-        [["plain", "unlatched"], undefined],
+        [["plain", "unlatched"], "plain"],
       ] as const) {
         const door = defineState<DoorProps>()
           .name("door")
@@ -1137,8 +1137,8 @@ describe("failed", () => {
 
       const result = dispatch(target, push());
 
-      expect(String(result)).toBe("Rejected: no room");
-      expect(String(typed.panel.lamp)).toBe("lamp.broken(watts=1 reason='no room')");
+      expect(String(result)).toBe("Rejected: noRoom");
+      expect(String(typed.panel.lamp)).toBe("lamp.broken(watts=1 reason=noRoom)");
     });
 
     it("a node the failed step leaves as it is runs no failure row: it keeps its instance", () => {
@@ -1304,11 +1304,11 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no power");
+      expect(String(result)).toBe("Rejected: noPower");
       expect(stateVar(typed.panel)).toBe(panel.jammed);
-      expect(typed.panel.reason).toBe("no power");
+      expect(typed.panel.reason).toBe("noPower");
       expect(stateVar(typed.panel.lamp)).toBe(lamp.broken);
-      expect(typed.panel.lamp.reason).toBe("no power");
+      expect(typed.panel.lamp.reason).toBe("noPower");
     });
 
     it("a nested node's failed is its parent's answer with the child's failed in it", () => {
@@ -1329,7 +1329,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no power");
+      expect(String(result)).toBe("Rejected: noPower");
       expect(String(target.panel)).toBe("panel.jammed(lamp=lamp.broken(watts=1))");
     });
 
@@ -1422,7 +1422,7 @@ describe("failed", () => {
       const result = dispatch(target, go());
       await tick();
 
-      expect(String(result)).toBe("Rejected: no power");
+      expect(String(result)).toBe("Rejected: noPower");
       expect(target.panel).toBe(before);
       // The attempt rebuilt the panel around the lamp, which updates it; the failed step changes nothing.
       expect(calls).toEqual([
@@ -1483,7 +1483,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: too heavy");
+      expect(String(result)).toBe("Rejected: tooHeavy");
       expect(String(target.rack)).toBe("rack.jammed(shelf=shelf.high(box=box.broken(n=0)))");
     });
 
@@ -1630,7 +1630,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no switch");
+      expect(String(result)).toBe("Rejected: noSwitch");
       expect(target.lamp).toBe(on);
       expect(calls).toEqual(["exit lamp.on(watts=5)", "enter lamp.off(watts=5)"]);
     });
@@ -1656,7 +1656,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no switch");
+      expect(String(result)).toBe("Rejected: noSwitch");
       expect(typed.panel.lamp).toBe(on);
       expect(calls).toEqual([
         "exit lamp.on(watts=5)",
@@ -1690,7 +1690,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no switch");
+      expect(String(result)).toBe("Rejected: noSwitch");
       expect(target.lamp).toBe(on);
       expect(String(target.gate)).toBe("gate.stuck(n=0)");
       expect(calls).toEqual(["exit lamp.on(watts=5)", "enter lamp.off(watts=5)"]);
@@ -1720,7 +1720,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no switch");
+      expect(String(result)).toBe("Rejected: noSwitch");
       expect(stateVar(typed.panel)).toBe(panel.idle);
       expect(typed.panel.lamp).toBe(on);
       expect(calls).toEqual([
@@ -1750,7 +1750,7 @@ describe("failed", () => {
 
       const result = dispatch(target, go());
 
-      expect(String(result)).toBe("Rejected: no switch");
+      expect(String(result)).toBe("Rejected: noSwitch");
       expect(String(target.lamp)).toBe("lamp.on(watts=9)");
       expect(calls).toEqual(["exit lamp.on(watts=5)", "enter lamp.off(watts=5)", "update lamp.on(watts=9)"]);
     });
@@ -1857,7 +1857,7 @@ describe("failed", () => {
       expect(String(target.door)).toBe("door.jammed(n=0)");
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toBe(
-        "jam refuses [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
+        "jamRefuses [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
       );
     });
 

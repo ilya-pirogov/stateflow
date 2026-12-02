@@ -81,16 +81,13 @@ describe("MockStateFlowLogger", () => {
       .haveResult(ResultKind.OK)
       .haveSignal(signals.next)
       .haveStateChange(testState.initial, testState.active)
-      .haveHandler(testState, "enter", "test.active.checkCount", "OK(fine)");
+      .haveHandler(testState, "enter", "test.active.checkCount", "OK: fine");
   });
 
   it("a dispatch a reducer rejects logs its Rejected result and the reducer's message", async () => {
     await dispatch(context, signals.next({ value: 15 })).done();
 
-    logger.should
-      .haveResult(ResultKind.Rejected)
-      .haveSignal(signals.next, "count too high")
-      .haveMessage("count too high");
+    logger.should.haveResult(ResultKind.Rejected).haveSignal(signals.next, "tooHigh").haveMessage("tooHigh");
   });
 
   it("the log keeps every dispatch: the first one's change of variant and the second one's update handler are both found", async () => {

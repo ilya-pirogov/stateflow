@@ -140,7 +140,7 @@ describe("the data of a handler's refusal", () => {
     expect(again.job.retry).toBe(true);
     expect(final.job.failure).toEqual({
       kind: "rejected",
-      reason: "refused",
+      reason: "no",
       error: undefined,
       outcome: "no",
       data: { final: true },
@@ -173,7 +173,7 @@ describe("the data of a handler's refusal", () => {
 
     expect(target.job.failure).toEqual({
       kind: "aborted",
-      reason: "refused",
+      reason: "no",
       error: undefined,
       outcome: "no",
       data: { final: true },
@@ -245,9 +245,9 @@ describe("the data of a handler's refusal", () => {
 
     expect(Object.keys(target.job.failure ?? {})).toEqual(["kind", "reason", "error", "outcome", "handler"]);
     expect(result.data).toBeUndefined();
-    expect(String(result)).toBe("Rejected: refused without data");
+    expect(String(result)).toBe("Rejected: bare");
     expect(entries.map((entry) => [entry.finalResult, entry.finalResultData])).toEqual([
-      ["Rejected: refused without data", { kind: "Rejected", message: "refused without data", code: null, errors: [] }],
+      ["Rejected: bare", { kind: "Rejected", message: "bare", code: null, errors: [] }],
     ]);
   });
 
@@ -281,7 +281,7 @@ describe("the data of a handler's refusal", () => {
       JSON.stringify({
         name: "gone",
         kind: ResultKind.Rejected,
-        message: "gone for good",
+        message: "gone",
         data: { final: true, code: 410 },
       }),
     ]);

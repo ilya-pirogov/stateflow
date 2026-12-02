@@ -182,7 +182,7 @@ describe("commit delegates", () => {
 
     const result = dispatch(target, toggle());
 
-    expect(result.message).toBe("no bulb");
+    expect(result.message).toBe("blown");
     expect(String(target.lamp)).toBe("lamp.broken(level=0)");
     expect(exits).toBe(2);
     expect(ran).toEqual(["off's exit call 2", "broken's sees lamp.broken(level=0)"]);
@@ -335,8 +335,8 @@ describe("commit delegates", () => {
     expect(ran).toEqual(["mend's", "inspect's"]);
 
     expect(carried).toMatchObject([
-      { handler: "lamp.on.light", name: "litAlready", kind: "ignored", reason: "lit already" },
-      { handler: "lamp.broken.mend", name: "stillBroken", kind: "rejected", reason: "still broken" },
+      { handler: "lamp.on.light", name: "litAlready", kind: "ignored" },
+      { handler: "lamp.broken.mend", name: "stillBroken", kind: "rejected" },
     ]);
   });
 
@@ -467,7 +467,7 @@ describe("commit delegates", () => {
 
     const outcome = await dispatch(target, start()).done();
 
-    expect(outcome.message).toBe("disk full");
+    expect(outcome.message).toBe("diskFull");
     expect(seen).toEqual(["failed end's sees job.failed(n=0)"]);
   });
 

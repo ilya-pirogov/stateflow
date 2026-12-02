@@ -308,14 +308,14 @@ describe("transition", () => {
 
       const r = dispatch(target, start());
 
-      expect(String(r)).toBe("Rejected: no power");
+      expect(String(r)).toBe("Rejected: noPower");
       expect([String(target.job), String(target.lamp)]).toEqual(["job.failed(n=0)", "lamp.broken(n=0)"]);
       expect(worked).toBe(0);
       // A started transition would have armed its timer, and would make a bare dispatch throw.
       expect(vi.getTimerCount()).toBe(0);
       expect(dispatch(target, reset()).kind).toBe(ResultKind.OK);
       await flush();
-      expect(entries[0]).toMatchObject({ transition: "failed", finalResult: "Rejected: no power" });
+      expect(entries[0]).toMatchObject({ transition: "failed", finalResult: "Rejected: noPower" });
     });
 
     it("refused, with a failed that is the node's own instance and no other failed: nothing commits, the exit the refused step ran stays done and nothing enters again, the result is the refusal, and the entry keeps its temp mark", async () => {
@@ -452,7 +452,7 @@ describe("transition", () => {
         isAsync: true,
         finalResult: "OK",
         stateChanges: [{ stateName: "job", oldState: "job.idle(n=0)", newState: "job.done(n=1)" }],
-        handlerResults: [expect.objectContaining({ type: "transition", result: "OK(worked)" })],
+        handlerResults: [expect.objectContaining({ type: "transition", result: "OK: worked" })],
       });
     });
   });
@@ -653,10 +653,10 @@ describe("transition", () => {
         await flush();
         expect(entries.map((e) => e.transition)).toEqual(["temp", "final"]);
         expect(entries[1].handlerResults.map((line) => [line.type, line.handlerName, line.result])).toEqual([
-          ["transition", "job.done.slow", "OK(notedSlow)"],
-          ["transition", "job.done.fast", "OK(notedFast)"],
-          ["transition", "job.done.plain", last === "passed" ? "OK(passed)" : "Ignored(skipped): nothing to load"],
-          ["enter", "job.done.attach", "OK(attached)"],
+          ["transition", "job.done.slow", "OK: notedSlow"],
+          ["transition", "job.done.fast", "OK: notedFast"],
+          ["transition", "job.done.plain", last === "passed" ? "OK: passed" : "Ignored: skipped"],
+          ["enter", "job.done.attach", "OK: attached"],
         ]);
         expect(entries[1]).toMatchObject({ isAsync: true, duration: 20 });
         expect(entries[1].dispatchOrder).toBeGreaterThan(entries[0].dispatchOrder as number);
@@ -693,9 +693,9 @@ describe("transition", () => {
       {
         what: "a refusal",
         settle: (answer) => answerAfter(10, answer.refused),
-        text: "Rejected: no route",
-        logged: "Rejected(refused): no route",
-        reason: "no route",
+        text: "Rejected: refused",
+        logged: "Rejected: refused",
+        reason: "refused",
       },
       {
         what: "a rejection",
@@ -842,13 +842,13 @@ describe("transition", () => {
       [
         "exit",
         "Rejected",
-        "Rejected(cannotLeave): end refuses",
-        "StateFlowError: end refuses [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
+        "Rejected: cannotLeave",
+        "StateFlowError: cannotLeave [SF029] Make the failed variant's handlers succeed; report trouble there through state, not a refusal.",
       ],
       ["exit", "throw", "Error: end boom", "AggregateError: end boom; end boom"],
-      ["enter", "Rejected", "Rejected(cannotArrive): end refuses", "Rejected: end refuses"],
+      ["enter", "Rejected", "Rejected: cannotArrive", "Rejected: cannotArrive"],
       ["enter", "throw", "Error: end boom", "Error: end boom"],
-      ["update", "Rejected", "Rejected(cannotTouch): end refuses", "Rejected: end refuses"],
+      ["update", "Rejected", "Rejected: cannotTouch", "Rejected: cannotTouch"],
       ["update", "throw", "Error: end boom", "Error: end boom"],
     ] as const)("the end step refused by an %s handler (%s) goes to failed, whose step exits temp again", async (kind, failure, text, outcomeText) => {
       const arrive = {
@@ -970,14 +970,14 @@ describe("transition", () => {
       const r = dispatch(t, start());
       await vi.advanceTimersByTimeAsync(10);
 
-      expect(String(await r.done())).toBe("Rejected: cannot attach");
+      expect(String(await r.done())).toBe("Rejected: cannotAttach");
       expect(t.job).toBe(before);
       expect(failure).not.toHaveBeenCalled();
       expect(calls).toEqual(["exit job.idle(n=0)", "enter job.done(n=1)"]);
       await flush();
       expect(entries.map((e) => [e.transition, e.finalResult])).toEqual([
         ["temp", "InTransition"],
-        ["failed", "Rejected: cannot attach"],
+        ["failed", "Rejected: cannotAttach"],
       ]);
     });
 
@@ -1057,7 +1057,7 @@ describe("transition", () => {
 
         const parts = (t.job.parts as Parts).entries();
         if (refuses) {
-          expect(String(outcome)).toBe("Rejected: no part");
+          expect(String(outcome)).toBe("Rejected: noPart");
           expect(stateVar(t.job)).toBe(job.failed);
           expect([...parts].map(([key, p]) => `${key}=${String(p)}`)).toEqual(["e=part.a(v=9)"]);
           expect(calls).toEqual(["work k", "enter part.a(v=9) at e from undefined"]);
@@ -1276,9 +1276,9 @@ describe("transition", () => {
       {
         what: "the work refuses",
         how: "refuse",
-        text: "Rejected: no route",
+        text: "Rejected: refused",
         kind: "rejected",
-        reason: "no route",
+        reason: "refused",
         outcomeName: "refused",
         handler: "job.done.work",
       },
@@ -1313,9 +1313,9 @@ describe("transition", () => {
       {
         what: "the end step is refused",
         how: "end",
-        text: "Rejected: cannot attach",
+        text: "Rejected: cannotAttach",
         kind: "rejected",
-        reason: "cannot attach",
+        reason: "cannotAttach",
         outcomeName: "cannotAttach",
         handler: "job.done.attach",
       },
@@ -1477,7 +1477,7 @@ describe("transition", () => {
       const r = dispatch(target, go());
       await vi.advanceTimersByTimeAsync(10);
 
-      expect(String(await r.done())).toBe("Rejected: no power");
+      expect(String(await r.done())).toBe("Rejected: noPower");
       expect(String(target.job)).toBe("job.active(n=0 lamp=lamp.off(watts=5))");
       expect(calls).toEqual([
         "update job.active(n=1 lamp=lamp.off(watts=5))",

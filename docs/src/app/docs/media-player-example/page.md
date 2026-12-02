@@ -630,7 +630,7 @@ describe("media player, on its dummies", () => {
 
     expect(playing.kind).toBe(ResultKind.Rejected);
     expect(isIn(player.playback, "paused")).toBe(true);
-    expect(player.playback.lastError).toBe("the browser refused to play");
+    expect(player.playback.lastError).toBe("blocked");
   });
 
   it("tells the application once playback reaches the end", async () => {
