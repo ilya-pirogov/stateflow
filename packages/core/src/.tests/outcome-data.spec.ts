@@ -24,9 +24,9 @@ import {
 } from "..";
 
 /**
- * Outcomes with data: an enter or update handler declared on a variant answers an ok outcome with data, and after the
- * enter phase the variant's row of the outcome's name folds its data into the instance entered or updated, which is
- * what commits. Every definition with reducers is made inside its test, because defineFlow binds once per variant.
+ * Outcomes with data: an enter or update handler declared in a variant's defineFlow answers an ok outcome with data, and
+ * after the enter phase the row on the outcome's declaration folds its data into the instance entered or updated, which
+ * is what commits. Every definition with reducers is made inside its test, because defineFlow binds once per variant.
  */
 describe("outcomes with data", () => {
   const load = defineSignal("load");
@@ -47,43 +47,55 @@ describe("outcomes with data", () => {
     return { manifest: { url: url.trim() } };
   };
 
-  /**
-   * A driver: idle (initial), active and failed. active declares two enter handlers: fetch, which answers loaded with
-   * a manifest or fetched without data, and check, which answers checked, noted with a note, or refusedCheck.
-   */
+  /** A driver: idle (initial), active and failed. */
   const defineDriver = () =>
     defineState<DriverProps>()
       .name("driver")
       .signals({ load, stop })
       .variant("idle", { initial: true })
-      .variant("active", {
-        handlers: {
-          fetch: {
-            on: "enter",
-            args: (d) => ({ url: d.url }),
-            outcomes: { loaded: ok<{ manifest: Manifest }>(), fetched: ok() },
-          },
-          check: {
-            on: "enter",
-            args: () => ({}),
-            outcomes: { checked: ok(), noted: ok<{ note: string }>(), refusedCheck: rejected("no") },
-          },
-        },
-      })
+      .variant("active")
       .variant("failed")
       .build();
   type Driver = ReturnType<typeof defineDriver>;
 
-  /** idle -> active on load; active's rows put the manifest and append each note. */
-  function defineDriverFlow(driver: Driver): void {
-    defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
-    defineFlow(driver.active, {
+  /** The rows of active's outcomes with data, by default putting the manifest and appending each note. */
+  type DriverFolds = {
+    loaded: (s: DriverProps, data: { manifest: Manifest }, ctx: ReducerContext) => DriverProps;
+    noted: (s: DriverProps, data: { note: string }) => DriverProps;
+  };
+  const driverFolds: DriverFolds = {
+    loaded: (s, data) => ({ ...s, manifest: data.manifest }),
+    noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }),
+  };
+
+  /**
+   * active's flow: stop moves it to idle, and it declares two enter handlers: fetch, which answers loaded with a
+   * manifest or fetched without data, and check, which answers checked, noted with a note, or refusedCheck. `folds` are
+   * the rows of loaded and noted.
+   */
+  function defineActive(driver: Driver, folds: DriverFolds = driverFolds) {
+    return defineFlow(driver.active, {
       signals: { stop: (s) => driver.idle({ ...s, manifest: null }) },
-      outcomes: {
-        loaded: (s, data) => ({ ...s, manifest: data.manifest }),
-        noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }),
+      handlers: {
+        fetch: {
+          on: "enter",
+          args: (d) => ({ url: d.url }),
+          outcomes: { loaded: ok<{ manifest: Manifest }>().row(folds.loaded), fetched: ok() },
+        },
+        check: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { checked: ok(), noted: ok<{ note: string }>().row(folds.noted), refusedCheck: rejected("no") },
+        },
       },
     });
+  }
+  type DriverRefs = ReturnType<typeof defineActive>;
+
+  /** idle -> active on load, and active's flow with its default rows; returns active's refs. */
+  function defineDriverFlow(driver: Driver): DriverRefs {
+    defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
+    return defineActive(driver);
   }
 
   type DriverTarget = { driver: InstanceOf<Driver> };
@@ -118,38 +130,43 @@ describe("outcomes with data", () => {
 
   /** The driver's defaults: fetch answers fetched, check answers checked. */
   const driverDefaults =
-    (driver: Driver) =>
+    ({ fetch, check }: DriverRefs) =>
     (sm: StateManager): void => {
-      sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.fetched());
-      sm.addHandler(driver.active.handlers.check, (_args, { answer }) => answer.checked());
+      sm.addHandler(fetch, (_args, { answer }) => answer.fetched());
+      sm.addHandler(check, (_args, { answer }) => answer.checked());
     };
 
-  function makeDriver(driver: Driver, setup: (sm: StateManager) => void, entries: StateFlowLogEntry[] = []) {
+  function makeDriver(
+    driver: Driver,
+    refs: DriverRefs,
+    setup: (sm: StateManager) => void,
+    entries: StateFlowLogEntry[] = [],
+  ) {
     const target = { driver: { url: "", manifest: null, seen: [] } };
-    applyFlow(target, [driver], withDefaults(setup, driverDefaults(driver)), {
+    applyFlow(target, [driver], withDefaults(setup, driverDefaults(refs)), {
       logHandlers: [(entry) => entries.push(entry)],
     });
     return target as unknown as DriverTarget;
   }
 
-  describe("the handlers option", () => {
-    it("build() puts a ref per declared handler on the variant's handlers, frozen; a variant without handlers has an empty one", () => {
+  describe("the handlers group", () => {
+    it("defineFlow returns a ref per declared handler, frozen; a flow that declares none returns an empty one", () => {
       const driver = defineDriver();
+      const idle = defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
+      const active = defineActive(driver);
 
-      expect(Object.keys(driver.active.handlers)).toEqual(["fetch", "check"]);
-      expect(Object.isFrozen(driver.active.handlers)).toBe(true);
-      expect(Object.keys(driver.idle.handlers)).toEqual([]);
-      expect(Object.isFrozen(driver.idle.handlers)).toBe(true);
+      expect(Object.keys(active)).toEqual(["fetch", "check"]);
+      expect(Object.isFrozen(active)).toBe(true);
+      expect(Object.keys(idle)).toEqual([]);
+      expect(Object.isFrozen(idle)).toBe(true);
     });
 
     it("an enter handler that throws while it builds its answer is an entry failure: the dispatch is an Error and nothing commits", () => {
       const driver = defineDriver();
-      defineDriverFlow(driver);
-      const target = makeDriver(driver, (sm) => {
+      const refs = defineDriverFlow(driver);
+      const target = makeDriver(driver, refs, (sm) => {
         // The implementation parses what the world gave it before it answers, so its parser's throw is its own.
-        sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) =>
-          answer.loaded(parseLoaded({ manifest: { url: 1 } })),
-        );
+        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded(parseLoaded({ manifest: { url: 1 } })));
       });
       const before = target.driver;
 
@@ -166,18 +183,16 @@ describe("outcomes with data", () => {
       const driver = defineDriver();
       defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
       const args: unknown[][] = [];
-      defineFlow(driver.active, {
-        outcomes: {
-          loaded: (s, data, ctx) => {
-            args.push([String(s), data, ctx.parent, ctx.key]);
-            return { ...s, manifest: data.manifest };
-          },
-          noted: (s) => s,
+      const refs = defineActive(driver, {
+        loaded: (s, data, ctx) => {
+          args.push([String(s), data, ctx.parent, ctx.key]);
+          return { ...s, manifest: data.manifest };
         },
+        noted: (s) => s,
       });
-      const target = makeDriver(driver, (sm) => {
+      const target = makeDriver(driver, refs, (sm) => {
         // The parser trims the url, so the row's data shows it gets what the answer carried.
-        sm.addHandler(driver.active.handlers.fetch, ({ url }, { answer }) =>
+        sm.addHandler(refs.fetch, ({ url }, { answer }) =>
           answer.loaded(parseLoaded({ manifest: { url: ` ${url} ` } })),
         );
       });
@@ -195,27 +210,30 @@ describe("outcomes with data", () => {
         .name("driver")
         .signals({ load })
         .variant("idle", { initial: true })
-        .variant("active", {
-          handlers: {
-            first: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ note: string }>() } },
-            plain: { on: "enter", args: () => ({}), outcomes: { passed: ok() } },
-            second: { on: "enter", args: () => ({}), outcomes: { notedAgain: ok<{ note: string }>() } },
-          },
-        })
+        .variant("active")
         .build();
       defineFlow(notes.idle, { signals: { load: (s) => notes.active({ ...s, url: "u" }) } });
-      defineFlow(notes.active, {
-        outcomes: {
-          noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }),
-          notedAgain: (s, { note }) => ({ ...s, seen: [...s.seen, note] }),
+      const notesActive = defineFlow(notes.active, {
+        handlers: {
+          first: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { noted: ok<{ note: string }>().row((s, { note }) => ({ ...s, seen: [...s.seen, note] })) },
+          },
+          plain: { on: "enter", args: () => ({}), outcomes: { passed: ok() } },
+          second: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { noted: ok<{ note: string }>().row((s, { note }) => ({ ...s, seen: [...s.seen, note] })) },
+          },
         },
       });
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [notes], (sm) => {
         // Registered in the reverse of their declaration, so the folds show which order counts.
-        sm.addHandler(notes.active.handlers.second, (_args, { answer }) => answer.notedAgain({ note: "second" }));
-        sm.addHandler(notes.active.handlers.plain, (_args, { answer }) => answer.passed());
-        sm.addHandler(notes.active.handlers.first, (_args, { answer }) => answer.noted({ note: "first" }));
+        sm.addHandler(notesActive.second, (_args, { answer }) => answer.noted({ note: "second" }));
+        sm.addHandler(notesActive.plain, (_args, { answer }) => answer.passed());
+        sm.addHandler(notesActive.first, (_args, { answer }) => answer.noted({ note: "first" }));
       });
 
       dispatch(target, load());
@@ -233,8 +251,8 @@ describe("outcomes with data", () => {
           },
         },
       });
-      defineFlow(plain.active, { outcomes: { loaded: (s) => s, noted: (s) => s } });
-      const plainTarget = makeDriver(plain, () => {});
+      const plainRefs = defineActive(plain, { loaded: (s) => s, noted: (s) => s });
+      const plainTarget = makeDriver(plain, plainRefs, () => {});
 
       dispatch(plainTarget, load());
 
@@ -246,11 +264,7 @@ describe("outcomes with data", () => {
       const cell = defineState<{ id: string; n: number }>()
         .name("cell")
         .variant("empty", { initial: true })
-        .variant("full", {
-          handlers: {
-            fill: { on: "enter", args: (_c, ctx) => ({ key: ctx.key }), outcomes: { filled: ok<{ n: number }>() } },
-          },
-        })
+        .variant("full")
         .build();
       const grid = defineState<{ cells: Items<typeof cell> }>()
         .name("grid")
@@ -269,35 +283,45 @@ describe("outcomes with data", () => {
         .name("counter")
         .signals({ add })
         .variant("zero", { initial: true })
-        .variant("counted", {
-          handlers: { sum: { on: "enter", args: () => ({}), outcomes: { summed: ok<{ total: number }>() } } },
-        })
+        .variant("counted")
         .build();
       defineFlow(counter.zero, { signals: { add: (c) => counter.counted(c) } });
       const reads: unknown[] = [];
       // b's row reads a through ctx.parent, folded first; counter's row reads the grid through grid(ctx).
-      defineFlow(cell.full, {
-        outcomes: {
-          filled: (c, { n }, ctx: ReducerContext) => {
-            const parent = ctx.parent as InstanceOf<typeof grid>;
-            reads.push(`${c.id} sees a=${parent.cells.get("a")?.n}`);
-            return { ...c, n };
+      const { fill } = defineFlow(cell.full, {
+        handlers: {
+          fill: {
+            on: "enter",
+            args: (_c, ctx) => ({ key: ctx.key }),
+            outcomes: {
+              filled: ok<{ n: number }>().row((c, { n }, ctx: ReducerContext) => {
+                const parent = ctx.parent as InstanceOf<typeof grid>;
+                reads.push(`${c.id} sees a=${parent.cells.get("a")?.n}`);
+                return { ...c, n };
+              }),
+            },
           },
         },
       });
-      defineFlow(counter.counted, {
-        outcomes: {
-          summed: (c, { total }, ctx) => {
-            const cells = [...grid(ctx).cells.values()];
-            reads.push(`counter sees ${cells.map((x) => x.n).join(",")}`);
-            return { ...c, total };
+      const { sum } = defineFlow(counter.counted, {
+        handlers: {
+          sum: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              summed: ok<{ total: number }>().row((c, { total }, ctx) => {
+                const cells = [...grid(ctx).cells.values()];
+                reads.push(`counter sees ${cells.map((x) => x.n).join(",")}`);
+                return { ...c, total };
+              }),
+            },
           },
         },
       });
       const target = { grid: { cells: cell.items() }, counter: { total: 0 } };
       applyFlow(target, [grid, counter], (sm) => {
-        sm.addHandler(cell.full.handlers.fill, ({ key }, { answer }) => answer.filled({ n: key === "a" ? 1 : 2 }));
-        sm.addHandler(counter.counted.handlers.sum, (_args, { answer }) => answer.summed({ total: 3 }));
+        sm.addHandler(fill, ({ key }, { answer }) => answer.filled({ n: key === "a" ? 1 : 2 }));
+        sm.addHandler(sum, (_args, { answer }) => answer.summed({ total: 3 }));
       });
       const typed = target as unknown as { grid: InstanceOf<typeof grid>; counter: InstanceOf<typeof counter> };
 
@@ -310,19 +334,19 @@ describe("outcomes with data", () => {
 
     it("a row of an Items element reads the element's key as ctx.key", () => {
       const add = defineSignal("add");
-      const cell = defineState<{ n: number }>()
-        .name("cell")
-        .variant("full", {
-          initial: true,
-          handlers: { fill: { on: "enter", args: () => ({}), outcomes: { filled: ok<{ n: number }>() } } },
-        })
-        .build();
+      const cell = defineState<{ n: number }>().name("cell").variant("full", { initial: true }).build();
       const keys: unknown[] = [];
-      defineFlow(cell.full, {
-        outcomes: {
-          filled: (c, { n }, ctx) => {
-            keys.push(ctx.key);
-            return { ...c, n };
+      const { fill } = defineFlow(cell.full, {
+        handlers: {
+          fill: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              filled: ok<{ n: number }>().row((c, { n }, ctx) => {
+                keys.push(ctx.key);
+                return { ...c, n };
+              }),
+            },
           },
         },
       });
@@ -335,7 +359,7 @@ describe("outcomes with data", () => {
       defineFlow(grid.open, { signals: { add: (g) => ({ cells: g.cells.with("k", cell.full({ n: 0 })) }) } });
       const target = { grid: { cells: cell.items() } };
       applyFlow(target, [grid], (sm) => {
-        sm.addHandler(cell.full.handlers.fill, (_args, { answer }) => answer.filled({ n: 5 }));
+        sm.addHandler(fill, (_args, { answer }) => answer.filled({ n: 5 }));
       });
 
       dispatch(target, add());
@@ -349,44 +373,44 @@ describe("outcomes with data", () => {
         .name("driver")
         .signals({ load, stop })
         .variant("idle", { initial: true })
-        .variant("active", {
-          handlers: {
-            fetch: {
-              on: "enter",
-              args: (d, ctx) => ({
-                url: d.manifest?.url,
-                snapshot: (ctx.read("driver") as unknown as DriverProps).manifest?.url,
-              }),
-              outcomes: { loaded: ok<{ manifest: Manifest }>() },
-            },
-            check: { on: "enter", args: (d) => ({ url: d.manifest?.url }), outcomes: { checked: ok() } },
-            announce: {
-              on: "commit",
-              args: (d, ctx) => ({
-                url: d.manifest?.url,
-                snapshot: (ctx.read("driver") as unknown as DriverProps).manifest?.url,
-              }),
-              outcomes: { announced: ok() },
-            },
-          },
-        })
+        .variant("active")
         .variant("failed")
         .events({ activeManifest: (_before, after) => (isIn(after, "active") ? after.manifest?.url : undefined) })
         .build();
       defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
-      defineFlow(driver.active, { outcomes: { loaded: (s, data) => ({ ...s, manifest: data.manifest }) } });
+      const driverActive = defineFlow(driver.active, {
+        handlers: {
+          fetch: {
+            on: "enter",
+            args: (d, ctx) => ({
+              url: d.manifest?.url,
+              snapshot: (ctx.read("driver") as unknown as DriverProps).manifest?.url,
+            }),
+            outcomes: { loaded: ok<{ manifest: Manifest }>().row((s, data) => ({ ...s, manifest: data.manifest })) },
+          },
+          check: { on: "enter", args: (d) => ({ url: d.manifest?.url }), outcomes: { checked: ok() } },
+          announce: {
+            on: "commit",
+            args: (d, ctx) => ({
+              url: d.manifest?.url,
+              snapshot: (ctx.read("driver") as unknown as DriverProps).manifest?.url,
+            }),
+            outcomes: { announced: ok() },
+          },
+        },
+      });
       const seen: string[] = [];
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(driver.active.handlers.fetch, ({ url, snapshot }, { answer }) => {
+        sm.addHandler(driverActive.fetch, ({ url, snapshot }, { answer }) => {
           seen.push(`enter 1: ${url} / snapshot ${snapshot}`);
           return answer.loaded({ manifest: { url: "m" } });
         });
-        sm.addHandler(driver.active.handlers.check, ({ url }, { answer }) => {
+        sm.addHandler(driverActive.check, ({ url }, { answer }) => {
           seen.push(`enter 2: ${url}`);
           return answer.checked();
         });
-        sm.addHandler(driver.active.handlers.announce, ({ url, snapshot }, { answer }) => {
+        sm.addHandler(driverActive.announce, ({ url, snapshot }, { answer }) => {
           seen.push(`commit: ${url} / snapshot ${snapshot}`);
           return answer.announced();
         });
@@ -413,16 +437,15 @@ describe("outcomes with data", () => {
 
     it("the entry's stateChanges show the fold, as finalStates do; a refused step's show its attempt", async () => {
       const driver = defineDriver();
-      defineDriverFlow(driver);
+      const refs = defineDriverFlow(driver);
       const entries: StateFlowLogEntry[] = [];
       let refuse = false;
       const target = makeDriver(
         driver,
+        refs,
         (sm) => {
-          sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
-          sm.addHandler(driver.active.handlers.check, (_args, { answer }) =>
-            refuse ? answer.refusedCheck() : answer.checked(),
-          );
+          sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+          sm.addHandler(refs.check, (_args, { answer }) => (refuse ? answer.refusedCheck() : answer.checked()));
         },
         entries,
       );
@@ -459,11 +482,7 @@ describe("outcomes with data", () => {
         .name("driver")
         .signals({ load, stop })
         .variant("idle", { initial: true })
-        .variant("active", {
-          handlers: {
-            track: { on: "update", args: (d) => ({ url: d.url }), outcomes: { noted: ok<{ note: string }>() } },
-          },
-        })
+        .variant("active")
         .variant("failed")
         .events({
           notes: (before, after) =>
@@ -472,9 +491,15 @@ describe("outcomes with data", () => {
         .build();
       defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
       // On active, load updates: a new instance of the same variant.
-      defineFlow(driver.active, {
+      const { track } = defineFlow(driver.active, {
         signals: { load: (s) => ({ ...s, url: `${s.url}!` }) },
-        outcomes: { noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }) },
+        handlers: {
+          track: {
+            on: "update",
+            args: (d) => ({ url: d.url }),
+            outcomes: { noted: ok<{ note: string }>().row((s, { note }) => ({ ...s, seen: [...s.seen, note] })) },
+          },
+        },
       });
       const seen: string[] = [];
       const entries: StateFlowLogEntry[] = [];
@@ -487,7 +512,7 @@ describe("outcomes with data", () => {
           // The handler reads the notes from the target, which holds the instance before the step until it commits.
           // track's builder reads only the url: one that read the notes, which noted appends to, would change with
           // every fold, so the step would never settle (the next case).
-          sm.addHandler(driver.active.handlers.track, ({ url }, { answer }) => {
+          sm.addHandler(track, ({ url }, { answer }) => {
             seen.push(`update ${typed.driver.url} -> ${url}, seen [${typed.driver.seen.join(" ")}]`);
             return answer.noted({ note: url });
           });
@@ -522,26 +547,24 @@ describe("outcomes with data", () => {
         .name("driver")
         .signals({ load, stop })
         .variant("idle", { initial: true })
-        .variant("active", {
-          handlers: {
-            track: {
-              on: "update",
-              args: (d) => ({ url: d.url, seen: d.seen }),
-              outcomes: { noted: ok<{ note: string }>() },
-            },
-          },
-        })
+        .variant("active")
         .variant("failed")
         .build();
       defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
-      defineFlow(driver.active, {
+      const { track } = defineFlow(driver.active, {
         signals: { load: (s) => ({ ...s, url: `${s.url}!` }) },
-        outcomes: { noted: (s, { note }) => ({ ...s, seen: [...s.seen, note] }) },
+        handlers: {
+          track: {
+            on: "update",
+            args: (d) => ({ url: d.url, seen: d.seen }),
+            outcomes: { noted: ok<{ note: string }>().row((s, { note }) => ({ ...s, seen: [...s.seen, note] })) },
+          },
+        },
       });
       let calls = 0;
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(driver.active.handlers.track, ({ url }, { answer }) => {
+        sm.addHandler(track, ({ url }, { answer }) => {
           calls++;
           return answer.noted({ note: url });
         });
@@ -560,18 +583,7 @@ describe("outcomes with data", () => {
         .name("driver")
         .signals({ load, stop })
         .variant("idle", { initial: true })
-        .variant("active", {
-          async: true,
-          handlers: {
-            fetch: {
-              on: "transition",
-              args: (d) => ({ url: d.manifest?.url }),
-              outcomes: { loaded: ok<{ manifest: Manifest }>() },
-            },
-            check: { on: "enter", args: (d) => ({ url: d.manifest?.url }), outcomes: { checked: ok() } },
-            announce: { on: "commit", args: (d) => ({ url: d.manifest?.url }), outcomes: { announced: ok() } },
-          },
-        })
+        .variant("active", { async: true })
         .variant("failed")
         .events({ activeManifest: (_before, after) => (isIn(after, "active") ? after.manifest?.url : undefined) })
         .build();
@@ -581,24 +593,32 @@ describe("outcomes with data", () => {
             StateResult.transition(driver.active({ ...s, url: "u" }), driver(ctx), driver.failed(s)),
         },
       });
-      defineFlow(driver.active, {
+      const driverActive = defineFlow(driver.active, {
         signals: { stop: (s) => driver.idle({ ...s, manifest: null }) },
-        outcomes: { loaded: (s, data) => ({ ...s, manifest: data.manifest }) },
+        handlers: {
+          fetch: {
+            on: "transition",
+            args: (d) => ({ url: d.manifest?.url }),
+            outcomes: { loaded: ok<{ manifest: Manifest }>().row((s, data) => ({ ...s, manifest: data.manifest })) },
+          },
+          check: { on: "enter", args: (d) => ({ url: d.manifest?.url }), outcomes: { checked: ok() } },
+          announce: { on: "commit", args: (d) => ({ url: d.manifest?.url }), outcomes: { announced: ok() } },
+        },
       });
       const seen: string[] = [];
       const target = { driver: { url: "", manifest: null, seen: [] } } as unknown as {
         driver: InstanceOf<typeof driver>;
       };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(driver.active.handlers.fetch, async ({ url }, { answer }) => {
+        sm.addHandler(driverActive.fetch, async ({ url }, { answer }) => {
           seen.push(`work: ${url}`);
           return answer.loaded(parseLoaded({ manifest: { url: " m " } }));
         });
-        sm.addHandler(driver.active.handlers.check, ({ url }, { answer }) => {
+        sm.addHandler(driverActive.check, ({ url }, { answer }) => {
           seen.push(`enter: ${url}`);
           return answer.checked();
         });
-        sm.addHandler(driver.active.handlers.announce, ({ url }, { answer }) => {
+        sm.addHandler(driverActive.announce, ({ url }, { answer }) => {
           seen.push(`commit: ${url}`);
           return answer.announced();
         });
@@ -627,14 +647,14 @@ describe("outcomes with data", () => {
         signals: { load: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
       });
       const driver = defineDriver();
-      defineDriverFlow(driver);
+      const refs = defineDriverFlow(driver);
       const target = { job: { n: 0 }, driver: { url: "", manifest: null, seen: [] } };
       applyFlow(
         target,
         [job, driver],
         withDefaults((sm) => {
-          sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
-        }, driverDefaults(driver)),
+          sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+        }, driverDefaults(refs)),
       );
       const typed = target as unknown as { job: InstanceOf<typeof job>; driver: InstanceOf<Driver> };
 
@@ -665,21 +685,15 @@ describe("outcomes with data", () => {
         () => () => undefined,
         "driver: the row loaded of driver.active returned undefined, not an instance of driver.active [SF061] Return an instance of the reducer's own state, made by one of its variants.",
       ],
-      [
-        "a name without a row",
-        () => (s: DriverProps) => s,
-        "driver: driver.active has no row for noted [SF062] Add the row under outcomes in the variant's defineFlow.",
-      ],
     ])("%s is an entry failure: an Error, and nothing commits", (_what, rowOf, message) => {
       const driver = defineDriver();
       defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
       // Rows that break the type on purpose, hence the cast.
-      defineFlow(driver.active, { outcomes: { loaded: rowOf(driver) } as never });
-      const target = makeDriver(driver, (sm) => {
-        sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
-        // noted has a row in none of the cases: the fourth fails on it, the first three fail on loaded before it,
-        // since fetch is declared before check. The rows' type requires the row, so only JavaScript or a cast gets here.
-        sm.addHandler(driver.active.handlers.check, (_args, { answer }) => answer.noted({ note: "x" }));
+      const refs = defineActive(driver, { ...driverFolds, loaded: rowOf(driver) as never });
+      const target = makeDriver(driver, refs, (sm) => {
+        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+        // Each case fails on loaded before noted's row runs, since fetch is declared before check.
+        sm.addHandler(refs.check, (_args, { answer }) => answer.noted({ note: "x" }));
       });
       const before = target.driver;
 
@@ -690,6 +704,40 @@ describe("outcomes with data", () => {
       expect(target.driver).toBe(before);
     });
 
+    // Only a variant whose options declare its handlers can leave an outcome with data without a row: a row in
+    // defineFlow is on the outcome's declaration.
+    it("a name without a row is an entry failure: an Error, and nothing commits", () => {
+      const driver = defineState<DriverProps>()
+        .name("driver")
+        .signals({ load })
+        .variant("idle", { initial: true })
+        .variant("active", {
+          handlers: {
+            fetch: { on: "enter", args: () => ({}), outcomes: { loaded: ok<{ manifest: Manifest }>() } },
+            check: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ note: string }>() } },
+          },
+        })
+        .build();
+      defineFlow(driver.idle, { signals: { load: (s) => driver.active({ ...s, url: "u" }) } });
+      // The rows' type requires noted's row, so only JavaScript or a cast gets here.
+      defineFlow(driver.active, { outcomes: { loaded: (s: DriverProps) => s } as never });
+      const target = { driver: { url: "", manifest: null, seen: [] } };
+      applyFlow(target, [driver], (sm) => {
+        sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+        sm.addHandler(driver.active.handlers.check, (_args, { answer }) => answer.noted({ note: "x" }));
+      });
+      const before = target.driver;
+
+      const result = dispatch(target, load());
+
+      expect(result.kind).toBe(ResultKind.Error);
+      expect(result.error?.message).toBe(
+        "driver: driver.active has no row for noted [SF062] Add the row under outcomes in the variant's defineFlow.",
+      );
+      expect(target.driver).toBe(before);
+    });
+
+    // A row found by its outcome's name is the variant options' form only: a row in defineFlow is on its declaration.
     it.each([
       "constructor",
       "toString",
@@ -728,12 +776,18 @@ describe("outcomes with data", () => {
         .name("member")
         .holds({ badge })
         .variant("waiting", { initial: true })
-        .variant("active", {
-          handlers: { join: { on: "enter", args: () => ({}), outcomes: { joined: ok<{ joined: boolean }>() } } },
-        })
+        .variant("active")
         .build();
-      defineFlow(member.active, {
-        outcomes: { joined: (m, { joined }) => ({ ...m, joined, badge: badge.on({ n: 9 }) }) },
+      const { join } = defineFlow(member.active, {
+        handlers: {
+          join: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              joined: ok<{ joined: boolean }>().row((m, { joined }) => ({ ...m, joined, badge: badge.on({ n: 9 }) })),
+            },
+          },
+        },
       });
       const room = defineState<{ member: InstanceOf<typeof member> }>()
         .name("room")
@@ -744,7 +798,7 @@ describe("outcomes with data", () => {
       defineFlow(room.open, { signals: { add: (r) => ({ member: member.active(r.member) }) } });
       const target = { room: { member: member.waiting({ badge: badge.on({ n: 1 }), joined: false }) } };
       applyFlow(target, [room], (sm) => {
-        sm.addHandler(member.active.handlers.join, (_args, { answer }) => answer.joined({ joined: true }));
+        sm.addHandler(join, (_args, { answer }) => answer.joined({ joined: true }));
       });
       const before = target.room;
 
@@ -762,16 +816,14 @@ describe("outcomes with data", () => {
       defineFlow(driver.idle, {
         signals: { load: (s) => StateResult.ok(driver.active({ ...s, url: "u" }), driver.failed(s)) },
       });
-      defineFlow(driver.active, {
-        outcomes: {
-          loaded: () => {
-            throw new Error("reducer broke");
-          },
-          noted: (s) => s,
+      const refs = defineActive(driver, {
+        loaded: () => {
+          throw new Error("reducer broke");
         },
+        noted: (s) => s,
       });
-      const target = makeDriver(driver, (sm) => {
-        sm.addHandler(driver.active.handlers.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+      const target = makeDriver(driver, refs, (sm) => {
+        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
       });
 
       const result = dispatch(target, load());
@@ -781,16 +833,22 @@ describe("outcomes with data", () => {
     });
   });
 
-  it("a state without signals takes its rows under outcomes alone", () => {
+  it("a state without signals takes its rows on its handlers' outcomes alone", () => {
     const open = defineSignal("open");
     const transport = defineState<{ socket: string | null }>()
       .name("transport")
       .variant("closed", { initial: true })
-      .variant("connected", {
-        handlers: { connect: { on: "enter", args: () => ({}), outcomes: { opened: ok<{ socket: string }>() } } },
-      })
+      .variant("connected")
       .build();
-    defineFlow(transport.connected, { outcomes: { opened: (t, { socket }) => ({ ...t, socket }) } });
+    const { connect } = defineFlow(transport.connected, {
+      handlers: {
+        connect: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<{ socket: string }>().row((t, { socket }) => ({ ...t, socket })) },
+        },
+      },
+    });
     const media = defineState<{ transport: InstanceOf<typeof transport> }>()
       .name("media")
       .holds({ transport })
@@ -803,7 +861,7 @@ describe("outcomes with data", () => {
     });
     const target = { media: { transport: transport.closed({ socket: null }) } };
     applyFlow(target, [media], (sm) => {
-      sm.addHandler(transport.connected.handlers.connect, (_args, { answer }) => answer.opened({ socket: "ws" }));
+      sm.addHandler(connect, (_args, { answer }) => answer.opened({ socket: "ws" }));
     });
     const typed = target as unknown as { media: InstanceOf<typeof media> };
 

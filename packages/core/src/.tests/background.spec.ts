@@ -35,10 +35,10 @@ import {
 import errorCodes from "../error-codes.json";
 
 /**
- * A background handler does not hold the lock: a variant declares it `on: "background"`, and it starts once a step that
- * enters the variant at a node has committed. The node stays in the variant and takes signals while the handler runs;
- * leaving the variant aborts it, and a late answer is dropped. The answer comes back as a step of its own, which the
- * variant's row of the outcome's name decides, and the done() of the send that started the handler waits for it.
+ * A background handler does not hold the lock: a variant's defineFlow declares it `on: "background"`, and it starts once
+ * a step that enters the variant at a node has committed. The node stays in the variant and takes signals while the
+ * handler runs; leaving the variant aborts it, and a late answer is dropped. The answer comes back as a step of its own,
+ * which the row on the outcome's declaration decides, and the done() of the send that started the handler waits for it.
  * Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("a background handler, which does not hold the lock", () => {
@@ -69,61 +69,48 @@ describe("a background handler, which does not hold the lock", () => {
       .name("mic")
       .signals({ open, close, relabel, constrain })
       .variant("off", { initial: true })
-      .variant("live", {
-        handlers: {
-          openTrack: {
-            on: "background",
-            args: (m) => ({ constraints: m.constraints }),
-            outcomes: {
-              // The data's string form: a box's own prints a number that counts the boxes made before.
-              gotTrack: ok<{ track: DisposableBox<Track> }>(undefined, () => "a track"),
-              nothingAsked: ignored("no audio"),
-              alreadyOpen: ignored(),
-              refused: rejected<{ name: string }>(),
-            },
-          },
-        },
-      })
+      .variant("live")
       .variant("streaming")
       .variant("failed")
       .build();
     defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-    defineFlow(mic.live, {
+    const micLive = defineFlow(mic.live, {
       signals: {
         close: (m) => mic.off(m),
         relabel: (m, { label }) => ({ ...m, label }),
         constrain: (m, { constraints }) => ({ ...m, constraints }),
       },
-      outcomes: {
-        gotTrack: (m, { track }) => mic.streaming({ ...m, track }),
-        refused: (m, { name }) => mic.failed({ ...m, error: name }),
-        nothingAsked: () => StateResult.rejected("nothing to open"),
+      handlers: {
+        openTrack: {
+          on: "background",
+          args: (m) => ({ constraints: m.constraints }),
+          outcomes: {
+            // The data's string form: a box's own prints a number that counts the boxes made before.
+            gotTrack: ok<{ track: DisposableBox<Track> }>(undefined, () => "a track").row((m, { track }) =>
+              mic.streaming({ ...m, track }),
+            ),
+            nothingAsked: ignored("no audio").row(() => StateResult.rejected("nothing to open")),
+            alreadyOpen: ignored(),
+            refused: rejected<{ name: string }>().row((m, { name }) => mic.failed({ ...m, error: name })),
+          },
+        },
       },
     });
     defineFlow(mic.streaming, { signals: { close: (m) => mic.off({ ...m, track: null }) } });
     defineFlow(mic.failed, {});
-    return mic;
+    return { mic, openTrack: micLive.openTrack };
   }
   type Mic = ReturnType<typeof defineMic>;
-  type OpenTrack = Mic["live"]["handlers"]["openTrack"];
-
-  /**
-   * The transition handler heat of each lamp's on (see defineLamp). Every state of a flow with a row of an outcome's
-   * name takes that outcome, so one definition of a flow declares a name: each lamp's are its own.
-   */
-  const heats = {
-    lamp: { on: "transition", args: () => ({}), outcomes: { lampWarm: ok() } },
-    heater: { on: "transition", args: () => ({}), outcomes: { heaterWarm: ok() } },
-  } as const;
+  type OpenTrack = Mic["openTrack"];
 
   /** A lamp whose warm is a declared transition, its work the one transition handler the test settles, heat. */
-  function defineLamp<N extends keyof typeof heats>(name: N) {
+  function defineLamp<N extends "lamp" | "heater">(name: N) {
     const lamp = defineState<{ n: number }>()
       .name(name)
       .signals({ warm })
       .variant("off", { initial: true })
       .variant("warming", { transitional: true })
-      .variant("on", { async: true, handlers: { heat: heats[name] } })
+      .variant("on", { async: true })
       .build();
     defineFlow(lamp.off, {
       signals: {
@@ -131,7 +118,10 @@ describe("a background handler, which does not hold the lock", () => {
       },
     });
     defineFlow(lamp.warming, {});
-    return lamp;
+    const lampOn = defineFlow(lamp.on, {
+      handlers: { heat: { on: "transition", args: () => ({}), outcomes: { warmed: ok() } } },
+    });
+    return { lamp, heat: lampOn.heat };
   }
 
   /**
@@ -142,21 +132,21 @@ describe("a background handler, which does not hold the lock", () => {
   function warmingLamps(transitions: 0 | 1 | 2) {
     const lamp = defineLamp("lamp");
     const heater = defineLamp("heater");
-    const lamps = [lamp, heater].slice(0, transitions);
+    const lamps = [lamp.lamp, heater.lamp].slice(0, transitions);
     const warmUps: Array<() => void> = [];
     /** A work that answers `answer` once the test calls its warmUp. */
     const warmUp = <O>(answer: () => O) => new Promise<O>((resolve) => warmUps.push(() => resolve(answer())));
     // The heater's handler is set also when its state is left out of the flow: an implementation runs only where its
     // variant is held.
     const register = (sm: StateManager) => {
-      sm.addHandler(lamp.on.handlers.heat, (_args, { answer }) => warmUp(answer.lampWarm));
-      sm.addHandler(heater.on.handlers.heat, (_args, { answer }) => warmUp(answer.heaterWarm));
+      sm.addHandler(lamp.heat, (_args, { answer }) => warmUp(answer.warmed));
+      sm.addHandler(heater.heat, (_args, { answer }) => warmUp(answer.warmed));
     };
     return { lamps, warmUps, register };
   }
 
   /** A target of `mic`, whose openTrack is `implementation`, and of `transitions` lamps (see warmingLamps). */
-  function applyWarming(mic: Mic, implementation: Implementation<OpenTrack>, transitions: 1 | 2) {
+  function applyWarming({ mic, openTrack }: Mic, implementation: Implementation<OpenTrack>, transitions: 1 | 2) {
     const { lamps, warmUps, register } = warmingLamps(transitions);
     const entries: StateFlowLogEntry[] = [];
     const target = { mic: blank, lamp: { n: 0 }, heater: { n: 0 } };
@@ -164,7 +154,7 @@ describe("a background handler, which does not hold the lock", () => {
       target,
       [mic, ...lamps],
       (sm) => {
-        sm.addHandler(mic.live.handlers.openTrack, implementation);
+        sm.addHandler(openTrack, implementation);
         register(sm);
       },
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -190,10 +180,10 @@ describe("a background handler, which does not hold the lock", () => {
   }
 
   /** A target of `mic` (and `lamp`, given) whose openTrack is `implementation`, and the entries it logs. */
-  function applyMic(mic: Mic, implementation: Implementation<OpenTrack>, config: FlowConfig = {}) {
+  function applyMic({ mic, openTrack }: Mic, implementation: Implementation<OpenTrack>, config: FlowConfig = {}) {
     const entries: StateFlowLogEntry[] = [];
     const target = { mic: blank };
-    applyFlow(target, [mic], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation), {
+    applyFlow(target, [mic], (sm) => sm.addHandler(openTrack, implementation), {
       logHandlers: [(entry) => entries.push(entry)],
       ...config,
     });
@@ -207,10 +197,10 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("start", () => {
     it("a background handler starts once the step that entered its variant committed, with its builder's arguments and a signal that has not aborted", () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const seen: string[] = [];
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, (args, tools) => {
+      const { target } = applyMic({ mic, openTrack }, (args, tools) => {
         seen.push(variantOf(target.mic));
         return implementation(args, tools);
       });
@@ -229,24 +219,24 @@ describe("a background handler, which does not hold the lock", () => {
         .name("mic")
         .signals({ open })
         .variant("off", { initial: true })
-        .variant("live", {
-          handlers: {
-            openTrack: {
-              on: "background",
-              args: (m) => ({ constraints: m.constraints }),
-              outcomes: { gotTrack: ok() },
-            },
-            check: { on: "enter", args: () => ({}), outcomes: { noDevice: rejected("no device") } },
-          },
-        })
+        .variant("live")
         .build();
       defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-      defineFlow(mic.live, {});
-      const { calls, implementation } = controlled<typeof mic.live.handlers.openTrack>();
+      const micLive = defineFlow(mic.live, {
+        handlers: {
+          openTrack: {
+            on: "background",
+            args: (m) => ({ constraints: m.constraints }),
+            outcomes: { gotTrack: ok() },
+          },
+          check: { on: "enter", args: () => ({}), outcomes: { noDevice: rejected("no device") } },
+        },
+      });
+      const { calls, implementation } = controlled<typeof micLive.openTrack>();
       const target = { mic: blank };
       applyFlow(target, [mic], (sm) => {
-        sm.addHandler(mic.live.handlers.openTrack, implementation);
-        sm.addHandler(mic.live.handlers.check, (_args, { answer }) => answer.noDevice());
+        sm.addHandler(micLive.openTrack, implementation);
+        sm.addHandler(micLive.check, (_args, { answer }) => answer.noDevice());
       });
 
       expect(dispatch(target, open()).kind).toBe(ResultKind.Rejected);
@@ -255,29 +245,25 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("no background handler starts for an initial instance or a start instance, which no step entered, nor for a later instance of the same variant", () => {
-      const initial = defineState<Props>()
-        .name("mic")
-        .signals({ relabel })
-        .variant("live", {
-          initial: true,
-          handlers: {
-            openTrack: {
-              on: "background",
-              args: (m) => ({ constraints: m.constraints }),
-              outcomes: { gotTrack: ok() },
-            },
+      const initial = defineState<Props>().name("mic").signals({ relabel }).variant("live", { initial: true }).build();
+      const initialLive = defineFlow(initial.live, {
+        signals: { relabel: (m, { label }) => ({ ...m, label }) },
+        handlers: {
+          openTrack: {
+            on: "background",
+            args: (m) => ({ constraints: m.constraints }),
+            outcomes: { gotTrack: ok() },
           },
-        })
-        .build();
-      defineFlow(initial.live, { signals: { relabel: (m, { label }) => ({ ...m, label }) } });
-      const fromInitial = controlled<typeof initial.live.handlers.openTrack>();
+        },
+      });
+      const fromInitial = controlled<typeof initialLive.openTrack>();
       const first = { mic: blank };
-      applyFlow(first, [initial], (sm) => sm.addHandler(initial.live.handlers.openTrack, fromInitial.implementation));
+      applyFlow(first, [initial], (sm) => sm.addHandler(initialLive.openTrack, fromInitial.implementation));
       dispatch(first, relabel({ label: "later" }));
 
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const fromStart = controlled<OpenTrack>();
-      const { target } = applyMic(mic, fromStart.implementation, { start: { mic: mic.live(blank) } });
+      const { target } = applyMic({ mic, openTrack }, fromStart.implementation, { start: { mic: mic.live(blank) } });
       dispatch(target, relabel({ label: "later" }));
 
       expect(fromInitial.calls).toEqual([]);
@@ -287,9 +273,11 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("the answer's step", () => {
     it("done() awaited inside the lock that started the background handler resolves once the answer's own step committed, and the variant's row of the outcome moves the node", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const box = DisposableBox.of(new Track());
-      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.gotTrack({ track: box }));
+      const { target, entries } = applyMic({ mic, openTrack }, async (_args, { answer }) =>
+        answer.gotTrack({ track: box }),
+      );
       await using send = await lock(target);
 
       const opened = send(open());
@@ -299,7 +287,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(done.kind).toBe(ResultKind.OK);
       expect(variantOf(target.mic)).toBe("mic.streaming");
       expect(target.mic.track).toBe(box);
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toEqual([
+      expect(done.outcomesOf(openTrack)).toEqual([
         {
           handler: "mic.live.openTrack",
           path: "mic",
@@ -315,8 +303,8 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("done()'s kind merges the kind of the answer's step: a row that refuses makes it Rejected, with the outcome's reason in its record", async () => {
-      const mic = defineMic();
-      const { target } = applyMic(mic, async (_args, { answer }) => answer.nothingAsked());
+      const { mic, openTrack } = defineMic();
+      const { target } = applyMic({ mic, openTrack }, async (_args, { answer }) => answer.nothingAsked());
       await using send = await lock(target);
 
       const done = await send(open()).done();
@@ -324,7 +312,7 @@ describe("a background handler, which does not hold the lock", () => {
       expect(done.kind).toBe(ResultKind.Rejected);
       expect(done.message).toBe("nothing to open");
       expect(variantOf(target.mic)).toBe("mic.live");
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toEqual([
+      expect(done.outcomesOf(openTrack)).toEqual([
         {
           handler: "mic.live.openTrack",
           path: "mic",
@@ -337,8 +325,8 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("an outcome the variant has no row for changes nothing, and its step is Ignored", async () => {
-      const mic = defineMic();
-      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.alreadyOpen());
+      const { mic, openTrack } = defineMic();
+      const { target, entries } = applyMic({ mic, openTrack }, async (_args, { answer }) => answer.alreadyOpen());
 
       const done = await dispatch(target, open()).done();
       await tick();
@@ -354,22 +342,22 @@ describe("a background handler, which does not hold the lock", () => {
           .name("mic")
           .signals({ open })
           .variant("off", { initial: true })
-          .variant("live", {
-            handlers: {
-              openTrack: {
-                on: "background",
-                args: () => ({}),
-                outcomes: { gotTrack: ok<{ track: DisposableBox<Track> }>() },
-              },
-            },
-          })
+          .variant("live")
           .build();
         defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-        defineFlow(mic.live, { outcomes: { gotTrack: row } });
+        const micLive = defineFlow(mic.live, {
+          handlers: {
+            openTrack: {
+              on: "background",
+              args: () => ({}),
+              outcomes: { gotTrack: ok<{ track: DisposableBox<Track> }>().row(row) },
+            },
+          },
+        });
         const track = new Track();
         const target = { mic: blank };
         applyFlow(target, [mic], (sm) =>
-          sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) =>
+          sm.addHandler(micLive.openTrack, async (_args, { answer }) =>
             answer.gotTrack({ track: DisposableBox.of(track) }),
           ),
         );
@@ -392,15 +380,17 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("the answer's log line", () => {
     it("an answer's line carries its data after its name, in the default form or the one its outcome declares, as a signal's line carries its payload", async () => {
-      const mic = defineMic();
-      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.refused({ name: "NotAllowed" }));
+      const { mic, openTrack } = defineMic();
+      const { target, entries } = applyMic({ mic, openTrack }, async (_args, { answer }) =>
+        answer.refused({ name: "NotAllowed" }),
+      );
 
       await dispatch(target, open()).done();
       await tick();
 
       expect(entries[1].signal).toBe("mic.live.openTrack:refused{name=NotAllowed}");
 
-      const withForm = applyMic(mic, async (_args, { answer }) =>
+      const withForm = applyMic({ mic, openTrack }, async (_args, { answer }) =>
         answer.gotTrack({ track: DisposableBox.of(new Track()) }),
       );
       await dispatch(withForm.target, open()).done();
@@ -409,8 +399,8 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("an answer whose outcome carries no data keeps the bare name as its line", async () => {
-      const mic = defineMic();
-      const { target, entries } = applyMic(mic, async (_args, { answer }) => answer.nothingAsked());
+      const { mic, openTrack } = defineMic();
+      const { target, entries } = applyMic({ mic, openTrack }, async (_args, { answer }) => answer.nothingAsked());
 
       await dispatch(target, open()).done();
       await tick();
@@ -423,29 +413,27 @@ describe("a background handler, which does not hold the lock", () => {
         .name("mic")
         .signals({ open, constrain })
         .variant("off", { initial: true })
-        .variant("live", {
-          handlers: {
-            openTrack: {
-              on: "background",
-              args: (m) => ({ constraints: m.constraints }),
-              outcomes: {
-                gotLabel: ok<{ label: string }>(undefined, () => {
-                  throw new Error("no form");
-                }),
-              },
-            },
-          },
-        })
+        .variant("live")
         .build();
       defineFlow(mic.off, { signals: { open: (m) => mic.live(m) } });
-      defineFlow(mic.live, {
+      const micLive = defineFlow(mic.live, {
         signals: { constrain: (m, { constraints }) => ({ ...m, constraints }) },
-        outcomes: { gotLabel: (m, { label }) => ({ ...m, label }) },
+        handlers: {
+          openTrack: {
+            on: "background",
+            args: (m) => ({ constraints: m.constraints }),
+            outcomes: {
+              gotLabel: ok<{ label: string }>(undefined, () => {
+                throw new Error("no form");
+              }).row((m, { label }) => ({ ...m, label })),
+            },
+          },
+        },
       });
       let calls = 0;
       const target = { mic: blank };
       applyFlow(target, [mic], (sm) =>
-        sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) => {
+        sm.addHandler(micLive.openTrack, async (_args, { answer }) => {
           calls += 1;
           return answer.gotLabel({ label: "headset" });
         }),
@@ -461,9 +449,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("the answer keeps its name: the message a tap is told is named by the handler and the outcome alone", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const box = DisposableBox.of(new Track());
-      const { target } = applyMic(mic, async (_args, { answer }) => answer.gotTrack({ track: box }));
+      const { target } = applyMic({ mic, openTrack }, async (_args, { answer }) => answer.gotTrack({ track: box }));
       const told: string[] = [];
       const removeTap = addFlowTap({
         dispatched(_target, signal) {
@@ -482,9 +470,9 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("the lock", () => {
     it("the lock is free while the background handler runs: another lock's signal is taken by the variant", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
+      const { target } = applyMic({ mic, openTrack }, implementation);
       {
         await using send = await lock(target);
         send(open());
@@ -501,9 +489,9 @@ describe("a background handler, which does not hold the lock", () => {
 
     it("an answer while the lock that started the background handler holds pending transitions, one or two, commits after the last one's end and before the lock's release", async () => {
       for (const count of [1, 2] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        const { target, entries, warmUps } = applyWarming({ mic, openTrack }, implementation, count);
         const send = await lock(target);
         const opened = send(open());
         const warming = send(warm());
@@ -534,9 +522,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("an answer while no lock is held and nothing is pending commits at once, after a bare dispatch and after the starting lock's release alike", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
+      const { target } = applyMic({ mic, openTrack }, implementation);
 
       dispatch(target, open());
       calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
@@ -554,9 +542,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("an answer while another holder holds the lock and a caller is queued commits after both, and before a caller who asked after the answer", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target, entries } = applyMic(mic, implementation);
+      const { target, entries } = applyMic({ mic, openTrack }, implementation);
       {
         await using send = await lock(target);
         send(open());
@@ -589,9 +577,9 @@ describe("a background handler, which does not hold the lock", () => {
 
     it("an answer while no lock is held and transitions a bare dispatch declared, one or two, are pending commits as the last one's end drains its queue", async () => {
       for (const count of [1, 2] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target, warmUps } = applyWarming(mic, implementation, count);
+        const { target, warmUps } = applyWarming({ mic, openTrack }, implementation, count);
         dispatch(target, open());
         const warming = dispatch(target, warm());
 
@@ -609,9 +597,9 @@ describe("a background handler, which does not hold the lock", () => {
 
     it("an answer while a lock is being taken, its caller waiting for a pending transition, folds after that lock's release, not before it or under it", async () => {
       for (const count of [1, 2] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        const { target, entries, warmUps } = applyWarming({ mic, openTrack }, implementation, count);
         dispatch(target, open());
         dispatch(target, warm());
         const taking = lock(target);
@@ -645,9 +633,9 @@ describe("a background handler, which does not hold the lock", () => {
     it("done() of a background handler's send awaited under a later lock of the same target does not resolve while that lock is held: the answer folds only after its release", async () => {
       vi.useFakeTimers();
       try {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target } = applyMic(mic, implementation);
+        const { target } = applyMic({ mic, openTrack }, implementation);
         let opened: Result | null = null;
         {
           await using send = await lock(target);
@@ -675,9 +663,9 @@ describe("a background handler, which does not hold the lock", () => {
   describe("the lock of a queued send", () => {
     it("a background handler started by a send queued behind its lock's pending transitions, one or two, folds under that lock: done() awaited inside it resolves", async () => {
       for (const count of [1, 2] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target, warmUps } = applyWarming(mic, implementation, count);
+        const { target, warmUps } = applyWarming({ mic, openTrack }, implementation, count);
         await using send = await lock(target);
         send(warm());
         const opened = send(open());
@@ -690,18 +678,16 @@ describe("a background handler, which does not hold the lock", () => {
         const done = await opened.done();
 
         expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
-        expect(done.outcomesOf(mic.live.handlers.openTrack), String(count)).toMatchObject([
-          { kind: "ok", name: "gotTrack" },
-        ]);
+        expect(done.outcomesOf(openTrack), String(count)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
       }
     });
   });
 
   describe("the end of a background handler's run", () => {
     it("leaving the variant aborts the background handler as dropped (SF096); its late answer makes no step, its box is disposed once, and done() records it dropped", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target, entries } = applyMic(mic, implementation);
+      const { target, entries } = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(target, open());
 
       dispatch(target, close());
@@ -718,7 +704,7 @@ describe("a background handler, which does not hold the lock", () => {
         code: "SF096",
         message: `mic left mic.live; its background handler mic.live.openTrack is dropped${suffix("SF096")}`,
       });
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toEqual([
+      expect(done.outcomesOf(openTrack)).toEqual([
         {
           handler: "mic.live.openTrack",
           path: "mic",
@@ -734,7 +720,7 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("removing the node from its parent's Items aborts its background handler as dropped likewise", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const add = defineSignal<{ key: string }>("add");
       const remove = defineSignal<{ key: string }>("remove");
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
@@ -751,7 +737,7 @@ describe("a background handler, which does not hold the lock", () => {
       });
       const { calls, implementation } = controlled<OpenTrack>();
       const target = { room: { mics: mic.items() } };
-      applyFlow(target, [room], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation));
+      applyFlow(target, [room], (sm) => sm.addHandler(openTrack, implementation));
       const added = dispatch(target, add({ key: "a" }));
 
       dispatch(target, remove({ key: "a" }));
@@ -761,13 +747,13 @@ describe("a background handler, which does not hold the lock", () => {
         kind: "dropped",
         message: `room.mics[a] left mic.live; its background handler mic.live.openTrack is dropped${suffix("SF096")}`,
       });
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ path: "room.mics[a]", kind: "dropped" }]);
+      expect(done.outcomesOf(openTrack)).toMatchObject([{ path: "room.mics[a]", kind: "dropped" }]);
     });
 
     it("an answer whose background handler's run ended while it waited for the lock is dropped at its turn (SF095), and its box is disposed", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target, entries } = applyMic(mic, implementation);
+      const { target, entries } = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(target, open());
       const holder = await lock(target);
       const track = new Track();
@@ -780,7 +766,7 @@ describe("a background handler, which does not hold the lock", () => {
       await settled(target);
       await tick();
 
-      expect((await opened.done()).outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "dropped" }]);
+      expect((await opened.done()).outcomesOf(openTrack)).toMatchObject([{ kind: "dropped" }]);
       expect(variantOf(target.mic)).toBe("mic.off");
       expect(track.disposed).toBe(1);
       expect(entries.at(-1)).toMatchObject({
@@ -792,9 +778,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("another instance of the same variant keeps the background handler running, and its answer folds into the node as it is then", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
+      const { target } = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(target, open());
 
       dispatch(target, relabel({ label: "renamed" }));
@@ -808,33 +794,33 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("a throw or a rejection of the implementation folds nothing, the node stays, and done() records it as an error", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const thrown = new Error("no device");
-      const { target, entries } = applyMic(mic, () => {
+      const { target, entries } = applyMic({ mic, openTrack }, () => {
         throw thrown;
       });
       const fromThrow = await dispatch(target, open()).done();
 
       const rejection = new Error("denied");
       const { calls, implementation } = controlled<OpenTrack>();
-      const other = applyMic(mic, implementation);
+      const other = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(other.target, open());
       calls[0].fail(rejection);
       const fromRejection = await opened.done();
       await tick();
 
       expect(fromThrow.kind).toBe(ResultKind.OK);
-      expect(fromThrow.outcomesOf(mic.live.handlers.openTrack)).toEqual([
+      expect(fromThrow.outcomesOf(openTrack)).toEqual([
         { handler: "mic.live.openTrack", path: "mic", kind: "error", name: "error", reason: undefined, data: thrown },
       ]);
-      expect(fromRejection.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "error", data: rejection }]);
+      expect(fromRejection.outcomesOf(openTrack)).toMatchObject([{ kind: "error", data: rejection }]);
       expect([variantOf(target.mic), variantOf(other.target.mic)]).toEqual(["mic.live", "mic.live"]);
       expect(entries).toHaveLength(1);
     });
 
     it("a stand-in's answer that no answer factory made is an Error (SF053), as a throw is: it folds nothing, the node stays, and done() records it as an error", async () => {
-      const mic = defineMic();
-      const { target, entries } = applyMic(mic, (_args, { answer }) => answer.alreadyOpen());
+      const { mic, openTrack } = defineMic();
+      const { target, entries } = applyMic({ mic, openTrack }, (_args, { answer }) => answer.alreadyOpen());
       // The stand-in runs in place of that implementation. It is untyped, so nothing refuses its answer before the
       // engine does: an object shaped as the outcome gotTrack that no answer factory made.
       using _standIns = replaceHandlers(target, () => async () => ({ kind: "ok", name: "gotTrack" }));
@@ -843,7 +829,7 @@ describe("a background handler, which does not hold the lock", () => {
       await tick();
 
       expect(done.kind).toBe(ResultKind.OK);
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([
+      expect(done.outcomesOf(openTrack)).toMatchObject([
         {
           kind: "error",
           data: {
@@ -857,9 +843,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("disposeFlow aborts the background handler as disposed (SF046), done() records it dropped, and the late answer's box is disposed", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target } = applyMic(mic, implementation);
+      const { target } = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(target, open());
 
       disposeFlow(target);
@@ -869,7 +855,7 @@ describe("a background handler, which does not hold the lock", () => {
       await tick();
 
       expect(calls[0].tools.signal.reason).toMatchObject({ kind: "disposed", code: "SF046" });
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([
+      expect(done.outcomesOf(openTrack)).toMatchObject([
         { kind: "dropped", reason: `flow disposed${suffix("SF046")}` },
       ]);
       expect(track.disposed).toBe(1);
@@ -878,9 +864,9 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("a restart", () => {
     it("a step that gives the node another instance from which the background handler's arguments differ aborts the running handler as dropped (SF101) and starts it again with the new arguments; the earlier run's late answer is dropped with its box", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target, entries } = applyMic(mic, implementation);
+      const { target, entries } = applyMic({ mic, openTrack }, implementation);
       const opened = dispatch(target, open());
 
       const constrained = dispatch(target, constrain({ constraints: "hd" }));
@@ -903,8 +889,8 @@ describe("a background handler, which does not hold the lock", () => {
       expect(calls[1].tools.signal.aborted).toBe(false);
       expect(early.disposed).toBe(1);
       expect(target.mic.track).toBe(late);
-      expect((await opened.done()).outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "dropped" }]);
-      expect(done.outcomesOf(mic.live.handlers.openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
+      expect((await opened.done()).outcomesOf(openTrack)).toMatchObject([{ kind: "dropped" }]);
+      expect(done.outcomesOf(openTrack)).toMatchObject([{ kind: "ok", name: "gotTrack" }]);
       expect(entries.map((entry) => entry.signal)).toEqual([
         String(open()),
         String(constrain({ constraints: "hd" })),
@@ -913,7 +899,7 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("a step whose new instance gives the same arguments keeps the background handler running, whoever made the instance: a parent's row too", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const rename = defineSignal<{ key: string; label: string }>("rename");
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
@@ -931,7 +917,7 @@ describe("a background handler, which does not hold the lock", () => {
       });
       const { calls, implementation } = controlled<OpenTrack>();
       const target = { room: { mics: mic.items().with("a", mic.off(blank)) } };
-      applyFlow(target, [room], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation));
+      applyFlow(target, [room], (sm) => sm.addHandler(openTrack, implementation));
       dispatch(target, open());
 
       dispatch(target, rename({ key: "a", label: "renamed" }));
@@ -950,15 +936,15 @@ describe("a background handler, which does not hold the lock", () => {
         .holds({ dial })
         .signals({ open })
         .variant("off", { initial: true })
-        .variant("on", {
-          handlers: { play: { on: "background", args: (r) => ({ hz: r.dial.hz }), outcomes: { played: ok() } } },
-        })
+        .variant("on")
         .build();
       defineFlow(radio.off, { signals: { open: (r) => radio.on(r) } });
-      defineFlow(radio.on, {});
-      const { calls, implementation } = controlled<typeof radio.on.handlers.play>();
+      const radioOn = defineFlow(radio.on, {
+        handlers: { play: { on: "background", args: (r) => ({ hz: r.dial.hz }), outcomes: { played: ok() } } },
+      });
+      const { calls, implementation } = controlled<typeof radioOn.play>();
       const target = { radio: { dial: dial.x({ hz: 0 }) } };
-      applyFlow(target, [radio], (sm) => sm.addHandler(radio.on.handlers.play, implementation));
+      applyFlow(target, [radio], (sm) => sm.addHandler(radioOn.play, implementation));
       dispatch(target, open());
 
       // The dial's own row tunes it; the engine rebuilds the radio around the new dial.
@@ -975,15 +961,16 @@ describe("a background handler, which does not hold the lock", () => {
         .name("crate")
         .signals({ open, relabel })
         .variant("off", { initial: true })
-        .variant("live", {
-          handlers: { pack: { on: "background", args: (c) => ({ size: { w: c.w } }), outcomes: { packed: ok() } } },
-        })
+        .variant("live")
         .build();
       defineFlow(crate.off, { signals: { open: (c) => crate.live(c) } });
-      defineFlow(crate.live, { signals: { relabel: (c, { label }) => ({ ...c, label }) } });
-      const { calls, implementation } = controlled<typeof crate.live.handlers.pack>();
+      const crateLive = defineFlow(crate.live, {
+        signals: { relabel: (c, { label }) => ({ ...c, label }) },
+        handlers: { pack: { on: "background", args: (c) => ({ size: { w: c.w } }), outcomes: { packed: ok() } } },
+      });
+      const { calls, implementation } = controlled<typeof crateLive.pack>();
       const target = { crate: { w: 2, label: "" } };
-      applyFlow(target, [crate], (sm) => sm.addHandler(crate.live.handlers.pack, implementation));
+      applyFlow(target, [crate], (sm) => sm.addHandler(crateLive.pack, implementation));
       dispatch(target, open());
 
       dispatch(target, relabel({ label: "fragile" }));
@@ -999,49 +986,45 @@ describe("a background handler, which does not hold the lock", () => {
         .name("job")
         .signals({ open, set })
         .variant("idle", { initial: true })
-        .variant("busy", {
-          handlers: {
-            run: {
-              on: "background",
-              args: ({ v }) => {
-                if (v < 0) {
-                  throw new Error("negative");
-                }
-                return { v };
-              },
-              outcomes: { finished: ok() },
-            },
-          },
-        })
+        .variant("busy")
         .variant("done")
         .build();
       defineFlow(job.idle, { signals: { open: (j) => job.busy(j) } });
-      defineFlow(job.busy, {
+      const { run } = defineFlow(job.busy, {
         signals: { set: (j, { v }) => ({ ...j, v }) },
-        outcomes: { finished: (j) => job.done(j) },
+        handlers: {
+          run: {
+            on: "background",
+            args: ({ v }) => {
+              if (v < 0) {
+                throw new Error("negative");
+              }
+              return { v };
+            },
+            outcomes: { finished: ok().row((j) => job.done(j)) },
+          },
+        },
       });
       defineFlow(job.done, {});
-      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
+      const { calls, implementation } = controlled<typeof run>();
       const target = { job: { v: 0 } };
-      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
+      applyFlow(target, [job], (sm) => sm.addHandler(run, implementation));
       const opened = dispatch(target, open());
 
       const changed = dispatch(target, set({ v: -1 }));
 
       expect(calls).toHaveLength(1);
       expect(calls[0].tools.signal.reason).toMatchObject({ kind: "dropped", code: "SF101" });
-      expect((await opened.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([{ kind: "dropped" }]);
-      expect((await changed.done()).outcomesOf(job.busy.handlers.run)).toMatchObject([
-        { kind: "error", data: new Error("negative") },
-      ]);
+      expect((await opened.done()).outcomesOf(run)).toMatchObject([{ kind: "dropped" }]);
+      expect((await changed.done()).outcomesOf(run)).toMatchObject([{ kind: "error", data: new Error("negative") }]);
       expect(String(target.job)).toBe("job.busy(v=-1)");
     });
 
     it("a step queued behind the starting lock's pending transitions, one or two, restarts the background handler at its turn, after the last end: the earlier run's answer, which waited behind it, is dropped at its turn (SF095), and the new run's folds", async () => {
       for (const count of [1, 2] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target, entries, warmUps } = applyWarming(mic, implementation, count);
+        const { target, entries, warmUps } = applyWarming({ mic, openTrack }, implementation, count);
         const send = await lock(target);
         send(open());
         send(warm());
@@ -1068,7 +1051,7 @@ describe("a background handler, which does not hold the lock", () => {
         await tick();
 
         expect(variantOf(target.mic), String(count)).toBe("mic.streaming");
-        expect(done.outcomesOf(mic.live.handlers.openTrack), String(count)).toMatchObject([{ kind: "ok" }]);
+        expect(done.outcomesOf(openTrack), String(count)).toMatchObject([{ kind: "ok" }]);
         expect(
           entries.map((entry) => [entry.signal, entry.finalResultData?.code ?? null]),
           String(count),
@@ -1086,9 +1069,9 @@ describe("a background handler, which does not hold the lock", () => {
 
     it("a background handler that answered or threw does not start again while its node stays in the variant, though a step changes its arguments", async () => {
       for (const end of ["answered", "threw"] as const) {
-        const mic = defineMic();
+        const { mic, openTrack } = defineMic();
         const { calls, implementation } = controlled<OpenTrack>();
-        const { target } = applyMic(mic, implementation);
+        const { target } = applyMic({ mic, openTrack }, implementation);
         const opened = dispatch(target, open());
         if (end === "answered") {
           calls[0].resolve(calls[0].tools.answer.alreadyOpen());
@@ -1110,17 +1093,21 @@ describe("a background handler, which does not hold the lock", () => {
         .name("job")
         .signals({ open })
         .variant("idle", { initial: true })
-        .variant("busy", {
-          handlers: {
-            run: { on: "background", args: ({ tries }) => ({ tries }), outcomes: { retry: ignored() } },
-          },
-        })
+        .variant("busy")
         .build();
       defineFlow(job.idle, { signals: { open: (j) => job.busy(j) } });
-      defineFlow(job.busy, { outcomes: { retry: (j) => ({ tries: j.tries + 1 }) } });
-      const { calls, implementation } = controlled<typeof job.busy.handlers.run>();
+      const { run } = defineFlow(job.busy, {
+        handlers: {
+          run: {
+            on: "background",
+            args: ({ tries }) => ({ tries }),
+            outcomes: { retry: ignored().row((j) => ({ tries: j.tries + 1 })) },
+          },
+        },
+      });
+      const { calls, implementation } = controlled<typeof run>();
       const target = { job: { tries: 0 } };
-      applyFlow(target, [job], (sm) => sm.addHandler(job.busy.handlers.run, implementation));
+      applyFlow(target, [job], (sm) => sm.addHandler(run, implementation));
       dispatch(target, open());
 
       calls[0].resolve(calls[0].tools.answer.retry());
@@ -1135,15 +1122,23 @@ describe("a background handler, which does not hold the lock", () => {
         .name("feeder")
         .signals({ open })
         .variant("off", { initial: true })
-        .variant("live", {
-          handlers: {
-            feed: { on: "background", args: () => ({}), outcomes: { fed: ok<{ n: number }>() } },
-            watch: { on: "background", args: ({ n }) => ({ n }), outcomes: { seen: ok() } },
-          },
-        })
+        .variant("live")
         .build();
       defineFlow(feeder.off, { signals: { open: (f) => feeder.live(f) } });
-      defineFlow(feeder.live, { outcomes: { fed: (f, { n }) => ({ ...f, n }), seen: (f) => ({ ...f, seen: f.n }) } });
+      defineFlow(feeder.live, {
+        handlers: {
+          feed: {
+            on: "background",
+            args: () => ({}),
+            outcomes: { fed: ok<{ n: number }>().row((f, { n }) => ({ ...f, n })) },
+          },
+          watch: {
+            on: "background",
+            args: ({ n }) => ({ n }),
+            outcomes: { seen: ok().row((f) => ({ ...f, seen: f.n })) },
+          },
+        },
+      });
       const target = { feeder: { n: 0, seen: null } };
       applyFlow(target, [feeder], () => {}, { logHandlers: [() => {}] });
       // Each stand-in's call stays open until the test answers it through the factories of its handler.
@@ -1188,38 +1183,39 @@ describe("a background handler, which does not hold the lock", () => {
         .name("door")
         .signals({ open })
         .variant("shut", { initial: true })
-        .variant("opening", {
-          handlers: {
-            swing: {
-              on: "background",
-              args: () => ({}),
-              outcomes: { swung: ok<{ track: DisposableBox<Track> }>(), tooSlow: timedOut(50) },
-            },
-          },
-        })
+        .variant("opening")
         .variant("open")
         .variant("stuck")
         .build();
       defineFlow(door.shut, { signals: { open: (d) => door.opening(d) } });
-      defineFlow(door.opening, {
-        outcomes: { swung: (d, { track }) => door.open({ ...d, track }), tooSlow: (d) => door.stuck(d) },
+      const { swing } = defineFlow(door.opening, {
+        handlers: {
+          swing: {
+            on: "background",
+            args: () => ({}),
+            outcomes: {
+              swung: ok<{ track: DisposableBox<Track> }>().row((d, { track }) => door.open({ ...d, track })),
+              tooSlow: timedOut(50).row((d) => door.stuck(d)),
+            },
+          },
+        },
       });
       defineFlow(door.open, {});
       defineFlow(door.stuck, {});
-      const { calls, implementation } = controlled<typeof door.opening.handlers.swing>();
+      const { calls, implementation } = controlled<typeof swing>();
       const { lamps, warmUps, register } = warmingLamps(transitions);
       const target = { door: { state: "", track: null }, lamp: { n: 0 }, heater: { n: 0 } };
       applyFlow(target, [door, ...lamps], (sm) => {
-        sm.addHandler(door.opening.handlers.swing, implementation);
+        sm.addHandler(swing, implementation);
         register(sm);
       });
-      return { door, calls, target, warmUps };
+      return { swing, calls, target, warmUps };
     }
 
     it("a background handler that has not answered within its timedOut gets that outcome from the engine: its row moves the node, done() records it, its signal aborts as timeout (SF100), and the late answer is dropped with its box", async () => {
       vi.useFakeTimers();
       try {
-        const { door, calls, target } = defineDoor();
+        const { swing, calls, target } = defineDoor();
         const opened = dispatch(target, open());
 
         await vi.advanceTimersByTimeAsync(49);
@@ -1232,7 +1228,7 @@ describe("a background handler, which does not hold the lock", () => {
 
         expect(String(stateVar(target.door))).toBe("door.stuck");
         expect(done.kind).toBe(ResultKind.OK);
-        expect(done.outcomesOf(door.opening.handlers.swing)).toEqual([
+        expect(done.outcomesOf(swing)).toEqual([
           {
             handler: "door.opening.swing",
             path: "door",
@@ -1256,7 +1252,7 @@ describe("a background handler, which does not hold the lock", () => {
     it("an answer before the deadline folds, and the deadline then answers nothing: its timer is cleared", async () => {
       vi.useFakeTimers();
       try {
-        const { door, calls, target } = defineDoor();
+        const { swing, calls, target } = defineDoor();
         const opened = dispatch(target, open());
 
         await vi.advanceTimersByTimeAsync(49);
@@ -1265,7 +1261,7 @@ describe("a background handler, which does not hold the lock", () => {
         await vi.advanceTimersByTimeAsync(100);
 
         expect(String(stateVar(target.door))).toBe("door.open");
-        expect(done.outcomesOf(door.opening.handlers.swing)).toMatchObject([{ kind: "ok", name: "swung" }]);
+        expect(done.outcomesOf(swing)).toMatchObject([{ kind: "ok", name: "swung" }]);
         expect(calls[0].tools.signal.aborted).toBe(false);
         expect(vi.getTimerCount()).toBe(0);
       } finally {
@@ -1277,7 +1273,7 @@ describe("a background handler, which does not hold the lock", () => {
       vi.useFakeTimers();
       try {
         for (const count of [1, 2] as const) {
-          const { door, calls, target, warmUps } = defineDoor(count);
+          const { swing, calls, target, warmUps } = defineDoor(count);
           const send = await lock(target);
           const opened = send(open());
           send(warm());
@@ -1293,9 +1289,7 @@ describe("a background handler, which does not hold the lock", () => {
           await send[Symbol.asyncDispose]();
 
           expect(String(stateVar(target.door)), String(count)).toBe("door.stuck");
-          expect(done.outcomesOf(door.opening.handlers.swing), String(count)).toMatchObject([
-            { kind: "rejected", name: "tooSlow" },
-          ]);
+          expect(done.outcomesOf(swing), String(count)).toMatchObject([{ kind: "rejected", name: "tooSlow" }]);
         }
       } finally {
         vi.useRealTimers();
@@ -1306,7 +1300,7 @@ describe("a background handler, which does not hold the lock", () => {
       vi.useFakeTimers();
       try {
         for (const count of [1, 2] as const) {
-          const { door, calls, target, warmUps } = defineDoor(count);
+          const { swing, calls, target, warmUps } = defineDoor(count);
           const send = await lock(target);
           const opened = send(open());
           send(warm());
@@ -1323,9 +1317,7 @@ describe("a background handler, which does not hold the lock", () => {
           await send[Symbol.asyncDispose]();
 
           expect(String(stateVar(target.door)), String(count)).toBe("door.open");
-          expect(done.outcomesOf(door.opening.handlers.swing), String(count)).toMatchObject([
-            { kind: "ok", name: "swung" },
-          ]);
+          expect(done.outcomesOf(swing), String(count)).toMatchObject([{ kind: "ok", name: "swung" }]);
           expect(calls[0].tools.signal.aborted, String(count)).toBe(false);
         }
       } finally {
@@ -1335,8 +1327,8 @@ describe("a background handler, which does not hold the lock", () => {
   });
 
   describe("other states", () => {
-    /** A meter that takes the mic's outcomes by rows of their names: gotTrack moves it to busy, refused counts. */
-    function defineMeter(gotTrack: (m: { n: number }) => ReducerReturn<{ n: number }> = (m) => m) {
+    /** A meter that takes the outcomes of the mic's `openTrack`: gotTrack moves it to busy, refused counts. */
+    function defineMeter(openTrack: OpenTrack, gotTrack: (m: { n: number }) => ReducerReturn<{ n: number }>) {
       const meter = defineState<{ n: number }>()
         .name("meter")
         .signals({ open })
@@ -1344,18 +1336,15 @@ describe("a background handler, which does not hold the lock", () => {
         .variant("busy")
         .build();
       defineFlow(meter.idle, {
-        outcomes: {
-          gotTrack: (m, _data: { track: DisposableBox<Track> }) => gotTrack(m),
-          refused: (m, _data: { name: string }) => ({ n: m.n + 1 }),
-        },
+        takes: [{ from: () => [openTrack], rows: { gotTrack: (m) => gotTrack(m), refused: (m) => ({ n: m.n + 1 }) } }],
       });
       defineFlow(meter.busy, {});
       return meter;
     }
 
     it("another state's row of a background handler's outcome takes it in the outcome's step, whatever its kind, and may move its node", async () => {
-      const mic = defineMic();
-      const meter = defineMeter((m) => meter.busy(m));
+      const { mic, openTrack } = defineMic();
+      const meter = defineMeter(openTrack, (m) => meter.busy(m));
       type Answers = Parameters<Implementation<OpenTrack>>[1]["answer"];
       const answered = async (answer: (a: Answers) => Awaited<ReturnType<Implementation<OpenTrack>>>) => {
         const target = { mic: blank, meter: { n: 0 } };
@@ -1363,7 +1352,7 @@ describe("a background handler, which does not hold the lock", () => {
         applyFlow(
           target,
           [mic, meter],
-          (sm) => sm.addHandler(mic.live.handlers.openTrack, async (_args, tools) => answer(tools.answer)),
+          (sm) => sm.addHandler(openTrack, async (_args, tools) => answer(tools.answer)),
           { logHandlers: [(entry) => entries.push(entry)] },
         );
         await dispatch(target, open()).done();
@@ -1388,11 +1377,11 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("another state's row that answers a failed or a transition is an Error of the outcome's step (SF056): nothing commits", async () => {
-      const mic = defineMic();
-      const meter = defineMeter((m) => StateResult.ok(meter.busy(m), meter.idle(m)));
+      const { mic, openTrack } = defineMic();
+      const meter = defineMeter(openTrack, (m) => StateResult.ok(meter.busy(m), meter.idle(m)));
       const target = { mic: blank, meter: { n: 0 } };
       applyFlow(target, [mic, meter], (sm) =>
-        sm.addHandler(mic.live.handlers.openTrack, async (_args, { answer }) =>
+        sm.addHandler(openTrack, async (_args, { answer }) =>
           answer.gotTrack({ track: DisposableBox.of(new Track()) }),
         ),
       );
@@ -1408,7 +1397,7 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("a sibling of the answering node, of its state, does not take its outcome: only the node whose background handler answered moves", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
         .name("room")
         .holds({ mics: mic })
@@ -1416,7 +1405,7 @@ describe("a background handler, which does not hold the lock", () => {
         .build();
       const { calls, implementation } = controlled<OpenTrack>();
       const target = { room: { mics: mic.items().with("a", mic.off(blank)).with("b", mic.off(blank)) } };
-      applyFlow(target, [room], (sm) => sm.addHandler(mic.live.handlers.openTrack, implementation));
+      applyFlow(target, [room], (sm) => sm.addHandler(openTrack, implementation));
       dispatch(target, open());
 
       calls[0].resolve(calls[0].tools.answer.gotTrack({ track: DisposableBox.of(new Track()) }));
@@ -1432,8 +1421,11 @@ describe("a background handler, which does not hold the lock", () => {
     it("an outcome answered while the starting lock's transitions, one or two, are pending is taken after the last end, by the rules above: another state's row moves its node or, answering a failed, is an Error (SF056), and a sibling does not take it", async () => {
       for (const count of [1, 2] as const) {
         for (const moves of [true, false]) {
-          const mic = defineMic();
-          const meter = defineMeter(moves ? (m) => meter.busy(m) : (m) => StateResult.ok(meter.busy(m), meter.idle(m)));
+          const { mic, openTrack } = defineMic();
+          const meter = defineMeter(
+            openTrack,
+            moves ? (m) => meter.busy(m) : (m) => StateResult.ok(meter.busy(m), meter.idle(m)),
+          );
           const room = defineState<{ mics: ReturnType<typeof mic.items> }>()
             .name("room")
             .holds({ mics: mic })
@@ -1452,7 +1444,7 @@ describe("a background handler, which does not hold the lock", () => {
             target,
             [room, meter, ...lamps],
             (sm) => {
-              sm.addHandler(mic.live.handlers.openTrack, implementation);
+              sm.addHandler(openTrack, implementation);
               register(sm);
             },
             { logHandlers: [(entry) => entries.push(entry)] },
@@ -1492,41 +1484,42 @@ describe("a background handler, which does not hold the lock", () => {
           .name("deck")
           .signals({ go })
           .variant("off", { initial: true })
-          .variant("playing", {
-            handlers: {
-              cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
-              spin: { on: "background", args: () => ({}), outcomes: { spun: ok() } },
-            },
-          })
-          .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
+          .variant("playing")
+          .variant("spun")
           .build();
         defineFlow(deck.off, { signals: { go: (d) => deck.playing(d) } });
-        defineFlow(deck.playing, { outcomes: { spun: (d) => deck.spun(d) } });
-        defineFlow(deck.spun, {});
+        const deckPlaying = defineFlow(deck.playing, {
+          handlers: {
+            cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
+            spin: { on: "background", args: () => ({}), outcomes: { spun: ok().row((d) => deck.spun(d)) } },
+          },
+        });
+        const deckSpun = defineFlow(deck.spun, {
+          handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } },
+        });
         const amp = defineState<{ n: number }>()
           .name("amp")
           .signals({ go })
           .variant("off", { initial: true })
           .variant("warming", { transitional: true })
-          .variant("on", {
-            async: true,
-            handlers: {
-              heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } },
-              glow: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
-            },
-          })
+          .variant("on", { async: true })
           .build();
         defineFlow(amp.off, { signals: { go: (a) => StateResult.transition(amp.on(a), amp.warming(a), amp.off(a)) } });
         defineFlow(amp.warming, {});
-        defineFlow(amp.on, {});
+        const ampOn = defineFlow(amp.on, {
+          handlers: {
+            heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } },
+            glow: { on: "enter", args: () => ({}), outcomes: { glowed: ok() } },
+          },
+        });
         const { lamps, warmUps, register } = warmingLamps(pending);
         const target = { deck: { n: 0 }, amp: { n: 0 }, lamp: { n: 0 }, heater: { n: 0 } };
         applyFlow(target, [deck, amp, ...lamps], (sm) => {
-          sm.addHandler(deck.playing.handlers.cue, (_args, { answer }) => answer.cued());
-          sm.addHandler(deck.playing.handlers.spin, async (_args, { answer }) => answer.spun());
-          sm.addHandler(deck.spun.handlers.show, (_args, { answer }) => answer.showed());
-          sm.addHandler(amp.on.handlers.heat, async (_args, { answer }) => answer.heated());
-          sm.addHandler(amp.on.handlers.glow, (_args, { answer }) => answer.glowed());
+          sm.addHandler(deckPlaying.cue, (_args, { answer }) => answer.cued());
+          sm.addHandler(deckPlaying.spin, async (_args, { answer }) => answer.spun());
+          sm.addHandler(deckSpun.show, (_args, { answer }) => answer.showed());
+          sm.addHandler(ampOn.heat, async (_args, { answer }) => answer.heated());
+          sm.addHandler(ampOn.glow, (_args, { answer }) => answer.glowed());
           register(sm);
         });
         await using send = await lock(target);
@@ -1561,24 +1554,23 @@ describe("a background handler, which does not hold the lock", () => {
         .signals({ tune })
         .variant("off", { initial: true })
         .variant("tuning", { transitional: true })
-        .variant("listening", {
-          async: true,
-          handlers: {
-            find: { on: "transition", args: () => ({}), outcomes: { found: ok() } },
-            listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } },
-          },
-        })
+        .variant("listening", { async: true })
         .build();
       defineFlow(radio.off, {
         signals: { tune: (r) => StateResult.transition(radio.listening(r), radio.tuning(r), radio.off(r)) },
       });
       defineFlow(radio.tuning, {});
-      defineFlow(radio.listening, { outcomes: { heard: () => ({ heard: true }) } });
-      const listens = controlled<typeof radio.listening.handlers.listen>();
+      const radioListening = defineFlow(radio.listening, {
+        handlers: {
+          find: { on: "transition", args: () => ({}), outcomes: { found: ok() } },
+          listen: { on: "background", args: () => ({}), outcomes: { heard: ok().row(() => ({ heard: true })) } },
+        },
+      });
+      const listens = controlled<typeof radioListening.listen>();
       const target = { radio: { heard: false } };
       applyFlow(target, [radio], (sm) => {
-        sm.addHandler(radio.listening.handlers.find, async (_args, { answer }) => answer.found());
-        sm.addHandler(radio.listening.handlers.listen, listens.implementation);
+        sm.addHandler(radioListening.find, async (_args, { answer }) => answer.found());
+        sm.addHandler(radioListening.listen, listens.implementation);
       });
       await using send = await lock(target);
       const resolved = vi.fn();
@@ -1605,19 +1597,20 @@ describe("a background handler, which does not hold the lock", () => {
         .signals({ tune })
         .variant("off", { initial: true })
         .variant("tuning", { transitional: true })
-        .variant("listening", {
-          async: true,
-          handlers: { listen: { on: "background", args: () => ({}), outcomes: { heard: ok() } } },
-        })
+        .variant("listening", { async: true })
         .build();
       defineFlow(radio.off, {
         signals: { tune: (r) => StateResult.transition(radio.listening(r), radio.tuning(r), radio.off(r)) },
       });
       defineFlow(radio.tuning, {});
-      defineFlow(radio.listening, { outcomes: { heard: () => ({ heard: true }) } });
-      const listens = controlled<typeof radio.listening.handlers.listen>();
+      const { listen } = defineFlow(radio.listening, {
+        handlers: {
+          listen: { on: "background", args: () => ({}), outcomes: { heard: ok().row(() => ({ heard: true })) } },
+        },
+      });
+      const listens = controlled<typeof listen>();
       const target = { radio: { heard: false } };
-      applyFlow(target, [radio], (sm) => sm.addHandler(radio.listening.handlers.listen, listens.implementation));
+      applyFlow(target, [radio], (sm) => sm.addHandler(listen, listens.implementation));
       await using send = await lock(target);
       const resolved = vi.fn();
       const tuned = send(tune()).done();
@@ -1640,17 +1633,19 @@ describe("a background handler, which does not hold the lock", () => {
         .name("deck")
         .signals({ go })
         .variant("off", { initial: true })
-        .variant("playing", {
-          handlers: {
-            cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
-            spin: { on: "background", args: ({ n }) => ({ n }), outcomes: { spun: ok() } },
-          },
-        })
-        .variant("spun", { handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } } })
+        .variant("playing")
+        .variant("spun")
         .build();
       defineFlow(deck.off, {});
-      defineFlow(deck.playing, { outcomes: { spun: (d) => deck.spun(d) } });
-      defineFlow(deck.spun, {});
+      const deckPlaying = defineFlow(deck.playing, {
+        handlers: {
+          cue: { on: "enter", args: () => ({}), outcomes: { cued: ok() } },
+          spin: { on: "background", args: ({ n }) => ({ n }), outcomes: { spun: ok().row((d) => deck.spun(d)) } },
+        },
+      });
+      const deckSpun = defineFlow(deck.spun, {
+        handlers: { show: { on: "enter", args: () => ({}), outcomes: { showed: ok() } } },
+      });
       const rack = defineState<{ decks: ReturnType<typeof deck.items> }>()
         .name("rack")
         .holds({ decks: deck })
@@ -1664,13 +1659,13 @@ describe("a background handler, which does not hold the lock", () => {
           go: (r) => ({ decks: r.decks.with("a", deck.playing({ n: 0 })).with("b", deck.playing({ n: 1 })) }),
         },
       });
-      const { calls, implementation } = controlled<typeof deck.playing.handlers.spin>();
+      const { calls, implementation } = controlled<typeof deckPlaying.spin>();
       const off = deck.off({ n: 0 });
       const target = { rack: { decks: deck.items().with("a", off).with("b", off) } };
       applyFlow(target, [rack], (sm) => {
-        sm.addHandler(deck.playing.handlers.cue, (_args, { answer }) => answer.cued());
-        sm.addHandler(deck.playing.handlers.spin, implementation);
-        sm.addHandler(deck.spun.handlers.show, (_args, { answer }) => answer.showed());
+        sm.addHandler(deckPlaying.cue, (_args, { answer }) => answer.cued());
+        sm.addHandler(deckPlaying.spin, implementation);
+        sm.addHandler(deckSpun.show, (_args, { answer }) => answer.showed());
       });
       dispatch(target, prime());
       const sent = dispatch(target, go());
@@ -1698,11 +1693,8 @@ describe("a background handler, which does not hold the lock", () => {
         .signals({ warm, stop })
         .variant("off", { initial: true })
         .variant("warming", { transitional: true })
-        .variant("on", {
-          async: true,
-          handlers: { heat: { on: "transition", args: () => ({}), outcomes: { kilnHot: ok() } } },
-        })
-        .variant("cooling", { handlers: { vent: { on: "background", args: () => ({}), outcomes: { vented: ok() } } } })
+        .variant("on", { async: true })
+        .variant("cooling")
         .variant("cold")
         .build();
       defineFlow(kiln.off, {
@@ -1711,15 +1703,19 @@ describe("a background handler, which does not hold the lock", () => {
         },
       });
       defineFlow(kiln.warming, { signals: { stop: (k) => kiln.cooling(k) } });
-      defineFlow(kiln.on, {});
-      defineFlow(kiln.cooling, { outcomes: { vented: (k) => kiln.cold(k) } });
+      const { heat } = defineFlow(kiln.on, {
+        handlers: { heat: { on: "transition", args: () => ({}), outcomes: { kilnHot: ok() } } },
+      });
+      const { vent } = defineFlow(kiln.cooling, {
+        handlers: { vent: { on: "background", args: () => ({}), outcomes: { vented: ok().row((k) => kiln.cold(k)) } } },
+      });
       defineFlow(kiln.cold, {});
-      const vents = controlled<typeof kiln.cooling.handlers.vent>();
+      const vents = controlled<typeof vent>();
       const target = { kiln: { n: 0 } };
       applyFlow(target, [kiln], (sm) => {
-        sm.addHandler(kiln.cooling.handlers.vent, vents.implementation);
+        sm.addHandler(vent, vents.implementation);
         sm.addHandler(
-          kiln.on.handlers.heat,
+          heat,
           (_args, { signal }) =>
             new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
         );
@@ -1736,7 +1732,7 @@ describe("a background handler, which does not hold the lock", () => {
       const done = await aborted.done();
 
       expect(String(stateVar(target.kiln))).toBe("kiln.cold");
-      expect(done.outcomesOf(kiln.cooling.handlers.vent)).toMatchObject([{ kind: "ok", name: "vented" }]);
+      expect(done.outcomesOf(vent)).toMatchObject([{ kind: "ok", name: "vented" }]);
     });
 
     it("disposeFlow during a declared transition gives each of its declared transition handlers a record of kind error carrying the TransitionAborted of kind disposed", async () => {
@@ -1745,18 +1741,17 @@ describe("a background handler, which does not hold the lock", () => {
         .signals({ warm })
         .variant("off", { initial: true })
         .variant("warming", { transitional: true })
-        .variant("on", {
-          async: true,
-          handlers: { heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } } },
-        })
+        .variant("on", { async: true })
         .build();
       defineFlow(lamp.off, {
         signals: { warm: (l) => StateResult.transition(lamp.on(l), lamp.warming(l), lamp.off(l)) },
       });
       defineFlow(lamp.warming, {});
-      defineFlow(lamp.on, {});
+      const { heat } = defineFlow(lamp.on, {
+        handlers: { heat: { on: "transition", args: () => ({}), outcomes: { heated: ok() } } },
+      });
       const target = { lamp: { n: 0 } };
-      applyFlow(target, [lamp], (sm) => sm.addHandler(lamp.on.handlers.heat, () => new Promise(() => {})));
+      applyFlow(target, [lamp], (sm) => sm.addHandler(heat, () => new Promise(() => {})));
       const warming = dispatch(target, warm());
 
       disposeFlow(target);
@@ -1772,14 +1767,14 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("disposeFlow while an answer waits its turn", () => {
     it("the box of an answer that waits behind another holder, or behind the starting lock's pending transition, is disposed", async () => {
-      const mic = defineMic();
-      const lamp = defineLamp("lamp");
+      const { mic, openTrack } = defineMic();
+      const { lamp, heat } = defineLamp("lamp");
       const behind = async (wait: (target: object) => Promise<unknown>) => {
         const { calls, implementation } = controlled<OpenTrack>();
         const target = { mic: blank, lamp: { n: 0 } };
         applyFlow(target, [mic, lamp], (sm) => {
-          sm.addHandler(mic.live.handlers.openTrack, implementation);
-          sm.addHandler(lamp.on.handlers.heat, () => new Promise(() => {}));
+          sm.addHandler(openTrack, implementation);
+          sm.addHandler(heat, () => new Promise(() => {}));
         });
         await wait(target);
         const track = new Track();
@@ -1805,9 +1800,9 @@ describe("a background handler, which does not hold the lock", () => {
     });
 
     it("an answer that waits behind another holder runs no step once the flow is disposed: no entry, no tap told", async () => {
-      const mic = defineMic();
+      const { mic, openTrack } = defineMic();
       const { calls, implementation } = controlled<OpenTrack>();
-      const { target, entries } = applyMic(mic, implementation);
+      const { target, entries } = applyMic({ mic, openTrack }, implementation);
       const told: string[] = [];
       const removeTap = addFlowTap({
         dispatched(_target, signal) {
@@ -1833,12 +1828,12 @@ describe("a background handler, which does not hold the lock", () => {
 
   describe("registration and types", () => {
     it("a background handler's arguments, its outcomes and its records are typed from its declaration", () => {
-      const mic = defineMic();
+      const { openTrack } = defineMic();
       type Tools = Parameters<Implementation<OpenTrack>>[1];
-      const records = (result: Result) => result.outcomesOf(mic.live.handlers.openTrack);
+      const records = (result: Result) => result.outcomesOf(openTrack);
       type OpenTrackRecord = ReturnType<typeof records>[number];
 
-      expectTypeOf(mic.live.handlers.openTrack.id).toEqualTypeOf<"mic.live.openTrack">();
+      expectTypeOf(openTrack.id).toEqualTypeOf<"mic.live.openTrack">();
       expectTypeOf<Parameters<Implementation<OpenTrack>>[0]>().toEqualTypeOf<{ constraints: string }>();
       expectTypeOf<Parameters<Tools["answer"]["gotTrack"]>>().toEqualTypeOf<[data: { track: DisposableBox<Track> }]>();
       expectTypeOf<Parameters<Tools["answer"]["nothingAsked"]>>().toEqualTypeOf<[]>();

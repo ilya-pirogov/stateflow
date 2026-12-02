@@ -7,6 +7,7 @@ import {
   defineState,
   dispatch,
   FAILURE,
+  type FailureData,
   type HandlerRef,
   type InstanceOf,
   type Items,
@@ -23,13 +24,13 @@ import {
 
 /**
  * An outcome with data reaches the whole flow. When a handler answers one, the node whose handler answered it folds
- * it; then, in the same step, every node of another state whose variant has a row of that name answers it, on the
+ * it; then, in the same step, every node of another state whose variant takes it under `takes` answers it, on the
  * snapshot the step started from, and the answers commit with the step as a signal's answers do. The handlers of the
  * nodes those answers change run in a further round of the same step, and an outcome answered in that round reaches
- * the other states in turn. A row for another state's outcome names its data's type, since its own variant does not
- * declare that outcome. Definitions are made inside each test, because defineFlow binds once per variant.
+ * the other states in turn. A row under `takes` gets its data typed from the handlers `from` returns. Definitions are
+ * made inside each test, because defineFlow binds once per variant.
  */
-describe("an outcome with data reaches every state with a row of its name", () => {
+describe("an outcome with data reaches every state that takes it", () => {
   const load = defineSignal("load");
   const push = defineSignal("push");
 
@@ -69,24 +70,29 @@ describe("an outcome with data reaches every state with a row of its name", () =
   }
 
   /** A driver whose load waits for a manifest: active is asynchronous, and its transition handler fetch answers
-   * loaded. */
+   * loaded. Returns the state and fetch's ref. */
   function defineDriver() {
     const driver = defineState<{ manifest: Manifest | null }>()
       .name("driver")
       .signals({ load })
       .variant("idle", { initial: true })
       .variant("loading", { transitional: true })
-      .variant("active", {
-        async: true,
-        handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { loaded: ok<Loaded>() } } },
-      })
+      .variant("active", { async: true })
       .variant("failed")
       .build();
     defineFlow(driver.idle, {
       signals: { load: (d) => StateResult.transition(driver.active(d), driver.loading(d), driver.failed(d)) },
     });
-    defineFlow(driver.active, { outcomes: { loaded: (d, data) => ({ ...d, manifest: data.manifest }) } });
-    return driver;
+    const { fetch } = defineFlow(driver.active, {
+      handlers: {
+        fetch: {
+          on: "transition",
+          args: () => ({}),
+          outcomes: { loaded: ok<Loaded>().row((d, data) => ({ ...d, manifest: data.manifest })) },
+        },
+      },
+    });
+    return { driver, fetch };
   }
 
   /** A state of the track list, which takes load too. */
@@ -110,38 +116,45 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .signals({ load })
         .variant("idle", { initial: true })
         .variant("loading", { transitional: true })
-        .variant("active", {
-          async: true,
-          handlers: {
-            fetch: { on: "transition", args: () => ({}), outcomes: { loaded: ok<Loaded>() } },
-            show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
-          },
-        })
+        .variant("active", { async: true })
         .variant("failed")
         .build();
       defineFlow(driver.idle, {
         signals: { load: (d) => StateResult.transition(driver.active(d), driver.loading(d), driver.failed(d)) },
       });
-      defineFlow(driver.active, { outcomes: { loaded: (d, data) => ({ ...d, manifest: data.manifest }) } });
+      const driverActive = defineFlow(driver.active, {
+        handlers: {
+          fetch: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { loaded: ok<Loaded>().row((d, data) => ({ ...d, manifest: data.manifest })) },
+          },
+          show: { on: "enter", args: () => ({}), outcomes: { shown: ok() } },
+        },
+      });
       const tracks = defineState<{ list: string[] }>()
         .name("tracks")
         .signals({ load })
-        .variant("none", {
-          initial: true,
-          handlers: { leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
-        })
-        .variant("listed", {
-          handlers: { list: { on: "enter", args: (t) => ({ list: t.list }), outcomes: { listedAll: ok() } } },
-        })
+        .variant("none", { initial: true })
+        .variant("listed")
         .build();
       const read: string[] = [];
-      defineFlow(tracks.none, {
-        outcomes: {
-          loaded: (t, data: Loaded, ctx) => {
-            read.push(`${String(t)} sees ${String(driver(ctx))}`);
-            return tracks.listed({ list: data.manifest.tracks });
+      const tracksNone = defineFlow(tracks.none, {
+        handlers: { leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
+        takes: [
+          {
+            from: () => [driverActive.fetch],
+            rows: {
+              loaded: (t, data, ctx) => {
+                read.push(`${String(t)} sees ${String(driver(ctx))}`);
+                return tracks.listed({ list: data.manifest.tracks });
+              },
+            },
           },
-        },
+        ],
+      });
+      const tracksListed = defineFlow(tracks.listed, {
+        handlers: { list: { on: "enter", args: (t) => ({ list: t.list }), outcomes: { listedAll: ok() } } },
       });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
@@ -150,16 +163,16 @@ describe("an outcome with data reaches every state with a row of its name", () =
         target,
         [driver, tracks],
         (sm) => {
-          sm.addHandler(driver.active.handlers.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
-          sm.addHandler(driver.active.handlers.show, (_args, { answer }) => {
+          sm.addHandler(driverActive.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+          sm.addHandler(driverActive.show, (_args, { answer }) => {
             calls.push("enter driver.active");
             return answer.shown();
           });
-          sm.addHandler(tracks.none.handlers.leave, (_args, { answer }) => {
+          sm.addHandler(tracksNone.leave, (_args, { answer }) => {
             calls.push("exit tracks.none");
             return answer.left();
           });
-          sm.addHandler(tracks.listed.handlers.list, ({ list }, { answer }) => {
+          sm.addHandler(tracksListed.list, ({ list }, { answer }) => {
             calls.push(`enter tracks.listed with ${list.join(",")}`);
             return answer.listedAll();
           });
@@ -190,23 +203,23 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(entries[1].finalResult).toBe("OK");
     });
 
-    it("a node of another state with no row of that name is left as it was, and none of its handlers runs", async () => {
-      const driver = defineDriver();
+    it("a node of another state that does not take the outcome is left as it was, and none of its handlers runs", async () => {
+      const { driver, fetch } = defineDriver();
       const tracks = defineTracks();
       defineFlow(tracks.none, {
-        outcomes: { loaded: (_t, data: Loaded) => tracks.listed({ list: data.manifest.tracks }) },
+        takes: [{ from: () => [fetch], rows: { loaded: (_t, data) => tracks.listed({ list: data.manifest.tracks }) } }],
       });
-      // A third state: its variant has rows of its own outcomes, though none named loaded.
-      const volume = defineState<{ level: number }>()
-        .name("volume")
-        .variant("set", {
-          initial: true,
-          handlers: {
-            measure: { on: "update", args: (v) => ({ v }), outcomes: { measured: ok<{ level: number }>() } },
+      // A third state: its variant has a row of its own outcome, and takes none.
+      const volume = defineState<{ level: number }>().name("volume").variant("set", { initial: true }).build();
+      const { measure } = defineFlow(volume.set, {
+        handlers: {
+          measure: {
+            on: "update",
+            args: (v) => ({ v }),
+            outcomes: { measured: ok<{ level: number }>().row((v, { level }) => ({ ...v, level })) },
           },
-        })
-        .build();
-      defineFlow(volume.set, { outcomes: { measured: (v, { level }) => ({ ...v, level }) } });
+        },
+      });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
       const target = { driver: { manifest: null }, tracks: { list: [] }, volume: { level: 3 } };
@@ -214,8 +227,8 @@ describe("an outcome with data reaches every state with a row of its name", () =
         target,
         [driver, tracks, volume],
         (sm) => {
-          sm.addHandler(driver.active.handlers.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
-          sm.addHandler(volume.set.handlers.measure, (_args, { answer }) => {
+          sm.addHandler(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+          sm.addHandler(measure, (_args, { answer }) => {
             calls.push("update volume.set");
             return answer.measured({ level: 0 });
           });
@@ -239,16 +252,21 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .signals({ go })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          handlers: { count: { on: "transition", args: () => ({}), outcomes: { counted: ok<{ n: number }>() } } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(job.idle, {
         signals: { go: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) },
       });
-      defineFlow(job.done, { outcomes: { counted: (j, { n }) => ({ ...j, n }) } });
+      const { count } = defineFlow(job.done, {
+        handlers: {
+          count: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { counted: ok<{ n: number }>().row((j, { n }) => ({ ...j, n })) },
+          },
+        },
+      });
       const house = defineState<{ job: InstanceOf<typeof job>; jobs: number }>()
         .name("house")
         .holds({ job })
@@ -256,10 +274,12 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .variant("quiet", { initial: true })
         .variant("busy")
         .build();
-      defineFlow(house.quiet, { outcomes: { counted: (h, { n }: { n: number }) => house.busy({ ...h, jobs: n }) } });
+      defineFlow(house.quiet, {
+        takes: [{ from: () => [count], rows: { counted: (h, { n }) => house.busy({ ...h, jobs: n }) } }],
+      });
       const target = { house: { job: job.idle({ n: 0 }), jobs: 0 } };
       applyFlow(target, [house], (sm) => {
-        sm.addHandler(job.done.handlers.count, async (_args, { answer }) => answer.counted({ n: 3 }));
+        sm.addHandler(count, async (_args, { answer }) => answer.counted({ n: 3 }));
       });
       const typed = target as unknown as { house: InstanceOf<typeof house> };
 
@@ -271,12 +291,14 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an answer that refuses refuses the end: the driver goes to its failed, and another state is left as it was", async () => {
-      const driver = defineDriver();
+      const { driver, fetch } = defineDriver();
       const tracks = defineTracks();
-      defineFlow(tracks.none, { outcomes: { loaded: () => StateResult.rejected("no tracks wanted") } });
+      defineFlow(tracks.none, {
+        takes: [{ from: () => [fetch], rows: { loaded: () => StateResult.rejected("no tracks wanted") } }],
+      });
       const target = { driver: { manifest: null }, tracks: { list: [] } };
       applyFlow(target, [driver, tracks], (sm) => {
-        sm.addHandler(driver.active.handlers.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+        sm.addHandler(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
       });
       const before = target.tracks;
       const typed = target as unknown as { driver: InstanceOf<typeof driver> };
@@ -291,86 +313,109 @@ describe("an outcome with data reaches every state with a row of its name", () =
   });
 
   describe("from an enter handler", () => {
+    type DoorProps = { at: number };
+
+    /** What jammed does with its handler note's noted, by default nothing, and with a failed step, by default no row. */
+    type JammedRows = {
+      noted?: (d: DoorProps) => DoorProps;
+      failure?: (d: DoorProps, failure: FailureData) => DoorProps;
+    };
+
     /**
-     * A door that opens on push. open declares the enter handler swing, which answers opened with the time it opened,
-     * swung without data, or stuck; jammed the enter handlers note and noteLater, which answer noted and notedLater
-     * with a note, or quiet and quietLater without data.
+     * A door that opens on push; each test writes closed's flow. open declares the enter handler swing, which answers
+     * opened with the time it opened, swung without data, or stuck; jammed the enter handlers note and noteLater, which
+     * answer noted and notedLater with a note, or quiet and quietLater without data. Returns the state and the refs of
+     * open's and jammed's handlers.
      */
-    function defineDoor() {
-      const door = defineState<{ at: number }>()
+    function defineDoor(jammed: JammedRows = {}) {
+      const door = defineState<DoorProps>()
         .name("door")
         .signals({ push })
         .variant("closed", { initial: true })
-        .variant("open", {
-          handlers: {
-            swing: {
-              on: "enter",
-              args: (d) => ({ at: d.at }),
-              outcomes: { opened: ok<{ at: number }>(), swung: ok(), stuck: rejected("stuck") },
-            },
-          },
-        })
-        .variant("jammed", {
-          handlers: {
-            note: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ note: string }>(), quiet: ok() } },
-            noteLater: {
-              on: "enter",
-              args: () => ({}),
-              outcomes: { notedLater: ok<{ note: string }>(), quietLater: ok() },
-            },
-          },
-        })
+        .variant("open")
+        .variant("jammed")
         .build();
-      defineFlow(door.open, { outcomes: { opened: (d, { at }) => ({ ...d, at }) } });
-      return door;
+      const doorOpen = defineFlow(door.open, {
+        handlers: {
+          swing: {
+            on: "enter",
+            args: (d) => ({ at: d.at }),
+            outcomes: {
+              opened: ok<{ at: number }>().row((d, { at }) => ({ ...d, at })),
+              swung: ok(),
+              stuck: rejected("stuck"),
+            },
+          },
+        },
+      });
+      const doorJammed = defineFlow(door.jammed, {
+        handlers: {
+          note: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { noted: ok<{ note: string }>().row(jammed.noted ?? ((d) => d)), quiet: ok() },
+          },
+          noteLater: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { notedLater: ok<{ note: string }>().row((d) => d), quietLater: ok() },
+          },
+        },
+        failure: jammed.failure,
+      });
+      return { door, doorOpen, doorJammed };
     }
     type Door = ReturnType<typeof defineDoor>;
 
-    /** Every handler of `door` answering an outcome that changes nothing. */
+    /** Every handler of the door answering an outcome that changes nothing. */
     const doorDefaults =
-      (door: Door) =>
+      (doorOpen: Door["doorOpen"], doorJammed: Door["doorJammed"]) =>
       (sm: StateManager): void => {
-        sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.swung());
-        sm.addHandler(door.jammed.handlers.note, (_args, { answer }) => answer.quiet());
-        sm.addHandler(door.jammed.handlers.noteLater, (_args, { answer }) => answer.quietLater());
+        sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.swung());
+        sm.addHandler(doorJammed.note, (_args, { answer }) => answer.quiet());
+        sm.addHandler(doorJammed.noteLater, (_args, { answer }) => answer.quietLater());
       };
 
+    /** The exit handler of a light's off, which each test declares in off's flow beside what off takes. */
+    const leave = { on: "exit", args: () => ({}), outcomes: { left: ok() } } as const;
+    type LightOff = { readonly leave: HandlerRef<"light.off.leave", typeof leave> };
+
     /**
-     * A light that takes push too. off declares the exit handler leave; on the enter handler
-     * shine, which answers lit with the time it lit, shone without data, or noPower, and the commit handler announce.
-     * Its event entered tells each instance of on a step commits.
+     * A light that takes push too; each test writes off's flow, with `leave`. on declares the enter handler shine,
+     * which answers lit with the time it lit, whose row keeps the light as it is, shone without data, or noPower, and
+     * the commit handler announce. Its event entered tells each instance of on a step commits. Returns the state and
+     * the refs of on's handlers.
      */
     function defineLight() {
-      return defineState<{ since: number }>()
+      const light = defineState<{ since: number }>()
         .name("light")
         .signals({ push })
-        .variant("off", {
-          initial: true,
-          handlers: { leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } } },
-        })
-        .variant("on", {
-          handlers: {
-            shine: {
-              on: "enter",
-              args: (l, ctx) => ({ since: l.since, door: String(ctx.read("door")) }),
-              outcomes: { lit: ok<{ since: number }>(), shone: ok(), noPower: rejected("no power") },
-            },
-            announce: { on: "commit", args: (l) => ({ since: l.since }), outcomes: { lightAnnounced: ok() } },
-          },
-        })
+        .variant("off", { initial: true })
+        .variant("on")
         .variant("dim")
         .events({ entered: (before, after) => (isIn(after, "on") && after !== before ? String(after) : undefined) })
         .build();
+      const lightOn = defineFlow(light.on, {
+        handlers: {
+          shine: {
+            on: "enter",
+            args: (l, ctx) => ({ since: l.since, door: String(ctx.read("door")) }),
+            outcomes: { lit: ok<{ since: number }>().row((l) => l), shone: ok(), noPower: rejected("no power") },
+          },
+          announce: { on: "commit", args: (l) => ({ since: l.since }), outcomes: { lightAnnounced: ok() } },
+        },
+      });
+      return { light, lightOn };
     }
     type Light = ReturnType<typeof defineLight>;
 
-    /** Every handler of `light` answering an outcome that changes nothing. */
+    /** Every handler of the light, its off's `leave` included, answering an outcome that changes nothing. */
     const lightDefaults =
-      (light: Light) =>
+      (lightOn: Light["lightOn"], lightOff: LightOff) =>
       (sm: StateManager): void => {
-        sm.addHandler(light.off.handlers.leave, (_args, { answer }) => answer.left());
-        sm.addHandler(light.on.handlers.shine, (_args, { answer }) => answer.shone());
-        sm.addHandler(light.on.handlers.announce, (_args, { answer }) => answer.lightAnnounced());
+        sm.addHandler(lightOff.leave, (_args, { answer }) => answer.left());
+        sm.addHandler(lightOn.shine, (_args, { answer }) => answer.shone());
+        sm.addHandler(lightOn.announce, (_args, { answer }) => answer.lightAnnounced());
       };
 
     it("the other state's handlers run in a further round of the same step, after the enter phase, and one commit holds both changes", async () => {
@@ -379,22 +424,25 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .name("door")
         .signals({ push })
         .variant("closed", { initial: true })
-        .variant("open", {
-          handlers: {
-            swing: {
-              on: "enter",
-              args: (d, ctx) => ({ at: d.at, light: String(ctx.read("light")) }),
-              outcomes: { opened: ok<{ at: number }>() },
-            },
-            announce: { on: "commit", args: (d) => ({ at: d.at }), outcomes: { doorAnnounced: ok() } },
-          },
-        })
+        .variant("open")
         .events({ entered: (before, after) => (isIn(after, "open") && after !== before ? String(after) : undefined) })
         .build();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      defineFlow(door.open, { outcomes: { opened: (d, { at }) => ({ ...d, at }) } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: (_l, { at }: { at: number }) => light.on({ since: at }) } });
+      const doorOpen = defineFlow(door.open, {
+        handlers: {
+          swing: {
+            on: "enter",
+            args: (d, ctx) => ({ at: d.at, light: String(ctx.read("light")) }),
+            outcomes: { opened: ok<{ at: number }>().row((d, { at }) => ({ ...d, at })) },
+          },
+          announce: { on: "commit", args: (d) => ({ at: d.at }), outcomes: { doorAnnounced: ok() } },
+        },
+      });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (_l, { at }) => light.on({ since: at }) } }],
+      });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
       const target = { door: { at: 0 }, light: { since: 0 } };
@@ -402,24 +450,24 @@ describe("an outcome with data reaches every state with a row of its name", () =
         target,
         [door, light],
         (sm) => {
-          sm.addHandler(door.open.handlers.swing, ({ at, light: lightThen }, { answer }) => {
+          sm.addHandler(doorOpen.swing, ({ at, light: lightThen }, { answer }) => {
             calls.push(`enter door.open at ${at}, light ${lightThen}`);
             return answer.opened({ at: 5 });
           });
-          sm.addHandler(light.off.handlers.leave, (_args, { answer }) => {
+          sm.addHandler(lightOff.leave, (_args, { answer }) => {
             calls.push("exit light.off");
             return answer.left();
           });
           // A later round's handlers get arguments built on the target with the outcomes folded.
-          sm.addHandler(light.on.handlers.shine, ({ since, door: doorThen }, { answer }) => {
+          sm.addHandler(lightOn.shine, ({ since, door: doorThen }, { answer }) => {
             calls.push(`enter light.on since ${since}, door ${doorThen}`);
             return answer.shone();
           });
-          sm.addHandler(door.open.handlers.announce, ({ at }, { answer }) => {
+          sm.addHandler(doorOpen.announce, ({ at }, { answer }) => {
             calls.push(`commit door.open at ${at}`);
             return answer.doorAnnounced();
           });
-          sm.addHandler(light.on.handlers.announce, ({ since }, { answer }) => {
+          sm.addHandler(lightOn.announce, ({ since }, { answer }) => {
             calls.push(`commit light.on since ${since}`);
             return answer.lightAnnounced();
           });
@@ -456,18 +504,25 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an outcome a later round's handler answers reaches the other states in turn, until nothing more takes one", async () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: (_l, { at }: { at: number }) => light.on({ since: at }) } });
-      defineFlow(light.on, { outcomes: { lit: (l) => l } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (_l, { at }) => light.on({ since: at }) } }],
+      });
       const fan = defineState<{ speed: number }>()
         .name("fan")
         .signals({ push })
         .variant("off", { initial: true })
-        .variant("on", { handlers: { spin: { on: "enter", args: () => ({}), outcomes: { spun: ok() } } } })
+        .variant("on")
         .build();
-      defineFlow(fan.off, { outcomes: { lit: (_f, { since }: { since: number }) => fan.on({ speed: since * 2 }) } });
+      defineFlow(fan.off, {
+        takes: [{ from: () => [lightOn.shine], rows: { lit: (_f, { since }) => fan.on({ speed: since * 2 }) } }],
+      });
+      const { spin } = defineFlow(fan.on, {
+        handlers: { spin: { on: "enter", args: () => ({}), outcomes: { spun: ok() } } },
+      });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
       const target = { door: { at: 0 }, light: { since: 0 }, fan: { speed: 0 } };
@@ -476,21 +531,21 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light, fan],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => {
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => {
               calls.push("enter door.open");
               return answer.opened({ at: 5 });
             });
-            sm.addHandler(light.on.handlers.shine, ({ since }, { answer }) => {
+            sm.addHandler(lightOn.shine, ({ since }, { answer }) => {
               calls.push("enter light.on");
               return answer.lit({ since });
             });
-            sm.addHandler(fan.on.handlers.spin, (_args, { answer }) => {
+            sm.addHandler(spin, (_args, { answer }) => {
               calls.push("enter fan.on");
               return answer.spun();
             });
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -505,22 +560,27 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an answer for a node a round already changed is an Error, so the rounds end", () => {
-      const door = defineDoor();
-      defineFlow(door.closed, { signals: { push: (d) => door.open(d) }, outcomes: { lit: (d) => d } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: (_l, { at }: { at: number }) => light.on({ since: at }) } });
-      defineFlow(light.on, { outcomes: { lit: (l) => l } });
+      const { door, doorOpen, doorJammed } = defineDoor();
+      const { light, lightOn } = defineLight();
+      defineFlow(door.closed, {
+        signals: { push: (d) => door.open(d) },
+        takes: [{ from: () => [lightOn.shine], rows: { lit: (d) => d } }],
+      });
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (_l, { at }) => light.on({ since: at }) } }],
+      });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
-            sm.addHandler(light.on.handlers.shine, ({ since }, { answer }) => answer.lit({ since }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(lightOn.shine, ({ since }, { answer }) => answer.lit({ since }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = { door: target.door, light: target.light };
@@ -546,10 +606,13 @@ describe("an outcome with data reaches every state with a row of its name", () =
         "light broke",
       ],
     ])("an answer that is %s refuses the step as a signal's would: nothing commits, and the entry shows the attempt", async (_kind, answer, kind, message) => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: answer } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: answer } }],
+      });
       const entries: StateFlowLogEntry[] = [];
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
@@ -557,10 +620,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -578,27 +641,25 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("a refusing answer takes a node whose reducer declared a failed there, as a handler's refusal does", () => {
-      const door = defineDoor();
-      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, {
-        outcomes: {
-          noted: (d) => d,
-          notedLater: (d) => d,
-          [FAILURE]: (d, { reason }) => ({ ...d, at: reason?.length ?? -1 }),
-        },
+      const { door, doorOpen, doorJammed } = defineDoor({
+        failure: (d, { reason }) => ({ ...d, at: reason?.length ?? -1 }),
       });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: () => StateResult.rejected("busy") } });
+      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: () => StateResult.rejected("busy") } }],
+      });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.light;
@@ -611,12 +672,13 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("a later round's handler that refuses refuses the step: nothing commits, the entry shows the attempt of that round, and a declared failed follows", async () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, { outcomes: { noted: (d) => d, notedLater: (d) => d } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: (_l, { at }: { at: number }) => light.on({ since: at }) } });
-      defineFlow(light.on, { outcomes: { lit: (l) => l } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (_l, { at }) => light.on({ since: at }) } }],
+      });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
       const target = { door: { at: 0 }, light: { since: 0 } };
@@ -625,15 +687,15 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
-            sm.addHandler(light.off.handlers.leave, (_args, { answer }) => {
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(lightOff.leave, (_args, { answer }) => {
               calls.push("exit light.off");
               return answer.left();
             });
-            sm.addHandler(light.on.handlers.shine, (_args, { answer }) => answer.noPower());
+            sm.addHandler(lightOn.shine, (_args, { answer }) => answer.noPower());
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -659,20 +721,23 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an Ignored answers nothing: the step commits, and the node is left as it was", () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: () => StateResult.ignored("light stays off") } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: () => StateResult.ignored("light stays off") } }],
+      });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.light;
@@ -686,25 +751,28 @@ describe("an outcome with data reaches every state with a row of its name", () =
     it.each([
       [
         "a transition",
-        (light: Light) => () =>
+        (light: Light["light"]) => () =>
           StateResult.transition(light.on({ since: 1 }), light.dim({ since: 1 }), light.off({ since: 1 })),
       ],
-      ["a failed", (light: Light) => () => StateResult.ok(light.on({ since: 1 }), light.dim({ since: 1 }))],
+      ["a failed", (light: Light["light"]) => () => StateResult.ok(light.on({ since: 1 }), light.dim({ since: 1 }))],
     ])("%s in an answer is an Error: a row of another state's outcome answers with next only", (_what, answerOf) => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { opened: answerOf(light) } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: answerOf(light) } }],
+      });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.door;
@@ -719,13 +787,14 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("a node the step changes cannot answer too: two answers would decide one state", () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
-      const light = defineLight();
+      const { light, lightOn } = defineLight();
       // push dims the light, and the door's outcome would turn it on: two answers for one node.
-      defineFlow(light.off, {
+      const lightOff = defineFlow(light.off, {
         signals: { push: (l) => light.dim(l) },
-        outcomes: { opened: (_l, { at }: { at: number }) => light.on({ since: at }) },
+        handlers: { leave },
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (_l, { at }) => light.on({ since: at }) } }],
       });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
@@ -733,10 +802,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = { door: target.door, light: target.light };
@@ -751,15 +820,22 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an answer that would enter an asynchronous variant, or leave a node in a transitional one, is an Error", () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => door.open(d) } });
       const tracks = defineTracks();
       const asyncTracks = defineTracks();
-      defineFlow(tracks.none, { outcomes: { opened: (t) => tracks.pending(t) } });
-      defineFlow(asyncTracks.none, { outcomes: { opened: (t) => asyncTracks.fetching(t) } });
-      const opening = withDefaults((sm) => {
-        sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.opened({ at: 5 }));
-      }, doorDefaults(door));
+      defineFlow(tracks.none, {
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (t) => tracks.pending(t) } }],
+      });
+      defineFlow(asyncTracks.none, {
+        takes: [{ from: () => [doorOpen.swing], rows: { opened: (t) => asyncTracks.fetching(t) } }],
+      });
+      const opening = withDefaults(
+        (sm) => {
+          sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+        },
+        doorDefaults(doorOpen, doorJammed),
+      );
       const pendingTarget = { door: { at: 0 }, tracks: { list: [] } };
       applyFlow(pendingTarget, [door, tracks], opening);
       const fetchingTarget = { door: { at: 0 }, tracks: { list: [] } };
@@ -778,16 +854,20 @@ describe("an outcome with data reaches every state with a row of its name", () =
       const cell = defineState<{ n: number }>()
         .name("cell")
         .variant("empty", { initial: true })
-        .variant("full", {
-          handlers: { pour: { on: "enter", args: () => ({}), outcomes: { filled: ok<{ n: number }>() } } },
-        })
+        .variant("full")
         .build();
       const counts: string[] = [];
-      defineFlow(cell.full, {
-        outcomes: {
-          filled: (c, { n }, ctx) => {
-            counts.push(`${String(ctx.key)} folds ${n}`);
-            return { ...c, n };
+      const { pour } = defineFlow(cell.full, {
+        handlers: {
+          pour: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              filled: ok<{ n: number }>().row((c, { n }, ctx) => {
+                counts.push(`${String(ctx.key)} folds ${n}`);
+                return { ...c, n };
+              }),
+            },
           },
         },
       });
@@ -802,7 +882,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
       });
       const target = { grid: { cells: cell.items().with("a", cell.full({ n: 1 })) } };
       applyFlow(target, [grid], (sm) => {
-        sm.addHandler(cell.full.handlers.pour, (_args, { answer }) => answer.filled({ n: 7 }));
+        sm.addHandler(pour, (_args, { answer }) => answer.filled({ n: 7 }));
       });
       const typed = target as unknown as { grid: InstanceOf<typeof grid> };
       const a = typed.grid.cells.get("a");
@@ -815,6 +895,9 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(typed.grid.cells.get("b")?.n).toBe(7);
     });
 
+    // That a state which declares an outcome's name takes no other node's outcome of it is the variant options' form
+    // only: a row under `takes` takes the outcome of the handlers it names at every node, of the answering state's
+    // other variants too (the next case).
     it("a node of the state whose handler answered an outcome does not take it in another variant either, where its row of that name is one for another state's outcome", () => {
       const fill = defineSignal<{ key: string }>("fill");
       const cell = defineState<{ n: number }>()
@@ -851,24 +934,60 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(typed.grid.cells.get("b")?.n).toBe(7);
     });
 
-    it("FAILURE stays with the nodes the step into failed enters or updates: another state's FAILURE row gets nothing", () => {
-      const door = defineDoor();
-      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, {
-        outcomes: { noted: (d) => d, notedLater: (d) => d, [FAILURE]: (d) => ({ ...d, at: -1 }) },
+    it("a node of the state whose handler answered an outcome takes it in another variant by a row under takes", () => {
+      const fill = defineSignal<{ key: string }>("fill");
+      const cell = defineState<{ n: number }>()
+        .name("cell")
+        .variant("empty", { initial: true })
+        .variant("full")
+        .build();
+      const { pour } = defineFlow(cell.full, {
+        handlers: {
+          pour: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { filled: ok<{ n: number }>().row((c, { n }) => ({ ...c, n })) },
+          },
+        },
       });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { [FAILURE]: (l) => ({ ...l, since: -1 }) } });
+      defineFlow(cell.empty, { takes: [{ from: () => [pour], rows: { filled: (c, { n }) => ({ ...c, n }) } }] });
+      const grid = defineState<{ cells: Items<typeof cell> }>()
+        .name("grid")
+        .holds({ cells: cell })
+        .signals({ fill })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(grid.open, {
+        signals: { fill: (g, { key }) => ({ cells: g.cells.with(key, cell.full({ n: 0 })) }) },
+      });
+      const target = { grid: { cells: cell.items().with("a", cell.empty({ n: 0 })) } };
+      applyFlow(target, [grid], (sm) => {
+        sm.addHandler(pour, (_args, { answer }) => answer.filled({ n: 7 }));
+      });
+      const typed = target as unknown as { grid: InstanceOf<typeof grid> };
+
+      expect(dispatch(target, fill({ key: "b" })).kind).toBe(ResultKind.OK);
+
+      // b answered filled and folds it by its own row; a, empty, takes it by its row under takes.
+      expect(String(typed.grid.cells.get("a"))).toBe("cell.empty(n=7)");
+      expect(typed.grid.cells.get("b")?.n).toBe(7);
+    });
+
+    it("the failure stays with the nodes the step into failed enters or updates: another state's failure row gets nothing", () => {
+      const { door, doorOpen, doorJammed } = defineDoor({ failure: (d) => ({ ...d, at: -1 }) });
+      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, { handlers: { leave }, failure: (l) => ({ ...l, since: -1 }) });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.stuck());
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.light;
@@ -880,22 +999,24 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("in a step into failed, which commits whatever happens, a refusing answer is left out and joins the result as an Error", () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, { outcomes: { noted: (d) => d, notedLater: (d) => d } });
-      const light = defineLight();
-      defineFlow(light.off, { outcomes: { noted: () => StateResult.rejected("busy") } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorJammed.note], rows: { noted: () => StateResult.rejected("busy") } }],
+      });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
         target,
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(door.jammed.handlers.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.light;
@@ -911,19 +1032,16 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("in a step into failed, an outcome whose own fold fails is skipped at its node, and no other state takes it", () => {
-      const door = defineDoor();
-      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, {
-        outcomes: {
-          noted: () => {
-            throw new Error("bad note");
-          },
-          notedLater: (d) => d,
+      const { door, doorOpen, doorJammed } = defineDoor({
+        noted: () => {
+          throw new Error("bad note");
         },
       });
-      const light = defineLight();
-      defineFlow(light.off, {
-        outcomes: { noted: (_l, { note }: { note: string }) => light.on({ since: note.length }) },
+      defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorJammed.note], rows: { noted: (_l, { note }) => light.on({ since: note.length }) } }],
       });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
@@ -931,11 +1049,11 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(door.jammed.handlers.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
       const before = target.light;
@@ -948,15 +1066,13 @@ describe("an outcome with data reaches every state with a row of its name", () =
       expect(result.error?.message).toBe("bad note");
     });
 
-    it("in a step into failed, FAILURE folds in the first round only, also when another state's answer adds a round", () => {
-      const door = defineDoor();
+    it("in a step into failed, the failure row folds in the first round only, also when another state's answer adds a round", () => {
+      const { door, doorOpen, doorJammed } = defineDoor({ failure: (d) => ({ ...d, at: d.at + 1 }) });
       defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, {
-        outcomes: { noted: (d) => d, notedLater: (d) => d, [FAILURE]: (d) => ({ ...d, at: d.at + 1 }) },
-      });
-      const light = defineLight();
-      defineFlow(light.off, {
-        outcomes: { noted: (_l, { note }: { note: string }) => light.on({ since: note.length }) },
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [{ from: () => [doorJammed.note], rows: { noted: (_l, { note }) => light.on({ since: note.length }) } }],
       });
       const calls: string[] = [];
       const target = { door: { at: 0 }, light: { since: 0 } };
@@ -965,15 +1081,15 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(door.jammed.handlers.note, (_args, { answer }) => answer.noted({ note: "jam" }));
-            sm.addHandler(light.on.handlers.shine, (_args, { answer }) => {
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.addHandler(lightOn.shine, (_args, { answer }) => {
               calls.push("enter light.on");
               return answer.shone();
             });
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
 
@@ -986,15 +1102,18 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("in a step into failed, the answers to a later outcome commit after an earlier outcome's answers refused", () => {
-      const door = defineDoor();
+      const { door, doorOpen, doorJammed } = defineDoor();
       defineFlow(door.closed, { signals: { push: (d) => StateResult.ok(door.open(d), door.jammed(d)) } });
-      defineFlow(door.jammed, { outcomes: { noted: (d) => d, notedLater: (d) => d } });
-      const light = defineLight();
-      defineFlow(light.off, {
-        outcomes: {
-          noted: () => StateResult.rejected("busy"),
-          notedLater: (_l, { note }: { note: string }) => light.on({ since: note.length }),
-        },
+      const { light, lightOn } = defineLight();
+      const lightOff = defineFlow(light.off, {
+        handlers: { leave },
+        takes: [
+          { from: () => [doorJammed.note], rows: { noted: () => StateResult.rejected("busy") } },
+          {
+            from: () => [doorJammed.noteLater],
+            rows: { notedLater: (_l, { note }) => light.on({ since: note.length }) },
+          },
+        ],
       });
       const target = { door: { at: 0 }, light: { since: 0 } };
       applyFlow(
@@ -1002,12 +1121,12 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(door.open.handlers.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(door.jammed.handlers.note, (_args, { answer }) => answer.noted({ note: "jam" }));
-            sm.addHandler(door.jammed.handlers.noteLater, (_args, { answer }) => answer.notedLater({ note: "later" }));
+            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.addHandler(doorJammed.noteLater, (_args, { answer }) => answer.notedLater({ note: "later" }));
           },
-          doorDefaults(door),
-          lightDefaults(light),
+          doorDefaults(doorOpen, doorJammed),
+          lightDefaults(lightOn, lightOff),
         ),
       );
 
@@ -1031,44 +1150,51 @@ describe("an outcome with data reaches every state with a row of its name", () =
       const dial = defineState<{ at: number; shown: number }>()
         .name("dial")
         .signals({ turn })
-        .variant("set", {
-          initial: true,
-          handlers: {
-            twist: { on: "update", args: (d) => ({ at: d.at }), outcomes: { turned: ok<{ at: number }>() } },
-          },
-        })
+        .variant("set", { initial: true })
         .build();
-      defineFlow(dial.set, {
+      const { twist } = defineFlow(dial.set, {
         signals: { turn: (d) => ({ ...d, at: d.at + 1 }) },
-        outcomes: { turned: (d, { at }) => ({ ...d, shown: at }) },
+        handlers: {
+          twist: {
+            on: "update",
+            args: (d) => ({ at: d.at }),
+            outcomes: { turned: ok<{ at: number }>().row((d, { at }) => ({ ...d, shown: at })) },
+          },
+        },
       });
-      return dial;
+      return { dial, twist };
     }
 
     it("another state takes it in the same step, on the snapshot the step started from; a further round runs that state's handlers, and one entry holds both changes", async () => {
-      const dial = defineDial();
+      const { dial, twist } = defineDial();
       const lamp = defineState<{ level: number }>()
         .name("lamp")
         .signals({ turn })
         .variant("off", { initial: true })
-        .variant("on", {
-          handlers: {
-            light: {
-              on: "enter",
-              args: (l, ctx) => ({ level: l.level, dial: String(ctx.read("dial")) }),
-              outcomes: { lampOn: ok() },
-            },
-          },
-        })
+        .variant("on")
         .build();
-      const read: string[] = [];
-      defineFlow(lamp.off, {
-        outcomes: {
-          turned: (l, { at }: { at: number }, ctx) => {
-            read.push(`${String(l)} sees ${String(dial(ctx))}`);
-            return lamp.on({ level: at });
+      const { light } = defineFlow(lamp.on, {
+        handlers: {
+          light: {
+            on: "enter",
+            args: (l, ctx) => ({ level: l.level, dial: String(ctx.read("dial")) }),
+            outcomes: { lampOn: ok() },
           },
         },
+      });
+      const read: string[] = [];
+      defineFlow(lamp.off, {
+        takes: [
+          {
+            from: () => [twist],
+            rows: {
+              turned: (l, { at }, ctx) => {
+                read.push(`${String(l)} sees ${String(dial(ctx))}`);
+                return lamp.on({ level: at });
+              },
+            },
+          },
+        ],
       });
       const calls: string[] = [];
       const entries: StateFlowLogEntry[] = [];
@@ -1079,12 +1205,12 @@ describe("an outcome with data reaches every state with a row of its name", () =
         [dial, lamp],
         (sm) => {
           // The builder sees only the new instance; the target still holds the old one until the step commits.
-          sm.addHandler(dial.set.handlers.twist, ({ at }, { answer }) => {
+          sm.addHandler(twist, ({ at }, { answer }) => {
             calls.push(`update dial.set ${typed.dial.at} -> ${at}`);
             return answer.turned({ at: at * 10 });
           });
           // A later round's handlers get arguments built on the target with the outcomes folded.
-          sm.addHandler(lamp.on.handlers.light, ({ level, dial: dialThen }, { answer }) => {
+          sm.addHandler(light, ({ level, dial: dialThen }, { answer }) => {
             calls.push(`enter lamp.on at ${level}, dial ${dialThen}`);
             return answer.lampOn();
           });
@@ -1112,19 +1238,28 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an update handler's and an enter handler's outcomes of one round both fold, the update's first, whatever the order of the states", async () => {
-      const dial = defineDial();
+      const { dial, twist } = defineDial();
       const gauge = defineState<{ shown: string }>()
         .name("gauge")
         .signals({ turn })
         .variant("idle", { initial: true })
-        .variant("live", {
-          handlers: { measure: { on: "enter", args: () => ({}), outcomes: { read: ok<{ value: string }>() } } },
-        })
+        .variant("live")
         .build();
       defineFlow(gauge.idle, { signals: { turn: (g) => gauge.live(g) } });
       // The gauge's fold reads the dial through ctx, which reads the step's target as folded so far.
-      defineFlow(gauge.live, {
-        outcomes: { read: (g, { value }, ctx) => ({ ...g, shown: `${value} at ${dial(ctx).shown}` }) },
+      const { measure } = defineFlow(gauge.live, {
+        handlers: {
+          measure: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              read: ok<{ value: string }>().row((g, { value }, ctx) => ({
+                ...g,
+                shown: `${value} at ${dial(ctx).shown}`,
+              })),
+            },
+          },
+        },
       });
       const entries: StateFlowLogEntry[] = [];
       const target = { gauge: { shown: "" }, dial: { at: 0, shown: 0 } };
@@ -1133,8 +1268,8 @@ describe("an outcome with data reaches every state with a row of its name", () =
         target,
         [gauge, dial],
         (sm) => {
-          sm.addHandler(dial.set.handlers.twist, ({ at }, { answer }) => answer.turned({ at: at * 10 }));
-          sm.addHandler(gauge.live.handlers.measure, (_args, { answer }) => answer.read({ value: "needle" }));
+          sm.addHandler(twist, ({ at }, { answer }) => answer.turned({ at: at * 10 }));
+          sm.addHandler(measure, (_args, { answer }) => answer.read({ value: "needle" }));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -1173,16 +1308,8 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .holds({ tag })
         .signals({ start })
         .variant("idle", { initial: true })
-        .variant("running", {
-          transitional: true,
-          handlers: { mark: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ label: string }>() } } },
-        })
-        .variant("done", {
-          async: true,
-          handlers: {
-            work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
-          },
-        })
+        .variant("running", { transitional: true })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(job.idle, {
@@ -1195,20 +1322,31 @@ describe("an outcome with data reaches every state with a row of its name", () =
             ),
         },
       });
-      defineFlow(job.running, { outcomes: { noted: (j) => j } });
-      defineFlow(tag.blank, { outcomes: { noted: (_t, { label }: { label: string }) => tag.set({ label }) } });
-      return { job, tag };
+      const jobRunning = defineFlow(job.running, {
+        handlers: {
+          mark: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ label: string }>().row((j) => j) } },
+        },
+      });
+      const jobDone = defineFlow(job.done, {
+        handlers: {
+          work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
+        },
+      });
+      defineFlow(tag.blank, {
+        takes: [{ from: () => [jobRunning.mark], rows: { noted: (_t, { label }) => tag.set({ label }) } }],
+      });
+      return { job, tag, jobRunning, jobDone };
     }
 
     it.each([
       ["next", "worked", "job.done(tag=tag.set(label=hot))"],
       ["failed", "refused", "job.failed(tag=tag.set(label=hot))"],
     ] as const)("an answer below the declaring node commits with the temp when both ends keep that node, and the end at %s keeps it", async (_end, work, ended) => {
-      const { job, tag } = defineJob("kept");
+      const { job, tag, jobRunning, jobDone } = defineJob("kept");
       const target = { job: { tag: tag.blank({ label: "" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer[work]());
+        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.addHandler(jobDone.work, async (_args, { answer }) => answer[work]());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job> };
 
@@ -1220,12 +1358,12 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an answer below the declaring node that an end builds anew is an Error: the temp step is refused, and no transition starts", () => {
-      const { job, tag } = defineJob("new");
+      const { job, tag, jobRunning, jobDone } = defineJob("new");
       const works: string[] = [];
       const target = { job: { tag: tag.blank({ label: "" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.addHandler(jobDone.work, async (_args, { answer }) => {
           works.push("work");
           return answer.worked();
         });
@@ -1244,11 +1382,11 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
 
     it("an answer below the declaring node that next builds anew is an Error too, though the failed keeps that node", () => {
-      const { job, tag } = defineJob("kept", "new");
+      const { job, tag, jobRunning, jobDone } = defineJob("kept", "new");
       const target = { job: { tag: tag.blank({ label: "old" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.worked());
+        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.addHandler(jobDone.work, async (_args, { answer }) => answer.worked());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job> };
 
@@ -1271,22 +1409,24 @@ describe("an outcome with data reaches every state with a row of its name", () =
           .name("job")
           .signals({ start, stop })
           .variant("idle", { initial: true })
-          .variant("running", {
-            transitional: true,
-            handlers: { mark: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ note: string }>() } } },
-          })
-          .variant("done", {
-            async: true,
-            handlers: {
-              work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
-            },
-          })
+          .variant("running", { transitional: true })
+          .variant("done", { async: true })
           .variant("failed")
           .build();
         defineFlow(job.idle, {
           signals: { start: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) },
         });
-        defineFlow(job.running, { signals: { stop: (j) => job.failed(j) }, outcomes: { noted: (j) => j } });
+        const jobRunning = defineFlow(job.running, {
+          signals: { stop: (j) => job.failed(j) },
+          handlers: {
+            mark: { on: "enter", args: () => ({}), outcomes: { noted: ok<{ note: string }>().row((j) => j) } },
+          },
+        });
+        const jobDone = defineFlow(job.done, {
+          handlers: {
+            work: { on: "transition", args: () => ({}), outcomes: { worked: ok(), refused: rejected("no") } },
+          },
+        });
         const house = defineState<{ job: InstanceOf<typeof job>; note: string }>()
           .name("house")
           .holds({ job })
@@ -1295,7 +1435,7 @@ describe("an outcome with data reaches every state with a row of its name", () =
           .variant("busy")
           .build();
         defineFlow(house.quiet, {
-          outcomes: { noted: (h, { note }: { note: string }) => house.busy({ ...h, note }) },
+          takes: [{ from: () => [jobRunning.mark], rows: { noted: (h, { note }) => house.busy({ ...h, note }) } }],
         });
         const lamp = defineState<{ note: string }>()
           .name("lamp")
@@ -1303,8 +1443,10 @@ describe("an outcome with data reaches every state with a row of its name", () =
           .variant("off", { initial: true })
           .variant("on")
           .build();
-        defineFlow(lamp.off, { outcomes: { noted: (_l, { note }: { note: string }) => lamp.on({ note }) } });
-        return { job, house, lamp };
+        defineFlow(lamp.off, {
+          takes: [{ from: () => [jobRunning.mark], rows: { noted: (_l, { note }) => lamp.on({ note }) } }],
+        });
+        return { job, house, lamp, jobRunning, jobDone };
       }
 
       it.each([
@@ -1312,13 +1454,13 @@ describe("an outcome with data reaches every state with a row of its name", () =
         ["failed", "failed"],
         ["an abort", "failed"],
       ])("commits with the temp, from a state above the declaring node or another state, and stays at the end at %s", async (end, ended) => {
-        const { job, house, lamp } = defineHouse();
+        const { job, house, lamp, jobRunning, jobDone } = defineHouse();
         let settle: (worked: boolean) => void = () => {};
         const target = { house: { job: job.idle({ n: 0 }), note: "" }, lamp: { note: "" } };
         applyFlow(target, [house, lamp], (sm) => {
-          sm.addHandler(job.running.handlers.mark, (_args, { answer }) => answer.noted({ note: "hot" }));
+          sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ note: "hot" }));
           sm.addHandler(
-            job.done.handlers.work,
+            jobDone.work,
             (_args, { answer, signal }) =>
               new Promise((resolve) => {
                 settle = (worked) => resolve(worked ? answer.worked() : answer.refused());
@@ -1358,61 +1500,68 @@ describe("an outcome with data reaches every state with a row of its name", () =
         .name("bell")
         .signals({ ring })
         .variant("quiet", { initial: true })
-        .variant("ringing", {
-          handlers: { chime: { on: "enter", args: () => ({}), outcomes: { rang: ok<{ loud: boolean }>() } } },
-        })
+        .variant("ringing")
         .build();
       defineFlow(bell.quiet, { signals: { ring: () => bell.ringing({ loud: false }) } });
-      defineFlow(bell.ringing, { outcomes: { rang: (b, { loud }) => ({ ...b, loud }) } });
+      const { chime } = defineFlow(bell.ringing, {
+        handlers: {
+          chime: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { rang: ok<{ loud: boolean }>().row((b, { loud }) => ({ ...b, loud })) },
+          },
+        },
+      });
       const lamp = defineState<{ lit: boolean }>()
         .name("lamp")
         .signals({ ring })
         .variant("off", { initial: true })
-        .variant("on", {
-          handlers: { light: { on: "enter", args: (_l, ctx) => ({ key: ctx.key }), outcomes: { lampOn: ok() } } },
-        })
+        .variant("on")
         .build();
+      const { light } = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: (_l, ctx) => ({ key: ctx.key }), outcomes: { lampOn: ok() } } },
+      });
       const house = defineState<{ lamp: InstanceOf<typeof lamp>; bell: InstanceOf<typeof bell> }>()
         .name("house")
         .holds({ lamp, bell })
         .signals({ ring })
         .variant("idle", { initial: true })
-        .variant("alert", {
-          handlers: {
-            alarm: {
-              on: "enter",
-              args: (h) => ({ lamp: String(h.lamp), bell: String(h.bell) }),
-              outcomes: { alarmed: ok() },
-            },
-          },
-        })
+        .variant("alert")
         .build();
-      return { bell, lamp, house };
+      const { alarm } = defineFlow(house.alert, {
+        handlers: {
+          alarm: {
+            on: "enter",
+            args: (h) => ({ lamp: String(h.lamp), bell: String(h.bell) }),
+            outcomes: { alarmed: ok() },
+          },
+        },
+      });
+      return { bell, lamp, house, chime, light, alarm };
     }
     type House = ReturnType<typeof defineHouse>;
 
     /** The house's and the lamp's handlers answering an outcome that changes nothing. */
     const houseDefaults =
-      ({ lamp, house }: House) =>
+      ({ alarm, light }: House) =>
       (sm: StateManager): void => {
-        sm.addHandler(house.alert.handlers.alarm, (_args, { answer }) => answer.alarmed());
-        sm.addHandler(lamp.on.handlers.light, (_args, { answer }) => answer.lampOn());
+        sm.addHandler(alarm, (_args, { answer }) => answer.alarmed());
+        sm.addHandler(light, (_args, { answer }) => answer.lampOn());
       };
 
     it("a parent's answer holds the child's, and takes the step's change below it", () => {
-      const made = defineHouse();
-      const { bell, lamp, house } = made;
-      defineFlow(house.idle, { outcomes: { rang: (h) => house.alert(h) } });
-      defineFlow(lamp.off, { outcomes: { rang: () => lamp.on({ lit: true }) } });
+      const { bell, lamp, house, chime, light, alarm } = defineHouse();
+      defineFlow(house.idle, { takes: [{ from: () => [chime], rows: { rang: (h) => house.alert(h) } }] });
+      defineFlow(lamp.off, { takes: [{ from: () => [chime], rows: { rang: () => lamp.on({ lit: true }) } }] });
       const calls: string[] = [];
       const target = { house: { lamp: lamp.off({ lit: false }), bell: bell.quiet({ loud: false }) } };
       applyFlow(target, [house], (sm) => {
-        sm.addHandler(bell.ringing.handlers.chime, (_args, { answer }) => answer.rang({ loud: true }));
-        sm.addHandler(house.alert.handlers.alarm, ({ lamp: lampThen, bell: bellThen }, { answer }) => {
+        sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
+        sm.addHandler(alarm, ({ lamp: lampThen, bell: bellThen }, { answer }) => {
           calls.push(`enter house.alert holding ${lampThen} and ${bellThen}`);
           return answer.alarmed();
         });
-        sm.addHandler(lamp.on.handlers.light, ({ key }, { answer }) => {
+        sm.addHandler(light, ({ key }, { answer }) => {
           calls.push(`enter lamp.on, key ${String(key)}`);
           return answer.lampOn();
         });
@@ -1431,15 +1580,17 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
     it("a parent's answer that replaces a child whose own row answered too is an Error", () => {
       const made = defineHouse();
-      const { bell, lamp, house } = made;
-      defineFlow(house.idle, { outcomes: { rang: (h) => house.alert({ ...h, lamp: lamp.off({ lit: false }) }) } });
-      defineFlow(lamp.off, { outcomes: { rang: () => lamp.on({ lit: true }) } });
+      const { bell, lamp, house, chime } = made;
+      defineFlow(house.idle, {
+        takes: [{ from: () => [chime], rows: { rang: (h) => house.alert({ ...h, lamp: lamp.off({ lit: false }) }) } }],
+      });
+      defineFlow(lamp.off, { takes: [{ from: () => [chime], rows: { rang: () => lamp.on({ lit: true }) } }] });
       const target = { house: { lamp: lamp.off({ lit: false }), bell: bell.quiet({ loud: false }) } };
       applyFlow(
         target,
         [house],
         withDefaults((sm) => {
-          sm.addHandler(bell.ringing.handlers.chime, (_args, { answer }) => answer.rang({ loud: true }));
+          sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
         }, houseDefaults(made)),
       );
       const before = target.house;
@@ -1454,14 +1605,18 @@ describe("an outcome with data reaches every state with a row of its name", () =
 
     it("a parent's answer that replaces a child the step changes is an Error", () => {
       const made = defineHouse();
-      const { bell, lamp, house } = made;
-      defineFlow(house.idle, { outcomes: { rang: (h) => house.alert({ ...h, bell: bell.quiet({ loud: true }) }) } });
+      const { bell, lamp, house, chime } = made;
+      defineFlow(house.idle, {
+        takes: [
+          { from: () => [chime], rows: { rang: (h) => house.alert({ ...h, bell: bell.quiet({ loud: true }) }) } },
+        ],
+      });
       const target = { house: { lamp: lamp.off({ lit: false }), bell: bell.quiet({ loud: false }) } };
       applyFlow(
         target,
         [house],
         withDefaults((sm) => {
-          sm.addHandler(bell.ringing.handlers.chime, (_args, { answer }) => answer.rang({ loud: true }));
+          sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
         }, houseDefaults(made)),
       );
       const before = target.house;
@@ -1475,9 +1630,18 @@ describe("an outcome with data reaches every state with a row of its name", () =
     });
   });
 
+  // Unique outcome names are the variant options' form only: a row under `takes` names the handlers whose outcome it
+  // takes, so states that declare their handlers in defineFlow may share a name.
   describe("outcome names are unique in a flow", () => {
     it("applyFlow throws when two states declare outcomes of one name", () => {
-      const driver = defineDriver();
+      const driver = defineState<{ manifest: Manifest | null }>()
+        .name("driver")
+        .variant("idle", { initial: true })
+        .variant("active", {
+          async: true,
+          handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { loaded: ok<Loaded>() } } },
+        })
+        .build();
       const cache = defineState<{ hits: number }>()
         .name("cache")
         .variant("cold", { initial: true })

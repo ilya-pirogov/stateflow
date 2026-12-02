@@ -29,18 +29,9 @@ describe("finalResultData", () => {
     .name("lamp")
     .signals({ toggle, refuse, warm, bump })
     .variant("off", { initial: true })
-    .variant("on", {
-      handlers: {
-        first: { on: "enter", args: () => ({}), outcomes: { firstDone: ok() } },
-        second: { on: "enter", args: () => ({}), outcomes: { secondDone: ok() } },
-        third: { on: "enter", args: () => ({}), outcomes: { thirdDone: ok() } },
-      },
-    })
+    .variant("on")
     .variant("warming")
-    .variant("lit", {
-      async: true,
-      handlers: { glow: { on: "transition", args: () => ({}), outcomes: { glowing: ok() } } },
-    })
+    .variant("lit", { async: true })
     .build();
   defineFlow(lamp.off, {
     signals: {
@@ -48,6 +39,16 @@ describe("finalResultData", () => {
       refuse: () => StateResult.rejected("not now"),
       warm: (s) => StateResult.transition(lamp.lit(s), lamp.warming(s), lamp.off(s)),
     },
+  });
+  const lampOn = defineFlow(lamp.on, {
+    handlers: {
+      first: { on: "enter", args: () => ({}), outcomes: { firstDone: ok() } },
+      second: { on: "enter", args: () => ({}), outcomes: { secondDone: ok() } },
+      third: { on: "enter", args: () => ({}), outcomes: { thirdDone: ok() } },
+    },
+  });
+  const lampLit = defineFlow(lamp.lit, {
+    handlers: { glow: { on: "transition", args: () => ({}), outcomes: { glowing: ok() } } },
   });
 
   /**
@@ -77,10 +78,10 @@ describe("finalResultData", () => {
 
   /** Every handler of the lamp answering ok at once. */
   function lampDefaults(sm: StateManager): void {
-    sm.addHandler(lamp.on.handlers.first, (_args, { answer }) => answer.firstDone());
-    sm.addHandler(lamp.on.handlers.second, (_args, { answer }) => answer.secondDone());
-    sm.addHandler(lamp.on.handlers.third, (_args, { answer }) => answer.thirdDone());
-    sm.addHandler(lamp.lit.handlers.glow, async (_args, { answer }) => answer.glowing());
+    sm.addHandler(lampOn.first, (_args, { answer }) => answer.firstDone());
+    sm.addHandler(lampOn.second, (_args, { answer }) => answer.secondDone());
+    sm.addHandler(lampOn.third, (_args, { answer }) => answer.thirdDone());
+    sm.addHandler(lampLit.glow, async (_args, { answer }) => answer.glowing());
   }
 
   /** The entry of `signal` dispatched once to a fresh lamp whose handlers `init` registers, the rest answering ok. */
@@ -112,7 +113,7 @@ describe("finalResultData", () => {
     [
       "InTransition",
       warm(),
-      (sm: StateManager) => sm.addHandler(lamp.lit.handlers.glow, async (_args, { answer }) => answer.glowing()),
+      (sm: StateManager) => sm.addHandler(lampLit.glow, async (_args, { answer }) => answer.glowing()),
       "InTransition",
       { kind: "InTransition", message: null, code: null, errors: [] },
     ],
@@ -120,7 +121,7 @@ describe("finalResultData", () => {
       "Error",
       toggle(),
       (sm: StateManager) =>
-        sm.addHandler(lamp.on.handlers.first, () => {
+        sm.addHandler(lampOn.first, () => {
           throw new TypeError("no bulb");
         }),
       "TypeError: no bulb",
@@ -137,13 +138,13 @@ describe("finalResultData", () => {
 
   it("merged Errors are one flat list of name and message, in merge order, though the merges nest", async () => {
     const entry = await entryOf(toggle(), (sm) => {
-      sm.addHandler(lamp.on.handlers.first, () => {
+      sm.addHandler(lampOn.first, () => {
         throw new TypeError("a");
       });
-      sm.addHandler(lamp.on.handlers.second, () => {
+      sm.addHandler(lampOn.second, () => {
         throw new RangeError("b");
       });
-      sm.addHandler(lamp.on.handlers.third, () => {
+      sm.addHandler(lampOn.third, () => {
         throw new Error("c");
       });
     });
@@ -200,7 +201,7 @@ describe("finalResultData", () => {
     ["an Error whose message is undefined", withMessage(undefined), "Error", [{ name: "Error", message: "" }]],
   ])("%s a handler threw is one error of strings, read as the text reads it, and survives JSON", async (_what, thrown, text, errors) => {
     const entry = await entryOf(toggle(), (sm) =>
-      sm.addHandler(lamp.on.handlers.first, () => {
+      sm.addHandler(lampOn.first, () => {
         throw thrown;
       }),
     );
@@ -230,7 +231,7 @@ describe("finalResultData", () => {
       [lamp],
       withDefaults(
         (sm) =>
-          sm.addHandler(lamp.on.handlers.first, () => {
+          sm.addHandler(lampOn.first, () => {
             throw new Sneaky("m");
           }),
         lampDefaults,

@@ -1,5 +1,5 @@
 // What a refusal's data costs a dispatch: a synchronous dispatch, which never builds a failure, and a transition whose
-// work is refused, without data and with it, through to the FAILURE reducer of its failed end. Each flow is set up
+// work is refused, without data and with it, through to the failure row of its failed end. Each flow is set up
 // outside the timed part; a transition is sent and its outcome awaited, then a synchronous signal resets it.
 import { bench, describe } from "vitest";
 
@@ -9,7 +9,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   rejected,
   type StateManager,
   StateResult,
@@ -36,19 +35,7 @@ const job = defineState<JobProps>()
   .signals({ start, back })
   .variant("idle", { initial: true })
   .variant("running", { transitional: true })
-  .variant("done", {
-    async: true,
-    handlers: {
-      work: {
-        on: "transition",
-        args: () => ({}),
-        outcomes: {
-          refused: rejected("the work turned the job down"),
-          refusedForGood: rejected<{ final: boolean }>("the work turned the job down for good"),
-        },
-      },
-    },
-  })
+  .variant("done", { async: true })
   .variant("failed")
   .build();
 defineFlow(job.idle, {
@@ -57,10 +44,22 @@ defineFlow(job.idle, {
       StateResult.transition(job.done({ ...s, n: s.n + 1 }), job.running(s), job.failed(s), { timeoutMs: 1000 }),
   },
 });
-defineFlow(job.done, { signals: { back: (s) => job.idle(s) } });
+const { work } = defineFlow(job.done, {
+  signals: { back: (s) => job.idle(s) },
+  handlers: {
+    work: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: {
+        refused: rejected("the work turned the job down"),
+        refusedForGood: rejected<{ final: boolean }>("the work turned the job down for good"),
+      },
+    },
+  },
+});
 defineFlow(job.failed, {
   signals: { back: (s) => job.idle(s) },
-  outcomes: { [FAILURE]: (s, { data }) => ({ ...s, retry: data?.final !== true }) },
+  failure: (s, { data }) => ({ ...s, retry: data?.final !== true }),
 });
 
 function makeJob(setup: (sm: StateManager) => void) {
@@ -68,9 +67,9 @@ function makeJob(setup: (sm: StateManager) => void) {
   applyFlow(target, [job], setup);
   return target;
 }
-const plain = makeJob((sm) => sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.refused()));
+const plain = makeJob((sm) => sm.addHandler(work, async (_args, { answer }) => answer.refused()));
 const withData = makeJob((sm) =>
-  sm.addHandler(job.done.handlers.work, async (_args, { answer }) => answer.refusedForGood({ final: true })),
+  sm.addHandler(work, async (_args, { answer }) => answer.refusedForGood({ final: true })),
 );
 
 async function refuse(target: typeof plain) {
