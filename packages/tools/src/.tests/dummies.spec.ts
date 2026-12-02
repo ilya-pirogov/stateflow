@@ -35,21 +35,7 @@ describe("dummies", () => {
     .signals(signals)
     .variant("cold", { initial: true })
     .variant("heating", { transitional: true })
-    .variant("hot", {
-      async: true,
-      handlers: {
-        // part of the transition into hot: heats the water
-        boil: {
-          on: "transition",
-          args: (k) => ({ from: k.temp }),
-          outcomes: { boiled: ok<{ temp: number }>("the water boiled"), dry: rejected("the kettle is empty") },
-        },
-        // on entering hot, inside the end step: tells the kitchen
-        beep: { on: "enter", args: () => ({}), outcomes: { beeped: ok("it beeped"), muted: ignored("it is muted") } },
-        // while hot, with the lock free: waits for the water to cool down
-        cool: { on: "background", args: (k) => ({ temp: k.temp }), outcomes: { cooled: ok<{ temp: number }>() } },
-      },
-    })
+    .variant("hot", { async: true })
     .build();
   defineFlow(kettle.cold, {
     signals: {
@@ -59,10 +45,27 @@ describe("dummies", () => {
   });
   // heating's row for unplug is an abort row: unplugging stops a boil
   defineFlow(kettle.heating, { signals: { unplug: (k) => kettle.cold(k) } });
-  defineFlow(kettle.hot, {
-    outcomes: { boiled: (k, { temp }) => ({ ...k, temp }), cooled: (k, { temp }) => kettle.cold({ ...k, temp }) },
+  const { boil, beep, cool } = defineFlow(kettle.hot, {
+    handlers: {
+      // part of the transition into hot: heats the water
+      boil: {
+        on: "transition",
+        args: (k) => ({ from: k.temp }),
+        outcomes: {
+          boiled: ok<{ temp: number }>("the water boiled").row((k, { temp }) => ({ ...k, temp })),
+          dry: rejected("the kettle is empty"),
+        },
+      },
+      // on entering hot, inside the end step: tells the kitchen
+      beep: { on: "enter", args: () => ({}), outcomes: { beeped: ok("it beeped"), muted: ignored("it is muted") } },
+      // while hot, with the lock free: waits for the water to cool down
+      cool: {
+        on: "background",
+        args: (k) => ({ temp: k.temp }),
+        outcomes: { cooled: ok<{ temp: number }>().row((k, { temp }) => kettle.cold({ ...k, temp })) },
+      },
+    },
   });
-  const { boil, beep, cool } = kettle.hot.handlers;
 
   /** A kettle at 20 degrees, holding `lid`, whose flow registers no handler. */
   function kettleOn(lid: DisposableBox<Lid> | null = null) {

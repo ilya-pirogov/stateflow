@@ -69,15 +69,19 @@ describe("the flow report", () => {
     const lamp = defineState<{ watts: number }>()
       .name("lamp")
       .signals({ toggle })
-      .variant("on", {
-        handlers: { dim: { on: "enter", args: () => ({}), outcomes: { dimmed: ok<{ watts: number }>() } } },
-      })
+      .variant("on")
       .variant("off", { initial: true })
       .build();
     defineFlow(lamp.off, { signals: { toggle: (s) => lamp.on(s) } });
     defineFlow(lamp.on, {
       signals: { toggle: (s) => lamp.off(s) },
-      outcomes: { dimmed: (s, { watts }) => ({ ...s, watts }) },
+      handlers: {
+        dim: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { dimmed: ok<{ watts: number }>().row((s, { watts }) => ({ ...s, watts })) },
+        },
+      },
     });
     const report = flowReport([lamp]);
     expect(report).toBe(
@@ -87,7 +91,7 @@ describe("the flow report", () => {
         "lamp.off reducer toggle",
         "lamp.on",
         "lamp.on handler dim enter",
-        "lamp.on reducer dimmed",
+        "lamp.on reducer lamp.on.dim:dimmed",
         "lamp.on reducer toggle",
         "lamp.on.dim outcome dimmed ok",
         "",
@@ -111,19 +115,23 @@ describe("the flow report", () => {
       .facts({ mains: defineFact<{ volts: number }>("mains") })
       .holds({ bulb })
       .variant("off", { initial: true })
-      .variant("warming", {
-        handlers: {
-          glow: { on: "enter", args: () => ({}), outcomes: { glowing: ok(), dim: ignored() } },
-          warm: { on: "background", args: () => ({}), outcomes: { lit: ok(), cold: timedOut(1000) } },
-        },
-      })
+      .variant("warming")
       .events({ plugged: (before, after) => (isIn(after, "warming") && !isIn(before, "warming") ? {} : undefined) })
       .build();
     defineFlow(lamp.off, {
       signals: { plug: (s) => lamp.warming(s) },
       facts: { mains: (s, { volts }) => ({ ...s, volts }) },
     });
-    defineFlow(lamp.warming, { outcomes: { lit: (s) => lamp.off(s), cold: (s) => lamp.off(s) } });
+    defineFlow(lamp.warming, {
+      handlers: {
+        glow: { on: "enter", args: () => ({}), outcomes: { glowing: ok(), dim: ignored() } },
+        warm: {
+          on: "background",
+          args: () => ({}),
+          outcomes: { lit: ok().row((s) => lamp.off(s)), cold: timedOut(1000).row((s) => lamp.off(s)) },
+        },
+      },
+    });
     expect(flowReport([lamp])).toBe(
       [
         "bulb.off",
@@ -137,8 +145,8 @@ describe("the flow report", () => {
         "lamp.warming",
         "lamp.warming handler glow enter",
         "lamp.warming handler warm background",
-        "lamp.warming reducer cold",
-        "lamp.warming reducer lit",
+        "lamp.warming reducer lamp.warming.warm:cold",
+        "lamp.warming reducer lamp.warming.warm:lit",
         "lamp.warming.glow outcome dim ignored",
         "lamp.warming.glow outcome glowing ok",
         "lamp.warming.warm outcome cold rejected timedOut 1000",
@@ -222,28 +230,31 @@ describe("the flow report", () => {
 const declaredTransport = defineState<{ socket: Box<object> | null }>()
   .name("transport")
   .variant("closed", { initial: true })
-  .variant("open", {
-    async: true,
-    handlers: {
-      connect: { on: "transition", args: () => ({}), outcomes: { connected: ok<{ socket: Box<object> }>() } },
-      closeSocket: { on: "exit", args: () => ({}), outcomes: { socketClosed: ok() } },
-    },
-  })
+  .variant("open", { async: true })
   .stringRepr((t) => (t.socket === null ? "no socket" : "socket"))
   .build();
-defineFlow(declaredTransport.open, { outcomes: { connected: (t, { socket }) => ({ ...t, socket }) } });
+const declaredTransportOpen = defineFlow(declaredTransport.open, {
+  handlers: {
+    connect: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: { connected: ok<{ socket: Box<object> }>().row((t, { socket }) => ({ ...t, socket })) },
+    },
+    closeSocket: { on: "exit", args: () => ({}), outcomes: { socketClosed: ok() } },
+  },
+});
 const declaredProducer = defineState<{ track: Box<{ id: string }> }>()
   .name("producer")
   .variant("creating", { transitional: true })
-  .variant("active", {
-    async: true,
-    handlers: {
-      produce: { on: "transition", args: () => ({}), outcomes: { produced: ok() } },
-      closeProducer: { on: "exit", args: () => ({}), outcomes: { producerClosed: ok() } },
-    },
-  })
+  .variant("active", { async: true })
   .variant("failed")
   .build();
+const declaredProducerActive = defineFlow(declaredProducer.active, {
+  handlers: {
+    produce: { on: "transition", args: () => ({}), outcomes: { produced: ok() } },
+    closeProducer: { on: "exit", args: () => ({}), outcomes: { producerClosed: ok() } },
+  },
+});
 const declaredMedia = defineState<{
   transport: InstanceOf<typeof declaredTransport>;
   producers: Items<typeof declaredProducer>;
@@ -293,19 +304,19 @@ class DeclaredSession {
       this,
       [declaredMedia],
       (sm) => {
-        sm.addHandler(declaredTransport.open.handlers.connect, async (_args, { answer }) => {
+        sm.addHandler(declaredTransportOpen.connect, async (_args, { answer }) => {
           calls.push("connect");
           return answer.connected({ socket: Box.of({}) });
         });
-        sm.addHandler(declaredTransport.open.handlers.closeSocket, (_args, { answer }) => {
+        sm.addHandler(declaredTransportOpen.closeSocket, (_args, { answer }) => {
           calls.push("close socket");
           return answer.socketClosed();
         });
-        sm.addHandler(declaredProducer.active.handlers.produce, async (_args, { answer }) => {
+        sm.addHandler(declaredProducerActive.produce, async (_args, { answer }) => {
           calls.push("produce");
           return answer.produced();
         });
-        sm.addHandler(declaredProducer.active.handlers.closeProducer, (_args, { answer }) => {
+        sm.addHandler(declaredProducerActive.closeProducer, (_args, { answer }) => {
           calls.push("close producer");
           return answer.producerClosed();
         });
@@ -433,33 +444,29 @@ describe("dryRun", () => {
   });
   it("lists the update handler of a node that changed only because a nested state its builder reads changed, as the engine runs it", async () => {
     const bump = defineSignal("bump");
-    const kid = defineState<{ n: number }>()
-      .name("kid")
-      .signals({ bump })
-      .variant("on", {
-        initial: true,
-        handlers: { kidUpdate: { on: "update", args: (k) => ({ n: k.n }), outcomes: { kidUpdated: ok() } } },
-      })
-      .build();
+    const kid = defineState<{ n: number }>().name("kid").signals({ bump }).variant("on", { initial: true }).build();
     const mom = defineState<{ kid: InstanceOf<typeof kid> }>()
       .name("mom")
       .signals({ bump })
       .holds({ kid })
-      .variant("on", {
-        initial: true,
-        handlers: { momUpdate: { on: "update", args: (m) => ({ kid: m.kid }), outcomes: { momUpdated: ok() } } },
-      })
+      .variant("on", { initial: true })
       .build();
-    defineFlow(kid.on, { signals: { bump: (s) => kid.on({ n: s.n + 1 }) } });
-    defineFlow(mom.on, { signals: { bump: () => StateResult.ignored() } });
+    const kidOn = defineFlow(kid.on, {
+      signals: { bump: (s) => kid.on({ n: s.n + 1 }) },
+      handlers: { kidUpdate: { on: "update", args: (k) => ({ n: k.n }), outcomes: { kidUpdated: ok() } } },
+    });
+    const momOn = defineFlow(mom.on, {
+      signals: { bump: () => StateResult.ignored() },
+      handlers: { momUpdate: { on: "update", args: (m) => ({ kid: m.kid }), outcomes: { momUpdated: ok() } } },
+    });
     const build = (flow: FlowConfig) => {
       const target = { mom: { kid: kid.on({ n: 0 }) } };
       applyFlow(
         target,
         [mom],
         (sm) => {
-          sm.addHandler(mom.on.handlers.momUpdate, (_args, { answer }) => answer.momUpdated());
-          sm.addHandler(kid.on.handlers.kidUpdate, (_args, { answer }) => answer.kidUpdated());
+          sm.addHandler(momOn.momUpdate, (_args, { answer }) => answer.momUpdated());
+          sm.addHandler(kidOn.kidUpdate, (_args, { answer }) => answer.kidUpdated());
         },
         flow,
       );
@@ -482,32 +489,24 @@ describe("dryRun", () => {
   it("answers for the signal alone when the build sends one, a transition included", async () => {
     const go = defineSignal("go");
     const bump = defineSignal("bump");
-    const box = defineState<{ n: number }>()
-      .name("goBox")
-      .signals({ go })
-      .variant("a", {
-        initial: true,
-        handlers: { goUpdate: { on: "update", args: (s) => ({ n: s.n }), outcomes: { goUpdated: ok() } } },
-      })
-      .build();
-    const aux = defineState<{ k: number }>()
-      .name("bumpBox")
-      .signals({ bump })
-      .variant("on", {
-        initial: true,
-        handlers: { bumpUpdate: { on: "update", args: (s) => ({ k: s.k }), outcomes: { bumpUpdated: ok() } } },
-      })
-      .build();
-    defineFlow(box.a, { signals: { go: (s) => ({ n: s.n + 1 }) } });
-    defineFlow(aux.on, { signals: { bump: (s) => ({ k: s.k + 1 }) } });
+    const box = defineState<{ n: number }>().name("goBox").signals({ go }).variant("a", { initial: true }).build();
+    const aux = defineState<{ k: number }>().name("bumpBox").signals({ bump }).variant("on", { initial: true }).build();
+    const boxA = defineFlow(box.a, {
+      signals: { go: (s) => ({ n: s.n + 1 }) },
+      handlers: { goUpdate: { on: "update", args: (s) => ({ n: s.n }), outcomes: { goUpdated: ok() } } },
+    });
+    const auxOn = defineFlow(aux.on, {
+      signals: { bump: (s) => ({ k: s.k + 1 }) },
+      handlers: { bumpUpdate: { on: "update", args: (s) => ({ k: s.k }), outcomes: { bumpUpdated: ok() } } },
+    });
     const make = (sendInBuild: boolean) => (flow: FlowConfig) => {
       const target = { goBox: { n: 0 }, bumpBox: { k: 0 } };
       applyFlow(
         target,
         [box, aux],
         (sm) => {
-          sm.addHandler(box.a.handlers.goUpdate, (_args, { answer }) => answer.goUpdated());
-          sm.addHandler(aux.on.handlers.bumpUpdate, (_args, { answer }) => answer.bumpUpdated());
+          sm.addHandler(boxA.goUpdate, (_args, { answer }) => answer.goUpdated());
+          sm.addHandler(auxOn.bumpUpdate, (_args, { answer }) => answer.bumpUpdated());
         },
         flow,
       );

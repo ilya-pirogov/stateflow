@@ -11,27 +11,24 @@ const core = fileURLToPath(new URL("../../../core/", import.meta.url));
 const types = fileURLToPath(new URL("../../../../node_modules/@types/", import.meta.url));
 
 /**
- * The door every fixture registers handlers of: two entry handlers that both declare `done`, and a background one
- * with a timedOut. It is never handed to checkOutcomes as a definition: the engine refuses two handlers of one variant
- * that declare one outcome's name.
+ * The door every fixture registers handlers of: its open declares two entry handlers that both declare `done`, and a
+ * background one with a timedOut. It is never handed to checkOutcomes as a definition.
  */
-const door = `import { defineState, ignored, ok, rejected, timedOut } from "@state-flow/core";
+const door = `import { defineFlow, defineState, ignored, ok, rejected, timedOut } from "@state-flow/core";
 
-export const door = defineState()
-  .name("door")
-  .variant("shut", { initial: true })
-  .variant("open", {
-    handlers: {
-      latch: { on: "enter", args: () => ({}), outcomes: { done: ok(), jammed: rejected() } },
-      release: { on: "enter", args: () => ({}), outcomes: { done: ok(), stuck: ignored() } },
-      sense: { on: "background", args: () => ({}), outcomes: { seen: ok(), late: timedOut(100) } },
-    },
-  })
-  .build();
+export const door = defineState().name("door").variant("shut", { initial: true }).variant("open").build();
+
+export const doorOpen = defineFlow(door.open, {
+  handlers: {
+    latch: { on: "enter", args: () => ({}), outcomes: { done: ok(), jammed: rejected() } },
+    release: { on: "enter", args: () => ({}), outcomes: { done: ok(), stuck: ignored() } },
+    sense: { on: "background", args: () => ({}), outcomes: { seen: ok(), late: timedOut(100).row((d) => door.shut(d)) } },
+  },
+});
 `;
 
 /** A program's gate.ts: the states of check-outcomes-gate.ts, which the cases about definitions also hand to checkOutcomes. */
-const gateFile = `export { gate, yard } from "${fileURLToPath(new URL("./check-outcomes-gate", import.meta.url))}";
+const gateFile = `export { gate, gateOpen, yard } from "${fileURLToPath(new URL("./check-outcomes-gate", import.meta.url))}";
 `;
 
 /**
@@ -85,16 +82,16 @@ function unregistered(handler: string, outcome: string) {
 }
 
 const imports = `import type { Answers, Implementation, StateManager } from "@state-flow/core";
-import { door } from "./door";
+import { doorOpen } from "./door";
 
-type LatchAnswers = Answers<typeof door.open.handlers.latch>;
+type LatchAnswers = Answers<typeof doorOpen.latch>;
 `;
 
 describe("checkOutcomes", () => {
   it("finds an outcome answered in a function written in the implementation that only a library calls", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve().then(() => answer.seen()));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => Promise.resolve().then(() => answer.seen()));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -103,10 +100,10 @@ export function setup(sm: StateManager) {
   it("finds an outcome answered in a helper the implementation calls, given the outcome's factory", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => confirm(answer.seen));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => confirm(answer.seen));
 }
 
-async function confirm(seen: Answers<typeof door.open.handlers.sense>["seen"]) {
+async function confirm(seen: Answers<typeof doorOpen.sense>["seen"]) {
   await Promise.resolve();
   return seen();
 }
@@ -116,24 +113,24 @@ async function confirm(seen: Answers<typeof door.open.handlers.sense>["seen"]) {
 
   it("finds outcomes answered in a helper given answer, in files the program imports but the tsconfig does not name", () => {
     const settle = `import type { Answers } from "@state-flow/core";
-import type { door } from "./door";
+import type { doorOpen } from "./door";
 
-export function settle(answer: Answers<typeof door.open.handlers.latch>, ready: boolean) {
+export function settle(answer: Answers<typeof doorOpen.latch>, ready: boolean) {
   return ready ? answer.done() : answer.jammed();
 }
 `;
     const latch = `import type { Answers } from "@state-flow/core";
-import type { door } from "./door";
+import type { doorOpen } from "./door";
 import { settle } from "./settle";
 
-export function latchDoor(_args: object, { answer }: { answer: Answers<typeof door.open.handlers.latch> }) {
+export function latchDoor(_args: object, { answer }: { answer: Answers<typeof doorOpen.latch> }) {
   return settle(answer, true);
 }
 `;
     const setup = `${imports}import { latchDoor } from "./latch";
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, latchDoor);
+  sm.addHandler(doorOpen.latch, latchDoor);
 }
 `;
     expect(check([], { "settle.ts": settle, "latch.ts": latch, "setup.ts": setup }, ["setup.ts"])).toEqual([]);
@@ -141,10 +138,10 @@ export function setup(sm: StateManager) {
 
   it("walks an implementation given by a name annotated with Implementation", () => {
     const setup = `${imports}
-const senseDoor: Implementation<typeof door.open.handlers.sense> = async (_args, { answer }) => answer.seen();
+const senseDoor: Implementation<typeof doorOpen.sense> = async (_args, { answer }) => answer.seen();
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, senseDoor);
+  sm.addHandler(doorOpen.sense, senseDoor);
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -153,13 +150,13 @@ export function setup(sm: StateManager) {
   it("reports an outcome no walked body answers, not a timedOut, and not an answer in a test or bench file", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => answer.done());
-  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => answer.seen());
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => answer.done());
+  sm.addHandler(doorOpen.sense, async (_args, { answer }) => answer.seen());
 }
 `;
     const test = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => answer.jammed());
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => answer.jammed());
 }
 `;
     expect(check([], { "setup.ts": setup, "setup.spec.ts": test, "setup.bench.ts": test })).toEqual([
@@ -180,7 +177,7 @@ function refuse(_answer: LatchAnswers): ReturnType<LatchAnswers["jammed"]> {
 }
 
 export function setup(sm: StateManager, ready: boolean) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (ready ? answer.done() : refuse(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (ready ? answer.done() : refuse(answer)));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
@@ -197,7 +194,7 @@ export function setup(sm: StateManager, ready: boolean) {
   it("lists beside a missing outcome the call of a parameter it could not follow, and not Math.random, a library's", () => {
     const setup = `${imports}
 export function setup(sm: StateManager, decide: (answer: LatchAnswers) => ReturnType<LatchAnswers["jammed"]>) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) =>
+  sm.addHandler(doorOpen.latch, (_args, { answer }) =>
     Math.random() > 0.5 ? answer.done() : decide(answer),
   );
 }
@@ -215,9 +212,10 @@ export function setup(sm: StateManager, decide: (answer: LatchAnswers) => Return
 
   it("does not walk the engine's functions, so lists none of their calls, in a program that maps the engine to its source", () => {
     const setup = `${imports}import { listStates } from "@state-flow/core";
+import { door } from "./door";
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     listStates([door]);
     return answer.done();
   });
@@ -243,7 +241,7 @@ function retry(answer: LatchAnswers, n: number): LatchAnswer {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => retry(answer, 3));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => retry(answer, 3));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -252,8 +250,8 @@ export function setup(sm: StateManager) {
   it("counts an outcome for its own handler only: another handler's outcome of the same name does not count", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : answer.jammed()));
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => answer.stuck());
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : answer.jammed()));
+  sm.addHandler(doorOpen.release, (_args, { answer }) => answer.stuck());
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
@@ -269,13 +267,13 @@ export function setup(sm: StateManager) {
 
   it("takes only the engine's own Answers for an answer factory: a project's type of that name changes no finding", () => {
     const setup = (typeName: string) => `import type { StateManager } from "@state-flow/core";
-import { door } from "./door";
+import { doorOpen } from "./door";
 
 type ${typeName} = { note(): string };
 const notes: ${typeName} = { note: () => "latched" };
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     notes.note();
     return answer.done();
   });
@@ -298,7 +296,7 @@ export function setup(sm: StateManager) {
   it("checks an implementation registered for a ref chosen at run time against each handler it may be", () => {
     const setup = `${imports}
 export function setup(sm: StateManager, first: boolean) {
-  sm.addHandler(first ? door.open.handlers.latch : door.open.handlers.release, (_args, { answer }) => answer.done());
+  sm.addHandler(first ? doorOpen.latch : doorOpen.release, (_args, { answer }) => answer.done());
 }
 `;
     const registered = lineOf("setup.ts", setup, "sm.addHandler");
@@ -311,7 +309,7 @@ export function setup(sm: StateManager, first: boolean) {
   it("counts an answer factory handed on, as to a library's then, as its call counts", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve().then(answer.seen));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => Promise.resolve().then(answer.seen));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -319,16 +317,16 @@ export function setup(sm: StateManager) {
 
   it("lists an addHandler call whose handler a generic helper's type parameter types as not read, in the form of a call not followed", () => {
     const setup = `import type { HandlerRef, Implementation, StateManager } from "@state-flow/core";
-import { door } from "./door";
+import { doorOpen } from "./door";
 
-type Refs = typeof door.open.handlers;
+type Refs = typeof doorOpen;
 
 function register<R extends HandlerRef>(sm: StateManager, ref: R, implementation: Implementation<R>) {
   sm.addHandler(ref, implementation);
 }
 
 function registerByKey<K extends keyof Refs>(sm: StateManager, key: K, implementation: Implementation<Refs[K]>) {
-  sm.addHandler(door.open.handlers[key], implementation);
+  sm.addHandler(doorOpen[key], implementation);
 }
 
 function registerById<Id extends string>(
@@ -340,12 +338,12 @@ function registerById<Id extends string>(
 }
 
 export function setup(sm: StateManager) {
-  register(sm, door.open.handlers.latch, (_args, { answer }) => answer.done());
+  register(sm, doorOpen.latch, (_args, { answer }) => answer.done());
   registerByKey(sm, "latch", (_args, { answer }) => answer.done());
-  registerById(sm, door.open.handlers.latch, () => {
+  registerById(sm, doorOpen.latch, () => {
     throw new Error("jammed");
   });
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => answer.done());
+  sm.addHandler(doorOpen.release, (_args, { answer }) => answer.done());
 }
 `;
     const unread = (part: string) => {
@@ -354,7 +352,7 @@ export function setup(sm: StateManager) {
     };
     expect(check([], { "setup.ts": setup })).toEqual([
       unread("sm.addHandler(ref,"),
-      unread("sm.addHandler(door.open.handlers[key]"),
+      unread("sm.addHandler(doorOpen[key]"),
       unread("sm.addHandler(refById"),
       {
         kind: "unanswered",
@@ -376,10 +374,10 @@ export function setup(sm: StateManager) {
 
   it("reports the unregistered handlers of a definition the given one holds, given the holder only", () => {
     const setup = `import type { StateManager } from "@state-flow/core";
-import { gate } from "./gate";
+import { gateOpen } from "./gate";
 
 export function setup(sm: StateManager) {
-  sm.addHandler(gate.open.handlers.lift, (_args, { answer }) => (Math.random() > 0.5 ? answer.lifted() : answer.stuck()));
+  sm.addHandler(gateOpen.lift, (_args, { answer }) => (Math.random() > 0.5 ? answer.lifted() : answer.stuck()));
 }
 `;
     expect(check([yard], { "gate.ts": gateFile, "setup.ts": setup })).toEqual([
@@ -420,7 +418,7 @@ export function setup(sm: StateManager) {
   it("does not count an answer in a function written in the implementation that nothing calls or names", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     function jam() {
       return answer.jammed();
     }
@@ -443,13 +441,13 @@ export function setup(sm: StateManager) {
   it("counts an answer in a function written in the implementation that it calls, or hands to another call", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     function jam() {
       return answer.jammed();
     }
     return Math.random() > 0.5 ? answer.done() : jam();
   });
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => {
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => {
     const see = () => answer.seen();
     return Promise.resolve().then(see);
   });
@@ -460,7 +458,7 @@ export function setup(sm: StateManager) {
 
   it("counts an answer in a function declared outside the implementation that the implementation only hands on", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 
 function finish(answer: SenseAnswers) {
   return answer.seen();
@@ -471,7 +469,7 @@ function run<T>(answer: SenseAnswers, then: (answer: SenseAnswers) => T): T {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => run(answer, finish));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => run(answer, finish));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -480,11 +478,11 @@ export function setup(sm: StateManager) {
   it("does not count an answer in an object literal bound to a name nothing refers to, and counts it once the code destructures the binding", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const spare = { jam: () => answer.jammed() };
     return answer.done();
   });
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+  sm.addHandler(doorOpen.release, (_args, { answer }) => {
     const spare = { stick: () => answer.stuck() };
     const { stick } = spare;
     return Math.random() > 0.5 ? answer.done() : stick();
@@ -505,11 +503,11 @@ export function setup(sm: StateManager) {
   it("counts the calls a binding's initializer runs, and a function one of them takes, where they are written", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const spare = { done: answer.done(), jam: () => answer.jammed() };
     throw new Error("not written yet");
   });
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const waiting = new Promise((resolve) => resolve(answer.done()));
     const spare = { jam: () => answer.jammed() };
     throw new Error("not written yet");
@@ -542,7 +540,7 @@ declare function remember<T>(make: T): T;
 const refuse = remember((answer: LatchAnswers) => answer.jammed());
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : refuse(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : refuse(answer)));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
@@ -563,7 +561,7 @@ function refuse(answer: LatchAnswers) {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const spare = { jam: refuse };
     const other = refuse;
     return answer.done();
@@ -583,7 +581,7 @@ export function setup(sm: StateManager) {
 
   it("walks only the member a call reaches of an object the sources declare, and the whole value a library's member uses", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 
 const rules = {
   refuse(answer: LatchAnswers) {
@@ -599,8 +597,8 @@ function finish(answer: SenseAnswers) {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => rules.accept(answer));
-  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => rules.accept(answer));
+  sm.addHandler(doorOpen.sense, async (_args, { answer }) => {
     const steps = [finish];
     return steps.map((step) => step(answer))[0];
   });
@@ -630,11 +628,11 @@ function refuse(answer: LatchAnswers) {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     void ([] as Jammer[]);
     return answer.done();
   });
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     void new Array<typeof refuse>();
     return answer.done();
   });
@@ -662,7 +660,7 @@ export function setup(sm: StateManager) {
   it("does not count an answer in a method of a local class nothing constructs or names, and counts it once the code constructs the class", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     class Spare {
       jam() {
         return answer.jammed();
@@ -670,7 +668,7 @@ export function setup(sm: StateManager) {
     }
     return answer.done();
   });
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+  sm.addHandler(doorOpen.release, (_args, { answer }) => {
     class Spare {
       stick() {
         return answer.stuck();
@@ -693,14 +691,14 @@ export function setup(sm: StateManager) {
 
   it("does not count an answer in a function bound through a cast to a name nothing refers to, and counts it once the code names the binding", () => {
     const setup = `${imports}
-type ReleaseAnswers = Answers<typeof door.open.handlers.release>;
+type ReleaseAnswers = Answers<typeof doorOpen.release>;
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const jam = (() => answer.jammed()) as () => unknown;
     return answer.done();
   });
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
+  sm.addHandler(doorOpen.release, (_args, { answer }) => {
     const stick = (() => answer.stuck()) as () => ReturnType<ReleaseAnswers["stuck"]>;
     return Math.random() > 0.5 ? answer.done() : stick();
   });
@@ -720,12 +718,12 @@ export function setup(sm: StateManager) {
   it("does not read through a let holding a function written in place, and reads a member of a let's object by its own name", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     let decide = (a: LatchAnswers) => a.jammed();
     return Math.random() > 0.5 ? answer.done() : decide(answer);
   });
-  sm.addHandler(door.open.handlers.release, (_args, { answer }) => {
-    let spare = { stick: (a: Answers<typeof door.open.handlers.release>) => a.stuck() };
+  sm.addHandler(doorOpen.release, (_args, { answer }) => {
+    let spare = { stick: (a: Answers<typeof doorOpen.release>) => a.stuck() };
     return Math.random() > 0.5 ? answer.done() : spare.stick(answer);
   });
 }
@@ -755,8 +753,8 @@ function settleWith(answer: LatchAnswers, { choose = (a) => a.jammed() }: { choo
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settle(answer)));
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settleWith(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settle(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : settleWith(answer)));
 }
 `;
     const registered = setup.split("\n").flatMap((line, index) => (line.includes("sm.addHandler") ? [index + 1] : []));
@@ -787,7 +785,7 @@ function refuse(answer: LatchAnswers) {
 const decide = refuse;
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const finish = answer.done;
     return Math.random() > 0.5 ? finish() : decide(answer);
   });
@@ -807,7 +805,7 @@ function refuse(answer: LatchAnswers) {
 const decide = (refuse as Refuse);
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const jam = ((a: LatchAnswers) => a.jammed()) as Refuse;
     return Math.random() > 0.5 ? jam(answer) : decide(answer);
   });
@@ -836,7 +834,7 @@ const checked = refuse satisfies Refuse;
 const rules = { jam: ((a: LatchAnswers) => a.jammed()) as Refuse };
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     const pick = Math.random();
     if (pick > 0.8) return (refuse as Refuse)(answer);
     if (pick > 0.6) return (refuse)(answer);
@@ -858,9 +856,9 @@ export function setup(sm: StateManager) {
 
   it("follows a call through a const alias of a member, a helper of a module imported whole", () => {
     const rules = `import type { Answers } from "@state-flow/core";
-import type { door } from "./door";
+import type { doorOpen } from "./door";
 
-export function refuse(answer: Answers<typeof door.open.handlers.latch>) {
+export function refuse(answer: Answers<typeof doorOpen.latch>) {
   return answer.jammed();
 }
 `;
@@ -869,7 +867,7 @@ export function refuse(answer: Answers<typeof door.open.handlers.latch>) {
 const decide = rules.refuse;
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : decide(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : decide(answer)));
 }
 `;
     expect(check([], { "rules.ts": rules, "setup.ts": setup })).toEqual([]);
@@ -884,7 +882,7 @@ function refuse(answer: LatchAnswers) {
 const rules = { refuse };
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : rules.refuse(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : rules.refuse(answer)));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -892,7 +890,7 @@ export function setup(sm: StateManager) {
 
   it("counts an answer in a member written in shorthand that the implementation hands on, `.then(rules.finish)`", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 
 function finish(answer: SenseAnswers) {
   return answer.seen();
@@ -901,7 +899,7 @@ function finish(answer: SenseAnswers) {
 const rules = { finish };
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => Promise.resolve(answer).then(rules.finish));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => Promise.resolve(answer).then(rules.finish));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([]);
@@ -916,7 +914,7 @@ function refuse(answer: LatchAnswers): LatchAnswer {
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => {
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => {
     let decide: (a: LatchAnswers) => LatchAnswer = refuse;
     decide = (a: LatchAnswers) => a.done();
     return decide(answer);
@@ -951,7 +949,7 @@ function settle(answer: LatchAnswers, decide: (a: LatchAnswers) => LatchAnswer =
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => settle(answer, accept));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => settle(answer, accept));
 }
 `;
     const registered = lineOf("setup.ts", setup, "sm.addHandler");
@@ -964,7 +962,7 @@ export function setup(sm: StateManager) {
   it("does not read through a let named as a value, and lists where it is named as not followed", () => {
     const setup = `${imports}
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => {
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => {
     let later = () => answer.seen();
     return Promise.resolve().then(later);
   });
@@ -983,14 +981,14 @@ export function setup(sm: StateManager) {
 
   it("does not read through a parameter with a default named as a value, and lists where it is named as not followed", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 
 function settle(answer: SenseAnswers, finish = (a: SenseAnswers) => a.seen()) {
   return Promise.resolve(answer).then(finish);
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => settle(answer));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => settle(answer));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
@@ -1006,7 +1004,7 @@ export function setup(sm: StateManager) {
 
   it("does not read through a destructured name with a default named as a value, and lists where it is named as not followed", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 type Finish = (a: SenseAnswers) => ReturnType<SenseAnswers["seen"]>;
 
 function settle(answer: SenseAnswers, { finish = (a) => a.seen() }: { finish?: Finish } = {}) {
@@ -1014,7 +1012,7 @@ function settle(answer: SenseAnswers, { finish = (a) => a.seen() }: { finish?: F
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, (_args, { answer }) => settle(answer));
+  sm.addHandler(doorOpen.sense, (_args, { answer }) => settle(answer));
 }
 `;
     expect(check([], { "setup.ts": setup })).toEqual([
@@ -1030,14 +1028,14 @@ export function setup(sm: StateManager) {
 
   it("lists no let, parameter or destructured name that holds no function, wherever it is named", () => {
     const setup = `${imports}
-type SenseAnswers = Answers<typeof door.open.handlers.sense>;
+type SenseAnswers = Answers<typeof doorOpen.sense>;
 
 function wait(answer: SenseAnswers, delayMs = 10) {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.sense, async (_args, { answer }) => {
+  sm.addHandler(doorOpen.sense, async (_args, { answer }) => {
     let tries = 0;
     for (let i = 0; i < 3; i++) {
       tries += 1;
@@ -1075,7 +1073,7 @@ export const second: typeof first = first;
     const setup = `${imports}import { first } from "./first";
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : first(answer)));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => (Math.random() > 0.5 ? answer.done() : first(answer)));
 }
 `;
     expect(check([], { "first.ts": first, "second.ts": second, "setup.ts": setup })).toEqual([
@@ -1093,7 +1091,7 @@ export function setup(sm: StateManager) {
     const setup = `${imports}import { missing } from "./missing";
 
 export function setup(sm: StateManager) {
-  sm.addHandler(door.open.handlers.latch, (_args, { answer }) => missing(answer));
+  sm.addHandler(doorOpen.latch, (_args, { answer }) => missing(answer));
 }
 `;
     expect(() => check([], { "setup.ts": setup })).toThrow(/Cannot find module '\.\/missing'/);

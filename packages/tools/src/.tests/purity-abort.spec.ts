@@ -6,7 +6,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   FrozenSet,
   type Implementation,
   type Items,
@@ -70,19 +69,14 @@ it("names a reducer that reads the clock, a random number, a counter or a rememb
   }
   expect(await checkPurity(() => writeNote("pure"))).toBeNull();
 });
-// A loader's row of got and its failed's FAILURE row read the clock; both run at the transition's end.
+// A loader's row of got and its failed's failure row read the clock; both run at the transition's end.
 const loadSignals = { go: defineSignal("go"), stop: defineSignal("stop"), mark: defineSignal<{ at: number }>("mark") };
 const loader = defineState<{ at: number }>()
   .name("loader")
   .signals(loadSignals)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("done", {
-    async: true,
-    handlers: {
-      fetch: { on: "transition", args: () => ({}), outcomes: { got: ok<{ v: number }>(), refused: rejected("no") } },
-    },
-  })
+  .variant("done", { async: true })
   .variant("failed")
   .build();
 defineFlow(loader.idle, {
@@ -92,10 +86,18 @@ defineFlow(loader.idle, {
   },
 });
 defineFlow(loader.loading, { signals: { stop: (s) => loader.idle(s) } });
-defineFlow(loader.done, { outcomes: { got: (s) => ({ ...s, at: now() }) } });
-defineFlow(loader.failed, { outcomes: { [FAILURE]: (s) => ({ ...s, at: now() }) } });
+const loaderDone = defineFlow(loader.done, {
+  handlers: {
+    fetch: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: { got: ok<{ v: number }>().row((s) => ({ ...s, at: now() })), refused: rejected("no") },
+    },
+  },
+});
+defineFlow(loader.failed, { failure: (s) => ({ ...s, at: now() }) });
 /** What answers the loader's fetch in a run: typed as an implementation of it. */
-type Fetch = Implementation<typeof loader.done.handlers.fetch>;
+type Fetch = Implementation<typeof loaderDone.fetch>;
 /**
  * A new loader whose fetch `fetch` answers. It stands in for the handler (see replaceHandlers): checkPurity keeps a
  * stand-in its target has, and would stand in for an implementation.
@@ -112,7 +114,7 @@ async function load(fetch: Fetch): Promise<void> {
   await using send = await lock(target);
   await send(loadSignals.go()).done();
 }
-it("names a row of an outcome or FAILURE that reads the clock at a transition's end", async () => {
+it("names a row of an outcome or a failure row that reads the clock at a transition's end", async () => {
   const answers: Record<string, Fetch> = {
     afterTurn: async (_args, { answer }) => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -163,17 +165,23 @@ it("passes a flow whose declared handler reads the clock: every declared handler
     .name("stamped")
     .signals({ stamp })
     .variant("idle", { initial: true })
-    .variant("on", {
-      handlers: { readClock: { on: "enter", args: () => ({}), outcomes: { readAt: ok<{ at: number }>() } } },
-    })
+    .variant("on")
     .build();
   defineFlow(stamped.idle, { signals: { stamp: (s) => stamped.on(s) } });
-  defineFlow(stamped.on, { outcomes: { readAt: (s, { at }) => ({ ...s, at }) } });
+  const stampedOn = defineFlow(stamped.on, {
+    handlers: {
+      readClock: {
+        on: "enter",
+        args: () => ({}),
+        outcomes: { readAt: ok<{ at: number }>().row((s, { at }) => ({ ...s, at })) },
+      },
+    },
+  });
   // Were the implementation to run, the second take would fold another time.
   const run = async () => {
     const target = { stamped: { at: 0 } };
     applyFlow(target, [stamped], (sm) =>
-      sm.addHandler(stamped.on.handlers.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
+      sm.addHandler(stampedOn.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
     );
     await using send = await lock(target);
     await send(stamp()).done();
@@ -304,27 +312,23 @@ const job = defineState<{ conn: DisposableBox<Disposable> }>()
   .name("job")
   .signals(jobSignals)
   .variant("idle", { initial: true });
-const jobs = job
-  .variant("starting", { transitional: true })
-  .variant("done", {
-    async: true,
-    handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
-  })
-  .variant("failed")
-  .build();
+const jobs = job.variant("starting", { transitional: true }).variant("done", { async: true }).variant("failed").build();
 defineFlow(jobs.idle, {
   signals: { start: (s) => StateResult.transition(jobs.done(s), jobs.starting(s), jobs.failed(s)) },
+});
+const jobsDone = defineFlow(jobs.done, {
+  handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
 });
 /** An implementation of the job's load, which, as a transition handler, answers by a promise. */
 type JobHandler = (
   args: object,
-  tools: Parameters<Implementation<typeof jobs.done.handlers.load>>[1],
-) => Promise<Awaited<ReturnType<Implementation<typeof jobs.done.handlers.load>>>>;
+  tools: Parameters<Implementation<typeof jobsDone.load>>[1],
+) => Promise<Awaited<ReturnType<Implementation<typeof jobsDone.load>>>>;
 /** A run that starts a job whose transition handler is the one `handler` makes for the run's world. The job holds a
  * box whose dispose releases through the world, as a socket's close does. */
 const startJob = (handler: (world: JobWorld) => JobHandler) => async (world: JobWorld) => {
   const target = { job: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
-  applyFlow(target, [jobs], (sm) => sm.addHandler(jobs.done.handlers.load, handler(world)));
+  applyFlow(target, [jobs], (sm) => sm.addHandler(jobsDone.load, handler(world)));
   await using send = await lock(target);
   await send(jobSignals.start()).done();
 };
@@ -383,17 +387,17 @@ const readers = defineState<{ text: string }>()
   .name("reader")
   .signals(readerSignals)
   .variant("idle", { initial: true })
-  .variant("reading", {
-    handlers: { load: { on: "background", args: () => ({}), outcomes: { loaded: ok() } } },
-  })
+  .variant("reading")
   .build();
 defineFlow(readers.idle, { signals: { start: (s) => readers.reading(s) } });
-defineFlow(readers.reading, { outcomes: { loaded: (s) => s } });
+const readersReading = defineFlow(readers.reading, {
+  handlers: { load: { on: "background", args: () => ({}), outcomes: { loaded: ok().row((s) => s) } } },
+});
 it("names a background handler that goes on after its wait", async () => {
   const failure = await checkAbort(jobWorld, async (world) => {
     const target = { reader: { text: "" } };
     applyFlow(target, [readers], (sm) =>
-      sm.addHandler(readers.reading.handlers.load, async (_args, { answer }) => {
+      sm.addHandler(readersReading.load, async (_args, { answer }) => {
         world.use(await world.load("a"));
         return answer.loaded();
       }),

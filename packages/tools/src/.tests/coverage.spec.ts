@@ -82,13 +82,7 @@ const job = defineState<{ n: number }>()
   .signals(jobSignals)
   .variant("idle", { initial: true })
   .variant("starting", { transitional: true })
-  .variant("running", {
-    async: true,
-    handlers: {
-      work: { on: "transition", args: () => ({}), outcomes: { started: ok(), refused: rejected("no") } },
-      noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } },
-    },
-  })
+  .variant("running", { async: true })
   .variant("failed")
   .build();
 defineFlow(job.idle, {
@@ -97,7 +91,13 @@ defineFlow(job.idle, {
   },
 });
 defineFlow(job.starting, { signals: { back: (s) => job.idle(s) } });
-type WorkImplementation = Implementation<typeof job.running.handlers.work>;
+const jobRunning = defineFlow(job.running, {
+  handlers: {
+    work: { on: "transition", args: () => ({}), outcomes: { started: ok(), refused: rejected("no") } },
+    noteRunning: { on: "commit", args: () => ({}), outcomes: { noted: ok() } },
+  },
+});
+type WorkImplementation = Implementation<typeof jobRunning.work>;
 /** An implementation of the job's work narrowed to the promise a transition handler answers by. */
 type Work = (...args: Parameters<WorkImplementation>) => Promise<Awaited<ReturnType<WorkImplementation>>>;
 /** A work for a world that never answers: it rejects once its signal aborts, with the abort's reason. */
@@ -116,8 +116,8 @@ class Job {
       this,
       [job],
       (sm) => {
-        sm.addHandler(job.running.handlers.work, work);
-        sm.addHandler(job.running.handlers.noteRunning, (_args, { answer }) => answer.noted());
+        sm.addHandler(jobRunning.work, work);
+        sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => answer.noted());
       },
       { timers: clock },
     );

@@ -10,7 +10,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type FlowConfig,
   type Implementation,
   type InstanceOf,
@@ -51,7 +50,7 @@ const level = defineState<{ n: number }>()
   .name("level")
   .signals({ add, reset })
   .variant("low", { initial: true })
-  .variant("high", { handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } } })
+  .variant("high")
   .build();
 defineFlow(level.low, {
   signals: {
@@ -59,16 +58,14 @@ defineFlow(level.low, {
     reset: () => ({ n: 0 }),
   },
 });
-defineFlow(level.high, { signals: { add: (s) => ({ n: s.n + by }), reset: () => level.low({ n: 0 }) } });
+const levelHigh = defineFlow(level.high, {
+  signals: { add: (s) => ({ n: s.n + by }), reset: () => level.low({ n: 0 }) },
+  handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+});
 /** A target of `level` on the flow config `flow`. */
 function meter(flow: FlowConfig): { level: { n: number } } {
   const target = { level: { n: 0 } };
-  applyFlow(
-    target,
-    [level],
-    (sm) => sm.addHandler(level.high.handlers.light, (_args, { answer }) => answer.lit()),
-    flow,
-  );
+  applyFlow(target, [level], (sm) => sm.addHandler(levelHigh.light, (_args, { answer }) => answer.lit()), flow);
   return target;
 }
 // A shelf of books by key, which is used once a book was put on it, and stays used when they are taken off.
@@ -156,12 +153,18 @@ const counted = { count: { on: "enter", args: () => ({}), outcomes: { counted: o
 const toggle = defineState<{ n: number }>()
   .name("toggle")
   .signals({ add, flip })
-  .variant("off", { initial: true, handlers: counted })
-  .variant("on", { handlers: counted })
+  .variant("off", { initial: true })
+  .variant("on")
   .events({ first: (before, after) => (before?.n === 0 && after?.n === 1 ? true : undefined) })
   .build();
-defineFlow(toggle.off, { signals: { add: (s) => ({ n: s.n + 1 }), flip: (s) => toggle.on(s) } });
-defineFlow(toggle.on, { signals: { add: (s) => ({ n: s.n + 1 }), flip: (s) => toggle.off(s) } });
+const toggleOff = defineFlow(toggle.off, {
+  signals: { add: (s) => ({ n: s.n + 1 }), flip: (s) => toggle.on(s) },
+  handlers: counted,
+});
+const toggleOn = defineFlow(toggle.on, {
+  signals: { add: (s) => ({ n: s.n + 1 }), flip: (s) => toggle.off(s) },
+  handlers: counted,
+});
 let enterCalls = 0;
 /** A target of `toggle` on the flow config `flow`, and dispatches an add while it is built. */
 function switchOf(flow: FlowConfig): object {
@@ -170,8 +173,8 @@ function switchOf(flow: FlowConfig): object {
     target,
     [toggle],
     (sm) => {
-      for (const variant of [toggle.on, toggle.off]) {
-        sm.addHandler(variant.handlers.count, (_args, { answer }) => {
+      for (const handlers of [toggleOn, toggleOff]) {
+        sm.addHandler(handlers.count, (_args, { answer }) => {
           enterCalls++;
           return answer.counted();
         });
@@ -191,9 +194,10 @@ const deck = defineState<{ tracks: Items<typeof track> }>()
   .holds({ tracks: track })
   .signals({ flip })
   .variant("off", { initial: true })
-  .variant("on", { handlers: counted })
+  .variant("on")
   .build();
 defineFlow(deck.off, { signals: { flip: (s) => deck.on(s) } });
+const deckOn = defineFlow(deck.on, { handlers: counted });
 /** A target of `deck` holding `tracks` on the flow config `flow`, which dispatches a flip while it is built. */
 function deckOf(flow: FlowConfig, tracks: Items<typeof track>): object {
   const target = { deck: { tracks } };
@@ -201,7 +205,7 @@ function deckOf(flow: FlowConfig, tracks: Items<typeof track>): object {
     target,
     [deck],
     (sm) =>
-      sm.addHandler(deck.on.handlers.count, (_args, { answer }) => {
+      sm.addHandler(deckOn.count, (_args, { answer }) => {
         enterCalls++;
         return answer.counted();
       }),
@@ -224,7 +228,7 @@ const job = defineState<{ n: number }>()
   .signals({ go, slow, poke, back, re })
   .variant("idle", { initial: true })
   .variant("wait")
-  .variant("done", { async: true, handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } } })
+  .variant("done", { async: true })
   .build();
 defineFlow(job.idle, {
   signals: {
@@ -238,16 +242,19 @@ defineFlow(job.wait, {
     re: (s) => StateResult.transition(job.done(s), job.wait(s), job.idle({ n: s.n + 100 })),
   },
 });
-defineFlow(job.done, { signals: { poke: (s) => ({ n: s.n + 1 }) } });
+const jobDone = defineFlow(job.done, {
+  signals: { poke: (s) => ({ n: s.n + 1 }) },
+  handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+});
 /** An implementation of the job's work, which, as a transition handler, answers by a promise. */
 type Work = (
   args: object,
-  tools: Parameters<Implementation<typeof job.done.handlers.work>>[1],
-) => Promise<Awaited<ReturnType<Implementation<typeof job.done.handlers.work>>>>;
+  tools: Parameters<Implementation<typeof jobDone.work>>[1],
+) => Promise<Awaited<ReturnType<Implementation<typeof jobDone.work>>>>;
 /** A target of `job` on the flow config `flow`, whose work is `work`. */
 function jobOf(flow: FlowConfig, work: Work): object {
   const target = { job: { n: 0 } };
-  applyFlow(target, [job], (sm) => sm.addHandler(job.done.handlers.work, work), flow);
+  applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, work), flow);
   return target;
 }
 // A pair whose go is a transition of the pair and of its part, each with a work: the pair's answers at once and the
@@ -255,21 +262,18 @@ function jobOf(flow: FlowConfig, work: Work): object {
 const part = defineState<{ k: number }>()
   .name("part")
   .variant("rest", { initial: true })
-  .variant("busy", {
-    async: true,
-    handlers: { work: { on: "transition", args: () => ({}), outcomes: { settled: ok() } } },
-  })
+  .variant("busy", { async: true })
   .build();
+const partBusy = defineFlow(part.busy, {
+  handlers: { work: { on: "transition", args: () => ({}), outcomes: { settled: ok() } } },
+});
 const pair = defineState<{ n: number; part: InstanceOf<typeof part> }>()
   .name("pair")
   .holds({ part })
   .signals({ go, back })
   .variant("idle", { initial: true })
   .variant("wait")
-  .variant("done", {
-    async: true,
-    handlers: { work: { on: "transition", args: () => ({}), outcomes: { done: ok() } } },
-  })
+  .variant("done", { async: true })
   .build();
 defineFlow(pair.idle, {
   signals: {
@@ -277,6 +281,9 @@ defineFlow(pair.idle, {
   },
 });
 defineFlow(pair.wait, { signals: { back: (s) => pair.idle({ ...s, n: s.n + 1 }) } });
+const pairDone = defineFlow(pair.done, {
+  handlers: { work: { on: "transition", args: () => ({}), outcomes: { done: ok() } } },
+});
 /** A target of `pair` on the flow config `flow`. */
 function pairOf(flow: FlowConfig): object {
   const target = { pair: { n: 0, part: part.rest({ k: 0 }) } };
@@ -284,8 +291,8 @@ function pairOf(flow: FlowConfig): object {
     target,
     [pair],
     (sm) => {
-      sm.addHandler(pair.done.handlers.work, async (_args, { answer }) => answer.done());
-      sm.addHandler(part.busy.handlers.work, neverAnswering);
+      sm.addHandler(pairDone.work, async (_args, { answer }) => answer.done());
+      sm.addHandler(partBusy.work, neverAnswering);
     },
     flow,
   );
@@ -298,23 +305,21 @@ const load = defineState<{ code: number }>()
   .signals({ start })
   .variant("idle", { initial: true })
   .variant("wait")
-  .variant("on", {
-    async: true,
-    handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { gone: rejected<{ code: number }>("gone") } } },
-  })
+  .variant("on", { async: true })
   .variant("off")
   .build();
 defineFlow(load.idle, { signals: { start: (s) => StateResult.transition(load.on(s), load.wait(s), load.off(s)) } });
-defineFlow(load.off, {
-  outcomes: { [FAILURE]: (s, { data }) => ({ code: (data?.code as number | undefined) ?? s.code }) },
+const loadOn = defineFlow(load.on, {
+  handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { gone: rejected<{ code: number }>("gone") } } },
 });
+defineFlow(load.off, { failure: (s, { data }) => ({ code: (data?.code as number | undefined) ?? s.code }) });
 /** A target of `load` on the flow config `flow`. */
 function loadOf(flow: FlowConfig): { load: { code: number } } {
   const target = { load: { code: 0 } };
   applyFlow(
     target,
     [load],
-    (sm) => sm.addHandler(load.on.handlers.fetch, async (_args, { answer }) => answer.gone({ code: 410 })),
+    (sm) => sm.addHandler(loadOn.fetch, async (_args, { answer }) => answer.gone({ code: 410 })),
     flow,
   );
   return target;
@@ -325,12 +330,18 @@ const pot = defineState<{ n: number }>()
   .name("pot")
   .signals({ heat })
   .variant("cold", { initial: true })
-  .variant("hot", {
-    handlers: { cool: { on: "background", args: () => ({}), outcomes: { cooled: ok<{ n: number }>() } } },
-  })
+  .variant("hot")
   .build();
 defineFlow(pot.cold, { signals: { heat: (s) => pot.hot(s) } });
-defineFlow(pot.hot, { outcomes: { cooled: (_s, { n }) => pot.cold({ n }) } });
+const potHot = defineFlow(pot.hot, {
+  handlers: {
+    cool: {
+      on: "background",
+      args: () => ({}),
+      outcomes: { cooled: ok<{ n: number }>().row((_s, { n }) => pot.cold({ n })) },
+    },
+  },
+});
 /** A target of `pot` on the flow config `flow`, whose cooling answers its count of calls. */
 function potOf(flow: FlowConfig): { pot: { n: number } } {
   const target = { pot: { n: 0 } };
@@ -338,7 +349,7 @@ function potOf(flow: FlowConfig): { pot: { n: number } } {
   applyFlow(
     target,
     [pot],
-    (sm) => sm.addHandler(pot.hot.handlers.cool, async (_args, { answer }) => answer.cooled({ n: ++calls })),
+    (sm) => sm.addHandler(potHot.cool, async (_args, { answer }) => answer.cooled({ n: ++calls })),
     flow,
   );
   return target;
@@ -346,15 +357,18 @@ function potOf(flow: FlowConfig): { pot: { n: number } } {
 // A tray of cups by key: each cup put on it is hot and cools down in the background, its answer a step of its own.
 const cup = defineState<{ key: string; n: number }>()
   .name("cup")
-  .variant("hot", {
-    initial: true,
-    handlers: {
-      cool: { on: "background", args: (c) => ({ key: c.key }), outcomes: { cupCooled: ok<{ n: number }>() } },
-    },
-  })
+  .variant("hot", { initial: true })
   .variant("cold")
   .build();
-defineFlow(cup.hot, { outcomes: { cupCooled: (c, { n }) => cup.cold({ ...c, n }) } });
+const cupHot = defineFlow(cup.hot, {
+  handlers: {
+    cool: {
+      on: "background",
+      args: (c) => ({ key: c.key }),
+      outcomes: { cupCooled: ok<{ n: number }>().row((c, { n }) => cup.cold({ ...c, n })) },
+    },
+  },
+});
 const tray = defineState<{ cups: Items<typeof cup> }>()
   .name("tray")
   .signals({ put })
@@ -369,19 +383,23 @@ const kiln = defineState<{ n: number }>()
   .name("kiln")
   .signals({ light })
   .variant("off", { initial: true })
-  .variant("lit", {
-    handlers: {
-      read: { on: "background", args: () => ({}), outcomes: { reading: ok(), late: timedOut(minute) } },
-    },
-  })
+  .variant("lit")
   .variant("cold")
   .build();
 defineFlow(kiln.off, { signals: { light: (s) => kiln.lit(s) } });
-defineFlow(kiln.lit, { outcomes: { late: (s) => kiln.cold({ n: s.n + 1 }) } });
+const kilnLit = defineFlow(kiln.lit, {
+  handlers: {
+    read: {
+      on: "background",
+      args: () => ({}),
+      outcomes: { reading: ok(), late: timedOut(minute).row((s) => kiln.cold({ n: s.n + 1 })) },
+    },
+  },
+});
 /** A target of `kiln` on the flow config `flow`, whose reading never comes. */
 function kilnOf(flow: FlowConfig): { kiln: { n: number } } {
   const target = { kiln: { n: 0 } };
-  applyFlow(target, [kiln], (sm) => sm.addHandler(kiln.lit.handlers.read, neverAnswering), flow);
+  applyFlow(target, [kiln], (sm) => sm.addHandler(kilnLit.read, neverAnswering), flow);
   return target;
 }
 /** Runs `scenario` and returns the first target the engine was told a dispatch of meanwhile. */
@@ -542,10 +560,7 @@ describe("recordSessions and replay", () => {
       .signals({ stir, follow })
       .variant("still", { initial: true })
       .variant("moving")
-      .variant("calm", {
-        async: true,
-        handlers: { settle: { on: "transition", args: () => ({}), outcomes: { settled: ok() } } },
-      })
+      .variant("calm", { async: true })
       .events({ stirred: (before, after) => (!stirWaits && before?.n === 0 && after?.n === 10 ? true : undefined) })
       .build();
     const wait = (s: { n: number }, by: number) =>
@@ -553,10 +568,13 @@ describe("recordSessions and replay", () => {
     defineFlow(pond.still, {
       signals: { stir: (s) => (stirWaits ? wait(s, 10) : { n: s.n + 10 }), follow: (s) => wait(s, 1) },
     });
+    const pondCalm = defineFlow(pond.calm, {
+      handlers: { settle: { on: "transition", args: () => ({}), outcomes: { settled: ok() } } },
+    });
     const ends: Array<string | null> = [];
     const pondOf = (flow: FlowConfig) => {
       const target = { pond: { n: 0 } };
-      applyFlow(target, [pond], (sm) => sm.addHandler(pond.calm.handlers.settle, neverAnswering), flow);
+      applyFlow(target, [pond], (sm) => sm.addHandler(pondCalm.settle, neverAnswering), flow);
       // the object's own reaction to a stir that committed at once
       listen(target, pond.events.stirred, () => {
         const reaction = async () => {
@@ -800,7 +818,7 @@ describe("recordSessions and replay", () => {
         [tray],
         (sm) =>
           sm.addHandler(
-            cup.hot.handlers.cool,
+            cupHot.cool,
             ({ key }, { answer }) =>
               new Promise((resolve) => answers.set(key, () => resolve(answer.cupCooled({ n: ++answered })))),
           ),
@@ -882,7 +900,7 @@ describe("recordSessions and replay", () => {
         [kiln],
         (sm) =>
           sm.addHandler(
-            kiln.lit.handlers.read,
+            kilnLit.read,
             (_args, { answer }) => new Promise((resolve) => (answerReading = () => resolve(answer.reading()))),
           ),
         flow,
@@ -933,27 +951,25 @@ describe("recordSessions and replay", () => {
   });
   it("marks a record unreplayable while one of the transitions a dispatch declared is pending, though the other ended", async () => {
     const run = defineSignal("run");
-    // Each names its outcome after itself: one flow's states declare an outcome name once.
-    const done = ok();
-    const workerOf = <N extends string, O extends Record<string, typeof done>>(name: N, outcomes: O) => {
+    const workerOf = <N extends string>(name: N) => {
       const worker = defineState<{ n: number }>()
         .name(name)
         .signals({ run })
         .variant("idle", { initial: true })
         .variant("running", { transitional: true })
-        .variant("done", {
-          async: true,
-          handlers: { work: { on: "transition", args: () => ({}), outcomes } },
-        })
+        .variant("done", { async: true })
         .variant("failed")
         .build();
       defineFlow(worker.idle, {
         signals: { run: (s) => StateResult.transition(worker.done(s), worker.running(s), worker.failed(s)) },
       });
-      return worker;
+      const workerDone = defineFlow(worker.done, {
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { done: ok() } } },
+      });
+      return { worker, workerDone };
     };
-    const fast = workerOf("fast", { fastDone: done });
-    const stuck = workerOf("stuck", { stuckDone: done });
+    const { worker: fast, workerDone: fastDone } = workerOf("fast");
+    const { worker: stuck, workerDone: stuckDone } = workerOf("stuck");
     const clock = new TestClock();
     using recording = recordSessions();
     const target = { fast: { n: 0 }, stuck: { n: 0 } };
@@ -961,8 +977,8 @@ describe("recordSessions and replay", () => {
       target,
       [fast, stuck],
       (sm) => {
-        sm.addHandler(fast.done.handlers.work, async (_args, { answer }) => answer.fastDone());
-        sm.addHandler(stuck.done.handlers.work, neverAnswering);
+        sm.addHandler(fastDone.work, async (_args, { answer }) => answer.done());
+        sm.addHandler(stuckDone.work, neverAnswering);
       },
       { timers: clock },
     );

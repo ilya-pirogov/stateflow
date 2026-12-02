@@ -2,20 +2,24 @@
  * The states check-outcomes.spec.ts hands to checkOutcomes, which its programs import too. They live outside the spec
  * because a program leaves spec files out.
  *
- * The gate has an entry handler and a background one with a timedOut; the yard holds a gate and declares no handler.
+ * The gate's open declares an entry handler and a background one with a timedOut; the yard holds a gate and declares no
+ * handler.
  */
-import { defineState, type InstanceOf, ok, rejected, timedOut } from "@state-flow/core";
+import { defineFlow, defineState, type InstanceOf, ok, rejected, timedOut } from "@state-flow/core";
 
-export const gate = defineState()
-  .name("gate")
-  .variant("shut", { initial: true })
-  .variant("open", {
-    handlers: {
-      lift: { on: "enter", args: () => ({}), outcomes: { lifted: ok(), stuck: rejected() } },
-      watch: { on: "background", args: () => ({}), outcomes: { seen: ok(), late: timedOut(100) } },
+export const gate = defineState().name("gate").variant("shut", { initial: true }).variant("open").build();
+
+export const gateOpen = defineFlow(gate.open, {
+  handlers: {
+    lift: { on: "enter", args: () => ({}), outcomes: { lifted: ok(), stuck: rejected() } },
+    watch: {
+      on: "background",
+      args: () => ({}),
+      // A background refusal needs a row, which says what it means for the gate: a late watch shuts it.
+      outcomes: { seen: ok(), late: timedOut(100).row((g) => gate.shut(g)) },
     },
-  })
-  .build();
+  },
+});
 
 export const yard = defineState<{ gate: InstanceOf<typeof gate> }>()
   .name("yard")

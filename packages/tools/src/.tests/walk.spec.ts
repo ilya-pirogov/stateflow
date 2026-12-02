@@ -7,7 +7,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type Infer,
   type InstanceOf,
   type Items,
@@ -434,12 +433,12 @@ const link = defineState<{ n: number }>()
   .signals({ go })
   .variant("down", { initial: true })
   .variant("connecting", { transitional: true })
-  .variant("up", {
-    async: true,
-    handlers: { connect: { on: "transition", args: () => ({}), outcomes: {} } },
-  })
+  .variant("up", { async: true })
   .build();
 defineFlow(link.down, { signals: { go: (l) => StateResult.transition(link.up(l), link.connecting(l), link.down(l)) } });
+const linkUp = defineFlow(link.up, {
+  handlers: { connect: { on: "transition", args: () => ({}), outcomes: {} } },
+});
 /** A subject of the link on its dummies, whose connect throws when `throws` and otherwise never answers. */
 function linkSubject(throws: boolean, stepTime: number): WalkSubject<{ link: Infer<typeof link> }> {
   return {
@@ -448,7 +447,7 @@ function linkSubject(throws: boolean, stepTime: number): WalkSubject<{ link: Inf
       applyFlow(target, [link], () => {}, flow);
       const world = dummies(target);
       if (throws) {
-        world.answer(link.up.handlers.connect, () => {
+        world.answer(linkUp.connect, () => {
           throw new Error("network down");
         });
       }
@@ -480,12 +479,12 @@ it("stands in for every declared handler of the objects it builds: no implementa
     .signals({ go })
     .variant("idle", { initial: true })
     .variant("waiting", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
-    })
+    .variant("done", { async: true })
     .build();
   defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  const jobDone = defineFlow(job.done, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok() } } },
+  });
   const world: string[] = [];
   const subject: WalkSubject<{ job: Infer<typeof job> }> = {
     build(flow) {
@@ -494,7 +493,7 @@ it("stands in for every declared handler of the objects it builds: no implementa
         target,
         [job],
         (sm) =>
-          sm.addHandler(job.done.handlers.work, async (_args, { answer }) => {
+          sm.addHandler(jobDone.work, async (_args, { answer }) => {
             world.push("work");
             return answer.did();
           }),
@@ -527,20 +526,25 @@ it("answers the handlers its subject scripts through dummies: a scripted answer 
     .signals({ go })
     .variant("idle", { initial: true })
     .variant("waiting", { transitional: true })
-    .variant("done", {
-      async: true,
-      handlers: { work: { on: "transition", args: () => ({}), outcomes: { did: ok<{ v: number }>() } } },
-    })
+    .variant("done", { async: true })
     .build();
   defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
-  defineFlow(job.done, { outcomes: { did: (s, { v }) => ({ ...s, n: v }) } });
+  const jobDone = defineFlow(job.done, {
+    handlers: {
+      work: {
+        on: "transition",
+        args: () => ({}),
+        outcomes: { did: ok<{ v: number }>().row((s, { v }) => ({ ...s, n: v })) },
+      },
+    },
+  });
   const subjectOf = (scripted: boolean): WalkSubject<{ job: Infer<typeof job> }> => ({
     build(flow) {
       const target = { job: { n: 0 } };
       applyFlow(target, [job], () => {}, flow);
       const stub = dummies(target);
       if (scripted) {
-        stub.answer(job.done.handlers.work, (_args, answer) => answer.did({ v: 7 }));
+        stub.answer(jobDone.work, (_args, answer) => answer.did({ v: 7 }));
       }
       return target;
     },
@@ -570,10 +574,7 @@ const task = defineState<{ why: string | null }>()
   .signals(taskSignals)
   .variant("idle", { initial: true })
   .variant("busy", { transitional: true })
-  .variant("done", {
-    async: true,
-    handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } } },
-  })
+  .variant("done", { async: true })
   .variant("failed")
   .build();
 defineFlow(task.idle, {
@@ -584,15 +585,18 @@ defineFlow(task.idle, {
     },
   },
 });
+const taskDone = defineFlow(task.done, {
+  handlers: { work: { on: "transition", args: () => ({}), outcomes: { refused: rejected("no") } } },
+});
 defineFlow(task.failed, {
-  outcomes: { [FAILURE]: (s, { data }) => ({ ...s, why: (data as { why: string }).why.toUpperCase() }) },
+  failure: (s, { data }) => ({ ...s, why: (data as { why: string }).why.toUpperCase() }),
 });
 it("sees a reducer that throws on a dummy's refusal, and a muted dispatch whose reducer throws", async () => {
   const subject: WalkSubject<{ task: Infer<typeof task> }> = {
     build(flow) {
       const target = { task: { why: null } };
       applyFlow(target, [task], () => {}, flow);
-      dummies(target).answer(task.done.handlers.work, (_args, answer) => answer.refused());
+      dummies(target).answer(taskDone.work, (_args, answer) => answer.refused());
       return target;
     },
     definitions: [task],
@@ -628,15 +632,7 @@ const lamp = defineState<{ volts: number; lumens: number; bulb: DisposableBox<ob
   .signals({ plug })
   .facts(lampFacts)
   .variant("off", { initial: true })
-  .variant("warming", {
-    handlers: {
-      warm: {
-        on: "background",
-        args: () => ({}),
-        outcomes: { lit: ok<{ lumens: number }>(), burnt: rejected(), cold: timedOut(1000), flicker: ok() },
-      },
-    },
-  })
+  .variant("warming")
   .variant("on")
   .variant("broken")
   .build();
@@ -646,11 +642,18 @@ defineFlow(lamp.off, {
 });
 defineFlow(lamp.warming, {
   facts: { fitted: (s, { fit }) => ({ ...s, bulb: fit.bulb }) },
-  outcomes: {
-    lit: (s, { lumens }) => lamp.on({ ...s, lumens }),
-    // The bulb is dropped, and the engine disposes what a state drops.
-    burnt: (s) => lamp.broken({ ...s, bulb: null }),
-    cold: (s) => lamp.off(s),
+  handlers: {
+    warm: {
+      on: "background",
+      args: () => ({}),
+      outcomes: {
+        lit: ok<{ lumens: number }>().row((s, { lumens }) => lamp.on({ ...s, lumens })),
+        // The bulb is dropped, and the engine disposes what a state drops.
+        burnt: rejected().row((s) => lamp.broken({ ...s, bulb: null })),
+        cold: timedOut(1000).row((s) => lamp.off(s)),
+        flicker: ok(),
+      },
+    },
   },
 });
 const lampSamples = {
@@ -730,13 +733,14 @@ it("tells apart a state where a call is open by its print, its open calls and it
 });
 
 it("answers a background outcome that only another state has a row for, and asks a sample for it", async () => {
-  // The heater's own variant has no row for hot; the alarm's row takes it, as a row takes another state's outcome.
+  // The heater's own declaration has no row for hot; the alarm takes it under takes, as a row takes another state's
+  // outcome.
   const start = defineSignal("start");
   const heater = defineState<{ n: number }>()
     .name("heater")
     .signals({ start })
     .variant("idle", { initial: true })
-    .variant("warming", { handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok() } } } })
+    .variant("warming")
     .build();
   const alarm = defineState<{ n: number }>()
     .name("alarm")
@@ -744,7 +748,10 @@ it("answers a background outcome that only another state has a row for, and asks
     .variant("ringing")
     .build();
   defineFlow(heater.idle, { signals: { start: (s) => heater.warming(s) } });
-  defineFlow(alarm.quiet, { outcomes: { hot: (s) => alarm.ringing(s) } });
+  const heaterWarming = defineFlow(heater.warming, {
+    handlers: { warm: { on: "background", args: () => ({}), outcomes: { hot: ok() } } },
+  });
+  defineFlow(alarm.quiet, { takes: [{ from: () => [heaterWarming.warm], rows: { hot: (s) => alarm.ringing(s) } }] });
   const subject: WalkSubject<{ heater: Infer<typeof heater>; alarm: Infer<typeof alarm> }> = {
     build(flow) {
       const target = { heater: { n: 0 }, alarm: { n: 0 } };
@@ -918,15 +925,12 @@ const deskSignals = { fit: defineSignal("fit"), unfit: defineSignal("unfit") };
 const bulb = defineState<{ flickered: boolean }>()
   .name("bulb")
   .facts({ flick: defineFact("flick") })
-  .variant("warming", {
-    initial: true,
-    handlers: { warm: { on: "background", args: () => ({}), outcomes: { lit: ok() } } },
-  })
+  .variant("warming", { initial: true })
   .variant("on")
   .build();
 defineFlow(bulb.warming, {
   facts: { flick: (b) => ({ ...b, flickered: true }) },
-  outcomes: { lit: (b) => bulb.on(b) },
+  handlers: { warm: { on: "background", args: () => ({}), outcomes: { lit: ok().row((b) => bulb.on(b)) } } },
 });
 const desk = defineState<{ bulb: InstanceOf<typeof bulb> | null }>()
   .name("desk")
@@ -986,13 +990,18 @@ it("moves by the answer of each state a prop may hold, when they share a backgro
   const loads = <N extends string>(name: N) => {
     const driver = defineState<{ label: string }>()
       .name(name)
-      .variant("loading", {
-        initial: true,
-        handlers: { fetch: { on: "background", args: () => ({}), outcomes: { loaded: ok<{ label: string }>() } } },
-      })
+      .variant("loading", { initial: true })
       .variant("ready")
       .build();
-    defineFlow(driver.loading, { outcomes: { loaded: (d, { label }) => driver.ready({ label }) } });
+    defineFlow(driver.loading, {
+      handlers: {
+        fetch: {
+          on: "background",
+          args: () => ({}),
+          outcomes: { loaded: ok<{ label: string }>().row((_d, { label }) => driver.ready({ label })) },
+        },
+      },
+    });
     return driver;
   };
   const webrtc = loads("webrtc");
@@ -1112,19 +1121,22 @@ const phone = defineState<{ line: number }>()
   .signals({ dial, hangUp })
   .variant("idle", { initial: true })
   .variant("dialing", { transitional: true })
-  .variant("connected", {
-    async: true,
-    handlers: {
-      call: { on: "transition", args: () => ({}), outcomes: { answered: ok<{ line: number }>(), busy: rejected() } },
-    },
-  })
+  .variant("connected", { async: true })
   .variant("hungUp")
   .build();
 defineFlow(phone.idle, {
   signals: { dial: (p) => StateResult.transition(phone.connected(p), phone.dialing(p), phone.hungUp(p)) },
 });
 defineFlow(phone.dialing, { signals: { hangUp: (p) => phone.idle(p) } });
-defineFlow(phone.connected, { outcomes: { answered: (p, { line }) => ({ ...p, line }) } });
+const phoneConnected = defineFlow(phone.connected, {
+  handlers: {
+    call: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: { answered: ok<{ line: number }>().row((p, { line }) => ({ ...p, line })), busy: rejected() },
+    },
+  },
+});
 const phoneSamples = { facts: {}, outcomes: { answered: { line: 7 }, busy: undefined } };
 /**
  * A subject of the phone: with no stand-in of its own ("none"), on its dummies ("dummies"), or on dummies that script
@@ -1141,7 +1153,7 @@ function phoneSubject(
       if (world !== "none") {
         const stub = dummies(target);
         if (world === "scripted") {
-          stub.answer(phone.connected.handlers.call, (_args, answer) => answer.answered({ line: 3 }));
+          stub.answer(phoneConnected.call, (_args, answer) => answer.answered({ line: 3 }));
         }
       }
       return target;
@@ -1251,21 +1263,25 @@ it("on dummies, sees an enter handler's scripted data in the state and moves by 
     .name("oven")
     .signals({ start })
     .variant("off", { initial: true })
-    .variant("baking", {
-      handlers: {
-        light: { on: "enter", args: () => ({}), outcomes: { lit: ok<{ watts: number }>() } },
-        bake: { on: "background", args: () => ({}), outcomes: { baked: ok() } },
-      },
-    })
+    .variant("baking")
     .variant("done")
     .build();
   defineFlow(oven.off, { signals: { start: (o) => oven.baking(o) } });
-  defineFlow(oven.baking, { outcomes: { lit: (o, { watts }) => ({ ...o, watts }), baked: (o) => oven.done(o) } });
+  const ovenBaking = defineFlow(oven.baking, {
+    handlers: {
+      light: {
+        on: "enter",
+        args: () => ({}),
+        outcomes: { lit: ok<{ watts: number }>().row((o, { watts }) => ({ ...o, watts })) },
+      },
+      bake: { on: "background", args: () => ({}), outcomes: { baked: ok().row((o) => oven.done(o)) } },
+    },
+  });
   const subject: WalkSubject<{ oven: Infer<typeof oven> }> = {
     build(flow) {
       const target = { oven: { watts: 0 } };
       applyFlow(target, [oven], () => {}, flow);
-      dummies(target).answer(oven.baking.handlers.light, (_args, answer) => answer.lit({ watts: 900 }));
+      dummies(target).answer(ovenBaking.light, (_args, answer) => answer.lit({ watts: 900 }));
       return target;
     },
     definitions: [oven],
@@ -1309,9 +1325,10 @@ it("answers at once a transition handler that declares no outcome, as before: th
     .signals({ go })
     .variant("idle", { initial: true })
     .variant("waiting", { transitional: true })
-    .variant("done", { async: true, handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } } })
+    .variant("done", { async: true })
     .build();
   defineFlow(job.idle, { signals: { go: (s) => StateResult.transition(job.done(s), job.waiting(s), job.idle(s)) } });
+  defineFlow(job.done, { handlers: { work: { on: "transition", args: () => ({}), outcomes: {} } } });
   const subject: WalkSubject<{ job: Infer<typeof job> }> = {
     build(flow) {
       const target = { job: { n: 0 } };
