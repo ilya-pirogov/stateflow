@@ -1170,14 +1170,13 @@ function listStates(states: readonly StateDefinition<any, never, any, any>[]): A
     async: boolean;
     signals: string[];
     facts: string[];
-    outcomeRows: string[];
     handlers: Array<{
       name: string;
       id: string;
       on: string;
-      outcomes: Array<{ name: string; kind: string; timeoutMs?: number; row?: boolean }>;
+      outcomes: Array<{ name: string; kind: string; timeoutMs?: number; row: boolean }>;
     }>;
-    takes?: Array<{ handler: string; outcomes: string[] }>;
+    takes: Array<{ handler: string; outcomes: string[] }>;
   }>;
 }>
 
@@ -1202,9 +1201,8 @@ kinds and `row`, whether the outcome carries a row, a timedOut's with its deadli
 rows by the groups of `defineFlow`:
 
 - `signals` and `facts`: the messages it has a row for, in the order given to `defineFlow`.
-- `takes`, listed when its `takes` has an entry: one per ref an entry's `from` returns, the handler's id with the
-  outcomes the entry takes.
-- `outcomeRows` is empty, and every outcome has `row`, for a variant whose handlers its `defineFlow` declares.
+- `takes`: one per ref an entry of its `takes` lists, the handler's id with the outcomes the entry takes; empty when
+  it takes none.
 
 None is listed before `defineFlow`, and none mapped to `undefined` there. Transitions are not listed: one exists only
 as what a row returns.
@@ -1243,11 +1241,11 @@ applyFlow(speaker, [audio], (sm) => {
 listStates([audio]);
 // [{ name: "audio", signals: ["mute", "unmute"], facts: [], holds: {}, events: [], variants: [
 //   { name: "unmuted", initial: true, transitional: false, async: false, signals: ["mute"], facts: [],
-//     outcomeRows: [], handlers: [] },
+//     handlers: [], takes: [] },
 //   { name: "muted", initial: false, transitional: false, async: false, signals: ["unmute"], facts: [],
-//     outcomeRows: [], handlers: [
+//     handlers: [
 //       { name: "silence", id: "audio.muted.silence", on: "enter",
-//         outcomes: [{ name: "silenced", kind: "ok", row: false }] }] }] }]
+//         outcomes: [{ name: "silenced", kind: "ok", row: false }] }], takes: [] }] }]
 listHandlers(speaker);
 // [{ variant: "audio.muted", kind: "enter", name: "silence", set: "implementation" }]
 ```
@@ -2030,8 +2028,7 @@ A product that emits declarations writes out the inferred type of each state and
 more of the package's types: `HandlerRef` (each ref a flow returns, with its declaration and no row), `OutcomeSpec`,
 `TimedOutSpec` and `PassedByCaller` (what `ok`, `ignored`, `rejected`, `timedOut` and `passedByCaller` return),
 `CallOf` (in `StateResult<CallOf<...>>`, what an exported function that asks for a call returns), `KeyContext` and
-`EventContext` (the second argument of an update or background handler's
-`args` and the third of an event's builder), `NoHandlers` (the type of each variant's handlers in a state's type),
+`EventContext` (the second argument of an update or background handler's `args` and the third of an event's builder),
 `InstanceBase` (the part of a `StateInstance` that is not its props) and `InVariant` (what `isIn` adds to the type it
 narrows). A type computed from an instance's members, as a spread's is, has the key `VARIANT` written out: a file
 that exports one imports `VARIANT`.

@@ -49,7 +49,7 @@ export interface Message<K extends "signal" | "fact" = "signal" | "fact"> extend
 
 /**
  * A background handler's answer as the engine sends it, through its queues, its taps and its log: a message of kind
- * outcome, named `<handler id>:<outcome>` (see `handlers` in the options of a variant).
+ * outcome, named `<handler id>:<outcome>` (see BackgroundSpec in outcomes.ts).
  */
 export interface OutcomeMessage extends Signal {
   readonly [MESSAGE_KIND]: "outcome";

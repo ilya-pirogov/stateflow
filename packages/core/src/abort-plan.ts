@@ -23,8 +23,8 @@ export function abortAfterEndsFace(meta: StateFlowMeta, face: Face, aborted: rea
 /**
  * The face the failed step of a dispatch on `committed` commits: `failedFace` unchanged when nothing is aborted.
  * Otherwise each transition of `aborted` goes to its failed state where `failedFace` would leave its node in a
- * transitional variant. `movedAbortedToFailed` says whether one did; failPath (failed-step.ts) then gives FAILURE's
- * data the kind "aborted".
+ * transitional variant. `movedAbortedToFailed` says whether one did; failPath (failed-step.ts) then gives the
+ * failure's data the kind "aborted".
  *
  * The plan checks this face against the DisposableBox rules. Its check on asynchronous variants reads the failedFace
  * instead (findAsynchronousEntryError in plan.ts), which is enough:

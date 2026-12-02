@@ -45,15 +45,14 @@ import { checkHandlersSet } from "./stand-ins";
 import {
   type AnyDefinition,
   type ArrayToRecord,
-  declaredOutcomeNames,
-  flowsDeclaringHandlers,
+  defineFlowCalls,
   getInitialState,
   getName,
   isStateDef,
   type StateDefinition,
   takenRowsOf,
 } from "./state";
-import { DEF, HOLDS, VARIANT } from "./symbols";
+import { DEF, VARIANT } from "./symbols";
 import { endPendingAtDispose } from "./transition-end";
 import { runPlan } from "./transition-start";
 import { declaredTree, findAsynchronousEntry, findTransitional, pathName, topLevel } from "./tree";
@@ -79,11 +78,9 @@ import { StateFlowError, TransitionAborted } from "./utils";
  *     temp state of a declared transition.
  *   - SF012: an initial instance that FlowConfig.start did not give, or a nested state it holds, is in an asynchronous
  *     variant, which a node enters only as the next state of a declared transition.
- *   - SF014: two definitions declare outcomes of one name, and no `.holds()` entry lists both. They are the definitions
- *     of the initial instances and those their `.holds()` declare, at any depth (see claimOutcomeNames). It is checked
- *     once every state passed the checks above, since an entry of any of them may list the pair.
- *   - SF105: a variant of those definitions takes one handler's outcome twice under `takes` (see takenRowsOf in
- *     state.ts). What a `from` of `takes` throws is thrown here too.
+ *   - SF105: a variant of the definitions of the initial instances, or of those their `.holds()` declare at any depth,
+ *     takes one handler's outcome twice under `takes` (see takenRowsOf in state.ts). What a `from` of `takes` throws is
+ *     thrown here too.
  *
  * @example
  * ```ts
@@ -93,9 +90,10 @@ import { StateFlowError, TransitionAborted } from "./utils";
  *   video: { playing: false }
  * };
  *
+ * // audioMuted and videoPlaying are what the defineFlow calls of audio.muted and video.playing returned.
  * applyFlow(mediaController, [audioState, videoState], (sm) => {
- *   sm.addHandler(audioState.muted.handlers.muteEl, muteEl);
- *   sm.addHandler(videoState.playing.handlers.pauseEl, pauseEl);
+ *   sm.addHandler(audioMuted.muteEl, muteEl);
+ *   sm.addHandler(videoPlaying.pauseEl, pauseEl);
  * });
  * ```
  */
@@ -141,11 +139,9 @@ export function applyFlow<TStates extends Array<object>>(
     roots.push(initial[VARIANT][DEF]);
     Object.defineProperty(target, name, { value: initial });
   }
-  const held = declaredTree(roots);
-  claimOutcomeNames(held);
   // A definition's own enumerable values are its variants. Each variant's defineFlow has run by now, unless it runs
   // later: a `from` that throws and two rows of one handler's outcome surface here.
-  for (const def of held) {
+  for (const def of declaredTree(roots)) {
     for (const variant of Object.values(def)) {
       takenRowsOf(variant);
     }
@@ -186,34 +182,6 @@ export function applyFlow<TStates extends Array<object>>(
   // The initial states are read through the meta, so only once it is registered.
   meta.statesAtLastDelivery = prepareSnapshot(target, meta);
   initializer(stateManager(implementations));
-}
-
-/**
- * Refuses an outcome's name that two of `defs`, the definitions a flow can hold (see declaredTree), declare, unless one
- * `.holds()` entry of the flow lists both.
- * - A state that has a row of the name and does not declare it takes the outcome, whichever declaring state answered.
- * - The states one prop may hold are kinds of one thing, so their sharing a name is meant. Any other pair is a clash of
- *   names between unrelated states.
- * - Nodes of the declaring states take none of each other's outcomes of the name (takeOutcome in reducers.ts).
- *
- * @throws StateFlowError SF014, naming the first pair of declaring states that no entry lists together
- */
-function claimOutcomeNames(defs: ReadonlySet<AnyDefinition>): void {
-  const lists = [...defs].flatMap((def) => Object.values(def[HOLDS]).map((held) => held()));
-  const declaring = new Map<string, AnyDefinition[]>();
-  for (const def of defs) {
-    for (const name of declaredOutcomeNames(def)) {
-      const others = declaring.get(name) ?? [];
-      const unlisted = others.find((other) => !lists.some((list) => list.includes(other) && list.includes(def)));
-      if (unlisted !== undefined) {
-        throw new StateFlowError(
-          "SF014",
-          `${String(unlisted)} and ${String(def)} both declare an outcome named ${name}; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together`,
-        );
-      }
-      declaring.set(name, [...others, def]);
-    }
-  }
 }
 
 /**
@@ -501,7 +469,7 @@ function dispatchNow(
   const run = newRun(target, meta, signal, options, lockId);
   const committed = prepareSnapshot(target, meta);
   // An imported `let` is live: this reads the count as it is now.
-  if (meta.handlersVerifiedAt !== flowsDeclaringHandlers) {
+  if (meta.handlersVerifiedAt !== defineFlowCalls) {
     checkHandlersSet(target, meta);
   }
   const reduction = reduce(meta.states, committed, signal, meta.reducers, meta.byValue);

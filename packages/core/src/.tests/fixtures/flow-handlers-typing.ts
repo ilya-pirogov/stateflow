@@ -108,6 +108,13 @@ defineFlow(lamp.on, {
   },
 });
 
+defineFlow(lamp.warming, {
+  handlers: {
+    // a transition outcome's row is typed by its variant: the lamp has no prop watts
+    heat: { on: "transition", args: () => ({}), outcomes: { w: ok<{ w: 1 }>().row((l) => ({ level: l.watts })) } }, // EXPECT ERROR
+  },
+});
+
 defineFlow(lamp.on, {
   handlers: {
     // a transition handler only on an asynchronous variant; on is not

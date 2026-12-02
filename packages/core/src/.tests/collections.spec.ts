@@ -302,7 +302,7 @@ describe("Items", () => {
 
       expect(r.kind).toBe(ResultKind.Error);
       expect(r.error?.message).toBe(
-        "board.tags[a]: the row FAILURE of tag.off returned tag.off(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
+        "board.tags[a]: the row failure of tag.off returned tag.off(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
       );
       expect(String(target.board.tags.get("a"))).toBe("tag.off(id=a n=0)");
     });

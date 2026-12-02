@@ -245,31 +245,17 @@ describe("nested states declared", () => {
     expect(entries[0].stateChanges.map((change) => change.stateName)).toEqual(["pair", "pair.first", "pair.second"]);
   });
 
-  /** An enter handler that declares the outcome loaded, which carries `D`. */
-  const loading = <D extends object>() =>
-    ({ load: { on: "enter", args: () => ({}), outcomes: { loaded: ok<D>() } } }) as const;
-
-  it("applyFlow claims the outcome names of a definition only .holds() names, even while its prop is null: a clash throws SF014", () => {
-    const book = defineState<{ title: string }>()
-      .name("book")
-      .variant("open", { initial: true, handlers: loading<{ title: string }>() })
-      .build();
-    const shelf = defineState<{ book: InstanceOf<typeof book> | null }>()
-      .name("shelf")
-      .holds({ book })
-      .variant("on", { initial: true })
-      .build();
-    const driver = defineState<{ url: string }>()
-      .name("driver")
-      .variant("idle", { initial: true, handlers: loading<{ url: string }>() })
-      .build();
-
-    expect(() => applyFlow({ shelf: { book: null }, driver: { url: "" } }, [shelf, driver], () => {})).toThrow(
-      "book and driver both declare an outcome named loaded",
-    );
-  });
-
   it("a state that holds Items of itself names itself by a function: its tree builds, passes the check, and applyFlow's walk of its declared tree ends", () => {
+    const driver = defineState<{ url: string }>().name("driver").variant("idle", { initial: true }).build();
+    const driverIdle = defineFlow(driver.idle, {
+      handlers: {
+        load: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { loaded: ok<{ url: string }>().row((_d, { url }) => ({ url })) },
+        },
+      },
+    });
     // A definition whose props name it cannot be inferred from its own initializer, so its type is written out.
     interface Folder {
       folders: Items<FolderDefinition, number>;
@@ -279,15 +265,20 @@ describe("nested states declared", () => {
       .name("folder")
       .signals({ promote })
       .holds({ folders: () => folder })
-      .variant("waiting", { initial: true, handlers: loading<Folder>() })
+      .variant("waiting", { initial: true })
       .variant("active")
       .build();
-    defineFlow(folder.waiting, { signals: { promote: (f) => folder.active(f) }, outcomes: { loaded: (f) => f } });
-    defineFlow(folder.active, {});
-    const driver = defineState<{ url: string }>()
-      .name("driver")
-      .variant("idle", { initial: true, handlers: loading<{ url: string }>() })
-      .build();
+    defineFlow(folder.waiting, {
+      signals: { promote: (f) => folder.active(f) },
+      handlers: { load: { on: "enter", args: () => ({}), outcomes: { loaded: ok<Folder>().row((f) => f) } } },
+    });
+    // applyFlow calls each `from` of the variants of the declared tree it walks.
+    let walked = 0;
+    const from = () => {
+      walked += 1;
+      return [driverIdle.load] as const;
+    };
+    defineFlow(folder.active, { takes: [{ from, rows: { loaded: (f) => f } }] });
     const leaf = folder.waiting({ folders: folder.items<number>() });
     const target = {
       folder: {
@@ -295,16 +286,12 @@ describe("nested states declared", () => {
       },
     };
     applyFlow(target, [folder], () => {});
-    // addHandler types an implementation by the handlers a definition's type names, and the folder's type, written
-    // out, names none; so a stand-in answers for its declared handler.
+    // The walk reached folder.active, and returned.
+    expect(walked).toBe(1);
     using _standIns = replaceHandlers(target, () => () => noOutcome);
 
     expect(dispatch(target, promote()).kind).toBe(ResultKind.OK);
     expect(String(stateVar(target.folder.folders.get(1)?.folders.get(2)))).toBe("folder.active");
-    // The clash with the folder's outcome shows that applyFlow walked the folder's declared tree, and returned.
-    expect(() =>
-      applyFlow({ folder: { folders: folder.items<number>() }, driver: { url: "" } }, [folder, driver], () => {}),
-    ).toThrow("folder and driver both declare an outcome named loaded");
   });
 
   it("a function in .holds() is called only for a prop that holds a nested state: a holder built before the state it returns exists may hold null there", () => {
@@ -671,39 +658,7 @@ describe("nested states declared", () => {
       expect(entries.at(-1)?.stateChanges.map((change) => change.stateName)).toEqual(["player", "player.driver"]);
     });
 
-    it("listed states may declare outcomes of one name; a third that declares it and is listed with only one of them is refused (SF014), as are two that no entry lists together", () => {
-      const loads = <N extends string>(name: N) =>
-        defineState<{ n: number }>()
-          .name(name)
-          .variant("loading", {
-            initial: true,
-            handlers: { fetch: { on: "background", args: () => ({}), outcomes: { loaded: ok() } } },
-          })
-          .build();
-      const a = loads("a");
-      const b = loads("b");
-      const c = loads("c");
-      type Held = InstanceOf<typeof a> | InstanceOf<typeof b> | InstanceOf<typeof c> | null;
-      const holder = (lists: Readonly<Record<"first" | "second", readonly (typeof a | typeof b | typeof c)[]>>) =>
-        defineState<{ first: Held; second: Held }>()
-          .name("holder")
-          .holds(lists)
-          .variant("on", { initial: true })
-          .build();
-      const target = () => ({ holder: { first: null, second: null }, other: { n: 0 } });
-
-      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b] })], () => {})).not.toThrow();
-      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b, c] })], () => {})).toThrow(
-        "a and c both declare an outcome named loaded; every state with a row of that name takes it, so one state of a " +
-          `flow declares it, or several that one .holds() entry lists together${suffix("SF014")}`,
-      );
-      const other = loads("other");
-      expect(() => applyFlow(target(), [holder({ first: [a, b], second: [b] }), other], () => {})).toThrow(
-        "a and other both declare an outcome named loaded",
-      );
-    });
-
-    it("whichever listed state answers, a state that does not declare the name takes it by its one row, with that answer's data", async () => {
+    it("whichever listed state answers, a row under takes that names both listed states' handlers takes it, with that answer's data", async () => {
       const drivers = defineDrivers();
       const player = definePlayer(drivers);
       const quality = defineState<{ label: string }>().name("quality").variant("shown", { initial: true }).build();

@@ -16,8 +16,6 @@
  */
 
 import {
-  type ArgsOf,
-  type CallSpec,
   delegatesOf,
   type HandlerRef,
   type HandlerSpec,
@@ -76,8 +74,8 @@ export interface DeclaredTransition {
 
 /** @internal What a row's StateResult.call asks for. */
 export interface AskedCall {
-  /** The call handler to run: its name among the handlers of the row's variant, or its ref. */
-  handler: string | HandlerRef;
+  /** The call handler to run: its name among the handlers of the row's variant. */
+  handler: string;
   /** Its arguments, as the row passed them. */
   args: object;
 }
@@ -94,9 +92,9 @@ export interface Decision {
   call?: AskedCall;
 }
 
-/** @internal An ok outcome's data, which folds by its variant's row of the outcome's name. */
+/** @internal An ok outcome's data, which folds by the row its declaration carries. */
 interface NamedData {
-  /** The outcome's name: the name of the rows that fold it. */
+  /** The outcome's name, which finds its declaration. */
   name: string;
   /** The data the row folds. */
   data: unknown;
@@ -478,8 +476,8 @@ export abstract class Result {
 declare const CALL: unique symbol;
 
 /**
- * The call a row asks for (see {@link StateResult.call}): the call handler `N`, its name or its ref, `A`, the
- * arguments it passes, and `K`, their names, always derived from `A` and never passed. Type-only. Bare `CallOf` (its
+ * The call a row asks for (see {@link StateResult.call}): the call handler `N`, by its name, `A`, the arguments it
+ * passes, and `K`, their names, always derived from `A` and never passed. Type-only. Bare `CallOf` (its
  * defaults) is any call.
  * - `K` holds the names of every member when `A` is a union (the conditional distributes over it; `keyof` of a union
  *   gives only the names its members share). An object type admits more properties than it names, so a call that
@@ -489,7 +487,7 @@ declare const CALL: unique symbol;
  *   fewer (an optional argument left out). A member computed from `A` makes TypeScript require `A` to fit both ways.
  */
 export interface CallOf<
-  N extends string | HandlerRef = string | HandlerRef,
+  N extends string = string,
   A extends object = any,
   K extends PropertyKey = A extends unknown ? keyof A : never,
 > {
@@ -546,10 +544,10 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * - without `failed`, the node stays as it was and nothing of the step commits.
    *
    * @param next - The instance the node takes.
-   * @param failed - An instance of next's state, checked when the row returns. Its variant's FAILURE row, if any, takes
-   *   the refusal into its props (see defineFlow). It may be next itself, or hold the instances next holds. The failed
-   *   step calls the handlers of its diff from the instances before the signal. So an enter, update or exit handler
-   *   the refused step ran may run again on the same instance in one dispatch.
+   * @param failed - An instance of next's state, checked when the row returns. Its variant's `failure` row, if any,
+   *   takes the refusal into its props (see defineFlow). It may be next itself, or hold the instances next holds. The
+   *   failed step calls the handlers of its diff from the instances before the signal. So an enter, update or exit
+   *   handler the refused step ran may run again on the same instance in one dispatch.
    * @throws StateFlowError when `next` is not a state instance (a row answers with props by returning them bare), or
    *   `failed` is not an instance of next's state. Inside a row the throw becomes an Error result. A `next` of a state
    *   other than the row's own is an Error when the row returns.
@@ -559,7 +557,7 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * // When an enter handler of lamp.on refuses or throws, the lamp goes to broken.
    * defineFlow(lamp.off, { signals: { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) } });
    * // broken takes the refusal's reason into its props.
-   * defineFlow(lamp.broken, { outcomes: { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) } });
+   * defineFlow(lamp.broken, { failure: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
    * ```
    */
   // `any` in every slot: a concrete instance is not assignable to `StateInstance` with its defaults, because
@@ -590,9 +588,9 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * @param temp - The instance the node holds while the work runs. Its own instance (`def(ctx)` for a top-level
    *   state) keeps it as it is, so the temp step changes nothing there.
    * @param failed - An instance of next's state, checked when the row returns. The node takes it when the work
-   *   refuses, fails or outlasts its timeout, or when the end step is refused. Its variant's FAILURE row, if any, takes
-   *   the failure into its props (see defineFlow). It may hold temp's and next's instances. As for ok's `failed`, the
-   *   step into it may run again an enter or update handler that the refused temp step or end step ran.
+   *   refuses, fails or outlasts its timeout, or when the end step is refused. Its variant's `failure` row, if any,
+   *   takes the failure into its props (see defineFlow). It may hold temp's and next's instances. As for ok's
+   *   `failed`, the step into it may run again an enter or update handler that the refused temp step or end step ran.
    * @param options - `timeoutMs`, default 500.
    * @throws StateFlowError when:
    *   - next, temp or failed is not a state instance (a row answers with props by returning them bare);
@@ -655,8 +653,8 @@ export class StateResult<TCall extends CallOf = never> extends Result {
   }
 
   /**
-   * The node stays as it is, and the call handler `handler` of the row's own variant (see {@link CallSpec}), named or
-   * by its ref, runs in the step with `args`.
+   * The node stays as it is, and the call handler named `handler` of the row's own variant (see CallSpec in
+   * outcomes.ts) runs in the step with `args`.
    * - The name and the arguments are checked where the row's return type is, against the calls of the row's variant.
    * - It runs after the step's enter handlers, with the step's AbortSignal, in the order the rows answered.
    * - Its outcome is recorded and logged, and folds nowhere: a call's outcomes carry no data.
@@ -669,15 +667,11 @@ export class StateResult<TCall extends CallOf = never> extends Result {
    * ```ts
    * // sendPing is a call handler of the row's own variant
    * keepaliveDue: (s) => StateResult.call("sendPing", { ws: s.ws }),
-   * // the same call by its ref
-   * keepaliveDue: (s) => StateResult.call(socket.live.handlers.sendPing, { ws: s.ws }),
    * ```
    */
-  static call<R extends HandlerRef<string, CallSpec>>(handler: R, args: ArgsOf<R>): StateResult<CallOf<R, ArgsOf<R>>>;
-  // `const`: nothing at a call by name says what the handler declares, so the arguments keep the types they are written
-  // with ("low", not string), and the row's return type holds them to the declaration (ReadonlyDeep in rows.ts).
-  static call<N extends string, const A extends object>(handler: N, args: A): StateResult<CallOf<N, A>>;
-  static call(handler: string | HandlerRef, args: object): StateResult<CallOf> {
+  // `const`: nothing at the call says what the handler declares, so the arguments keep the types they are written with
+  // ("low", not string), and the row's return type holds them to the declaration (ReadonlyDeep in rows.ts).
+  static call<N extends string, const A extends object>(handler: N, args: A): StateResult<CallOf<N, A>> {
     return new StateResult(ResultKind.OK, "", null, { handler, args });
   }
 
@@ -708,7 +702,7 @@ const KIND_OF_OUTCOME = { ok: ResultKind.OK, ignored: ResultKind.Ignored, reject
  * the handler's place.
  */
 export class HandlerResult extends Result {
-  // The row name and data of an ok outcome with data, which folds; null for any other.
+  // The name and data of an ok outcome with data, which folds; null for any other.
   readonly #named: NamedData | null;
 
   // The commit delegates, in the order they run (see DelegatingOutcome.onCommit).
@@ -731,10 +725,10 @@ export class HandlerResult extends Result {
   /**
    * @internal The HandlerResult a step takes for `outcome`, an outcome of an exit, update, enter, call, commit or
    * transition handler.
-   * - An ok outcome with data folds by its variant's row of the outcome's name. Other states' rows of that name take
-   *   it.
+   * - An ok outcome with data folds by the row its declaration carries. Other states' rows under `takes` that name the
+   *   handler take it.
    * - A rejected outcome carries its data as the refusal's `data`, and its name as `outcomeName`. The failed step's
-   *   FAILURE row gets both.
+   *   `failure` row gets both.
    */
   static of(outcome: Outcome): HandlerResult {
     const { kind, name, data, reason } = outcome;
@@ -753,7 +747,7 @@ export class HandlerResult extends Result {
     return new HandlerResult(ResultKind.OK, "", null, [], undefined, undefined);
   }
 
-  /** @internal The row name and data of an ok outcome with data, read by the engine; null for any other. */
+  /** @internal The name and data of an ok outcome with data, read by the engine; null for any other. */
   get named(): NamedData | null {
     return this.#named;
   }

@@ -1,11 +1,10 @@
 /**
  * Declared handlers and their outcomes; examples/microphone shows both sides.
- * - A variant's handlers are declared by name, in its defineFlow (see `handlers` in Rows, rows.ts) or in the options
- *   of the variant: when each runs, how its arguments are built, and the outcomes it may answer, each a kind with the
- *   type of the data it carries and, in defineFlow, its row.
- * - Code names a declared handler by its {@link HandlerRef}: what defineFlow returns under its name, or
- *   `state.variant.handlers.<name>`. applyFlow's setup registers its implementation by that ref (see
- *   StateManager.addHandler).
+ * - A variant's handlers are declared by name, in its defineFlow (see `handlers` in Rows, rows.ts): when each runs, how
+ *   its arguments are built, and the outcomes it may answer, each a kind with the type of the data it carries and its
+ *   row.
+ * - Code names a declared handler by its {@link HandlerRef}: what defineFlow returns under its name. applyFlow's setup
+ *   registers its implementation by that ref (see StateManager.addHandler).
  * - The implementation answers through one factory per declared outcome (see {@link Answers}).
  *
  * Its words, defined at the top of index.ts: a target, a state, a variant, an instance, a node, a snapshot, a row,
@@ -162,14 +161,14 @@ export function timedOut(ms: number): TimedOutSpec {
  * An enter handler. The engine runs it in runMoment (step.ts).
  * - It runs inside a step that enters the variant at a node, before the commit.
  * - Its builder gets the instance entered and a row's ctx on the snapshot the step prepared.
- * - An ok outcome with data folds into the node through the variant's row of its name (see defineFlow). Every other
- *   state with a row of that name takes it in the same step.
- * - A rejected outcome refuses the step. The failed step's FAILURE row gets its name and its data (see FailureData).
+ * - An ok outcome with data folds into the node through the row its declaration carries (see defineFlow). Every other
+ *   state whose `takes` names the handler with a row of that outcome takes it in the same step.
+ * - A rejected outcome refuses the step. The failed step's `failure` row gets its name and its data (see FailureData).
  * - An ignored outcome, or an ok one without data, changes nothing.
  */
-interface EnterSpec<TProps = any, TDefs = any> {
+interface EnterSpec {
   readonly on: "enter";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: any, ctx: ReducerContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
 }
 
@@ -187,9 +186,9 @@ interface EnterSpec<TProps = any, TDefs = any> {
  * - A handler whose builder reads what its own row writes runs again after the fold: keep that out of the arguments
  *   (see runStep in step.ts).
  */
-export interface UpdateSpec<TProps = any> {
+export interface UpdateSpec {
   readonly on: "update";
-  readonly args: (state: TProps, ctx: KeyContext) => object;
+  readonly args: (state: any, ctx: KeyContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
 }
 
@@ -197,13 +196,13 @@ export interface UpdateSpec<TProps = any> {
  * An exit handler. The engine runs it in runMoment (step.ts).
  * - It runs inside a step that leaves the variant at a node, before the commit.
  * - Its builder gets the instance left and a row's ctx.
- * - A rejected outcome refuses the step. The failed step's FAILURE row gets its name and its data.
+ * - A rejected outcome refuses the step. The failed step's `failure` row gets its name and its data.
  * - An ok outcome carries no data: the node keeps no instance of the variant to fold it into.
  * - It gets no signal: it only releases, so a step that does not commit leaves it nothing to undo.
  */
-interface ExitSpec<TProps = any, TDefs = any> {
+interface ExitSpec {
   readonly on: "exit";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: any, ctx: ReducerContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<Plain | OutcomeSpec<"rejected">>>>;
 }
 
@@ -214,9 +213,9 @@ interface ExitSpec<TProps = any, TDefs = any> {
  * - It cannot refuse: it answers ok or ignored, without data. Its outcome is only logged.
  * - A throw is logged as its Error. A promise it returns is not awaited; its rejection goes to console.error.
  */
-interface CommitSpec<TProps = any, TDefs = any> {
+interface CommitSpec {
   readonly on: "commit";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: any, ctx: ReducerContext) => object;
   readonly outcomes: Readonly<Record<string, Plain>>;
 }
 
@@ -227,16 +226,16 @@ interface CommitSpec<TProps = any, TDefs = any> {
  * - Its builder gets the instance and a row's ctx on the snapshot the end prepared.
  * - It gets the transition's AbortSignal. The signal aborts when the work's outcome will not commit, with a
  *   TransitionAborted whose kind says why.
- * - An ok outcome with data folds into the node at the transition's end, through the variant's row of its name. Every
- *   other state with a row of that name takes it in the end step.
- * - A rejected outcome, a throw or a rejection ends the transition in its failed state. Its FAILURE row gets the
+ * - An ok outcome with data folds into the node at the transition's end, through the row its declaration carries.
+ *   Every other state whose `takes` names the handler with a row of that outcome takes it in the end step.
+ * - A rejected outcome, a throw or a rejection ends the transition in its failed state. Its `failure` row gets the
  *   outcome's name and its data.
  * - Once the signal aborted, the engine drops whatever the handler answers or throws, and disposes a DisposableBox its
  *   outcome carries.
  */
-interface TransitionSpec<TProps = any, TDefs = any> {
+interface TransitionSpec {
   readonly on: "transition";
-  readonly args: (state: TProps, ctx: ReducerContext<TDefs>) => object;
+  readonly args: (state: any, ctx: ReducerContext) => object;
   readonly outcomes: Readonly<Record<string, NotTimedOut<OutcomeSpec>>>;
 }
 
@@ -249,8 +248,9 @@ interface TransitionSpec<TProps = any, TDefs = any> {
  * - While it runs, a step giving the node another instance of the variant restarts it when its arguments changed,
  *   compared as an update handler's (see {@link UpdateSpec}).
  * - Its builder gets the node alone: its instance and its key (see KeyContext).
- * - Its answer, at once or by a promise, is a step of its own, decided by the rows of the outcome's name (see
- *   defineFlow). The `done()` of the send that started it waits for that step.
+ * - Its answer, at once or by a promise, is a step of its own, decided by the row the outcome's declaration carries
+ *   and the rows under `takes` that name the handler (see defineFlow). The `done()` of the send that started it waits
+ *   for that step.
  * - A throw of it or of its builder, or a rejection, is recorded as its `error` (see OutcomeRecord) and changes
  *   nothing.
  * - Its signal aborts, with a TransitionAborted whose kind says why, on leaving the variant, a restart, disposeFlow,
@@ -259,9 +259,9 @@ interface TransitionSpec<TProps = any, TDefs = any> {
  *   background.ts).
  * - The DisposableBoxes of an answer that no committed state holds afterwards are disposed.
  */
-export interface BackgroundSpec<TProps = any> {
+export interface BackgroundSpec {
   readonly on: "background";
-  readonly args: (state: TProps, ctx: KeyContext) => object;
+  readonly args: (state: any, ctx: KeyContext) => object;
   readonly outcomes: Readonly<Record<string, OutcomeSpec>>;
 }
 
@@ -294,8 +294,7 @@ export function passedByCaller<A extends object>(): PassedByCaller<A> {
 }
 
 /**
- * A call: a handler that a row asks for instead of a change, by answering `StateResult.call(name, args)` (or `ref` in
- * place of `name`). The engine
+ * A call: a handler that a row asks for instead of a change, by answering `StateResult.call(name, args)`. The engine
  * runs it in runMoment (step.ts).
  * - It runs only in that row's step, after its enter handlers (see StateResult.call).
  * - It has no builder: the row passes its arguments (see {@link passedByCaller}).
@@ -308,29 +307,19 @@ export interface CallSpec {
 }
 
 /** A handler a variant declares: one member per {@link Moment}, each stating when it runs and what its outcomes do. */
-export type HandlerSpec<TProps = any, TDefs = any> =
-  | EnterSpec<TProps, TDefs>
-  | UpdateSpec<TProps>
-  | ExitSpec<TProps, TDefs>
-  | CallSpec
-  | CommitSpec<TProps, TDefs>
-  | TransitionSpec<TProps, TDefs>
-  | BackgroundSpec<TProps>;
+export type HandlerSpec = EnterSpec | UpdateSpec | ExitSpec | CallSpec | CommitSpec | TransitionSpec | BackgroundSpec;
 
 /** The moments a declared handler runs at, its `on`: enter, update, exit, call, commit, transition and background.
  * Each member of {@link HandlerSpec} says when its moment is. */
 export type Moment = HandlerSpec["on"];
 
-/** A variant's declared handlers, by name. */
-export type HandlerSpecs = Readonly<Record<string, HandlerSpec>>;
-
-/** A declared handler as code names it: what defineFlow returns under its name, or `state.variant.handlers.<name>`.
- * Its id is `<state>.<variant>.<name>`. */
+/** A declared handler as code names it: what defineFlow returns under its name. Its id is `<state>.<variant>.<name>`.
+ */
 export interface HandlerRef<Id extends string = string, S extends HandlerSpec = HandlerSpec> {
   readonly id: Id;
   /** Type-only: the declaration, which types the handler's implementation and its records. No object holds it at run
-   * time, and no code outside this module can name its key. So only a ref defineFlow or a variant's `handlers` gives
-   * has it, and a ref written out by hand does not compile. */
+   * time, and no code outside this module can name its key. So only a ref defineFlow gives has it, and a ref written
+   * out by hand does not compile. */
   readonly [SPEC]: S;
 }
 
@@ -346,10 +335,10 @@ export type DataOf<O> = O extends OutcomeFields<OutcomeKind, infer D> ? D : neve
  * The data of the outcome named `N` of the declared handler `R`, `undefined` for none. For a union of handlers, `N` is
  * a name each of them declares, and the data is the union of theirs.
  *
- * A row that takes another state's outcome names the data's type itself (see OtherOutcomeRows in rows.ts). Named by
- * this type, it stops compiling when the declaration drops the name or the data the row reads. Nothing checks `N`
- * against the row's own name. Example, for a meter that takes the microphone's gotStream:
- * `gotStream: (meter, { stream }: OutcomeData<typeof microphone.live.handlers.openStream, "gotStream">) => ...`.
+ * A row under `takes` gets its data typed so. A row written outside defineFlow names it with this type, and stops
+ * compiling when the declaration drops the name or the data the row reads. Example, for a meter's row of the
+ * microphone's gotStream written as a function of its own:
+ * `(meter: MeterProps, { stream }: OutcomeData<typeof microphoneLive.openStream, "gotStream">) => ...`.
  */
 export type OutcomeData<R extends HandlerRef, N extends keyof OutcomesOf<R>> = DataOf<OutcomesOf<R>[N]>;
 

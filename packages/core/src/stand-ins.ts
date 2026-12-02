@@ -8,7 +8,7 @@
 import type { StandIn } from "./handlers";
 import { prepareSnapshot, type StateFlowMeta, stateMeta } from "./meta";
 import type { HandlerRef } from "./outcomes";
-import { flowsDeclaringHandlers, type StateVariant } from "./state";
+import { defineFlowCalls, type StateVariant } from "./state";
 import { DEF, HANDLERS, VARIANT } from "./symbols";
 import { declaredTree } from "./tree";
 import { StateFlowError } from "./utils";
@@ -52,8 +52,8 @@ function whatRunsFor(meta: StateFlowMeta, ref: HandlerRef): "stand-in" | "implem
 /**
  * Throws when a handler the flow of `target` declares has nothing set for it (see listHandlers), naming each; otherwise
  * marks every handler verified set, so later sends skip the check until a stand-in's dispose clears the mark (see
- * replaceHandlers) or a defineFlow declares handlers (see flowsDeclaringHandlers in state.ts). The check waits for a send, not
- * applyFlow, so a test can build a product as production builds it and replace its handlers before anything runs.
+ * replaceHandlers) or a defineFlow runs (see defineFlowCalls in state.ts). The check waits for a send, not applyFlow,
+ * so a test can build a product as production builds it and replace its handlers before anything runs.
  */
 export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
   const missing = listHandlers(target).filter(({ set }) => set === null);
@@ -64,7 +64,7 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
       `${meta.name}: no implementation is set for ${names}; register each with addHandler, or replace the handlers with replaceHandlers`,
     );
   }
-  meta.handlersVerifiedAt = flowsDeclaringHandlers;
+  meta.handlersVerifiedAt = defineFlowCalls;
 }
 
 /**

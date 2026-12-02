@@ -275,7 +275,6 @@ export {
 export { defineFact, defineSignal, Message, MessageKind, ReducerContext, Signal } from "./signal";
 export { listHandlers, replaceHandlers } from "./stand-ins";
 export {
-  declaredOutcomeNames,
   defineFlow,
   defineState,
   EventContext,
@@ -288,16 +287,14 @@ export {
   isIn,
   isState,
   isVariant,
-  NoHandlers,
   ReducerReturn,
   StateDefinition,
   StateInstance,
   StateVariant,
   stateVar,
 } from "./state";
-// FAILURE keys a failure's row; the others key members of exported types. Exported so that a consumer's declarations
-// can name them.
-export { FAILURE, PARSER, SIGNALS, STRING_REPR, VARIANT } from "./symbols";
+// They key members of exported types. Exported so that a consumer's declarations can name them.
+export { PARSER, SIGNALS, STRING_REPR, VARIANT } from "./symbols";
 export { addFlowTap, FlowTap, FlowTapStep } from "./taps";
 export { declaredTree } from "./tree";
 export { Infer, StateFlowError, serializeDebug, TransitionAborted } from "./utils";

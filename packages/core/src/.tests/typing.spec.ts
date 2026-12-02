@@ -34,13 +34,8 @@ describe("typing", () => {
     return { diagnosed, marked };
   }
 
-  // typing.ts declares handlers in defineFlow; options-handlers-typing.ts declares them the older way, in a variant's
-  // options, with what only that way can write.
-  it.each([
-    "typing.ts",
-    "options-handlers-typing.ts",
-  ])("the fixture fails to compile exactly on its marked lines: %s", (name) => {
-    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures", name));
+  it("the fixture fails to compile exactly on its marked lines: typing.ts", () => {
+    const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures/typing.ts"));
 
     // The messages of unmarked lines show in the failure, so a wrong typing is readable from it.
     const unexpected = [...diagnosed].filter(([line]) => !marked.includes(line));

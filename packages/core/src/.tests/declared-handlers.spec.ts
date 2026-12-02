@@ -8,7 +8,6 @@ import {
   defineState,
   dispatch,
   type Items,
-  ignored,
   ok,
   ResultKind,
   rejected,
@@ -346,20 +345,6 @@ describe("declared synchronous handlers", () => {
       ).toThrow(
         `lamp.on.light has an implementation already; a declared handler takes one per target${suffix("SF094")}`,
       );
-    });
-
-    it("two handlers that a variant's options declare with one outcome name throw at build, since the variant's row of a name under defineFlow's `outcomes` takes it (SF097)", () => {
-      expect(() =>
-        defineState<LampProps>()
-          .name("lamp")
-          .variant("on", {
-            initial: true,
-            handlers: {
-              light: { on: "enter", args: () => ({}), outcomes: { done: ok() } },
-              dim: { on: "update", args: () => ({}), outcomes: { done: ignored() } },
-            },
-          }),
-      ).toThrow(`on: done is declared twice among its handlers' outcomes${suffix("SF097")}`);
     });
   });
 });

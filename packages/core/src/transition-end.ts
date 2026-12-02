@@ -7,16 +7,16 @@
  * Its words, defined at the top of index.ts: a run, a step, the failed step, an answer, its next, temp and failed
  * states, a declaring node, fold, a commit delegate, to carry, to sweep, a transitional variant, a declared
  * transition, work, the end step, the failed end, the deadline, pending, an accepted abort. noOutcome is in
- * outcomes.ts, FAILURE in symbols.ts.
+ * outcomes.ts.
  */
 import { runFailedStep } from "./failed-step";
 import { stepRecords } from "./handler-calls";
 import { ResultCollector } from "./log-entry";
 import { prepareSnapshot, type StateFlowMeta } from "./meta";
 import { answerOutcomes } from "./outcome-answers";
-import { type noOutcome, type Outcome, type OutcomeRecord, rowOf } from "./outcomes";
+import { type noOutcome, type Outcome, type OutcomeRecord, type Row, rowOf } from "./outcomes";
 import { findFaceBoxError, prepareStep, type Step } from "./plan";
-import { fold, type OutcomeWithData } from "./reducers";
+import { fold, type OkToFold } from "./reducers";
 import { HandlerResult, type Result, Verdict } from "./result";
 import { type DispatchRun, finish } from "./run";
 import type { FlowSnapshot } from "./state";
@@ -51,7 +51,7 @@ export function endTransition(
   // 1. Why it ends. A work's refusal or the deadline fails the transition: the failed end takes `refusal`, and the
   //    work's records carry `reason`.
   const timedOut = cause.kind === "timeout";
-  // FAILURE's data takes the kind timeout at the deadline, and the refusal's kind otherwise (see failEnd).
+  // The failure's data takes the kind timeout at the deadline, and the refusal's kind otherwise (see failEnd).
   const failureKind = timedOut ? "timeout" : null;
   let failure: { refusal: Result; reason: TransitionAborted } | null = null;
   if (cause.kind === "refused") {
@@ -183,9 +183,9 @@ function reachNext(run: DispatchRun, t: Transition, end: Step): RefusedStep | nu
  * The failed end of `t`, written to the entry of `run`, marked failed: the declaring node goes from `from`, what
  * committed last, to the failed state its reducer declared. So a transitional temp state never stays. The other
  * answers of the dispatch committed in the temp step and keep their next states. The failed end is a failed step after
- * `refusedStep` (see runFailedStep in failed-step.ts). `failureKind`, the kind of FAILURE's data, is timeout when the
- * deadline ended the transition, and null when the data takes the refusal's kind. A throw while it logs its changes is
- * its outcome, as an Error.
+ * `refusedStep` (see runFailedStep in failed-step.ts). `failureKind`, the kind of the failure's data, is timeout when
+ * the deadline ended the transition, and null when the data takes the refusal's kind. A throw while it logs its
+ * changes is its outcome, as an Error.
  */
 function failEnd(
   run: DispatchRun,
@@ -197,8 +197,8 @@ function failEnd(
   run.collector.setTransition("failed");
   const { declared } = t;
   try {
-    // runFailedStep commits the declaring node's failed state, with FAILURE folded in (failureOutcomes in
-    // failed-step.ts).
+    // runFailedStep commits the declaring node's failed state, with the failure folded in by its `failure` row
+    // (failureOutcomes in failed-step.ts).
     return runFailedStep(
       run,
       prepareStep(run.meta, from, endFace(from, declared, declared.failed)),
@@ -257,13 +257,14 @@ function workRecords(
 
 /** The outcomes with data among the results `works` settled to, in their order, each with its work's call and its
  * declaration's row. */
-export function workResults(works: readonly WorkCall[]): OutcomeWithData[] {
+export function workResults(works: readonly WorkCall[]): OkToFold[] {
   return works.flatMap(({ call, ref, spec, result }) => {
     if (!(result instanceof HandlerResult) || result.named === null) {
       return [];
     }
     const { name, data } = result.named;
-    return [{ call, handler: ref.id, name, data, row: rowOf(spec.outcomes[name]) }];
+    // An ok outcome with data of a transition handler carries its row: defineFlow's type requires it.
+    return [{ call, handler: ref.id, name, data, row: rowOf(spec.outcomes[name]) as Row }];
   });
 }
 

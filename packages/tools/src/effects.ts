@@ -62,10 +62,10 @@ function lineOf(call: ts.CallExpression, world: string[]): string[] {
 /**
  * One line per handler registration in `text`, the source of `file` (whose extension says whether it is TSX), in file
  * order, with the handler as the registration writes it: `<handler>: <uses>` for
- * `addHandler(<handler>, <implementation>)`: the declared handler's text, `microphoneState.live.handlers.openStream`,
- * or the name it was given (`resetCanceller` after `const { resetCanceller } = microphoneState.live.handlers`). The
- * uses are each `<world>.<member>` the implementation's function, its callbacks included, reads or calls on an
- * expression written as one of `world` (`world`, `this.world`): each once, in the order first written, space-separated.
+ * `addHandler(<handler>, <implementation>)`: the declared handler's text, `microphoneLive.openStream`, or the name it
+ * was given (`resetCanceller` after `const { resetCanceller } = microphoneLive`). The uses are each `<world>.<member>`
+ * the implementation's function, its callbacks included, reads or calls on an expression written as one of `world`
+ * (`world`, `this.world`): each once, in the order first written, space-separated.
  */
 export function listEffects(file: string, text: string, world: string[]): string[] {
   return nodesOf(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true))

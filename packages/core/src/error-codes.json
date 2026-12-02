@@ -59,11 +59,6 @@
     "cause": "A nested state of the initial instance would enter a variant marked async, which only a declared transition enters.",
     "fix": "Start in a synchronous variant and enter this one with StateResult.transition."
   },
-  "SF014": {
-    "message": "<state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together",
-    "cause": "Two state definitions of one flow declare an outcome of the same name in the handlers option of .variant(), and no .holds() entry of the flow lists both.",
-    "fix": "Rename one of the outcomes, declare it on one state only, or list the states that share it in one .holds() entry."
-  },
   "SF015": {
     "message": "Cannot dispatch from inside a reducer",
     "cause": "A reducer called dispatch or a lock's send. Reducers are pure.",
@@ -269,11 +264,6 @@
     "cause": "A reducer returned an instance of another state definition than its own.",
     "fix": "Return an instance of the reducer's own state, made by one of its variants."
   },
-  "SF062": {
-    "message": "<call>: <variant> has no row for <name>",
-    "cause": "An outcome with data reached a variant whose defineFlow has no row of that name.",
-    "fix": "Add the row under outcomes in the variant's defineFlow."
-  },
   "SF063": {
     "message": "<where> changed a nested state; nested states change only through a step",
     "cause": "A row of an outcome returned props whose nested states differ from the ones it got.",
@@ -438,11 +428,6 @@
     "message": "<path> left <variant>; its background handler <handler> is dropped",
     "cause": "The reason of a background handler's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the handler, at its node, before its answer was taken.",
     "fix": "Have the handler stop on abort and release what it acquired; its answer will not be taken."
-  },
-  "SF097": {
-    "message": "<variant>: <name> is declared twice among its handlers' outcomes",
-    "cause": "Two handlers that the handlers option of one .variant() declares share one outcome name; the variant's row of a name takes every outcome of that name.",
-    "fix": "Give each outcome of a variant's handlers a name of its own."
   },
   "SF098": {
     "message": "<signal> answers for none of the pending transitions; they continue",

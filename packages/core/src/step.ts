@@ -24,9 +24,9 @@ import { declaredFor, stepResult } from "./handlers";
 import type { ResultCollector } from "./log-entry";
 import type { FlowChange, StateFlowMeta } from "./meta";
 import { answerOutcomes } from "./outcome-answers";
-import { checkedOutcome, isNoOutcome, type noOutcome, type Outcome, rowOf } from "./outcomes";
+import { checkedOutcome, isNoOutcome, type noOutcome, type Outcome, type Row, rowOf } from "./outcomes";
 import { prepareStep, type Step } from "./plan";
-import { type DeclaredAnswer, fold, type OutcomeToFold, type OutcomeWithData } from "./reducers";
+import { type DeclaredAnswer, fold, type OkToFold, type OutcomeToFold, type OutcomeWithData } from "./reducers";
 import { type AskedCall, HandlerResult, mergeResults, type Result, ResultKind, Verdict } from "./result";
 import type { DispatchRun } from "./run";
 import type { FlowSnapshot, StateInstance } from "./state";
@@ -67,8 +67,8 @@ type DelegateCall = { call: HandlerCall; name: string; delegate: () => void };
  * - end: a declared transition's end step, with what its work carried: the commit delegates of the work's results,
  *   which run before the step's own, its outcomes with data, and the end's face as planned (see reachNext in
  *   transition-end.ts).
- * - failed: a failed step, with FAILURE to fold into its nodes and what the refused step carried (see runFailedStep in
- *   failed-step.ts).
+ * - failed: a failed step, with its failure to fold into its nodes and what the refused step carried (see
+ *   runFailedStep in failed-step.ts).
  */
 type StepCaller =
   | { kind: "first" }
@@ -327,7 +327,7 @@ type RoundInput = {
   prepared: FlowSnapshot;
   /** The round's handler calls, prepared from lastRoundSeen to prepared. */
   calls: Pick<Step, "exit" | "update" | "enter" | "call">;
-  /** FAILURE for the nodes of a failed step, in its first round; empty in every other round. */
+  /** The failure for the nodes of a failed step, in its first round; empty in every other round. */
   failuresToFold: readonly OutcomeToFold[];
   /** False in a failed step only: it runs on past every failure. */
   stopsAtFailure: boolean;
@@ -356,9 +356,9 @@ type RoundInput = {
 function runRound(
   run: DispatchRun,
   round: RoundInput,
-): { failure: Result | null; answered: FlowSnapshot; changed: boolean; outcomesWithData: OutcomeWithData[] } {
+): { failure: Result | null; answered: FlowSnapshot; changed: boolean; outcomesWithData: OkToFold[] } {
   const { stepStart, prepared, failuresToFold, stopsAtFailure, declared } = round;
-  const outcomesWithData: OutcomeWithData[] = [];
+  const outcomesWithData: OkToFold[] = [];
   const refusals: Result[] = [];
   for (const kind of ["exit", "update", "enter", "call"] as const) {
     const refusal = runMoment(run, kind, round, outcomesWithData);
@@ -410,7 +410,7 @@ function runMoment(
   run: DispatchRun,
   kind: "exit" | "update" | "enter" | "call",
   round: RoundInput,
-  outcomesWithData: OutcomeWithData[],
+  outcomesWithData: OkToFold[],
 ): Result | null {
   const { target, meta, collector } = run;
   const { lastRoundSeen, prepared, signal, delegates } = round;
@@ -422,11 +422,11 @@ function runMoment(
 
   for (const call of calls) {
     const variant = call.instance[VARIANT];
-    // Only the call moment's calls carry `asked` (see Step.call): the one handler each runs, named or by its ref, with
-    // the arguments its reducer passed, when it has an implementation.
+    // Only the call moment's calls carry `asked` (see Step.call): the one handler each runs, by its name, with the
+    // arguments its reducer passed, when it has an implementation.
     const { asked } = call;
     const handlers = declaredFor(meta, variant, kind, call.name).filter(
-      (declared) => asked === undefined || asked.handler === declared.name || asked.handler === declared.ref,
+      (declared) => asked === undefined || asked.handler === declared.name,
     );
     for (const declared of handlers) {
       const { ref } = declared;
@@ -455,7 +455,10 @@ function runMoment(
       if (result instanceof HandlerResult) {
         if (result.named !== null) {
           const { name, data } = result.named;
-          outcomesWithData.push({ call, handler: id, name, data, row: rowOf(declared.spec.outcomes[name]) });
+          // Exit and call outcomes carry no data (outcomes.ts), so this is an enter or update handler's ok outcome,
+          // and defineFlow's type requires it to carry its row.
+          const row = rowOf(declared.spec.outcomes[name]) as Row;
+          outcomesWithData.push({ call, handler: id, name, data, row });
         }
         delegates.push(...result.delegates.map((delegate) => ({ call, name: id, delegate })));
       }

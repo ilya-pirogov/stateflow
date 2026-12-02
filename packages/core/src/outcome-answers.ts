@@ -6,7 +6,7 @@
  *
  * Its words, defined at the top of index.ts: a step, a round, a row, an outcome, fold, an answer, its next, temp and
  * failed states, a declared transition, a declaring node, pending, an accepted abort, a face, to compose, to adopt,
- * an origin, a transitional and an asynchronous variant. FAILURE is in symbols.ts.
+ * an origin, a transitional and an asynchronous variant.
  */
 import type { StateFlowMeta } from "./meta";
 import { entering, findConflict, findFaceBoxError, replaces } from "./plan";
@@ -14,6 +14,7 @@ import {
   type Answer,
   type DeclaredAnswer,
   type FoldOutput,
+  type OkToFold,
   type OutcomeWithData,
   reduceOutcomeInStep,
 } from "./reducers";
@@ -37,8 +38,8 @@ import { StateFlowError } from "./utils";
 /**
  * Lets the other states answer each outcome with data among `folded.taken`, the outcomes folded into the snapshot a
  * step prepared. Their rows run on `stepStart`. Their answers compose into `folded.snapshot`, on top of the answers to
- * the outcomes before it (see {@link answerOutcome}). FAILURE is no outcome: only the failed step's own nodes take it.
- * `declared` are the transitions whose temp states the step commits; none in any other step.
+ * the outcomes before it (see {@link answerOutcome}). A failure is no outcome: only the failed step's own nodes take
+ * it. `declared` are the transitions whose temp states the step commits; none in any other step.
  * When no other state answered, it returns `folded.snapshot` itself.
  *
  * @returns The snapshot with the answers composed in, frozen, and the failure, null when none failed. The failure is
@@ -59,9 +60,8 @@ export function answerOutcomes(
   }
   let answered = folded.snapshot;
   const failures = folded.failure === null ? [] : [folded.failure];
-  // Other states take no FAILURE: it folds only into the failed step's own nodes. Its name is the one symbol among
-  // the outcomes' names.
-  for (const outcome of folded.taken.filter((taken): taken is OutcomeWithData => typeof taken.name === "string")) {
+  // Other states take no failure: it folds only into the failed step's own nodes.
+  for (const outcome of folded.taken.filter((taken): taken is OkToFold => "handler" in taken)) {
     const composed = answerOutcome(meta, stepStart, answered, outcome, declared);
     if (composed instanceof Result) {
       failures.push(composed);

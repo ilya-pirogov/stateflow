@@ -15,29 +15,6 @@ export const FACTS = Symbol.for("FACTS");
 export const SIGNAL_REDUCERS = Symbol.for("SIGNAL_REDUCERS");
 /** On a variant: the rows of the facts its state takes, by name, set once by defineFlow. */
 export const FACT_REDUCERS = Symbol.for("FACT_REDUCERS");
-/**
- * On a variant: its fold rows, by outcome name, set once by defineFlow. Each returns the node in its variant, with data
- * folded in:
- * - a row of an outcome its enter, update or transition handlers declare folds that outcome's data;
- * - FAILURE's row folds what led to a failed step into a node that step enters or updates.
- * foldOne in reducers.ts runs them.
- */
-export const FOLD_ROWS = Symbol.for("FOLD_ROWS");
-/**
- * On a variant: its rows that decide a step, by outcome name, set once by defineFlow:
- * - a row of its background handler's outcome returns what a signal's row may return;
- * - a row of another state's outcome returns a next state only (asNextOnly in reducers.ts).
- * takeOutcome in reducers.ts runs them.
- */
-export const ANSWER_ROWS = Symbol.for("ANSWER_ROWS");
-/**
- * The key of the row by which a variant takes what led to a failure. A refused step, or the failure of a declared
- * transition, takes nodes to the failed their reducers declared; the engine folds `{ kind, reason, error }` (see
- * FailureData in state.ts) into every node that failed step enters or updates, through this reducer of its variant, if
- * it has one. A symbol, so no outcome a variant declares by name can be taken for it; and not one from the global
- * registry, so no symbol user code makes, `Symbol.for("FAILURE")` included, can be either.
- */
-export const FAILURE = Symbol("FAILURE");
 /** On a definition: by prop, a function that returns the list of definitions whose nested states the prop may hold
  * (see `.holds()`); empty when it declares nothing it holds. */
 export const HOLDS = Symbol.for("HOLDS");
@@ -45,8 +22,8 @@ export const HOLDS = Symbol.for("HOLDS");
 export const EVENTS = Symbol.for("EVENTS");
 /** On an outcome's declaration: its row (see OutcomeSpec.row). */
 export const ROW = Symbol.for("ROW");
-/** On a variant: its declared handlers, by name, each with its ref and its declaration: those `handlers` in the
- * options of a variant declares, and those its defineFlow declares. */
+/** On a variant: the handlers its defineFlow declares, by name, each with its ref and its declaration, whose outcomes
+ * carry their rows. */
 export const HANDLERS = Symbol.for("HANDLERS");
 /** On a variant: the entries of `takes` its defineFlow gives, as written: the rows by which it takes other states'
  * outcomes (see takenRowsOf in state.ts). */

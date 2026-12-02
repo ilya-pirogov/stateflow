@@ -154,29 +154,6 @@ describe("a flow that starts from a given state", () => {
     expect(foreign.lamp).toBe(given);
   });
 
-  it("runs the check that two definitions do not declare an outcome of one name on a given instance too", () => {
-    const sw = defineState<{ watts: number }>()
-      .name("switch")
-      .variant("up", {
-        initial: true,
-        handlers: { flip: { on: "enter", args: () => ({}), outcomes: { switched: ok<{ on: boolean }>() } } },
-      })
-      .build();
-    const meter = defineState<{ n: number }>()
-      .name("meter")
-      .variant("read", {
-        initial: true,
-        handlers: { count: { on: "enter", args: () => ({}), outcomes: { switched: ok<{ n: number }>() } } },
-      })
-      .build();
-    const target = { lamp: { watts: 0 } as Lamp, meter: { n: 0 } };
-
-    // The engine's message calls a declared outcome a result.
-    expect(() => applyFlow(target, [lamp, meter], () => {}, { start: { lamp: sw.up({ watts: 5 }) } })).toThrow(
-      "switch and meter both declare an outcome named switched",
-    );
-  });
-
   it("starts no background handler for a given instance, nested ones included, as no step entered its variant; a step that enters the variant later starts it", () => {
     const pump = defineState<{ rate: number }>()
       .name("pump")

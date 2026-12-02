@@ -872,19 +872,26 @@ it("answers a background outcome declared in a flow with no row of its own that 
 });
 
 it("answers no background outcome that only another variant of the handler's own state has a row for", async () => {
-  // Both variants declare poll; only live has a row for tick. paused's poll stays unanswered, as the engine runs no
-  // row of the meter's own state but the node's own variant's: pause reaches paused, and nothing more.
+  // Both variants declare poll; only live's tick has a row. paused's poll stays unanswered, as the engine runs a row of
+  // the handler that answered only: pause reaches paused, and nothing more.
   const go = defineSignal("go");
   const pause = defineSignal("pause");
-  const poll = { on: "background", args: () => ({}), outcomes: { tick: ok() } } as const;
   const meter = defineState<{ n: number }>()
     .name("meter")
     .signals({ go, pause })
-    .variant("live", { initial: true, handlers: { poll } })
-    .variant("paused", { handlers: { poll } })
+    .variant("live", { initial: true })
+    .variant("paused")
     .build();
-  defineFlow(meter.live, { signals: { pause: (m) => meter.paused(m) }, outcomes: { tick: (m) => ({ n: m.n + 1 }) } });
-  defineFlow(meter.paused, { signals: { go: (m) => meter.live(m) } });
+  defineFlow(meter.live, {
+    signals: { pause: (m) => meter.paused(m) },
+    handlers: {
+      poll: { on: "background", args: () => ({}), outcomes: { tick: ok().row((m) => ({ n: m.n + 1 })) } },
+    },
+  });
+  defineFlow(meter.paused, {
+    signals: { go: (m) => meter.live(m) },
+    handlers: { poll: { on: "background", args: () => ({}), outcomes: { tick: ok() } } },
+  });
   const subject: WalkSubject<{ meter: Infer<typeof meter> }> = {
     build(flow) {
       const target = { meter: { n: 0 } };
@@ -1053,52 +1060,6 @@ it("moves by the answer of each state a prop may hold, when they share a backgro
   await expect(walk({ ...subject("hls"), samples: { facts: {}, outcomes: {} } }, bfs(3))).rejects.toThrow(
     /^walk: the subject gives no sample for the outcome loaded$/,
   );
-});
-
-it("answers no background outcome that only another state declaring its name has a row for, and asks no sample for it", async () => {
-  // The meter and the gauge, which a panel's dial may hold, both declare tick, and only the gauge's live has a row for
-  // it. The engine runs no row of a state that declares the name for another node's outcome, so no tick is ever
-  // answered: the walk reaches the meter and nothing more.
-  const poll = { on: "background", args: () => ({}), outcomes: { tick: ok() } } as const;
-  const meter = defineState<{ n: number }>()
-    .name("meter")
-    .variant("live", { initial: true, handlers: { poll } })
-    .build();
-  const gauge = defineState<{ n: number }>()
-    .name("gauge")
-    .variant("idle", { initial: true, handlers: { poll } })
-    .variant("live")
-    .build();
-  defineFlow(gauge.live, { outcomes: { tick: (g) => ({ n: g.n + 1 }) } });
-  const fit = defineSignal("fit");
-  const panel = defineState<{ dial: InstanceOf<typeof meter> | InstanceOf<typeof gauge> | null }>()
-    .name("panel")
-    .signals({ fit })
-    .holds({ dial: [meter, gauge] })
-    .variant("on", { initial: true })
-    .build();
-  defineFlow(panel.on, { signals: { fit: () => ({ dial: meter.live({ n: 0 }) }) } });
-  const subject: WalkSubject<{ panel: Infer<typeof panel> }> = {
-    build(flow) {
-      const target = { panel: { dial: null } };
-      applyFlow(target, [panel], () => {}, flow);
-      return target;
-    },
-    definitions: [panel],
-    actions: {
-      fit: {
-        call: async (t) => {
-          await using send = await lock(t);
-          await send(fit()).expect(ResultKind.OK);
-        },
-      },
-    },
-    samples: { facts: {}, outcomes: {} },
-    invariants: {},
-    stepTime: 0,
-  };
-  // The first state, the empty panel, and the panel with the meter.
-  expect(await walk(subject, bfs(3))).toMatchObject({ failure: null, fixedPoint: true, states: 2 });
 });
 
 it("on dummies, moves by each outcome of an unscripted background handler that a row takes, as with no stand-in", async () => {

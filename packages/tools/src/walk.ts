@@ -5,7 +5,7 @@
  * - a held call: see held-calls.ts;
  * - at rest: a target with no action running, no call open and no transition pending.
  */
-import { declaredOutcomeNames, declaredTree, defineFact, listStates } from "@state-flow/core";
+import { defineFact, listStates } from "@state-flow/core";
 import { heldVariants } from "./coverage";
 import { answerMoves, heldCallKey } from "./held-calls";
 import { inertPayload } from "./inert-boxes";
@@ -29,9 +29,8 @@ interface Listed {
    * The outcomes the walk answers each waiting handler with, by its id. One that has none is not here.
    * - a transition handler: every outcome it declares, and the silence that lasts to its transition's deadline (see
    *   deadline);
-   * - a background handler: those a row takes, the rows the engine runs for it: its own variant's or that of a state
-   *   that declares no outcome of the name, under `outcomes`; the row its declaration carries; a row under `takes`
-   *   that names the handler.
+   * - a background handler: those a row takes, the rows the engine runs for it: the row its declaration carries, and a
+   *   row under `takes` that names the handler.
    */
   outcomes: Map<string, ListedOutcome[]>;
 }
@@ -66,30 +65,20 @@ function listedOf<T extends object>({ definitions, actions }: WalkSubject<T>): L
   const variants = listStates(definitions).flatMap((state) =>
     state.variants.map((variant) => ({ ...variant, state: state.name, id: `${state.name}.${variant.name}` })),
   );
-  // By state name, the outcome names the state declares; listStates lists each of these states.
-  const declares = new Map([...declaredTree(definitions)].map((def) => [String(def), declaredOutcomeNames(def)]));
-  const takenByHandler = new Set(
+  const taken = new Set(
     variants.flatMap((variant) => rowsByHandler(variant).map(([handler, outcome]) => `${handler}:${outcome}`)),
   );
   const outcomes = variants
-    .flatMap((own) => {
-      // A row under `outcomes` takes an outcome by its name alone, whichever way its handler is declared. The
-      // answering node takes it by its own variant's row; a node of a state that declares the name takes no other
-      // node's outcome of it, so the other takers are the states that do not.
-      const takenByName = (name: string) =>
-        [own, ...variants.filter(({ state }) => !declares.get(state)?.has(name))].some(({ outcomeRows }) =>
-          outcomeRows.includes(name),
-        );
-      const taken = (id: string, name: string) => takenByHandler.has(`${id}:${name}`) || takenByName(name);
+    .flatMap((own) =>
       // A transition handler answers with every outcome it declares: its kind ends the transition, whatever rows
       // exist. A background handler answers with those a row takes.
-      return own.handlers
+      own.handlers
         .filter(({ on }) => answersLater(on))
         .map(
           ({ id, on, outcomes }) =>
-            [id, on, outcomes.filter(({ name }) => on === "transition" || taken(id, name))] as const,
-        );
-    })
+            [id, on, outcomes.filter(({ name }) => on === "transition" || taken.has(`${id}:${name}`))] as const,
+        ),
+    )
     .filter(([, , answered]) => answered.length > 0)
     .map(([id, on, answered]) => [id, on === "transition" ? [...answered, deadline] : answered] as const);
   const facts = variants.map(({ id, facts }) => [id, facts.filter((fact) => !Object.hasOwn(actions, fact))] as const);

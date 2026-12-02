@@ -287,10 +287,6 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A nested state of the initial instance would enter a variant marked async, which only a declared transition enters.
 - Fix: Start in a synchronous variant and enter this one with StateResult.transition.
 
-**SF014** <state> and <state> both declare an outcome named <name>; every state with a row of that name takes it, so one state of a flow declares it, or several that one .holds() entry lists together
-- Cause: Two state definitions of one flow declare an outcome of the same name in the handlers option of .variant(), and no .holds() entry of the flow lists both.
-- Fix: Rename one of the outcomes, declare it on one state only, or list the states that share it in one .holds() entry.
-
 **SF015** Cannot dispatch from inside a reducer
 - Cause: A reducer called dispatch or a lock's send. Reducers are pure.
 - Fix: Return the change from the reducer; send from a handler or from outside the flow.
@@ -455,10 +451,6 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 - Cause: A reducer returned an instance of another state definition than its own.
 - Fix: Return an instance of the reducer's own state, made by one of its variants.
 
-**SF062** <call>: <variant> has no row for <name>
-- Cause: An outcome with data reached a variant whose defineFlow has no row of that name.
-- Fix: Add the row under outcomes in the variant's defineFlow.
-
 **SF063** <where> changed a nested state; nested states change only through a step
 - Cause: A row of an outcome returned props whose nested states differ from the ones it got.
 - Fix: Keep the nested states as they are; change them with a signal their own reducers take.
@@ -590,10 +582,6 @@ Every error the engine raises, and every refusal whose text it writes, has a cod
 **SF096** <path> left <variant>; its background handler <handler> is dropped
 - Cause: The reason of a background handler's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the handler, at its node, before its answer was taken.
 - Fix: Have the handler stop on abort and release what it acquired; its answer will not be taken.
-
-**SF097** <variant>: <name> is declared twice among its handlers' outcomes
-- Cause: Two handlers that the handlers option of one .variant() declares share one outcome name; the variant's row of a name takes every outcome of that name.
-- Fix: Give each outcome of a variant's handlers a name of its own.
 
 **SF098** <signal> answers for none of the pending transitions; they continue
 - Cause: A Rejected result: no answer of an abort's reducers is at or inside a pending transition's declaring node, and none replaces or removes one, so the abort would end no transition.

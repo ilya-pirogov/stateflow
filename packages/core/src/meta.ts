@@ -97,9 +97,8 @@ export type StateFlowMeta = {
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
   handlersReplacedBy: StandIn | null;
-  /** The count of defineFlow calls that had declared handlers (flowsDeclaringHandlers in state.ts) when a send last found
-   * every declared handler set (see checkHandlersSet in stand-ins.ts); -1 before that, and after a stand-in's
-   * dispose. */
+  /** The count of defineFlow calls (defineFlowCalls in state.ts) when a send last found every declared handler set (see
+   * checkHandlersSet in stand-ins.ts); -1 before that, and after a stand-in's dispose. */
   handlersVerifiedAt: number;
   /** The background runs running on the target's nodes, keyed `<handler id> at <node name>` (see backgroundRunKey in
    * background.ts): from the commit of the step that started each until its answer's step takes it, it throws, or it
@@ -189,7 +188,7 @@ export interface FlowConfig {
    * - arrays and plain records whose elements are equal.
    *
    * Nothing else compares by value: a nested state and an Items compare only by ===. A temp state and a failed state
-   * compare by === in either mode, so a failed state with equal props still takes FAILURE.
+   * compare by === in either mode, so a failed state with equal props still takes its failure.
    */
   equalAnswers?: "identity" | "value";
   /**
@@ -200,8 +199,8 @@ export interface FlowConfig {
    *   asynchronous one. Events compare the first commit with it.
    * - No transition is pending, so a variant marked transitional is refused, as in an initial instance. A temp state
    *   without that mark is an ordinary state.
-   * - The other checks an initial instance gets (outcome names) run on it too. Nothing else is checked: a name that
-   *   matches no state is ignored, and an instance of another definition is taken as it is.
+   * - Its definition's `takes` are checked as an initial instance's are (SF105, see applyFlow). Nothing else is
+   *   checked: a name that matches no state is ignored, and an instance of another definition is taken as it is.
    * - Its DisposableBoxes follow the rules of DisposableBox: a box given to two flows is disposed by the first to drop
    *   it.
    */

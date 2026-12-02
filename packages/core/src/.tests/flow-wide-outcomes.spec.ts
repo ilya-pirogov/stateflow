@@ -6,7 +6,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type FailureData,
   type HandlerRef,
   type InstanceOf,
@@ -895,45 +894,6 @@ describe("an outcome with data reaches every state that takes it", () => {
       expect(typed.grid.cells.get("b")?.n).toBe(7);
     });
 
-    // That a state which declares an outcome's name takes no other node's outcome of it is the variant options' form
-    // only: a row under `takes` takes the outcome of the handlers it names at every node, of the answering state's
-    // other variants too (the next case).
-    it("a node of the state whose handler answered an outcome does not take it in another variant either, where its row of that name is one for another state's outcome", () => {
-      const fill = defineSignal<{ key: string }>("fill");
-      const cell = defineState<{ n: number }>()
-        .name("cell")
-        .variant("empty", { initial: true })
-        .variant("full", {
-          handlers: { pour: { on: "enter", args: () => ({}), outcomes: { filled: ok<{ n: number }>() } } },
-        })
-        .build();
-      defineFlow(cell.full, { outcomes: { filled: (c, { n }) => ({ ...c, n }) } });
-      // empty does not declare filled, so this row is one by which empty takes another state's filled.
-      defineFlow(cell.empty, {
-        outcomes: { [FAILURE]: (c) => c, filled: (_c, { n }: { n: number }) => cell.full({ n }) },
-      });
-      const grid = defineState<{ cells: Items<typeof cell> }>()
-        .name("grid")
-        .holds({ cells: cell })
-        .signals({ fill })
-        .variant("open", { initial: true })
-        .build();
-      defineFlow(grid.open, {
-        signals: { fill: (g, { key }) => ({ cells: g.cells.with(key, cell.full({ n: 0 })) }) },
-      });
-      const target = { grid: { cells: cell.items().with("a", cell.empty({ n: 0 })) } };
-      applyFlow(target, [grid], (sm) => {
-        sm.addHandler(cell.full.handlers.pour, (_args, { answer }) => answer.filled({ n: 7 }));
-      });
-      const typed = target as unknown as { grid: InstanceOf<typeof grid> };
-      const a = typed.grid.cells.get("a");
-
-      expect(dispatch(target, fill({ key: "b" })).kind).toBe(ResultKind.OK);
-
-      expect(typed.grid.cells.get("a")).toBe(a);
-      expect(typed.grid.cells.get("b")?.n).toBe(7);
-    });
-
     it("a node of the state whose handler answered an outcome takes it in another variant by a row under takes", () => {
       const fill = defineSignal<{ key: string }>("fill");
       const cell = defineState<{ n: number }>()
@@ -1627,73 +1587,6 @@ describe("an outcome with data reaches every state that takes it", () => {
         "house: the row rang of house.idle answered for house.bell, which this step changes already; two answers would decide one state [SF030] Let one of the two decide that node: drop the row's change or the step's.",
       );
       expect(target.house).toBe(before);
-    });
-  });
-
-  // Unique outcome names are the variant options' form only: a row under `takes` names the handlers whose outcome it
-  // takes, so states that declare their handlers in defineFlow may share a name.
-  describe("outcome names are unique in a flow", () => {
-    it("applyFlow throws when two states declare outcomes of one name", () => {
-      const driver = defineState<{ manifest: Manifest | null }>()
-        .name("driver")
-        .variant("idle", { initial: true })
-        .variant("active", {
-          async: true,
-          handlers: { fetch: { on: "transition", args: () => ({}), outcomes: { loaded: ok<Loaded>() } } },
-        })
-        .build();
-      const cache = defineState<{ hits: number }>()
-        .name("cache")
-        .variant("cold", { initial: true })
-        .variant("warm", {
-          handlers: { warm: { on: "enter", args: () => ({}), outcomes: { loaded: ok<{ hits: number }>() } } },
-        })
-        .build();
-
-      expect(() => applyFlow({ driver: { manifest: null }, cache: { hits: 0 } }, [driver, cache], () => {})).toThrow(
-        "driver and cache both declare an outcome named loaded; every state with a row of that name takes it, so one state of a flow declares it",
-      );
-    });
-
-    it("applyFlow throws for a definition that only a .holds() names, as that of an empty Items", () => {
-      const created = defineState<{ id: string }>()
-        .name("producer")
-        .variant("active", {
-          initial: true,
-          handlers: { create: { on: "enter", args: () => ({}), outcomes: { created: ok<{ id: string }>() } } },
-        })
-        .build();
-      const media = defineState<{ producers: Items<typeof created> }>()
-        .name("media")
-        .holds({ producers: created })
-        .variant("idle", { initial: true })
-        .build();
-      const stats = defineState<{ count: number }>()
-        .name("stats")
-        .variant("counted", {
-          initial: true,
-          handlers: { count: { on: "update", args: () => ({}), outcomes: { created: ok<{ count: number }>() } } },
-        })
-        .build();
-
-      expect(() =>
-        applyFlow({ media: { producers: created.items() }, stats: { count: 0 } }, [media, stats], () => {}),
-      ).toThrow("producer and stats both declare an outcome named created");
-    });
-
-    it("one state may declare a name on several variants", () => {
-      const job = defineState<{ n: number }>()
-        .name("job")
-        .variant("idle", {
-          initial: true,
-          handlers: { finish: { on: "update", args: () => ({}), outcomes: { done: ok<{ n: number }>() } } },
-        })
-        .variant("running", {
-          handlers: { finish: { on: "enter", args: () => ({}), outcomes: { done: ok<{ n: number }>() } } },
-        })
-        .build();
-
-      expect(() => applyFlow({ job: { n: 0 } }, [job], () => {})).not.toThrow();
     });
   });
 });

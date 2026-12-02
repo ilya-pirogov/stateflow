@@ -51,7 +51,7 @@ describe("DisposableBox", () => {
   const swap = defineSignal("swap");
 
   /** A variant that declares no handlers: the default of every shape's handlers. */
-  type NoHandlers = Record<never, never>;
+  type NoneDeclared = Record<never, never>;
   /** The handlers as written, `H`, that defineFlow takes for a variant: what it infers its refs from. */
   type Declared = Readonly<Record<string, { readonly on: Moment }>>;
   /**
@@ -74,7 +74,7 @@ describe("DisposableBox", () => {
    * the payload's box as conn, and connect goes up with the props as they are. In up, rewrap wraps the payload's value
    * anew as conn, and swap moves conn to spare.
    */
-  function defineLink<U extends Declared = NoHandlers>(up?: HandlersOf<LinkDef["up"], U>) {
+  function defineLink<U extends Declared = NoneDeclared>(up?: HandlersOf<LinkDef["up"], U>) {
     const link = linkShape();
     defineFlow(link.down, {
       signals: { attach: (s, { conn }) => link.up({ ...s, conn }), connect: (s) => link.up(s) },
@@ -129,7 +129,7 @@ describe("DisposableBox", () => {
    * clear empties it, and split wraps the payload's value twice, as the dock's conn and as its bay's. Returns both
    * states and only's refs.
    */
-  function defineDock<O extends Declared = NoHandlers>(only?: HandlersOf<DockDef["only"], O>) {
+  function defineDock<O extends Declared = NoneDeclared>(only?: HandlersOf<DockDef["only"], O>) {
     const dock = dockShape();
     const yard = defineState<{ conn: DisposableBox<Conn> | null }>()
       .name("yard")
@@ -224,9 +224,9 @@ describe("DisposableBox", () => {
    * Returns the state and the refs of lifting, up and failed.
    */
   function defineCrane<
-    L extends Declared = NoHandlers,
-    U extends Declared = NoHandlers,
-    F extends Declared = NoHandlers,
+    L extends Declared = NoneDeclared,
+    U extends Declared = NoneDeclared,
+    F extends Declared = NoneDeclared,
   >(
     handlers: {
       lifting?: HandlersOf<CraneDef["lifting"], L>;

@@ -1,10 +1,12 @@
 import { applyFlow, Box, disposeFlow, type Infer, SIGNALS, stateVar } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import {
+  driverActive,
   driverState,
   type Manifest,
   media,
   producer,
+  producerActive,
   type RtpProducer,
   transport,
   type WireSocket,
@@ -14,8 +16,8 @@ import { dummies, recordEvents, standInBox, TestClock } from "..";
 // The examples' signals, as their definitions carry them.
 const { play } = driverState[SIGNALS];
 const { addProducer, removeProducer } = media[SIGNALS];
-const { fetchManifest, attach } = driverState.active.handlers;
-const { produce, closeProducer } = producer.active.handlers;
+const { fetchManifest, attach } = driverActive;
+const { produce, closeProducer } = producerActive;
 
 describe("harness", () => {
   it("drives a player and a session on one clock, on their dummies, with refused, silent and scripted answers", async () => {

@@ -99,9 +99,8 @@ export function declaredFor(
       // No stand-in is in force and no implementation is registered. A send checks before its step runs that every
       // declared handler is set (checkHandlersSet in stand-ins.ts). So this happens only between two sends: where a
       // stand-in was disposed after a send started a transition or a background run, or where a defineFlow declared
-      // handlers after the target's last send (see flowsDeclaringHandlers in state.ts). A transition's end or a
-      // background answer has no caller to throw to, so the handler is skipped, and the target's next send throws for
-      // it (SF103).
+      // handlers after the target's last send (see defineFlowCalls in state.ts). A transition's end or a background
+      // answer has no caller to throw to, so the handler is skipped, and the target's next send throws for it (SF103).
       const nothingSet = implementation === undefined;
       return nothingSet ? [] : [{ name, ref, spec, implementation }];
     });
@@ -114,10 +113,10 @@ export function declaredFor(
  */
 export interface StateManager {
   /**
-   * Registers `implementation` for the declared handler `handler`, the ref defineFlow returned for it or
-   * `state.variant.handlers.<name>`, typed from its declaration (see {@link Implementation}). Every handler the flow
-   * declares needs one, or a stand-in (see replaceHandlers). Otherwise a send throws before its step runs, naming each
-   * handler that has none (checkHandlersSet in stand-ins.ts).
+   * Registers `implementation` for the declared handler `handler`, the ref defineFlow returned for it, typed from its
+   * declaration (see {@link Implementation}). Every handler the flow declares needs one, or a stand-in (see
+   * replaceHandlers). Otherwise a send throws before its step runs, naming each handler that has none
+   * (checkHandlersSet in stand-ins.ts).
    * @throws StateFlowError SF094 when the handler has an implementation on this target already
    */
   addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;

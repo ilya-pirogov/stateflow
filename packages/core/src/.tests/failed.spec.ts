@@ -7,7 +7,6 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  FAILURE,
   type HandlerRef,
   type InstanceOf,
   type Items,
@@ -1072,33 +1071,6 @@ describe("failed", () => {
 
       expect(String(result)).toBe("Rejected: stuck");
       expect(String(target.door)).toBe("door.jammed(n=0 reason=stuck note='from the handler')");
-    });
-
-    it("a symbol user code makes, even with Symbol.for('FAILURE'), is not FAILURE: a row keyed by it gets no failure", () => {
-      const mine = Symbol.for("FAILURE");
-      // A door whose open's enter handler refuses, declared in the variant's options: the FAILURE key is a row of that
-      // form only.
-      const door = defineState<DoorProps>()
-        .name("door")
-        .signals({ push })
-        .variant("closed", { initial: true })
-        .variant("open", {
-          handlers: { arrive: { on: "enter", args: () => ({}), outcomes: { stuck: rejected("stuck") } } },
-        })
-        .variant("jammed")
-        .build();
-      defineFlow(door.closed, { signals: { push: (s) => StateResult.ok(door.open({ n: s.n + 1 }), door.jammed(s)) } });
-      // Cast, as plain JavaScript would pass it: the rows' type takes no key but the declared names and FAILURE.
-      defineFlow(door.jammed, { outcomes: { [mine]: (s: DoorProps) => ({ ...s, reason: "mine" }) } } as never);
-      const target = { door: { n: 0 } };
-      applyFlow(target, [door], (sm) =>
-        sm.addHandler(door.open.handlers.arrive, (_args, { answer }) => answer.stuck()),
-      );
-
-      dispatch(target, push());
-
-      expect(mine).not.toBe(FAILURE);
-      expect(String(target.door)).toBe("door.jammed(n=0)");
     });
 
     it("a failure row that throws in a failed step is skipped: failed commits without its reason, its Error joins the result, and the outcomes still fold", () => {

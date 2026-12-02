@@ -21,20 +21,17 @@ describe("the list of effects", () => {
     expect(readFileSync(checkedIn, "utf8").replaceAll("\r\n", "\n")).toBe(`${listed(source).sort().join("\n")}\n`);
   });
 
-  it("lists the handlers listHandlers gives for the examples' objects, by variant and name", () => {
+  it("lists the handlers listHandlers gives for the examples' objects, by name", () => {
     const { world } = recordingWorld();
-    // effects.txt names a handler's state by its variable (driverState) and listHandlers by its name (driver), so both
-    // sides compare by variant and handler.
+    // effects.txt names a handler by the refs its flow returned (driverActive) and listHandlers by its variant
+    // (driver.active), so both sides compare by the handler's name, which no two of these handlers share.
     const registered = [new Player(world), new Session(world)]
       .flatMap((target) => listHandlers(target))
-      .map(({ variant, name }) => `${variant.slice(variant.indexOf(".") + 1)} ${name}`);
+      .map(({ name }) => name);
     const statics = listed(source)
       // The counter registers its handlers inside its run function, on a target no caller reaches.
       .filter((line) => !line.startsWith("second"))
-      .map((line) => {
-        const [, variant, , name] = line.slice(0, line.indexOf(":")).split(".");
-        return `${variant} ${name}`;
-      });
+      .map((line) => line.slice(line.indexOf(".") + 1, line.indexOf(":")));
     expect(statics.sort()).toEqual(registered.sort());
   });
 

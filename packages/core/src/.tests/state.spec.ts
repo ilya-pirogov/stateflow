@@ -7,7 +7,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   isState,
   isVariant,
   ok,
@@ -17,14 +16,14 @@ import {
 } from "..";
 import { getInitialState, getName } from "../state";
 import {
-  ANSWER_ROWS,
   FACT_REDUCERS,
   FACTS,
-  FOLD_ROWS,
+  FAILURE_ROW,
   HANDLERS,
   IS_ASYNC,
   SIGNAL_REDUCERS,
   SIGNALS,
+  TAKES,
   VARIANT,
 } from "../symbols";
 
@@ -277,34 +276,40 @@ describe("State Management Module", () => {
       expect(initialReducers.increment).toHaveBeenCalledTimes(1);
     });
 
-    it("the grouped form puts each group's rows on a record of the variant by name: signals, facts, the outcomes its enter, update and transition handlers fold with FAILURE's, and every other outcome's", () => {
+    it("the grouped form puts each group on a record of the variant: signals' and facts' rows by name, handlers by name with their ref and their declaration, whose outcomes carry their rows, takes as written, and the failure row", () => {
       const trackEnded = defineFact("trackEnded");
+      const meter = defineState<{ n: number }>().name("meter").variant("idle", { initial: true }).build();
+      const meterIdle = defineFlow(meter.idle, {
+        handlers: { watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } } },
+      });
       const mic = defineState<{ n: number }>()
         .name("mic")
         .signals(signals)
         .facts({ trackEnded })
-        .variant("live", {
-          initial: true,
-          handlers: { measure: { on: "enter", args: () => ({}), outcomes: { measured: ok<{ n: number }>() } } },
-        })
+        .variant("live", { initial: true })
         .build();
       const increment = (m: { n: number }) => ({ n: m.n + 1 });
       const ended = (m: { n: number }) => ({ n: m.n - 1 });
       const failure = (m: { n: number }) => m;
-      const measured = (_m: { n: number }, { n }: { n: number }) => ({ n });
+      const measured = ok<{ n: number }>().row((_m, { n }) => ({ n }));
       const seen = (m: { n: number }) => m;
+      const from = () => [meterIdle.watch] as const;
 
-      defineFlow(mic.live, {
+      const micLive = defineFlow(mic.live, {
         signals: { increment },
         facts: { trackEnded: ended },
-        outcomes: { [FAILURE]: failure, measured, seen },
+        handlers: { measure: { on: "enter", args: () => ({}), outcomes: { measured } } },
+        takes: [{ from, rows: { seen } }],
+        failure,
       });
 
       expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment });
       expect({ ...mic.live[FACT_REDUCERS] }).toEqual({ trackEnded: ended });
-      expect({ ...mic.live[FOLD_ROWS] }).toEqual({ [FAILURE]: failure, measured });
-      expect({ ...mic.live[ANSWER_ROWS] }).toEqual({ seen });
-      for (const record of [SIGNAL_REDUCERS, FACT_REDUCERS, FOLD_ROWS, ANSWER_ROWS] as const) {
+      expect(mic.live[HANDLERS].measure.ref).toBe(micLive.measure);
+      expect(mic.live[HANDLERS].measure.spec.outcomes.measured).toBe(measured);
+      expect(mic.live[TAKES]).toEqual([{ from, rows: { seen } }]);
+      expect(mic.live[FAILURE_ROW]).toBe(failure);
+      for (const record of [SIGNAL_REDUCERS, FACT_REDUCERS, HANDLERS, TAKES] as const) {
         expect(Object.isFrozen(mic.live[record])).toBe(true);
       }
     });

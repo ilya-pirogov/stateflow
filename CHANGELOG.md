@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- A handler is declared whole, once, in its variant's `defineFlow`, under `handlers`: its moment, its arguments'
+  builder and its outcomes, each outcome with what the state does with it, its row, written on its declaration:
+  `ok<{ stream: Stream }>("got a stream").row((mic, { stream }) => ({ ...mic, stream }))`. An outcome that needs no
+  row is its declaration alone; a missing row and a row where none is allowed do not compile. `defineFlow` returns the
+  refs of the handlers it declares, `const microphoneLive = defineFlow(microphone.live, { ... })`, by which
+  `sm.addHandler(microphoneLive.openStream, implementation)` registers one; a handler's id stays
+  `<state>.<variant>.<name>`.
+- A variant takes another state's outcome under `takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream:
+  (meter, { stream }) => ... } }]`: the row names the handlers whose outcome it takes, and its data is typed from
+  their declarations. `from` is a function, called once every module has loaded, so state files may import each other.
+  A variant takes one handler's outcome once (SF105). A node of the handler's own state in another variant takes it
+  too when that variant's `takes` names the handler, which the rows by outcome name never let it.
+- A failed step's row is `failure: (next, failure, ctx) => ...`, and the failure it gets names the handler whose
+  refusal failed the step, `failure.handler`.
+- A row asks for a call of its own variant by the handler's name, `StateResult.call("resetCanceller", { stream })`,
+  checked against the calls its flow declares. `StateResult`'s type parameter is that call, `CallOf<name, args>`, which
+  the entry exports for a product's declarations of a function that asks for one.
+- Any two states may declare an outcome of one name: a row names the handler it takes, so nothing ties outcomes by
+  their name across states.
+- `listStates()` gives each outcome `row`, whether its declaration carries one, and each variant `takes`, one per
+  handler an entry of its `takes` lists with the outcomes taken, empty when it takes none. `flowReport` writes a row of
+  an outcome as `<state>.<variant> reducer <handler id>:<outcome>`, and `drawStates` draws one arrow per handler of a
+  taken outcome.
+- Removed: the variant option `handlers` and `state.variant.handlers`; `defineFlow`'s `outcomes` group and its row
+  keyed `FAILURE`, with the export `FAILURE`; `StateResult.call` by a handler's ref; `declaredOutcomeNames`; the type
+  `NoHandlers`; `listStates()`' `outcomeRows`; SF014 (two states declare one outcome name), SF097 (two handlers of a
+  variant declare one outcome name) and SF062 (an outcome with data has no row, which now does not compile).
 - `listStates()` lists `holds` as a list of state names by prop, `{ driver: ["webrtc", "hls"] }`, where it gave one
   name. `flowReport` writes a `holds` line per listed state, and `drawStates` names them in one line,
   `holds webrtc or hls in driver`.
@@ -42,18 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so; SF102 names every listed state. A row that puts in an instance of another listed state exits the old node and
   enters the new one; at that position the old state's events get `(old, undefined)` and the new one's
   `(undefined, next)`.
-- States one `.holds()` entry lists together may declare outcomes of one name (SF014 refuses any other pair, now once
-  every state passed `applyFlow`'s other checks, since an entry of any of them may list the pair). A node
-  of a state that declares a name takes no other node's outcome of it; a state that declares none of that name takes
-  whichever answered. The walk answers such outcomes with one sample of the name.
 - `ok<D>(reason, stringRepr)` and `rejected<D>(reason, stringRepr)`: the string form of an outcome's data in the log
   line of a background handler's answer, as `defineSignal`'s `stringRepr` is its payload's; `serializeDebug` by
   default. Only an outcome with data takes one.
-- `declaredOutcomeNames(def)`: the names of the outcomes a definition's handlers declare.
 - A call handler's answer takes commit delegates, `answer.<outcome>().onCommit(fn)`, as an exit, update, enter or
   transition handler's does.
 - The type `OutcomeData<typeof handler, "name">`: the data of a handler's named outcome, of a union of handlers the
-  union of theirs. A row that takes another state's outcome annotates its data with it, and stops compiling when the
+  union of theirs. A row written as a function of its own annotates its data with it, and stops compiling when the
   declaration drops the name or the data the row reads.
 - Tools: `walk` on dummies. A call that a target's dummies leave open, of an unscripted transition or background
   handler the walk moves by, is held by the walk and answered by its moves, as on a target with no stand-in. A scripted
@@ -64,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A declared event's payload decided before `disposeFlow` reaches its listeners, as an event due before it fired in
   2.0. 2.1.0 dropped it.
 - A product that emits declarations compiles a file that exports a state. The entry now exports the types a state's
-  inferred type names: `OutcomeSpec`, `TimedOutSpec`, `PassedByCaller`, `KeyContext`, `EventContext` and `NoHandlers`.
+  inferred type names: `OutcomeSpec`, `TimedOutSpec`, `PassedByCaller`, `KeyContext` and `EventContext`.
   In 2.1.0 the product's compiler refused every exported state (TS2883, TS4023).
 - Such a product also compiles an export whose type holds an instance in an intersection, as an instance with more
   members or a schema library's object type has it, or an instance that `isIn` narrowed. Those types wrote out a key

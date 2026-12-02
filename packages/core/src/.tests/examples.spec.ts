@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  driverActive,
   driverState,
   type Manifest,
   media,
   Player,
   producer,
+  producerActive,
   type RtpProducer,
   recordingWorld,
   Session,
   type Track,
   transport,
+  transportOpen,
   type WireSocket,
   type World,
 } from "../../examples/examples";
@@ -47,9 +50,9 @@ describe("acceptance", () => {
     expect(worldCalls).toEqual([]);
   });
 
-  const { fetchManifest, attach, detach } = driverState.active.handlers;
-  const { produce, pauseOrResume, closeProducer } = producer.active.handlers;
-  const { connect, closeSocket } = transport.open.handlers;
+  const { fetchManifest, attach, detach } = driverActive;
+  const { produce, pauseOrResume, closeProducer } = producerActive;
+  const { connect, closeSocket } = transportOpen;
 
   /** What a test scripts for one declared handler: the handler's id and what stands in for it. A function of `never`
    * parameters accepts an implementation of any handler; standIns calls it with what the engine passes for its id. */
@@ -122,7 +125,7 @@ describe("acceptance", () => {
       await expect(player.play(url)).rejects.toThrow("no manifest");
 
       expect(stateVar(player.driver)).toBe(driverState.failed);
-      // Put there by failed's FAILURE row, with the kind of the failure.
+      // Put there by failed's `failure` row, with the kind of the failure.
       expect(player.driver.reason).toBe("no manifest");
       expect(player.driver.failure).toBe("rejected");
     });
@@ -260,7 +263,7 @@ describe("acceptance", () => {
       await expect(session.addProducer("cam", cam)).rejects.toThrow("no room for cam");
 
       expect(stateVar(session.media.producers.get("cam"))).toBe(producer.failed);
-      // The failed is media's; FAILURE reaches the element the failed end enters inside it.
+      // The failed is media's; the failure reaches the element the failed end enters inside it, by its `failure` row.
       expect(session.media.producers.get("cam")?.reason).toBe("no room for cam");
       expect(session.media.producers.get("cam")?.failure).toBe("error");
       expect(stateVar(session.media)).toBe(media.active);

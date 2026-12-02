@@ -20,7 +20,7 @@ import { expect, it } from "vitest";
 import * as examples from "../../../core/examples/examples";
 import { checkAbort, checkPurity, dummies } from "..";
 
-const { driverState, producer, recordingWorld, transport } = examples;
+const { driverActive, producerActive, recordingWorld, transportOpen } = examples;
 const scenarios = [examples.runCounterExample, examples.runPlayerExample, examples.runSessionExample];
 // A note is opened, then written twice. Each reducer of `write` sits in a definition of its own; `open` is pure.
 const noteSignals = { open: defineSignal("open"), write: defineSignal<{ text: string; at: number }>("write") };
@@ -222,14 +222,14 @@ it("passes every reducer the examples' scenarios reach, on a recording world and
   }
   // checkPurity stands in for every declared handler, so above every work answers no outcome. Below, the player's and
   // the session's scenarios are played again on dummies that give the world's answers, so they also reach loaded,
-  // opened, created, driver.failed's FAILURE row (a missing manifest, a timeout), driver.activating's stop and
+  // opened, created, driver.failed's `failure` row (a missing manifest, a timeout), driver.activating's stop and
   // media.active's close as abort reducers. Unscripted, a dummy leaves a transition's call open, and an abort waits
   // for its work, so each scenario answers the open call once its abort began; the engine drops that late answer. The
-  // clock is varied in the FAILURE row on the missing manifest's end, not on the timeout's. No run reaches
-  // driver.failed's play, producer.active's resume, producer.failed's FAILURE, media.opening's close.
+  // clock is varied in the `failure` row on the missing manifest's end, not on the timeout's. No run reaches
+  // driver.failed's play, producer.active's resume, producer.failed's `failure` row, media.opening's close.
   const { world } = recordingWorld();
-  const { fetchManifest } = driverState.active.handlers;
-  const { produce } = producer.active.handlers;
+  const { fetchManifest } = driverActive;
+  const { produce } = producerActive;
   const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
   const playerScenario = async () => {
     const player = new examples.Player(world);
@@ -261,9 +261,7 @@ it("passes every reducer the examples' scenarios reach, on a recording world and
     const session = new examples.Session(world);
     {
       using answered = dummies(session);
-      answered.answer(transport.open.handlers.connect, (_args, answer) =>
-        answer.opened({ socket: Box.of({ close() {} }) }),
-      );
+      answered.answer(transportOpen.connect, (_args, answer) => answer.opened({ socket: Box.of({ close() {} }) }));
       answered.answer(produce, (_args, answer) =>
         answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
       );

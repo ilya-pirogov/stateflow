@@ -66,8 +66,6 @@ describe("listStates and listHandlers", () => {
   const make = () => ({ player: { url: "", tracks: track.items() } });
 
   it("lists a flow with nested states and an Items collection, in the caller's and the declarations' order", () => {
-    // outcomeRows lists only rows written under defineFlow's `outcomes`, which these flows do not write; `takes` is
-    // listed only on a variant that takes another state's outcome.
     expect(listStates([player, track])).toStrictEqual([
       {
         name: "player",
@@ -82,7 +80,6 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: false,
             signals: ["load", "add"],
-            outcomeRows: [],
             handlers: [],
             facts: [],
             takes: [{ handler: "player.ready.fetch", outcomes: ["loaded"] }],
@@ -93,7 +90,7 @@ describe("listStates and listHandlers", () => {
             transitional: true,
             async: false,
             signals: [],
-            outcomeRows: [],
+            takes: [],
             handlers: [],
             facts: [],
           },
@@ -103,7 +100,7 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: true,
             signals: ["tick"],
-            outcomeRows: [],
+            takes: [],
             handlers: [
               {
                 name: "fetch",
@@ -120,7 +117,7 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: false,
             signals: [],
-            outcomeRows: [],
+            takes: [],
             handlers: [],
             facts: [],
           },
@@ -139,7 +136,7 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: false,
             signals: ["tick"],
-            outcomeRows: [],
+            takes: [],
             handlers: [],
             facts: [],
           },
@@ -149,7 +146,7 @@ describe("listStates and listHandlers", () => {
             transitional: false,
             async: false,
             signals: [],
-            outcomeRows: [],
+            takes: [],
             handlers: [
               {
                 name: "start",
@@ -295,38 +292,6 @@ describe("listStates and listHandlers", () => {
         },
       ]);
       expect(JSON.parse(JSON.stringify([listedLink, listedSocket]))).toStrictEqual([listedLink, listedSocket]);
-    });
-
-    it("listStates lists the rows under `outcomes` of a variant whose options declare its handlers as outcomeRows: its enter, update and transition handlers' outcomes first, then the others, another variant's outcome among them, and its outcomes with no row mark", () => {
-      const gauge = defineState<{ v: number }>()
-        .name("gauge")
-        .variant("off", { initial: true })
-        .variant("on", {
-          handlers: {
-            watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } },
-            read: { on: "enter", args: () => ({}), outcomes: { measured: ok<{ v: number }>() } },
-          },
-        })
-        .build();
-      defineFlow(gauge.off, { outcomes: { seen: (g) => g } });
-      defineFlow(gauge.on, { outcomes: { seen: (g) => g, measured: (g, { v }) => ({ ...g, v }) } });
-
-      const [off, on] = listStates([gauge])[0].variants;
-
-      expect(off.outcomeRows).toStrictEqual(["seen"]);
-      expect(on).toStrictEqual({
-        name: "on",
-        initial: false,
-        transitional: false,
-        async: false,
-        signals: [],
-        facts: [],
-        outcomeRows: ["measured", "seen"],
-        handlers: [
-          { name: "watch", id: "gauge.on.watch", on: "background", outcomes: [{ name: "seen", kind: "ok" }] },
-          { name: "read", id: "gauge.on.read", on: "enter", outcomes: [{ name: "measured", kind: "ok" }] },
-        ],
-      });
     });
 
     it("listHandlers lists every handler the flow declares, nested states' included, with what is set for it", () => {

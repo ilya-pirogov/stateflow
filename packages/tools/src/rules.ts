@@ -7,7 +7,8 @@
  * - Another library's function of an engine function's name (a two-argument `dispatch`, a `lock`, a `defineFlow`) is
  *   checked as the engine's.
  * - A local function named `lock` or `dispatch` is checked as the engine's.
- * - clock-in-reducer reads only defineFlow's arguments, so a row kept in a const and named there is not seen.
+ * - clock-in-reducer reads only defineFlow's arguments, so a row or an arguments builder kept in a const and named
+ *   there is not seen.
  * - catch-around-lock does not see a lock inside a function the try only calls, since whether its refusal reaches the
  *   catch is data flow; nor a catch on the lock's own promise chain (`lock(t).then(...).catch(...)`).
  * - bare-dispatch cannot tell a synchronous teardown from other code, so it reports a teardown's dispatch, which the
@@ -120,10 +121,10 @@ const rules = [
   },
   {
     name: "clock-in-reducer",
-    fix: "Read the time where the signal is sent and pass it in the payload: a row that reads the clock is not pure.",
+    fix: "Read the time where the signal is sent and pass it in the payload: a row or an arguments builder that reads the clock is not pure, and arguments that change at every step run an update or a background handler again each time.",
     // Date.now(), performance.now() or a new Date with no argument, any object's Date or performance too (globalThis,
-    // window, self), inside a defineFlow call's arguments, where rows are written in place; a row kept in a const
-    // and named there is not seen.
+    // window, self), inside a defineFlow call's arguments, where rows and handlers' arguments builders are written in
+    // place; one kept in a const and named there is not seen.
     matches: (node: ts.Node) =>
       ((ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&

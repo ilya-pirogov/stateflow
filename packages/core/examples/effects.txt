@@ -1,11 +1,11 @@
-driverState.active.handlers.attach: world.attach
-driverState.active.handlers.detach: world.detach
-driverState.active.handlers.fetchManifest: world.fetchManifest
-producer.active.handlers.closeProducer:
-producer.active.handlers.pauseOrResume:
-producer.active.handlers.produce: world.produce
+driverActive.attach: world.attach
+driverActive.detach: world.detach
+driverActive.fetchManifest: world.fetchManifest
+producerActive.closeProducer:
+producerActive.pauseOrResume:
+producerActive.produce: world.produce
 secondDone.notifyDone: world.notify
 secondGood.lightOff: world.light
 secondGood.lightOn: world.light
-transport.open.handlers.closeSocket:
-transport.open.handlers.connect: world.connect
+transportOpen.closeSocket:
+transportOpen.connect: world.connect

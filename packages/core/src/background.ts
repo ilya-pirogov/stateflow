@@ -38,9 +38,9 @@ import { type HandlerCall, instanceAt } from "./tree";
 import { deferred, serializeDebug, TransitionAborted } from "./utils";
 
 /**
- * A background run: a declared handler `on: "background"` running on a node (see `handlers` in the options of a
- * variant). Unlike a transition's work, it does not hold the lock. It is kept from the commit of the step that started
- * it until its answer's step takes it, it throws, or it ends unanswered.
+ * A background run: a declared handler `on: "background"` running on a node (see BackgroundSpec). Unlike a
+ * transition's work, it does not hold the lock. It is kept from the commit of the step that started it until its
+ * answer's step takes it, it throws, or it ends unanswered.
  */
 export type BackgroundRun = {
   ref: HandlerRef;
@@ -311,7 +311,7 @@ async function sendAnswer(
  * Dispatches `message`, the answer of a background run, as a send of the lock `lockId`, null for a bare dispatch.
  * - The taps are told it (see newRun in run.ts).
  * - Its step runs on the committed snapshot. The row of the background run's variant decides it at the background run's
- *   node, and other states' rows of its name take it (see reduceBackgroundAnswer in reducers.ts).
+ *   node, and the rows under `takes` that name its handler take it (see reduceBackgroundAnswer in reducers.ts).
  * - Unlike a signal, it is not refused when a declared handler has nothing set (see checkHandlersSet in
  *   stand-ins.ts), since it only finishes what a send started.
  * - The background runs its step starts join no done(): only those a send's steps start do.

@@ -28,14 +28,14 @@ import { walkCalls } from "./walk-calls";
 // 1. Finding the rows
 
 /**
- * The groups of the diagram's rows. `outcomes` also holds the rows written under `handlers` and `takes` (see rowKey).
+ * The groups of the diagram's rows. `outcomes` holds the rows of outcomes, written under `handlers` and `takes` (see
+ * rowKey).
  */
 type Group = "signals" | "facts" | "outcomes";
 
 /**
- * A row as the diagram looks it up: `<state>.<variant> <group> <row>`. A row of the group `outcomes` is named by its
- * outcome's name under `outcomes`, or `<handler id>:<outcome>` when it is written on the outcome's declaration under
- * `handlers` or under `takes`: there two handlers' outcomes may share a name.
+ * A row as the diagram looks it up: `<state>.<variant> <group> <row>`. A row of the group `outcomes` is named
+ * `<handler id>:<outcome>`, since two handlers' outcomes may share a name.
  */
 function rowKey(variantId: string, group: Group, row: string): string {
   return `${variantId} ${group} ${row}`;
@@ -215,7 +215,7 @@ function takenRows(takes: ts.Type, checker: ts.TypeChecker): Array<[string, RowC
 
 /**
  * Each row of the rows object of the defineFlow call `call`, by its key (see rowKey), with its code: the rows of
- * `signals`, `facts` and `outcomes` by their names, and those of `handlers` and `takes` by `<handler id>:<outcome>`.
+ * `signals` and `facts` by their names, and those of `handlers` and `takes` by `<handler id>:<outcome>`.
  */
 function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string, RowCode]> {
   // Casts: a defineFlow call written with its two arguments has both. One written with a spread argument has not, and
@@ -227,7 +227,7 @@ function rowsOf(call: ts.CallExpression, checker: ts.TypeChecker): Array<[string
     const group = checker.getPropertyOfType(rows, name);
     return group === undefined ? undefined : checker.getTypeOfSymbol(group);
   };
-  const named = (["signals", "facts", "outcomes"] as const).flatMap((group) => {
+  const named = (["signals", "facts"] as const).flatMap((group) => {
     const rowsOfGroup = groupOf(group);
     return (rowsOfGroup === undefined ? [] : rowsByName(rowsOfGroup, checker)).map(([row, code]): [string, RowCode] => [
       rowKey(variantId, group, row),
@@ -540,15 +540,14 @@ interface RowToDraw {
 }
 
 /**
- * The rows of `variant` to draw, as listStates lists them, in this order: its signals', its facts', its rows under
- * `outcomes`; then those it has of outcomes written where their handler is named (rowsByHandler).
+ * The rows of `variant` to draw, as listStates lists them, in this order: its signals', its facts', then its rows of
+ * outcomes (rowsByHandler).
  */
 function rowsToDraw(variant: ListedVariant): RowToDraw[] {
   const byName = (group: Group, names: readonly string[]) => names.map((row) => ({ group, row, label: row }));
   return [
     ...byName("signals", variant.signals),
     ...byName("facts", variant.facts),
-    ...byName("outcomes", variant.outcomeRows),
     ...rowsByHandler(variant).map(
       ([handler, outcome]): RowToDraw => ({
         group: "outcomes",

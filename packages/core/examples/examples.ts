@@ -1,11 +1,11 @@
 /**
  * Three worked examples, each a scenario a test can run: the counter, reducers and three handlers; the player, whose
  * activation waits for the world through a declared transition; and the session, whose media holds a transport and a
- * map of producers as nested states. The definitions sit at module level. The counter's flows declare its handlers,
- * and the player's and the session's variants theirs; the driver and the producer also declare the events an
- * application hears. Each run function sets up a new target, plays its signals, and returns the states it ends in. A
- * run reaches the world only through the `world` it is given, and only from a handler. So with every handler stood in
- * by one that does nothing (handlersOff of @state-flow/tools) a run changes nothing outside StateFlow, which
+ * map of producers as nested states. The definitions sit at module level, and each variant's flow declares its
+ * handlers; the driver and the producer also declare the events an application hears. Each run function sets up a new
+ * target, plays its signals, and returns the states it ends in. A run reaches the world only through the `world` it is
+ * given, and only from a handler. So with every handler stood in by one that does nothing (handlersOff of
+ * @state-flow/tools) a run changes nothing outside StateFlow, which
  * packages/tools/src/.tests/examples-simulation.spec.ts checks; packages/core/src/.tests/examples.spec.ts tests the
  * player and the session through their own methods on stand-ins that give the world's answers.
  */
@@ -16,7 +16,6 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   type InstanceOf,
   type Items,
   isIn,
@@ -41,7 +40,7 @@ export type RtpProducer = { close(): void; pause(): void; resume(): void };
 /** The world's connection a session sends its tracks over. */
 export type WireSocket = { close(): void };
 
-/** How a failure came about: the `kind` that the FAILURE result carries into a failed state. */
+/** How a failure came about: the `kind` that a `failure` row gets for a failed state. */
 type FailureKind = "rejected" | "error" | "timeout" | "aborted";
 
 /** Everything outside StateFlow that the examples change or ask. A test passes a recording stand-in. */
@@ -303,9 +302,8 @@ export async function runCounterExample(world: World): Promise<string[]> {
 //#region Player example
 
 // A player whose driver activates by fetching a manifest. The world's answer reaches props through an outcome:
-// fetchManifest, active's transition handler, answers `loaded` with the manifest, and active's row of that name puts
-// it in. Why an activation failed reaches props through FAILURE: failed's row for it puts the failure's kind and
-// reason in.
+// fetchManifest, active's transition handler, answers `loaded` with the manifest, and loaded's row puts it in. Why an
+// activation failed reaches props through failed's `failure` row, which puts the failure's kind and reason in.
 const playerSignals = {
   play: defineSignal<{ url: string; timeoutMs?: number }>("play"),
   stop: defineSignal("stop"),
@@ -320,27 +318,7 @@ export const driverState = defineState<DriverProps>()
   // Committed only while play's transition waits for the manifest, so stop there aborts it.
   .variant("activating", { transitional: true })
   // Entered only through a transition, whose work is fetchManifest, and only by its loaded, which puts the manifest in.
-  .variant("active", {
-    async: true,
-    handlers: {
-      // The activation: the request takes the transition's signal, so an abort or the timeout cancels it.
-      fetchManifest: {
-        on: "transition",
-        args: (s) => ({ url: s.url }),
-        outcomes: {
-          loaded: ok<{ manifest: Manifest }>("the world gave the manifest"),
-          noManifest: rejected("no manifest"),
-        },
-      },
-      // Runs in the transition's end step, after loaded folded, so the manifest is set.
-      attach: {
-        on: "enter",
-        args: (s) => ({ manifest: s.manifest as Manifest }),
-        outcomes: { attached: ok("the media is on the screen") },
-      },
-      detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off the screen") } },
-    },
-  })
+  .variant("active", { async: true })
   .variant("failed")
   .stringRepr((d) => (d.reason === undefined ? d.url : `${d.url}: ${d.reason}`))
   // What the application hears; each event is decided when the lock is released, and when a transition's temporary
@@ -356,7 +334,7 @@ export const driverState = defineState<DriverProps>()
 
 // play declares the transition into active: activating commits at once, and fetchManifest is the work. When it gives
 // a manifest, active commits with the manifest folded in; when it refuses, fails or times out, failed commits, and
-// FAILURE puts the failure's kind and reason in.
+// its `failure` row puts the failure's kind and reason in.
 function play(_s: DriverProps, { url, timeoutMs }: { url: string; timeoutMs?: number }): StateResult {
   const playing = { url, manifest: null };
   return StateResult.transition(
@@ -372,13 +350,33 @@ const stop = () => driverState.idle({ url: "", manifest: null });
 defineFlow(driverState.idle, { signals: { play } });
 // activating's reducer is the abort reducer: stop during play cancels the request and commits idle.
 defineFlow(driverState.activating, { signals: { stop } });
-defineFlow(driverState.active, {
+export const driverActive = defineFlow(driverState.active, {
   signals: { stop },
-  outcomes: { loaded: (s, { manifest }) => ({ ...s, manifest }) },
+  handlers: {
+    // The activation: the request takes the transition's signal, so an abort or the timeout cancels it.
+    fetchManifest: {
+      on: "transition",
+      args: (s) => ({ url: s.url }),
+      outcomes: {
+        loaded: ok<{ manifest: Manifest }>("the world gave the manifest").row((s, { manifest }) => ({
+          ...s,
+          manifest,
+        })),
+        noManifest: rejected("no manifest"),
+      },
+    },
+    // Runs in the transition's end step, after loaded folded, so the manifest is set.
+    attach: {
+      on: "enter",
+      args: (s) => ({ manifest: s.manifest as Manifest }),
+      outcomes: { attached: ok("the media is on the screen") },
+    },
+    detach: { on: "exit", args: () => ({}), outcomes: { detached: ok("the media is off the screen") } },
+  },
 });
 defineFlow(driverState.failed, {
   signals: { play, stop },
-  outcomes: { [FAILURE]: (s, { kind, reason }) => ({ ...s, failure: kind, reason }) },
+  failure: (s, { kind, reason }) => ({ ...s, failure: kind, reason }),
 });
 
 /**
@@ -393,16 +391,16 @@ export class Player {
 
   constructor(world: World) {
     applyFlow(this, [driverState], (sm) => {
-      sm.addHandler(driverState.active.handlers.fetchManifest, async ({ url }, { answer, signal }) => {
+      sm.addHandler(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
         const manifest = await world.fetchManifest(url, { signal });
         signal.throwIfAborted();
         return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
       });
-      sm.addHandler(driverState.active.handlers.attach, ({ manifest }, { answer }) => {
+      sm.addHandler(driverActive.attach, ({ manifest }, { answer }) => {
         world.attach(manifest);
         return answer.attached();
       });
-      sm.addHandler(driverState.active.handlers.detach, (_args, { answer }) => {
+      sm.addHandler(driverActive.detach, (_args, { answer }) => {
         world.detach();
         return answer.detached();
       });
@@ -490,32 +488,7 @@ export const producer = defineState<ProducerProps>()
   .variant("creating", { transitional: true })
   // Entered only through a transition, whose work is produce, and only by its created, which puts the producer in. A
   // paused producer stays active: only its flag changes.
-  .variant("active", {
-    async: true,
-    handlers: {
-      // The world's producer of the track: the request takes the transition's signal, so an abort or the timeout
-      // cancels it.
-      produce: {
-        on: "transition",
-        args: (p) => ({ track: p.track }),
-        outcomes: { created: ok<{ producer: Box<RtpProducer> }>("the world created the producer") },
-      },
-      // Runs only when its arguments changed, and within active only the flag does: pause and resume make the world's
-      // producer hold back or send again.
-      pauseOrResume: {
-        on: "update",
-        args: (p) => ({ rtp: p.producer as Box<RtpProducer>, paused: p.paused }),
-        outcomes: { applied: ok("the world's producer sends as the flag says") },
-      },
-      // Leaving active stops sending: the producer leaves on a removal or a close. An exit runs in every step that
-      // leaves its variant, a refused one included, so the close waits for the step's commit.
-      closeProducer: {
-        on: "exit",
-        args: (p) => ({ rtp: p.producer as Box<RtpProducer> }),
-        outcomes: { closed: ok("the world's producer closes once the step commits") },
-      },
-    },
-  })
+  .variant("active", { async: true })
   .variant("failed")
   // Whether the world's producer is in, whether it is paused, and why it failed; a Box's own string form carries a
   // running number.
@@ -535,23 +508,7 @@ export const transport = defineState<{ socket: Box<WireSocket> | null }>()
   .name("transport")
   .variant("closed", { initial: true })
   // Entered only through a transition, whose work is connect, and only by its opened, which puts the socket in.
-  .variant("open", {
-    async: true,
-    handlers: {
-      // The connection: the request takes the transition's signal, so an abort or the timeout cancels it.
-      connect: {
-        on: "transition",
-        args: () => ({}),
-        outcomes: { opened: ok<{ socket: Box<WireSocket> }>("the world connected") },
-      },
-      // Leaving open closes the socket once the step commits, as closeProducer closes its producer.
-      closeSocket: {
-        on: "exit",
-        args: (t) => ({ socket: t.socket as Box<WireSocket> }),
-        outcomes: { disconnected: ok("the socket closes once the step commits") },
-      },
-    },
-  })
+  .variant("open", { async: true })
   .stringRepr((t) => (t.socket === null ? "no socket" : "socket"))
   .build();
 
@@ -581,8 +538,8 @@ export const media = defineState<MediaProps>()
 const close = () => media.idle({ transport: transport.closed({ socket: null }), producers: producer.items() });
 
 // open declares the transition into active: media is opening while connect, the transport's transition handler,
-// connects, and the socket it answers folds into the open transport through transport's row of `opened`. A throw of
-// connect or the timeout takes media back to idle.
+// connects, and the socket it answers folds into the open transport through opened's row. A throw of connect or the
+// timeout takes media back to idle.
 defineFlow(media.idle, {
   signals: {
     open: (s) =>
@@ -627,22 +584,69 @@ defineFlow(media.active, {
 
 // pause and resume reach every active producer; each picks itself by its key in media's producers, and only its flag
 // changes.
-defineFlow(producer.active, {
+export const producerActive = defineFlow(producer.active, {
   signals: {
     pause: (p, { key }, ctx) => (ctx.key === key ? producer.active({ ...p, paused: true }) : StateResult.ignored()),
     resume: (p, { key }, ctx) => (ctx.key === key ? producer.active({ ...p, paused: false }) : StateResult.ignored()),
   },
-  outcomes: { created: (p, data) => ({ ...p, producer: data.producer }) },
+  handlers: {
+    // The world's producer of the track: the request takes the transition's signal, so an abort or the timeout
+    // cancels it.
+    produce: {
+      on: "transition",
+      args: (p) => ({ track: p.track }),
+      outcomes: {
+        created: ok<{ producer: Box<RtpProducer> }>("the world created the producer").row((p, data) => ({
+          ...p,
+          producer: data.producer,
+        })),
+      },
+    },
+    // Runs only when its arguments changed, and within active only the flag does: pause and resume make the world's
+    // producer hold back or send again.
+    pauseOrResume: {
+      on: "update",
+      args: (p) => ({ rtp: p.producer as Box<RtpProducer>, paused: p.paused }),
+      outcomes: { applied: ok("the world's producer sends as the flag says") },
+    },
+    // Leaving active stops sending: the producer leaves on a removal or a close. An exit runs in every step that
+    // leaves its variant, a refused one included, so the close waits for the step's commit.
+    closeProducer: {
+      on: "exit",
+      args: (p) => ({ rtp: p.producer as Box<RtpProducer> }),
+      outcomes: { closed: ok("the world's producer closes once the step commits") },
+    },
+  },
 });
 
 // A failed producer holds how and why it failed. The failed is media's, whose reducer declared the transition, and the
-// step into it enters the producer's failed inside media, so FAILURE reaches the producer too.
+// step into it enters the producer's failed inside media, so its `failure` row takes the failure too.
 defineFlow(producer.failed, {
-  outcomes: { [FAILURE]: (p, { kind, reason }) => ({ ...p, failure: kind, reason }) },
+  failure: (p, { kind, reason }) => ({ ...p, failure: kind, reason }),
 });
 
-// A state without signals has only the rows of its outcomes.
-defineFlow(transport.open, { outcomes: { opened: (t, data) => ({ ...t, socket: data.socket }) } });
+// A state without signals has only its handlers and their outcomes' rows.
+export const transportOpen = defineFlow(transport.open, {
+  handlers: {
+    // The connection: the request takes the transition's signal, so an abort or the timeout cancels it.
+    connect: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: {
+        opened: ok<{ socket: Box<WireSocket> }>("the world connected").row((t, data) => ({
+          ...t,
+          socket: data.socket,
+        })),
+      },
+    },
+    // Leaving open closes the socket once the step commits, as closeProducer closes its producer.
+    closeSocket: {
+      on: "exit",
+      args: (t) => ({ socket: t.socket as Box<WireSocket> }),
+      outcomes: { disconnected: ok("the socket closes once the step commits") },
+    },
+  },
+});
 
 /**
  * A session: its whole state is its media, in StateFlow, and every outside call is in a handler. Its methods are
@@ -657,17 +661,17 @@ export class Session {
   constructor(world: World) {
     applyFlow(this, [media], (sm) => {
       // A nested state's handlers are registered as a top-level state's are, and run for each node in their variant.
-      sm.addHandler(transport.open.handlers.connect, async (_args, { answer, signal }) => {
+      sm.addHandler(transportOpen.connect, async (_args, { answer, signal }) => {
         const socket = await world.connect({ signal });
         signal.throwIfAborted();
         return answer.opened({ socket: Box.of(socket) });
       });
-      sm.addHandler(producer.active.handlers.produce, async ({ track }, { answer, signal }) => {
+      sm.addHandler(producerActive.produce, async ({ track }, { answer, signal }) => {
         const rtp = await world.produce(track.deref(), { signal });
         signal.throwIfAborted();
         return answer.created({ producer: Box.of(rtp) });
       });
-      sm.addHandler(producer.active.handlers.pauseOrResume, ({ rtp, paused }, { answer }) => {
+      sm.addHandler(producerActive.pauseOrResume, ({ rtp, paused }, { answer }) => {
         if (paused) {
           rtp.deref().pause();
         } else {
@@ -676,10 +680,10 @@ export class Session {
         return answer.applied();
       });
       // A commit delegate (onCommit) runs once the step commits; a refused step drops it.
-      sm.addHandler(producer.active.handlers.closeProducer, ({ rtp }, { answer }) =>
+      sm.addHandler(producerActive.closeProducer, ({ rtp }, { answer }) =>
         answer.closed().onCommit(() => rtp.deref().close()),
       );
-      sm.addHandler(transport.open.handlers.closeSocket, ({ socket }, { answer }) =>
+      sm.addHandler(transportOpen.closeSocket, ({ socket }, { answer }) =>
         answer.disconnected().onCommit(() => socket.deref().close()),
       );
     });

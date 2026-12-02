@@ -8,7 +8,7 @@ driver.active async
 driver.active handler attach enter
 driver.active handler detach exit
 driver.active handler fetchManifest transition
-driver.active reducer loaded
+driver.active reducer driver.active.fetchManifest:loaded
 driver.active reducer stop
 driver.active.attach outcome attached ok
 driver.active.detach outcome detached ok
@@ -38,8 +38,8 @@ producer.active async
 producer.active handler closeProducer exit
 producer.active handler pauseOrResume update
 producer.active handler produce transition
-producer.active reducer created
 producer.active reducer pause
+producer.active reducer producer.active.produce:created
 producer.active reducer resume
 producer.active.closeProducer outcome closed ok
 producer.active.pauseOrResume outcome applied ok
@@ -53,6 +53,6 @@ transport.open
 transport.open async
 transport.open handler closeSocket exit
 transport.open handler connect transition
-transport.open reducer opened
+transport.open reducer transport.open.connect:opened
 transport.open.closeSocket outcome disconnected ok
 transport.open.connect outcome opened ok
