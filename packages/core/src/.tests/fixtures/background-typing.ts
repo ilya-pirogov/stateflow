@@ -44,21 +44,21 @@ export const micLive = defineFlow(mic.live, {
 });
 
 // The arguments and the outcomes are the declaration's.
-sm.addHandler(micLive.openTrack, async ({ constraints }, { answer }) =>
+sm.implement(micLive.openTrack, async ({ constraints }, { answer }) =>
   constraints === "" ? answer.nothingAsked() : answer.gotTrack({ track }),
 );
 // A misspelled handler is no ref.
-sm.addHandler(micLive.openTrak, async () => ({}) as never); // EXPECT ERROR
+sm.implement(micLive.openTrak, async () => ({}) as never); // EXPECT ERROR
 // A ref written by hand is no ref: only defineFlow gives one.
-sm.addHandler({ id: "mic.live.openTrack" }, async () => ({}) as never); // EXPECT ERROR
+sm.implement({ id: "mic.live.openTrack" }, async () => ({}) as never); // EXPECT ERROR
 // The builder makes no such argument.
-sm.addHandler(micLive.openTrack, async ({ constrains }, { answer }) => answer.gotTrack(constrains)); // EXPECT ERROR
+sm.implement(micLive.openTrack, async ({ constrains }, { answer }) => answer.gotTrack(constrains)); // EXPECT ERROR
 // The declaration names no such outcome.
-sm.addHandler(micLive.openTrack, async (_args, { answer }) => answer.gotStream({ track })); // EXPECT ERROR
+sm.implement(micLive.openTrack, async (_args, { answer }) => answer.gotStream({ track })); // EXPECT ERROR
 // An outcome's data is of the declared type.
-sm.addHandler(micLive.openTrack, async (_args, { answer }) => answer.gotTrack({ track: 1 })); // EXPECT ERROR
+sm.implement(micLive.openTrack, async (_args, { answer }) => answer.gotTrack({ track: 1 })); // EXPECT ERROR
 // An outcome that carries data takes it.
-sm.addHandler(micLive.openTrack, async (_args, { answer }) => answer.gotTrack()); // EXPECT ERROR
+sm.implement(micLive.openTrack, async (_args, { answer }) => answer.gotTrack()); // EXPECT ERROR
 
 // The row of refused is missing.
 defineFlow(mic.live, {
@@ -131,7 +131,7 @@ const doorOpening = defineFlow(door.opening, {
   },
 });
 // The engine answers a timedOut: an implementation has no factory for it.
-sm.addHandler(doorOpening.swing, async (_args, { answer }) => answer.tooSlow()); // EXPECT ERROR
+sm.implement(doorOpening.swing, async (_args, { answer }) => answer.tooSlow()); // EXPECT ERROR
 // A timedOut refuses, so its row is required.
 defineFlow(door.opening, {
   handlers: { swing: { on: "background", args: () => ({}), outcomes: { swung: ok(), tooSlow: timedOut(5000) } } }, // EXPECT ERROR

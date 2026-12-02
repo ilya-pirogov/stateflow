@@ -55,7 +55,7 @@ describe("bare-dispatch", () => {
 dispatch(target, signals.play());
 dispatch(target, signals.stop(), { abort: false });
 applyFlow(target, [state], (sm) => {
-  sm.addHandler(stateOn.redispatch, () => { dispatch(target, signals.next()); });
+  sm.implement(stateOn.redispatch, () => { dispatch(target, signals.next()); });
   setTimeout(() => dispatch(target, signals.tick()), 10);
 });
 class Driver { constructor(player) { dispatch(player, signals.driverReady()); } }
@@ -148,12 +148,12 @@ describe("import-in-state-file", () => {
 
   it("passes the engine, a relative path and a type-only import, and a file that defines no states", () => {
     const states = `import { defineFlow, defineState } from "@state-flow/core";\nimport { signals } from "./signals";\nimport { track } from "../track/state";\nimport type { Device } from "device-sdk";\ndefineFlow(state.idle, { signals: { play: (s) => s } });`;
-    const world = `import { Device } from "device-sdk";\napplyFlow(this, [state], (sm) => sm.addHandler(stateOn.open, () => new Device()));`;
+    const world = `import { Device } from "device-sdk";\napplyFlow(this, [state], (sm) => sm.implement(stateOn.open, () => new Device()));`;
     expect([found(states), found(world)]).toEqual([[], []]);
   });
 
   it("passes a file of handlers that declares its own signals, and a state file that imports them from it", () => {
-    const handlers = `import { applyFlow, defineSignal } from "@state-flow/core";\nimport { Device } from "device-sdk";\nexport const signals = { play: defineSignal("play") };\napplyFlow(this, [state], (sm) => sm.addHandler(stateOn.open, () => new Device()));`;
+    const handlers = `import { applyFlow, defineSignal } from "@state-flow/core";\nimport { Device } from "device-sdk";\nexport const signals = { play: defineSignal("play") };\napplyFlow(this, [state], (sm) => sm.implement(stateOn.open, () => new Device()));`;
     const state = `import { signals } from "./handlers";\nexport const s = defineFlow(t.on, { signals: { play: (x) => x } });`;
     expect(
       checkSources([

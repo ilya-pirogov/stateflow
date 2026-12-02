@@ -30,7 +30,7 @@ describe("harness", () => {
       player,
       [driverState],
       (sm) => {
-        sm.addHandler(attach, (_args, { answer }) => {
+        sm.implement(attach, (_args, { answer }) => {
           worldCalls.push("attach");
           return answer.attached();
         });

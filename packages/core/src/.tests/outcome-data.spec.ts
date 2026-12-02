@@ -101,9 +101,9 @@ describe("outcomes with data", () => {
   type DriverTarget = { driver: InstanceOf<Driver> };
 
   /**
-   * `setup`, then each of `defaults`, through a copy of `sm` whose addHandler registers a handler only the first time
+   * `setup`, then each of `defaults`, through a copy of `sm` whose implement registers a handler only the first time
    * it is given one, so each default stands in for a handler `setup` left unregistered: the target's first send needs
-   * every declared handler, and a second addHandler of one handler throws. The copy's `implementation: never` accepts
+   * every declared handler, and a second implement of one handler throws. The copy's `implementation: never` accepts
    * any handler's implementation.
    */
   function withDefaults(
@@ -114,10 +114,10 @@ describe("outcomes with data", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -132,8 +132,8 @@ describe("outcomes with data", () => {
   const driverDefaults =
     ({ fetch, check }: DriverRefs) =>
     (sm: StateManager): void => {
-      sm.addHandler(fetch, (_args, { answer }) => answer.fetched());
-      sm.addHandler(check, (_args, { answer }) => answer.checked());
+      sm.implement(fetch, (_args, { answer }) => answer.fetched());
+      sm.implement(check, (_args, { answer }) => answer.checked());
     };
 
   function makeDriver(
@@ -166,7 +166,7 @@ describe("outcomes with data", () => {
       const refs = defineDriverFlow(driver);
       const target = makeDriver(driver, refs, (sm) => {
         // The implementation parses what the world gave it before it answers, so its parser's throw is its own.
-        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded(parseLoaded({ manifest: { url: 1 } })));
+        sm.implement(refs.fetch, (_args, { answer }) => answer.loaded(parseLoaded({ manifest: { url: 1 } })));
       });
       const before = target.driver;
 
@@ -192,7 +192,7 @@ describe("outcomes with data", () => {
       });
       const target = makeDriver(driver, refs, (sm) => {
         // The parser trims the url, so the row's data shows it gets what the answer carried.
-        sm.addHandler(refs.fetch, ({ url }, { answer }) =>
+        sm.implement(refs.fetch, ({ url }, { answer }) =>
           answer.loaded(parseLoaded({ manifest: { url: ` ${url} ` } })),
         );
       });
@@ -231,9 +231,9 @@ describe("outcomes with data", () => {
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [notes], (sm) => {
         // Registered in the reverse of their declaration, so the folds show which order counts.
-        sm.addHandler(notesActive.second, (_args, { answer }) => answer.noted({ note: "second" }));
-        sm.addHandler(notesActive.plain, (_args, { answer }) => answer.passed());
-        sm.addHandler(notesActive.first, (_args, { answer }) => answer.noted({ note: "first" }));
+        sm.implement(notesActive.second, (_args, { answer }) => answer.noted({ note: "second" }));
+        sm.implement(notesActive.plain, (_args, { answer }) => answer.passed());
+        sm.implement(notesActive.first, (_args, { answer }) => answer.noted({ note: "first" }));
       });
 
       dispatch(target, load());
@@ -320,8 +320,8 @@ describe("outcomes with data", () => {
       });
       const target = { grid: { cells: cell.items() }, counter: { total: 0 } };
       applyFlow(target, [grid, counter], (sm) => {
-        sm.addHandler(fill, ({ key }, { answer }) => answer.filled({ n: key === "a" ? 1 : 2 }));
-        sm.addHandler(sum, (_args, { answer }) => answer.summed({ total: 3 }));
+        sm.implement(fill, ({ key }, { answer }) => answer.filled({ n: key === "a" ? 1 : 2 }));
+        sm.implement(sum, (_args, { answer }) => answer.summed({ total: 3 }));
       });
       const typed = target as unknown as { grid: InstanceOf<typeof grid>; counter: InstanceOf<typeof counter> };
 
@@ -359,7 +359,7 @@ describe("outcomes with data", () => {
       defineFlow(grid.open, { signals: { add: (g) => ({ cells: g.cells.with("k", cell.full({ n: 0 })) }) } });
       const target = { grid: { cells: cell.items() } };
       applyFlow(target, [grid], (sm) => {
-        sm.addHandler(fill, (_args, { answer }) => answer.filled({ n: 5 }));
+        sm.implement(fill, (_args, { answer }) => answer.filled({ n: 5 }));
       });
 
       dispatch(target, add());
@@ -402,15 +402,15 @@ describe("outcomes with data", () => {
       const seen: string[] = [];
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(driverActive.fetch, ({ url, snapshot }, { answer }) => {
+        sm.implement(driverActive.fetch, ({ url, snapshot }, { answer }) => {
           seen.push(`enter 1: ${url} / snapshot ${snapshot}`);
           return answer.loaded({ manifest: { url: "m" } });
         });
-        sm.addHandler(driverActive.check, ({ url }, { answer }) => {
+        sm.implement(driverActive.check, ({ url }, { answer }) => {
           seen.push(`enter 2: ${url}`);
           return answer.checked();
         });
-        sm.addHandler(driverActive.announce, ({ url, snapshot }, { answer }) => {
+        sm.implement(driverActive.announce, ({ url, snapshot }, { answer }) => {
           seen.push(`commit: ${url} / snapshot ${snapshot}`);
           return answer.announced();
         });
@@ -444,8 +444,8 @@ describe("outcomes with data", () => {
         driver,
         refs,
         (sm) => {
-          sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
-          sm.addHandler(refs.check, (_args, { answer }) => (refuse ? answer.refusedCheck() : answer.checked()));
+          sm.implement(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+          sm.implement(refs.check, (_args, { answer }) => (refuse ? answer.refusedCheck() : answer.checked()));
         },
         entries,
       );
@@ -512,7 +512,7 @@ describe("outcomes with data", () => {
           // The handler reads the notes from the target, which holds the instance before the step until it commits.
           // track's builder reads only the url: one that read the notes, which noted appends to, would change with
           // every fold, so the step would never settle (the next case).
-          sm.addHandler(track, ({ url }, { answer }) => {
+          sm.implement(track, ({ url }, { answer }) => {
             seen.push(`update ${typed.driver.url} -> ${url}, seen [${typed.driver.seen.join(" ")}]`);
             return answer.noted({ note: url });
           });
@@ -564,7 +564,7 @@ describe("outcomes with data", () => {
       let calls = 0;
       const target = { driver: { url: "", manifest: null, seen: [] } };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(track, ({ url }, { answer }) => {
+        sm.implement(track, ({ url }, { answer }) => {
           calls++;
           return answer.noted({ note: url });
         });
@@ -610,15 +610,15 @@ describe("outcomes with data", () => {
         driver: InstanceOf<typeof driver>;
       };
       applyFlow(target, [driver], (sm) => {
-        sm.addHandler(driverActive.fetch, async ({ url }, { answer }) => {
+        sm.implement(driverActive.fetch, async ({ url }, { answer }) => {
           seen.push(`work: ${url}`);
           return answer.loaded(parseLoaded({ manifest: { url: " m " } }));
         });
-        sm.addHandler(driverActive.check, ({ url }, { answer }) => {
+        sm.implement(driverActive.check, ({ url }, { answer }) => {
           seen.push(`enter: ${url}`);
           return answer.checked();
         });
-        sm.addHandler(driverActive.announce, ({ url }, { answer }) => {
+        sm.implement(driverActive.announce, ({ url }, { answer }) => {
           seen.push(`commit: ${url}`);
           return answer.announced();
         });
@@ -653,7 +653,7 @@ describe("outcomes with data", () => {
         target,
         [job, driver],
         withDefaults((sm) => {
-          sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+          sm.implement(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
         }, driverDefaults(refs)),
       );
       const typed = target as unknown as { job: InstanceOf<typeof job>; driver: InstanceOf<Driver> };
@@ -691,9 +691,9 @@ describe("outcomes with data", () => {
       // Rows that break the type on purpose, hence the cast.
       const refs = defineActive(driver, { ...driverFolds, loaded: rowOf(driver) as never });
       const target = makeDriver(driver, refs, (sm) => {
-        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+        sm.implement(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
         // Each case fails on loaded before noted's row runs, since fetch is declared before check.
-        sm.addHandler(refs.check, (_args, { answer }) => answer.noted({ note: "x" }));
+        sm.implement(refs.check, (_args, { answer }) => answer.noted({ note: "x" }));
       });
       const before = target.driver;
 
@@ -733,7 +733,7 @@ describe("outcomes with data", () => {
       defineFlow(room.open, { signals: { add: (r) => ({ member: member.active(r.member) }) } });
       const target = { room: { member: member.waiting({ badge: badge.on({ n: 1 }), joined: false }) } };
       applyFlow(target, [room], (sm) => {
-        sm.addHandler(join, (_args, { answer }) => answer.joined({ joined: true }));
+        sm.implement(join, (_args, { answer }) => answer.joined({ joined: true }));
       });
       const before = target.room;
 
@@ -758,7 +758,7 @@ describe("outcomes with data", () => {
         noted: (s) => s,
       });
       const target = makeDriver(driver, refs, (sm) => {
-        sm.addHandler(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
+        sm.implement(refs.fetch, (_args, { answer }) => answer.loaded({ manifest: { url: "m" } }));
       });
 
       const result = dispatch(target, load());
@@ -796,7 +796,7 @@ describe("outcomes with data", () => {
     });
     const target = { media: { transport: transport.closed({ socket: null }) } };
     applyFlow(target, [media], (sm) => {
-      sm.addHandler(connect, (_args, { answer }) => answer.opened({ socket: "ws" }));
+      sm.implement(connect, (_args, { answer }) => answer.opened({ socket: "ws" }));
     });
     const typed = target as unknown as { media: InstanceOf<typeof media> };
 

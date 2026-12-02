@@ -493,7 +493,7 @@ it("stands in for every declared handler of the objects it builds: no implementa
         target,
         [job],
         (sm) =>
-          sm.addHandler(jobDone.work, async (_args, { answer }) => {
+          sm.implement(jobDone.work, async (_args, { answer }) => {
             world.push("work");
             return answer.did();
           }),

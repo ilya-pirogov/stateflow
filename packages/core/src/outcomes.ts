@@ -4,7 +4,7 @@
  *   its arguments are built, and the outcomes it may answer, each a kind with the type of the data it carries and its
  *   row.
  * - Code names a declared handler by its {@link HandlerRef}: what defineFlow returns under its name. applyFlow's setup
- *   registers its implementation by that ref (see StateManager.addHandler).
+ *   registers its implementation by that ref (see StateManager.implement).
  * - The implementation answers through one factory per declared outcome (see {@link Answers}).
  *
  * Its words, defined at the top of index.ts: a target, a state, a variant, an instance, a node, a snapshot, a row,
@@ -450,7 +450,7 @@ declare const NO_OUTCOME: unique symbol;
 
 /**
  * What a stand-in set through replaceHandlers answers to let its handler do nothing: the step goes on, nothing folds,
- * and no result records an outcome. Its type is no handler's outcome, so no implementation that addHandler takes can
+ * and no result records an outcome. Its type is no handler's outcome, so no implementation that implement takes can
  * return it. Where the engine takes a handler's answer, it tells this one apart by identity.
  */
 export const noOutcome = Object.freeze({}) as { readonly [NO_OUTCOME]: true };

@@ -67,9 +67,9 @@ function makeJob(setup: (sm: StateManager) => void) {
   applyFlow(target, [job], setup);
   return target;
 }
-const plain = makeJob((sm) => sm.addHandler(work, async (_args, { answer }) => answer.refused()));
+const plain = makeJob((sm) => sm.implement(work, async (_args, { answer }) => answer.refused()));
 const withData = makeJob((sm) =>
-  sm.addHandler(work, async (_args, { answer }) => answer.refusedForGood({ final: true })),
+  sm.implement(work, async (_args, { answer }) => answer.refusedForGood({ final: true })),
 );
 
 async function refuse(target: typeof plain) {

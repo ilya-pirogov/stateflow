@@ -124,8 +124,8 @@ describe("transitions declared in one dispatch", () => {
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(jobWork, settling(20, "jobDone"));
-          sm.addHandler(auxWork, settling(10, "auxDone"));
+          sm.implement(jobWork, settling(20, "jobDone"));
+          sm.implement(auxWork, settling(10, "auxDone"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -195,12 +195,12 @@ describe("transitions declared in one dispatch", () => {
       const signals: Record<string, AbortSignal> = {};
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(jobWork, async (_args, { answer, signal }) => {
+        sm.implement(jobWork, async (_args, { answer, signal }) => {
           signals.job = signal;
           await sleep(5);
           return answer.jobRefused();
         });
-        sm.addHandler(auxWork, async (args, tools) => {
+        sm.implement(auxWork, async (args, tools) => {
           signals.aux = tools.signal;
           return settling(20, "auxDone")(args, tools);
         });
@@ -221,8 +221,8 @@ describe("transitions declared in one dispatch", () => {
       const { worker: aux, work: auxWork } = defineWorker("aux", { timeoutMs: 200 });
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(jobWork, settling(1000, "jobDone"));
-        sm.addHandler(auxWork, settling(1000, "auxDone"));
+        sm.implement(jobWork, settling(1000, "jobDone"));
+        sm.implement(auxWork, settling(1000, "auxDone"));
       });
 
       const r = dispatch(target, start());
@@ -275,8 +275,8 @@ describe("transitions declared in one dispatch", () => {
           target,
           [media],
           (sm) => {
-            sm.addHandler(producerActive.work, settling(first === "child" ? 10 : 20, "created"));
-            sm.addHandler(mediaLive.work, settling(first === "child" ? 20 : 10, "joined"));
+            sm.implement(producerActive.work, settling(first === "child" ? 10 : 20, "created"));
+            sm.implement(mediaLive.work, settling(first === "child" ? 20 : 10, "joined"));
           },
           { logHandlers: [(entry) => entries.push(entry)] },
         );
@@ -344,7 +344,7 @@ describe("transitions declared in one dispatch", () => {
       const target = { media: { producer: producer.idle({ id: "cam" }) } };
       const targets: string[] = [];
       applyFlow(target, [media], (sm) => {
-        sm.addHandler(mediaLive.work, async ({ entered }, { answer }) => {
+        sm.implement(mediaLive.work, async ({ entered }, { answer }) => {
           targets.push(entered);
           return answer.joined();
         });
@@ -394,7 +394,7 @@ describe("transitions declared in one dispatch", () => {
       const childEnds = { media: { producer: workFreeProducer.idle({ id: "cam" }) } };
       let joins = 0;
       applyFlow(childEnds, [workingMedia], (sm) => {
-        sm.addHandler(workingMediaLive.work, async (args, tools) => {
+        sm.implement(workingMediaLive.work, async (args, tools) => {
           joins += 1;
           return settling(10, "joined")(args, tools);
         });
@@ -433,7 +433,7 @@ describe("transitions declared in one dispatch", () => {
       const parentEnds = { media: { producer: workingProducer.idle({ id: "cam" }) } };
       let creates = 0;
       applyFlow(parentEnds, [workFreeMedia], (sm) => {
-        sm.addHandler(workingProducerActive.work, async (args, tools) => {
+        sm.implement(workingProducerActive.work, async (args, tools) => {
           creates += 1;
           return settling(10, "created")(args, tools);
         });
@@ -481,11 +481,11 @@ describe("transitions declared in one dispatch", () => {
       defineFlow(aux.running, { takes: [{ from: () => [jobDone.work], rows: { made: (s) => aux.stopped(s) } }] });
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           await sleep(5);
           return answer.made({ n: 7 });
         });
-        sm.addHandler(auxWork, settling(20, "auxDone"));
+        sm.implement(auxWork, settling(20, "auxDone"));
       });
 
       const r = dispatch(target, start());
@@ -515,11 +515,11 @@ describe("transitions declared in one dispatch", () => {
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(jobWork, async (args, tools) => {
+          sm.implement(jobWork, async (args, tools) => {
             signals.job = tools.signal;
             return settling(1000, "jobDone")(args, tools);
           });
-          sm.addHandler(auxWork, async (args, tools) => {
+          sm.implement(auxWork, async (args, tools) => {
             signals.aux = tools.signal;
             return settling(20, "auxDone")(args, tools);
           });
@@ -559,8 +559,8 @@ describe("transitions declared in one dispatch", () => {
         target,
         [job, aux],
         (sm) => {
-          sm.addHandler(jobWork, settling(1000, "jobDone"));
-          sm.addHandler(auxWork, settling(1000, "auxDone"));
+          sm.implement(jobWork, settling(1000, "jobDone"));
+          sm.implement(auxWork, settling(1000, "auxDone"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -615,8 +615,8 @@ describe("transitions declared in one dispatch", () => {
         target,
         [media],
         (sm) => {
-          sm.addHandler(mediaLive.work, settling(20, "joined"));
-          sm.addHandler(producerActive.work, settling(1000, "created"));
+          sm.implement(mediaLive.work, settling(20, "joined"));
+          sm.implement(producerActive.work, settling(1000, "created"));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -648,8 +648,8 @@ describe("transitions declared in one dispatch", () => {
       defineFlow(lamp.on, { signals: { poke: (s) => lamp.off(s) } });
       const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, aux, lamp], (sm) => {
-        sm.addHandler(jobWork, settling(10, "jobDone"));
-        sm.addHandler(auxWork, settling(10, "auxDone"));
+        sm.implement(jobWork, settling(10, "jobDone"));
+        sm.implement(auxWork, settling(10, "auxDone"));
       });
       const send = await lock(target);
       const original = send(start());
@@ -699,8 +699,8 @@ describe("transitions declared in one dispatch", () => {
           target,
           [job, media],
           (sm) => {
-            sm.addHandler(jobWork, settling(10, "jobDone"));
-            sm.addHandler(producerActive.work, settling(10, "created"));
+            sm.implement(jobWork, settling(10, "jobDone"));
+            sm.implement(producerActive.work, settling(10, "created"));
           },
           {
             logHandlers: [(entry) => entries.push(entry)],
@@ -762,11 +762,11 @@ describe("transitions declared in one dispatch", () => {
       const target = { job: { n: 0 }, aux: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, aux, lamp], (sm) => {
         // Settles OK whatever its signal does.
-        sm.addHandler(jobWork, async (_args, { answer }) => {
+        sm.implement(jobWork, async (_args, { answer }) => {
           await sleep(100);
           return answer.jobDone();
         });
-        sm.addHandler(auxDone.work, async (_args, { answer }) => {
+        sm.implement(auxDone.work, async (_args, { answer }) => {
           await sleep(10);
           return answer.made({ n: 7 });
         });
@@ -800,8 +800,8 @@ describe("transitions declared in one dispatch", () => {
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
         // The retry's work, into done(n=10), takes 30 ms; the first, into done(n=1), honours the abort.
-        sm.addHandler(jobWork, async (args, tools) => settling(args.n === 10 ? 30 : 1000, "jobDone")(args, tools));
-        sm.addHandler(auxWork, settling(50, "auxDone"));
+        sm.implement(jobWork, async (args, tools) => settling(args.n === 10 ? 30 : 1000, "jobDone")(args, tools));
+        sm.implement(auxWork, settling(50, "auxDone"));
       });
       const holder = await lock(target);
       const original = holder(start());
@@ -862,11 +862,11 @@ describe("transitions declared in one dispatch", () => {
       const target = { media: { producer: producer.idle({ id: "cam" }) } };
       applyFlow(target, [media], (sm) => {
         // Settles OK whatever its signal does.
-        sm.addHandler(mediaLive.work, async (_args, { answer }) => {
+        sm.implement(mediaLive.work, async (_args, { answer }) => {
           await sleep(100);
           return answer.joined();
         });
-        sm.addHandler(producerActive.work, settling(10, "created"));
+        sm.implement(producerActive.work, settling(10, "created"));
       });
       const send = await lock(target);
       const original = send(start());
@@ -897,8 +897,8 @@ describe("transitions declared in one dispatch", () => {
       const { worker: aux, work: auxWork } = defineWorker("aux");
       const target = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(target, [job, aux], (sm) => {
-        sm.addHandler(jobWork, settling(20, "jobDone"));
-        sm.addHandler(auxWork, settling(10, "auxDone"));
+        sm.implement(jobWork, settling(20, "jobDone"));
+        sm.implement(auxWork, settling(10, "auxDone"));
       });
       const send = await lock(target);
       send(start());

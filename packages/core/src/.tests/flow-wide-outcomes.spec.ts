@@ -41,9 +41,9 @@ describe("an outcome with data reaches every state that takes it", () => {
   const manifest: Manifest = { url: "u", tracks: ["video", "audio"] };
 
   /**
-   * `setup`, then each of `defaults`, through a copy of `sm` whose addHandler registers a handler only the first time
+   * `setup`, then each of `defaults`, through a copy of `sm` whose implement registers a handler only the first time
    * it is given one, so each default stands in for a handler `setup` left unregistered: the target's first send needs
-   * every declared handler, and a second addHandler of one handler throws. The copy's `implementation: never` accepts
+   * every declared handler, and a second implement of one handler throws. The copy's `implementation: never` accepts
    * any handler's implementation.
    */
   function withDefaults(
@@ -54,10 +54,10 @@ describe("an outcome with data reaches every state that takes it", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -162,16 +162,16 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [driver, tracks],
         (sm) => {
-          sm.addHandler(driverActive.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
-          sm.addHandler(driverActive.show, (_args, { answer }) => {
+          sm.implement(driverActive.fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+          sm.implement(driverActive.show, (_args, { answer }) => {
             calls.push("enter driver.active");
             return answer.shown();
           });
-          sm.addHandler(tracksNone.leave, (_args, { answer }) => {
+          sm.implement(tracksNone.leave, (_args, { answer }) => {
             calls.push("exit tracks.none");
             return answer.left();
           });
-          sm.addHandler(tracksListed.list, ({ list }, { answer }) => {
+          sm.implement(tracksListed.list, ({ list }, { answer }) => {
             calls.push(`enter tracks.listed with ${list.join(",")}`);
             return answer.listedAll();
           });
@@ -226,8 +226,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [driver, tracks, volume],
         (sm) => {
-          sm.addHandler(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
-          sm.addHandler(measure, (_args, { answer }) => {
+          sm.implement(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+          sm.implement(measure, (_args, { answer }) => {
             calls.push("update volume.set");
             return answer.measured({ level: 0 });
           });
@@ -278,7 +278,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const target = { house: { job: job.idle({ n: 0 }), jobs: 0 } };
       applyFlow(target, [house], (sm) => {
-        sm.addHandler(count, async (_args, { answer }) => answer.counted({ n: 3 }));
+        sm.implement(count, async (_args, { answer }) => answer.counted({ n: 3 }));
       });
       const typed = target as unknown as { house: InstanceOf<typeof house> };
 
@@ -297,7 +297,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const target = { driver: { manifest: null }, tracks: { list: [] } };
       applyFlow(target, [driver, tracks], (sm) => {
-        sm.addHandler(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
+        sm.implement(fetch, async (_args, { answer }) => answer.loaded({ manifest }));
       });
       const before = target.tracks;
       const typed = target as unknown as { driver: InstanceOf<typeof driver> };
@@ -370,9 +370,9 @@ describe("an outcome with data reaches every state that takes it", () => {
     const doorDefaults =
       (doorOpen: Door["doorOpen"], doorJammed: Door["doorJammed"]) =>
       (sm: StateManager): void => {
-        sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.swung());
-        sm.addHandler(doorJammed.note, (_args, { answer }) => answer.quiet());
-        sm.addHandler(doorJammed.noteLater, (_args, { answer }) => answer.quietLater());
+        sm.implement(doorOpen.swing, (_args, { answer }) => answer.swung());
+        sm.implement(doorJammed.note, (_args, { answer }) => answer.quiet());
+        sm.implement(doorJammed.noteLater, (_args, { answer }) => answer.quietLater());
       };
 
     /** The exit handler of a light's off, which each test declares in off's flow beside what off takes. */
@@ -412,9 +412,9 @@ describe("an outcome with data reaches every state that takes it", () => {
     const lightDefaults =
       (lightOn: Light["lightOn"], lightOff: LightOff) =>
       (sm: StateManager): void => {
-        sm.addHandler(lightOff.leave, (_args, { answer }) => answer.left());
-        sm.addHandler(lightOn.shine, (_args, { answer }) => answer.shone());
-        sm.addHandler(lightOn.announce, (_args, { answer }) => answer.lightAnnounced());
+        sm.implement(lightOff.leave, (_args, { answer }) => answer.left());
+        sm.implement(lightOn.shine, (_args, { answer }) => answer.shone());
+        sm.implement(lightOn.announce, (_args, { answer }) => answer.lightAnnounced());
       };
 
     it("the other state's handlers run in a further round of the same step, after the enter phase, and one commit holds both changes", async () => {
@@ -449,24 +449,24 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [door, light],
         (sm) => {
-          sm.addHandler(doorOpen.swing, ({ at, light: lightThen }, { answer }) => {
+          sm.implement(doorOpen.swing, ({ at, light: lightThen }, { answer }) => {
             calls.push(`enter door.open at ${at}, light ${lightThen}`);
             return answer.opened({ at: 5 });
           });
-          sm.addHandler(lightOff.leave, (_args, { answer }) => {
+          sm.implement(lightOff.leave, (_args, { answer }) => {
             calls.push("exit light.off");
             return answer.left();
           });
           // A later round's handlers get arguments built on the target with the outcomes folded.
-          sm.addHandler(lightOn.shine, ({ since, door: doorThen }, { answer }) => {
+          sm.implement(lightOn.shine, ({ since, door: doorThen }, { answer }) => {
             calls.push(`enter light.on since ${since}, door ${doorThen}`);
             return answer.shone();
           });
-          sm.addHandler(doorOpen.announce, ({ at }, { answer }) => {
+          sm.implement(doorOpen.announce, ({ at }, { answer }) => {
             calls.push(`commit door.open at ${at}`);
             return answer.doorAnnounced();
           });
-          sm.addHandler(lightOn.announce, ({ since }, { answer }) => {
+          sm.implement(lightOn.announce, ({ since }, { answer }) => {
             calls.push(`commit light.on since ${since}`);
             return answer.lightAnnounced();
           });
@@ -530,15 +530,15 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light, fan],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => {
+            sm.implement(doorOpen.swing, (_args, { answer }) => {
               calls.push("enter door.open");
               return answer.opened({ at: 5 });
             });
-            sm.addHandler(lightOn.shine, ({ since }, { answer }) => {
+            sm.implement(lightOn.shine, ({ since }, { answer }) => {
               calls.push("enter light.on");
               return answer.lit({ since });
             });
-            sm.addHandler(spin, (_args, { answer }) => {
+            sm.implement(spin, (_args, { answer }) => {
               calls.push("enter fan.on");
               return answer.spun();
             });
@@ -575,8 +575,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
-            sm.addHandler(lightOn.shine, ({ since }, { answer }) => answer.lit({ since }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(lightOn.shine, ({ since }, { answer }) => answer.lit({ since }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -619,7 +619,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -655,7 +655,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -686,12 +686,12 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
-            sm.addHandler(lightOff.leave, (_args, { answer }) => {
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(lightOff.leave, (_args, { answer }) => {
               calls.push("exit light.off");
               return answer.left();
             });
-            sm.addHandler(lightOn.shine, (_args, { answer }) => answer.noPower());
+            sm.implement(lightOn.shine, (_args, { answer }) => answer.noPower());
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -733,7 +733,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -768,7 +768,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -801,7 +801,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -831,7 +831,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const opening = withDefaults(
         (sm) => {
-          sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
+          sm.implement(doorOpen.swing, (_args, { answer }) => answer.opened({ at: 5 }));
         },
         doorDefaults(doorOpen, doorJammed),
       );
@@ -881,7 +881,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const target = { grid: { cells: cell.items().with("a", cell.full({ n: 1 })) } };
       applyFlow(target, [grid], (sm) => {
-        sm.addHandler(pour, (_args, { answer }) => answer.filled({ n: 7 }));
+        sm.implement(pour, (_args, { answer }) => answer.filled({ n: 7 }));
       });
       const typed = target as unknown as { grid: InstanceOf<typeof grid> };
       const a = typed.grid.cells.get("a");
@@ -922,7 +922,7 @@ describe("an outcome with data reaches every state that takes it", () => {
       });
       const target = { grid: { cells: cell.items().with("a", cell.empty({ n: 0 })) } };
       applyFlow(target, [grid], (sm) => {
-        sm.addHandler(pour, (_args, { answer }) => answer.filled({ n: 7 }));
+        sm.implement(pour, (_args, { answer }) => answer.filled({ n: 7 }));
       });
       const typed = target as unknown as { grid: InstanceOf<typeof grid> };
 
@@ -944,7 +944,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.stuck());
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -972,8 +972,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.implement(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -1009,8 +1009,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.implement(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -1041,9 +1041,9 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
-            sm.addHandler(lightOn.shine, (_args, { answer }) => {
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.implement(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.implement(lightOn.shine, (_args, { answer }) => {
               calls.push("enter light.on");
               return answer.shone();
             });
@@ -1081,9 +1081,9 @@ describe("an outcome with data reaches every state that takes it", () => {
         [door, light],
         withDefaults(
           (sm) => {
-            sm.addHandler(doorOpen.swing, (_args, { answer }) => answer.stuck());
-            sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
-            sm.addHandler(doorJammed.noteLater, (_args, { answer }) => answer.notedLater({ note: "later" }));
+            sm.implement(doorOpen.swing, (_args, { answer }) => answer.stuck());
+            sm.implement(doorJammed.note, (_args, { answer }) => answer.noted({ note: "jam" }));
+            sm.implement(doorJammed.noteLater, (_args, { answer }) => answer.notedLater({ note: "later" }));
           },
           doorDefaults(doorOpen, doorJammed),
           lightDefaults(lightOn, lightOff),
@@ -1165,12 +1165,12 @@ describe("an outcome with data reaches every state that takes it", () => {
         [dial, lamp],
         (sm) => {
           // The builder sees only the new instance; the target still holds the old one until the step commits.
-          sm.addHandler(twist, ({ at }, { answer }) => {
+          sm.implement(twist, ({ at }, { answer }) => {
             calls.push(`update dial.set ${typed.dial.at} -> ${at}`);
             return answer.turned({ at: at * 10 });
           });
           // A later round's handlers get arguments built on the target with the outcomes folded.
-          sm.addHandler(light, ({ level, dial: dialThen }, { answer }) => {
+          sm.implement(light, ({ level, dial: dialThen }, { answer }) => {
             calls.push(`enter lamp.on at ${level}, dial ${dialThen}`);
             return answer.lampOn();
           });
@@ -1228,8 +1228,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [gauge, dial],
         (sm) => {
-          sm.addHandler(twist, ({ at }, { answer }) => answer.turned({ at: at * 10 }));
-          sm.addHandler(measure, (_args, { answer }) => answer.read({ value: "needle" }));
+          sm.implement(twist, ({ at }, { answer }) => answer.turned({ at: at * 10 }));
+          sm.implement(measure, (_args, { answer }) => answer.read({ value: "needle" }));
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -1305,8 +1305,8 @@ describe("an outcome with data reaches every state that takes it", () => {
       const { job, tag, jobRunning, jobDone } = defineJob("kept");
       const target = { job: { tag: tag.blank({ label: "" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(jobDone.work, async (_args, { answer }) => answer[work]());
+        sm.implement(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.implement(jobDone.work, async (_args, { answer }) => answer[work]());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job> };
 
@@ -1322,8 +1322,8 @@ describe("an outcome with data reaches every state that takes it", () => {
       const works: string[] = [];
       const target = { job: { tag: tag.blank({ label: "" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           works.push("work");
           return answer.worked();
         });
@@ -1345,8 +1345,8 @@ describe("an outcome with data reaches every state that takes it", () => {
       const { job, tag, jobRunning, jobDone } = defineJob("kept", "new");
       const target = { job: { tag: tag.blank({ label: "old" }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
-        sm.addHandler(jobDone.work, async (_args, { answer }) => answer.worked());
+        sm.implement(jobRunning.mark, (_args, { answer }) => answer.noted({ label: "hot" }));
+        sm.implement(jobDone.work, async (_args, { answer }) => answer.worked());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job> };
 
@@ -1418,8 +1418,8 @@ describe("an outcome with data reaches every state that takes it", () => {
         let settle: (worked: boolean) => void = () => {};
         const target = { house: { job: job.idle({ n: 0 }), note: "" }, lamp: { note: "" } };
         applyFlow(target, [house, lamp], (sm) => {
-          sm.addHandler(jobRunning.mark, (_args, { answer }) => answer.noted({ note: "hot" }));
-          sm.addHandler(
+          sm.implement(jobRunning.mark, (_args, { answer }) => answer.noted({ note: "hot" }));
+          sm.implement(
             jobDone.work,
             (_args, { answer, signal }) =>
               new Promise((resolve) => {
@@ -1505,8 +1505,8 @@ describe("an outcome with data reaches every state that takes it", () => {
     const houseDefaults =
       ({ alarm, light }: House) =>
       (sm: StateManager): void => {
-        sm.addHandler(alarm, (_args, { answer }) => answer.alarmed());
-        sm.addHandler(light, (_args, { answer }) => answer.lampOn());
+        sm.implement(alarm, (_args, { answer }) => answer.alarmed());
+        sm.implement(light, (_args, { answer }) => answer.lampOn());
       };
 
     it("a parent's answer holds the child's, and takes the step's change below it", () => {
@@ -1516,12 +1516,12 @@ describe("an outcome with data reaches every state that takes it", () => {
       const calls: string[] = [];
       const target = { house: { lamp: lamp.off({ lit: false }), bell: bell.quiet({ loud: false }) } };
       applyFlow(target, [house], (sm) => {
-        sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
-        sm.addHandler(alarm, ({ lamp: lampThen, bell: bellThen }, { answer }) => {
+        sm.implement(chime, (_args, { answer }) => answer.rang({ loud: true }));
+        sm.implement(alarm, ({ lamp: lampThen, bell: bellThen }, { answer }) => {
           calls.push(`enter house.alert holding ${lampThen} and ${bellThen}`);
           return answer.alarmed();
         });
-        sm.addHandler(light, ({ key }, { answer }) => {
+        sm.implement(light, ({ key }, { answer }) => {
           calls.push(`enter lamp.on, key ${String(key)}`);
           return answer.lampOn();
         });
@@ -1550,7 +1550,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [house],
         withDefaults((sm) => {
-          sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
+          sm.implement(chime, (_args, { answer }) => answer.rang({ loud: true }));
         }, houseDefaults(made)),
       );
       const before = target.house;
@@ -1576,7 +1576,7 @@ describe("an outcome with data reaches every state that takes it", () => {
         target,
         [house],
         withDefaults((sm) => {
-          sm.addHandler(chime, (_args, { answer }) => answer.rang({ loud: true }));
+          sm.implement(chime, (_args, { answer }) => answer.rang({ loud: true }));
         }, houseDefaults(made)),
       );
       const before = target.house;

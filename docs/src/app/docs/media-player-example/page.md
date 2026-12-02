@@ -379,7 +379,7 @@ function elementHandlers(element: HTMLVideoElement) {
   return (sm: StateManager, player: MediaPlayer): void => {
     // The load's work: it answers the duration; the element's error, the 30 s timeout or a stop's abort commits
     // another state, and waitForEvent rejects on the signal's abort.
-    sm.addHandler(playbackReady.loadMedia, async ({ url }, { answer, signal }) => {
+    sm.implement(playbackReady.loadMedia, async ({ url }, { answer, signal }) => {
       element.src = url ?? "";
       element.load();
       await waitForEvent(element, "loadedmetadata", signal);
@@ -388,32 +388,32 @@ function elementHandlers(element: HTMLVideoElement) {
 
     // Entering ready starts the ticker. If the step does not commit, the engine disposes it with the outcome; once
     // committed, it is disposed by the step that drops it: stop, the end, an error.
-    sm.addHandler(playbackReady.startTicker, (_args, { answer }) =>
+    sm.implement(playbackReady.startTicker, (_args, { answer }) =>
       answer.tracking({ ticker: DisposableBox.of(new Ticker(element, player)) }),
     );
 
-    sm.addHandler(playbackLoading.showSpinner, (_args, { answer }) => {
+    sm.implement(playbackLoading.showSpinner, (_args, { answer }) => {
       showLoadingSpinner();
       return answer.spinning();
     });
-    sm.addHandler(playbackLoading.hideSpinner, (_args, { answer }) => {
+    sm.implement(playbackLoading.hideSpinner, (_args, { answer }) => {
       hideLoadingSpinner();
       return answer.spinnerHidden();
     });
 
-    sm.addHandler(playbackIdle.detach, (_args, { answer }) => {
+    sm.implement(playbackIdle.detach, (_args, { answer }) => {
       element.removeAttribute("src");
       element.load(); // detaches the old media
       return answer.detached();
     });
-    sm.addHandler(playbackError.dropSource, (_args, { answer }) => {
+    sm.implement(playbackError.dropSource, (_args, { answer }) => {
       element.removeAttribute("src");
       return answer.cleared();
     });
 
     // The play's work. play() cannot be cancelled, so the handler pauses the element on every abort: a pause while
     // it is pending, the timeout, a failure. Once playing commits, the signal never aborts.
-    sm.addHandler(playbackPlaying.startPlayback, async ({ playbackRate }, { answer, signal }) => {
+    sm.implement(playbackPlaying.startPlayback, async ({ playbackRate }, { answer, signal }) => {
       signal.addEventListener("abort", () => element.pause(), { once: true });
       try {
         await element.play();
@@ -425,33 +425,33 @@ function elementHandlers(element: HTMLVideoElement) {
       return answer.started();
     });
 
-    sm.addHandler(playbackPaused.pauseElement, (_args, { answer }) => {
+    sm.implement(playbackPaused.pauseElement, (_args, { answer }) => {
       element.pause();
       return answer.halted();
     });
 
-    sm.addHandler(playbackPlaying.syncElement, ({ position, playbackRate }, { answer }) => {
+    sm.implement(playbackPlaying.syncElement, ({ position, playbackRate }, { answer }) => {
       if (Math.abs(element.currentTime - position) > 0.5) {
         element.currentTime = position;
       }
       element.playbackRate = playbackRate;
       return answer.synced();
     });
-    sm.addHandler(playbackPlaying.showStall, ({ stalled }, { answer }) => {
+    sm.implement(playbackPlaying.showStall, ({ stalled }, { answer }) => {
       setBufferingIndicator(stalled);
       return answer.stallShown();
     });
 
-    sm.addHandler(volumeAudible.unmuteElement, ({ level }, { answer }) => {
+    sm.implement(volumeAudible.unmuteElement, ({ level }, { answer }) => {
       element.volume = level;
       element.muted = false;
       return answer.unmuted();
     });
-    sm.addHandler(volumeAudible.setElementVolume, ({ level }, { answer }) => {
+    sm.implement(volumeAudible.setElementVolume, ({ level }, { answer }) => {
       element.volume = level;
       return answer.leveled();
     });
-    sm.addHandler(volumeMuted.muteElement, (_args, { answer }) => {
+    sm.implement(volumeMuted.muteElement, (_args, { answer }) => {
       element.muted = true;
       return answer.silenced();
     });

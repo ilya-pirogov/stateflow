@@ -33,8 +33,8 @@ describe("tools on a flow that declares its handlers", () => {
   });
 
   const setup = (sm: StateManager) => {
-    sm.addHandler(tickerOn.show, (_args, { answer }) => answer.shown());
-    sm.addHandler(tickerOn.watch, () => new Promise<never>(() => {}));
+    sm.implement(tickerOn.show, (_args, { answer }) => answer.shown());
+    sm.implement(tickerOn.watch, () => new Promise<never>(() => {}));
   };
   const build = (flow: FlowConfig) => {
     const target = { ticker: { n: 0 } };

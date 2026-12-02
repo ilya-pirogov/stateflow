@@ -292,7 +292,7 @@ describe("DisposableBox", () => {
       });
       const ran: string[] = [];
       const target = makeDock(made, null, (sm) => {
-        sm.addHandler(made.dockOnly.note, (_args, { answer }) => {
+        sm.implement(made.dockOnly.note, (_args, { answer }) => {
           ran.push("update");
           return answer.noted();
         });
@@ -332,7 +332,7 @@ describe("DisposableBox", () => {
       const ran: string[] = [];
       const conn = new Conn();
       const target = makeCrane(crane, DisposableBox.of(conn), (sm) => {
-        sm.addHandler(craneLifting.enter, (_args, { answer }) => {
+        sm.implement(craneLifting.enter, (_args, { answer }) => {
           ran.push("lifting");
           return answer.entered();
         });
@@ -392,7 +392,7 @@ describe("DisposableBox", () => {
         target,
         [crane, yard],
         (sm) => {
-          sm.addHandler(craneUp.work, () => new Promise<never>(() => {}));
+          sm.implement(craneUp.work, () => new Promise<never>(() => {}));
         },
         { logHandlers: [() => {}] },
       );
@@ -441,7 +441,7 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addHandler(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
         },
         { logHandlers: [() => {}] },
       );
@@ -471,7 +471,7 @@ describe("DisposableBox", () => {
       const fresh = new Conn();
       const stale = DisposableBox.of(old);
       const target = makeLink(link, stale, (sm) => {
-        sm.addHandler(linkUp.relink, (_args, { answer }) => answer.connected({ spare: stale }));
+        sm.implement(linkUp.relink, (_args, { answer }) => answer.connected({ spare: stale }));
       });
       dispatch(target, attach({ conn: DisposableBox.of(fresh) }));
       expect(old.disposed).toBe(1);
@@ -515,7 +515,7 @@ describe("DisposableBox", () => {
         target,
         [crane, hook],
         (sm) => {
-          sm.addHandler(craneUp.load, async (_args, { answer }) =>
+          sm.implement(craneUp.load, async (_args, { answer }) =>
             answer.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) }),
           );
         },
@@ -566,7 +566,7 @@ describe("DisposableBox", () => {
         [jib],
         (sm) => {
           // The temp step swaps the box out, so the temp's commit disposes the one next holds.
-          sm.addHandler(jibSwinging.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(swapped)));
+          sm.implement(jibSwinging.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(swapped)));
         },
         { logHandlers: [() => {}] },
       );
@@ -596,7 +596,7 @@ describe("DisposableBox", () => {
       });
       const conn = new Conn();
       const target = makeLink(link, null, (sm) => {
-        sm.addHandler(linkUp.fold, ({ props }, { answer }) => answer.connected(data(props)));
+        sm.implement(linkUp.fold, ({ props }, { answer }) => answer.connected(data(props)));
       });
 
       expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).kind).toBe(ResultKind.OK);
@@ -665,11 +665,11 @@ describe("DisposableBox", () => {
 
     const seen: number[] = [];
     const target = makeLink(link, DisposableBox.of(old), (sm) => {
-      sm.addHandler(linkUp.enter, (_args, { answer }) => {
+      sm.implement(linkUp.enter, (_args, { answer }) => {
         seen.push(old.disposed);
         return answer.entered().onCommit(() => seen.push(old.disposed));
       });
-      sm.addHandler(linkUp.announce, (_args, { answer }) => {
+      sm.implement(linkUp.announce, (_args, { answer }) => {
         seen.push(old.disposed);
         return answer.announced();
       });
@@ -708,7 +708,7 @@ describe("DisposableBox", () => {
     const { link, linkUp } = defineLink({ route });
     const conn = new Conn();
     const target = makeLink(link, null, (sm) => {
-      sm.addHandler(linkUp.route, (_args, { answer }) => answer.noRoute());
+      sm.implement(linkUp.route, (_args, { answer }) => answer.noRoute());
     });
 
     expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).message).toBe("no route");
@@ -730,8 +730,8 @@ describe("DisposableBox", () => {
     const fresh = new Conn();
     const seen: number[] = [];
     const target = makeLink(link, DisposableBox.of(old), (sm) => {
-      sm.addHandler(linkUp.replace, (_args, { answer }) => answer.connected({ conn: DisposableBox.of(fresh) }));
-      sm.addHandler(linkUp.enter, (_args, { answer }) => {
+      sm.implement(linkUp.replace, (_args, { answer }) => answer.connected({ conn: DisposableBox.of(fresh) }));
+      sm.implement(linkUp.enter, (_args, { answer }) => {
         seen.push(old.disposed);
         return answer.entered();
       });
@@ -757,7 +757,7 @@ describe("DisposableBox", () => {
       const placed = new Conn();
       const opened = new Conn();
       const target = makeLink(link, null, (sm) => {
-        sm.addHandler(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+        sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
       });
 
       expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).kind).toBe(ResultKind.OK);
@@ -800,8 +800,8 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addHandler(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
-          sm.addHandler(gateOpen.stick, (_args, { answer }) => answer.stuck());
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+          sm.implement(gateOpen.stick, (_args, { answer }) => answer.stuck());
         },
         { logHandlers: [() => {}] },
       );
@@ -852,8 +852,8 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addHandler(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(new Conn())));
-          sm.addHandler(gateOpen.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(second)));
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(new Conn())));
+          sm.implement(gateOpen.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(second)));
         },
         { logHandlers: [() => {}] },
       );
@@ -877,7 +877,7 @@ describe("DisposableBox", () => {
       const placed = new Conn();
       const loaded = new Conn();
       const target = makeCrane(crane, null, (sm) => {
-        sm.addHandler(craneUp.load, async (_args, { answer }) =>
+        sm.implement(craneUp.load, async (_args, { answer }) =>
           answer.loaded({ conn: DisposableBox.of(loaded), spare: DisposableBox.of(new Conn()) }),
         );
       });
@@ -912,10 +912,10 @@ describe("DisposableBox", () => {
     const { crane, craneUp } = defineRefusingCrane();
     const placed = new Conn();
     const target = makeCrane(crane, null, (sm) => {
-      sm.addHandler(craneUp.work, (_args, { answer }) => answering(answer));
+      sm.implement(craneUp.work, (_args, { answer }) => answering(answer));
 
       // Runs only where the end step runs.
-      sm.addHandler(craneUp.settle, (_args, { answer }) => answer.noRoom());
+      sm.implement(craneUp.settle, (_args, { answer }) => answer.noRoom());
     });
 
     const done = dispatch(target, hoist({ conn: DisposableBox.of(placed) })).done();
@@ -935,8 +935,8 @@ describe("DisposableBox", () => {
     const placed = new Conn();
     const seen: number[] = [];
     const target = makeCrane(crane, null, (sm) => {
-      sm.addHandler(craneLifting.hook, (_args, { answer }) => answer.noHook());
-      sm.addHandler(craneFailed.announce, (_args, { answer }) => {
+      sm.implement(craneLifting.hook, (_args, { answer }) => answer.noHook());
+      sm.implement(craneFailed.announce, (_args, { answer }) => {
         seen.push(placed.disposed);
         return answer.announced();
       });
@@ -1040,12 +1040,12 @@ describe("DisposableBox", () => {
         target,
         [socket],
         (sm) => {
-          sm.addHandler(socketPowered.wait, hang);
-          sm.addHandler(socketLive.light, (_args, { answer }) => (refuse ? answer.noPower() : answer.lit()));
-          sm.addHandler(socketDead.enter, (_args, { answer }) =>
+          sm.implement(socketPowered.wait, hang);
+          sm.implement(socketLive.light, (_args, { answer }) => (refuse ? answer.noPower() : answer.lit()));
+          sm.implement(socketDead.enter, (_args, { answer }) =>
             answer.entered().onCommit(() => seen.push(meter.disposed)),
           );
-          sm.addHandler(socketDead.announce, (_args, { answer }) => {
+          sm.implement(socketDead.announce, (_args, { answer }) => {
             seen.push(meter.disposed);
             return answer.announced();
           });
@@ -1122,15 +1122,13 @@ describe("DisposableBox", () => {
       [link, dock, yard],
       (sm) => {
         // conn is the box the reducer placed from the payload.
-        sm.addHandler(linkUp.place, ({ conn }, { answer }) =>
-          answer.connected({ conn, spare: DisposableBox.of(made) }),
-        );
+        sm.implement(linkUp.place, ({ conn }, { answer }) => answer.connected({ conn, spare: DisposableBox.of(made) }));
         // A declared handler is not given the instance its step replaces; it runs before that step commits, so the
         // target still holds that instance and its box.
-        sm.addHandler(linkUp.keep, (_args, { answer }) => answer.kept({ spare: target.link.conn }));
-        sm.addHandler(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
-        sm.addHandler(linkUp.park, (_args, { answer }) => answer.parked({ spare: parked }));
-        sm.addHandler(linkUp.route, (_args, { answer }) => answer.noRoute());
+        sm.implement(linkUp.keep, (_args, { answer }) => answer.kept({ spare: target.link.conn }));
+        sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+        sm.implement(linkUp.park, (_args, { answer }) => answer.parked({ spare: parked }));
+        sm.implement(linkUp.route, (_args, { answer }) => answer.noRoute());
       },
       { logHandlers: [() => {}] },
     );
@@ -1156,10 +1154,10 @@ describe("DisposableBox", () => {
       const left = new Conn();
       const seen: number[] = [];
       const target = makeCrane(crane, null, (sm) => {
-        sm.addHandler(craneUp.load, async (_args, { answer }) =>
+        sm.implement(craneUp.load, async (_args, { answer }) =>
           answer.loaded({ conn: DisposableBox.of(placed), spare: DisposableBox.of(left) }),
         );
-        sm.addHandler(craneUp.announce, (_args, { answer }) => {
+        sm.implement(craneUp.announce, (_args, { answer }) => {
           seen.push(left.disposed);
           return answer.announced();
         });
@@ -1191,7 +1189,7 @@ describe("DisposableBox", () => {
         // The first work settles with the boxes at once; in "late", once the second has refused.
         let settle: () => void = () => {};
         const target = makeCrane(crane, null, (sm) => {
-          sm.addHandler(craneUp.load, (_args, { answer }) => {
+          sm.implement(craneUp.load, (_args, { answer }) => {
             const result = answer.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) });
             if (ending !== "late") {
               return Promise.resolve(result);
@@ -1200,7 +1198,7 @@ describe("DisposableBox", () => {
               settle = () => resolve(result);
             });
           });
-          sm.addHandler(craneUp.work, (_args, { answer }) =>
+          sm.implement(craneUp.work, (_args, { answer }) =>
             ending === "refused" || ending === "late" ? Promise.resolve(answer.jammed()) : hang(),
           );
         });
@@ -1262,7 +1260,7 @@ describe("DisposableBox", () => {
       target,
       [gauge],
       (sm) => {
-        sm.addHandler(gaugeOnly.track, (_args, { answer }) =>
+        sm.implement(gaugeOnly.track, (_args, { answer }) =>
           answer.tracked().onCommit(() => {
             readsAtCommit = reads;
           }),

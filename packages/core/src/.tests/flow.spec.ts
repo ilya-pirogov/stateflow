@@ -148,9 +148,9 @@ describe("State Flow System", () => {
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testRunning.entered, enterSpy);
-        sm.addHandler(testInitial.left, exitSpy);
-        sm.addHandler(testRunning.updated, updateSpy);
+        sm.implement(testRunning.entered, enterSpy);
+        sm.implement(testInitial.left, exitSpy);
+        sm.implement(testRunning.updated, updateSpy);
       });
     });
 
@@ -223,7 +223,7 @@ describe("State Flow System", () => {
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testDone.work, async ({ delay }: any, { answer }: any) => {
+        sm.implement(testDone.work, async ({ delay }: any, { answer }: any) => {
           await new Promise((resolve) => setTimeout(resolve, delay));
           return answer.worked();
         });
@@ -529,7 +529,7 @@ describe("State Flow System", () => {
       });
 
       applyFlow(context, [testState], (sm) => {
-        sm.addHandler(testLoaded.load, async ({ delay }: any, { answer }: any) => {
+        sm.implement(testLoaded.load, async ({ delay }: any, { answer }: any) => {
           await new Promise((resolve) => setTimeout(resolve, delay));
           return answer.loaded();
         });

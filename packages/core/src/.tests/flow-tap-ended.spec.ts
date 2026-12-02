@@ -118,20 +118,20 @@ describe("FlowTap.ended", () => {
   }
 
   type WorkRef = typeof workedReady.work;
-  /** An implementation of work, the whole work of worked's transition, as addHandler takes it: one that answers by a
+  /** An implementation of work, the whole work of worked's transition, as implement takes it: one that answers by a
    * promise. */
   type Work = (args: object, tools: { answer: Answers<WorkRef>; signal: AbortSignal }) => Promise<AnswerOf<WorkRef>>;
 
   /** A target of worked, with `work` as its work. */
   function makeWorked(work: Work): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [worked], (sm) => sm.addHandler(workedReady.work, work));
+    applyFlow(target, [worked], (sm) => sm.implement(workedReady.work, work));
     return target as unknown as Target;
   }
 
   type LightRef = typeof handledOn.light;
   /**
-   * A target of handled, with `light` as its enter handler light, an enter handler as addHandler takes it: one that
+   * A target of handled, with `light` as its enter handler light, an enter handler as implement takes it: one that
    * answers at once. Its commit handler show calls `onShow`, and its note answers noted.
    */
   function makeHandled(
@@ -140,12 +140,12 @@ describe("FlowTap.ended", () => {
   ): Target {
     const target = { job: { n: 0 } };
     applyFlow(target, [handled], (sm) => {
-      sm.addHandler(handledOn.light, light);
-      sm.addHandler(handledOn.show, (_args, { answer }) => {
+      sm.implement(handledOn.light, light);
+      sm.implement(handledOn.show, (_args, { answer }) => {
         onShow();
         return answer.shown();
       });
-      sm.addHandler(handledFailed.note, (_args, { answer }) => answer.noted());
+      sm.implement(handledFailed.note, (_args, { answer }) => answer.noted());
     });
     return target as unknown as Target;
   }
@@ -374,8 +374,8 @@ describe("FlowTap.ended", () => {
     let settle: () => void = () => {};
     const target = { job: { n: 0 } };
     applyFlow(target, [checked], (sm) => {
-      sm.addHandler(checkedReady.check, async (_args, { answer }) => answer.refused());
-      sm.addHandler(
+      sm.implement(checkedReady.check, async (_args, { answer }) => answer.refused());
+      sm.implement(
         checkedReady.work,
         (_args, { answer }) => new Promise((resolve) => (settle = () => resolve(answer.worked()))),
       );
@@ -482,7 +482,7 @@ describe("FlowTap.ended", () => {
     });
     const target = { job: { n: 0 } };
     applyFlow(target, [retried], (sm) =>
-      sm.addHandler(
+      sm.implement(
         retriedReady.work,
         (_args, { signal }) =>
           new Promise<never>((_resolve, reject) => {
@@ -692,7 +692,7 @@ describe("FlowTap.ended", () => {
       handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
     });
     const holder = { st: { n: 0 } };
-    applyFlow(holder, [st], (sm) => sm.addHandler(stReady.work, () => new Promise(() => {})));
+    applyFlow(holder, [st], (sm) => sm.implement(stReady.work, () => new Promise(() => {})));
     dispatch(holder, slow());
     const accepted = dispatch(holder, back(), { abort: true });
     const lines = tapLines();

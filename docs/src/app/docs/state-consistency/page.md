@@ -86,7 +86,7 @@ const bufferFilling = defineFlow(buffer.filling, {
 const session = { playback: { position: 0 }, buffer: { level: 0 } };
 
 applyFlow(session, [playback, buffer], (sm) => {
-  sm.addHandler(bufferFilling.reserve, (_args, { answer }) => answer.offline());
+  sm.implement(bufferFilling.reserve, (_args, { answer }) => answer.offline());
 });
 
 // The result is read with the session's state, once the lock is let go.
@@ -140,13 +140,13 @@ const pollerPolling = defineFlow(poller.polling, {
 const monitor = { poller: { url: "", poll: null } };
 
 applyFlow(monitor, [poller], (sm) => {
-  sm.addHandler(pollerPolling.startPolling, ({ url }, { answer, signal }) => {
+  sm.implement(pollerPolling.startPolling, ({ url }, { answer, signal }) => {
     const poll = startPoll(url);
     // The step may still be refused by a later handler: then the poll never reaches props.
     signal.addEventListener("abort", () => poll.stop(), { once: true });
     return answer.started({ poll: Box.of(poll) });
   });
-  sm.addHandler(pollerPolling.repoll, ({ url, old }, { answer, signal }) => {
+  sm.implement(pollerPolling.repoll, ({ url, old }, { answer, signal }) => {
     const poll = startPoll(url);
     signal.addEventListener("abort", () => poll.stop(), { once: true });
     // The old poll stops once the step commits; a refused step stops the new one and keeps the old.
@@ -206,7 +206,7 @@ defineFlow(room.dark, {
 const lit: number[] = [];
 const house = { room: { lamp: lamp.off({ watts: 0 }) } };
 applyFlow(house, [room], (sm) => {
-  sm.addHandler(lampOn.light, ({ watts }, { answer }) => {
+  sm.implement(lampOn.light, ({ watts }, { answer }) => {
     lit.push(watts);
     return answer.blown();
   });

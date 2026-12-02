@@ -175,7 +175,7 @@ describe("error codes", () => {
     },
   });
 
-  // An implementation as addHandler takes it: an enter handler answers at once, a transition handler by a promise.
+  // An implementation as implement takes it: an enter handler answers at once, a transition handler by a promise.
   type Tools<R extends HandlerRef> = { answer: Answers<R>; signal: AbortSignal };
   type Enter<R extends HandlerRef> = (args: object, tools: Tools<R>) => AnswerOf<R>;
   type Work<R extends HandlerRef> = (args: object, tools: Tools<R>) => Promise<AnswerOf<R>>;
@@ -196,10 +196,10 @@ describe("error codes", () => {
       target,
       [wired],
       (sm) => {
-        sm.addHandler(first, given.first ?? ((_args, { answer }) => answer.warmed()));
-        sm.addHandler(second, given.second ?? ((_args, { answer }) => answer.glowed()));
-        sm.addHandler(work, given.work ?? (async (_args, { answer }) => answer.lit()));
-        sm.addHandler(check, given.check ?? (async (_args, { answer }) => answer.checked()));
+        sm.implement(first, given.first ?? ((_args, { answer }) => answer.warmed()));
+        sm.implement(second, given.second ?? ((_args, { answer }) => answer.glowed()));
+        sm.implement(work, given.work ?? (async (_args, { answer }) => answer.lit()));
+        sm.implement(check, given.check ?? (async (_args, { answer }) => answer.checked()));
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -404,7 +404,7 @@ describe("error codes", () => {
     });
     const target = { bulb: { n: 0 } };
     applyFlow(target, [bulb], (sm) =>
-      sm.addHandler(bulbOn.work, (_args, { answer, signal }) => {
+      sm.implement(bulbOn.work, (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => reasons.push(signal.reason));
         return Promise.resolve(answer.lit());
       }),

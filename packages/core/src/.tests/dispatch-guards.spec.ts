@@ -100,7 +100,7 @@ describe("dispatch guards", () => {
       target,
       [job],
       (sm) =>
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           await sleep(100);
           return answer.worked();
         }),
@@ -117,7 +117,7 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) =>
-        sm.addHandler(lightOn.entered, (_args, { answer }) => {
+        sm.implement(lightOn.entered, (_args, { answer }) => {
           dispatch(target, toggle());
           return answer.entered();
         }),
@@ -152,7 +152,7 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) =>
-        sm.addHandler(lightOn.entered, (_args, { answer }) => {
+        sm.implement(lightOn.entered, (_args, { answer }) => {
           send?.(toggle());
           return answer.entered();
         }),
@@ -284,11 +284,11 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) => {
-        sm.addHandler(lightOn.disposer, (_args, { answer }) => {
+        sm.implement(lightOn.disposer, (_args, { answer }) => {
           disposeFlow(target);
           return answer.disposed();
         });
-        sm.addHandler(lightOn.later, (_args, { answer }) => {
+        sm.implement(lightOn.later, (_args, { answer }) => {
           laterRan = true;
           return answer.ran();
         });
@@ -330,7 +330,7 @@ describe("dispatch guards", () => {
       const { job, jobDone } = defineJob();
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addHandler(jobDone.work, (_args, { answer }) => {
+        sm.implement(jobDone.work, (_args, { answer }) => {
           act(target);
           return Promise.resolve(answer.worked());
         }),
@@ -349,7 +349,7 @@ describe("dispatch guards", () => {
     let send: DispatchFn | undefined;
     const thrown: string[] = [];
     applyFlow(target, [job], (sm) =>
-      sm.addHandler(jobDone.work, (_args, { answer }) => {
+      sm.implement(jobDone.work, (_args, { answer }) => {
         try {
           send?.(poke());
         } catch (err) {
@@ -428,7 +428,7 @@ describe("dispatch guards", () => {
     });
     const target = { job: { n: 0 } };
     applyFlow(target, [job], (sm) =>
-      sm.addHandler(jobDone.work, async (_args, { answer }) => {
+      sm.implement(jobDone.work, async (_args, { answer }) => {
         await sleep(100);
         return answer.worked();
       }),

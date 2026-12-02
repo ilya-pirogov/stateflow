@@ -202,14 +202,14 @@ class Editor {
 
 function editorHandlers(sm: StateManager): void {
   // The work of the entry into saved. Its signal aborts whenever its outcome will not commit.
-  sm.addHandler(docSaved.upload, async ({ text }, { answer, signal }) => {
+  sm.implement(docSaved.upload, async ({ text }, { answer, signal }) => {
     const { revision } = await upload(text, { signal });
     signal.throwIfAborted();
     return answer.stored({ revision });
   });
 
   // Right after a step into failed committed, with the reason folded in.
-  sm.addHandler(docFailed.showFailure, ({ reason }, { answer }) => {
+  sm.implement(docFailed.showFailure, ({ reason }, { answer }) => {
     showError(reason);
     return answer.shown();
   });
@@ -362,7 +362,7 @@ const presencePresent = defineFlow(presence.present, {
 
 const lobby = { presence: { room: "", sub: null } };
 applyFlow(lobby, [presence], (sm) => {
-  sm.addHandler(presencePresent.subscribe, async ({ room }, { answer }) =>
+  sm.implement(presencePresent.subscribe, async ({ room }, { answer }) =>
     answer.subscribed({ sub: DisposableBox.of(subscribe(room)) }),
   );
 });

@@ -404,18 +404,18 @@ defineFlow(driverState.failed, {
 /** The player's handlers on `world`: `new Player(worldHandlers(world))`. */
 export function worldHandlers(world: World) {
   return (sm: StateManager): void => {
-    sm.addHandler(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
+    sm.implement(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
       const manifest = await world.fetchManifest(url, { signal });
       signal.throwIfAborted();
       return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
     });
-    sm.addHandler(driverActive.attach, ({ manifest }, { answer }) => {
+    sm.implement(driverActive.attach, ({ manifest }, { answer }) => {
       if (manifest !== null) {
         world.attach(manifest);
       }
       return answer.attached();
     });
-    sm.addHandler(driverActive.detach, (_args, { answer }) => {
+    sm.implement(driverActive.detach, (_args, { answer }) => {
       world.detach();
       return answer.detached();
     });
@@ -639,7 +639,7 @@ describe("errors", () => {
   test("a row that throws gives an Error result, and expect() throws with its message", async () => {
     const app = { store: { items: [] as string[] } };
     // Never entered here, but the engine refuses the first send while a declared handler is unset.
-    applyFlow(app, [storeState], (sm) => sm.addHandler(storeOpen.openStore, (_args, { answer }) => answer.opened()));
+    applyFlow(app, [storeState], (sm) => sm.implement(storeOpen.openStore, (_args, { answer }) => answer.opened()));
 
     await using send = await lock(app);
     const result = send(storeSignals.corrupt());
@@ -655,7 +655,7 @@ describe("errors", () => {
       app,
       [storeState],
       (sm) =>
-        sm.addHandler(storeOpen.openStore, () => {
+        sm.implement(storeOpen.openStore, () => {
           throw new Error("disk full");
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -723,7 +723,7 @@ String(stateVar(idlePlayer.driver)); // "driver.idle"
 
 Two tools read the source, through the TypeScript program a `tsconfig` names:
 
-- **`checkOutcomes(definitions, { tsconfig })`** lists every outcome the handlers of the definitions and of those they hold declare, except a `timedOut`, that nothing answers. It walks each implementation an `addHandler` call registers and every function of the program's own sources the walked code calls or names, wherever it is declared, and lists beside a missing outcome the calls it could not follow. A call through an alias is read through; one through a `let`, a parameter or a destructured name, which may hold another value, is listed as not followed. A function or a name written in what a local binding holds (an object literal's method, a class's, a function under a cast) counts only once the code names the binding; a member the sources declare, `rules.accept`, is reached by its own name, and a name in a type is no use. A declared handler that no `addHandler` call registers has each of its outcomes listed with `registered` empty, so the check answers for the whole product while its logic runs on dummies. Its limits: an `addHandler` call inside a generic helper is a finding of its own, of kind `unread`, never a pass; an answer factory is told by the type `Answers` of the engine's folder, so a type of the program's own by that name is none; it throws while the program does not compile.
+- **`checkOutcomes(definitions, { tsconfig })`** lists every outcome the handlers of the definitions and of those they hold declare, except a `timedOut`, that nothing answers. It walks each implementation an `implement` call registers and every function of the program's own sources the walked code calls or names, wherever it is declared, and lists beside a missing outcome the calls it could not follow. A call through an alias is read through; one through a `let`, a parameter or a destructured name, which may hold another value, is listed as not followed. A function or a name written in what a local binding holds (an object literal's method, a class's, a function under a cast) counts only once the code names the binding; a member the sources declare, `rules.accept`, is reached by its own name, and a name in a type is no use. A declared handler that no `implement` call registers has each of its outcomes listed with `registered` empty, so the check answers for the whole product while its logic runs on dummies. Its limits: an `implement` call inside a generic helper is a finding of its own, of kind `unread`, never a pass; an answer factory is told by the type `Answers` of the engine's folder, so a type of the program's own by that name is none; it throws while the program does not compile.
 - **`drawStates(definitions, { tsconfig })`** draws a Mermaid state diagram from the source alone: each definition with its variants, an arrow per move a row's code makes, a row's transition through its temporary variant to its next and its failed end, and notes with the declared handlers, outcomes, events and nested states; an outcome's row, on its declaration or under `takes`, draws one arrow per handler, labelled with the outcome's name; a row that can only ignore or refuse draws no arrow, and the arrows from a variant to itself, such as each row that leaves it in place, are one arrow that lists them, since Mermaid draws only one transition from a state to itself. A row it cannot read is listed after the diagram. A row's code is read as `checkOutcomes` reads an implementation: a function is drawn in the role of the call that reaches it, or of the code that names it when the row only names it, wherever it is declared, and one nothing refers to draws nothing. Its limits: a helper called in two roles in one row is drawn in its first; a nested node whose parent's row declares its transition shows its entries and not the way from its temporary variant to its end.
 
 ```typescript

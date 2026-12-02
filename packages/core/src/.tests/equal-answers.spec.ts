@@ -96,15 +96,15 @@ describe("FlowConfig.equalAnswers", () => {
       target,
       [s],
       (sm) => {
-        sm.addHandler(sx.leave, (_args, { answer }) => {
+        sm.implement(sx.leave, (_args, { answer }) => {
           calls.push("exit x");
           return answer.left();
         });
-        sm.addHandler(sx.change, (_args, { answer }) => {
+        sm.implement(sx.change, (_args, { answer }) => {
           calls.push("update x");
           return answer.noted();
         });
-        sm.addHandler(sy.arrive, (_args, { answer }) => {
+        sm.implement(sy.arrive, (_args, { answer }) => {
           calls.push("enter y");
           return answer.arrived();
         });
@@ -412,11 +412,11 @@ describe("FlowConfig.equalAnswers", () => {
       t,
       [grid],
       (sm) => {
-        sm.addHandler(gridX.change, (_args, { answer }) => {
+        sm.implement(gridX.change, (_args, { answer }) => {
           calls.push("grid update");
           return answer.noted();
         });
-        sm.addHandler(cellX.change, (_args, { answer }) => {
+        sm.implement(cellX.change, (_args, { answer }) => {
           calls.push("cell update");
           return answer.noted();
         });
@@ -469,11 +469,11 @@ describe("FlowConfig.equalAnswers", () => {
       t,
       [lamp],
       (sm) => {
-        sm.addHandler(lampOff.change, (_args, { answer }) => {
+        sm.implement(lampOff.change, (_args, { answer }) => {
           calls.push("update off");
           return answer.noted();
         });
-        sm.addHandler(lampOn.light, (_args, { answer }) => {
+        sm.implement(lampOn.light, (_args, { answer }) => {
           calls.push("enter on");
           return refuse ? answer.unpowered() : answer.lit();
         });

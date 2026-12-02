@@ -86,7 +86,7 @@ describe("lock(target, label) — grouped logging", () => {
       app,
       [s],
       (sm) => {
-        sm.addHandler(lblLoaded.fetch, async (_args, { answer }) => {
+        sm.implement(lblLoaded.fetch, async (_args, { answer }) => {
           await Promise.resolve();
           return answer.fetched();
         });

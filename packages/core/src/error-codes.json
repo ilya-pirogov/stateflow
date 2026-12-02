@@ -416,7 +416,7 @@
   },
   "SF094": {
     "message": "<handler> has an implementation already; a declared handler takes one per target",
-    "cause": "addHandler was called a second time for one declared handler on one target.",
+    "cause": "implement was called a second time for one declared handler on one target.",
     "fix": "Register each declared handler once, in applyFlow's setup."
   },
   "SF095": {
@@ -455,9 +455,9 @@
     "fix": "Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it."
   },
   "SF103": {
-    "message": "<flow>: no implementation is set for <handlers>; register each with addHandler, or replace the handlers with replaceHandlers",
+    "message": "<flow>: no implementation is set for <handlers>; register each with implement, or replace the handlers with replaceHandlers",
     "cause": "The target's first send, or its first after a replaceHandlers was disposed, found handlers its flow declares (on the definitions its states hold, or whose .holds() name them) with no implementation and no stand-in.",
-    "fix": "Register an implementation for each named handler in applyFlow's setup (sm.addHandler), or replace the target's handlers before its first send, as a test does."
+    "fix": "Register an implementation for each named handler in applyFlow's setup (sm.implement), or replace the target's handlers before its first send, as a test does."
   },
   "SF104": {
     "message": "the step did not settle within 100 rounds; its last round ran <each handler on its node>",

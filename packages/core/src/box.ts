@@ -168,7 +168,7 @@ export let madeDisposableBoxes = 0;
  * @example
  * ```ts
  * // The old connection is closed once a step commits the new one, the new one when its step does not commit.
- * sm.addHandler(linkUp.connect, ({ url }, { answer }) =>
+ * sm.implement(linkUp.connect, ({ url }, { answer }) =>
  *   answer.connected({ conn: DisposableBox.of(openConnection(url)) }),
  * );
  * ```

@@ -120,10 +120,10 @@ const linkUp = defineFlow(link.up, {
 const app = { link: { url: "", conn: null } };
 
 applyFlow(app, [link], (sm) => {
-  sm.addHandler(linkUp.open, ({ url }, { answer }) =>
+  sm.implement(linkUp.open, ({ url }, { answer }) =>
     answer.connected({ conn: DisposableBox.of(openConnection(url)) }),
   );
-  sm.addHandler(linkUp.reopen, ({ url }, { answer }) =>
+  sm.implement(linkUp.reopen, ({ url }, { answer }) =>
     answer.reconnected({ conn: DisposableBox.of(openConnection(url)) }),
   );
 });
@@ -179,7 +179,7 @@ const transportOpen = defineFlow(transport.open, {
 const connection = { transport: { wire: null } };
 
 applyFlow(connection, [transport], (sm) => {
-  sm.addHandler(transportOpen.dial, async (_args, { answer, signal }) => {
+  sm.implement(transportOpen.dial, async (_args, { answer, signal }) => {
     const wire = await connect({ signal });
     // In a DisposableBox the connection is the engine's: it disposes it at every end that does not commit it, also
     // when this answer settles after the signal aborted.

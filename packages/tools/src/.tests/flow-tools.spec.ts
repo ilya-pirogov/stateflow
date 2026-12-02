@@ -304,19 +304,19 @@ class DeclaredSession {
       this,
       [declaredMedia],
       (sm) => {
-        sm.addHandler(declaredTransportOpen.connect, async (_args, { answer }) => {
+        sm.implement(declaredTransportOpen.connect, async (_args, { answer }) => {
           calls.push("connect");
           return answer.connected({ socket: Box.of({}) });
         });
-        sm.addHandler(declaredTransportOpen.closeSocket, (_args, { answer }) => {
+        sm.implement(declaredTransportOpen.closeSocket, (_args, { answer }) => {
           calls.push("close socket");
           return answer.socketClosed();
         });
-        sm.addHandler(declaredProducerActive.produce, async (_args, { answer }) => {
+        sm.implement(declaredProducerActive.produce, async (_args, { answer }) => {
           calls.push("produce");
           return answer.produced();
         });
-        sm.addHandler(declaredProducerActive.closeProducer, (_args, { answer }) => {
+        sm.implement(declaredProducerActive.closeProducer, (_args, { answer }) => {
           calls.push("close producer");
           return answer.producerClosed();
         });
@@ -465,8 +465,8 @@ describe("dryRun", () => {
         target,
         [mom],
         (sm) => {
-          sm.addHandler(momOn.momUpdate, (_args, { answer }) => answer.momUpdated());
-          sm.addHandler(kidOn.kidUpdate, (_args, { answer }) => answer.kidUpdated());
+          sm.implement(momOn.momUpdate, (_args, { answer }) => answer.momUpdated());
+          sm.implement(kidOn.kidUpdate, (_args, { answer }) => answer.kidUpdated());
         },
         flow,
       );
@@ -505,8 +505,8 @@ describe("dryRun", () => {
         target,
         [box, aux],
         (sm) => {
-          sm.addHandler(boxA.goUpdate, (_args, { answer }) => answer.goUpdated());
-          sm.addHandler(auxOn.bumpUpdate, (_args, { answer }) => answer.bumpUpdated());
+          sm.implement(boxA.goUpdate, (_args, { answer }) => answer.goUpdated());
+          sm.implement(auxOn.bumpUpdate, (_args, { answer }) => answer.bumpUpdated());
         },
         flow,
       );

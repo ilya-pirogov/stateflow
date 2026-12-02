@@ -78,7 +78,7 @@ describe("expect() on async dispatch transitions", () => {
     });
 
     applyFlow(context, [testState], (sm) => {
-      sm.addHandler(work, async (_args, { answer }) => answer[outcome]());
+      sm.implement(work, async (_args, { answer }) => answer[outcome]());
     });
 
     return { context, signals };
@@ -173,7 +173,7 @@ describe("expect() on async dispatch transitions", () => {
     });
     defineFlow(job.done, {});
     const context = { job: { n: 0 } };
-    applyFlow(context, [job], (sm) => sm.addHandler(run, async (_args, { answer }) => answer[outcome]()));
+    applyFlow(context, [job], (sm) => sm.implement(run, async (_args, { answer }) => answer[outcome]()));
     return { context, go };
   }
 

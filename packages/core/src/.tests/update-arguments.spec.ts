@@ -76,11 +76,11 @@ describe("update handlers run when their arguments changed", () => {
       const applied: unknown[] = [];
       const noted: string[] = [];
       const entries = apply(target, [dial], (sm) => {
-        sm.addHandler(dialSet.apply, (args, { answer }) => {
+        sm.implement(dialSet.apply, (args, { answer }) => {
           applied.push(args);
           return answer.applied();
         });
-        sm.addHandler(dialSet.note, ({ text }, { answer }) => {
+        sm.implement(dialSet.note, ({ text }, { answer }) => {
           noted.push(text);
           return answer.noted();
         });
@@ -101,7 +101,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { dial: { level: 0, text: "" } };
       const declared: unknown[] = [];
       apply(target, [dial], (sm) => {
-        sm.addHandler(dialSet.apply, (args, { answer }) => {
+        sm.implement(dialSet.apply, (args, { answer }) => {
           declared.push(args);
           return answer.applied();
         });
@@ -133,7 +133,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { dial: { level: 0, text: "" } };
       const ranged: unknown[] = [];
       apply(target, [dial], (sm) => {
-        sm.addHandler(dialSet.range, (args, { answer }) => {
+        sm.implement(dialSet.range, (args, { answer }) => {
           ranged.push(args);
           return answer.ranged();
         });
@@ -166,11 +166,11 @@ describe("update handlers run when their arguments changed", () => {
       const target = { meter: { hits: 0, tries: 0, text: "" } };
       const rated: unknown[] = [];
       apply(target, [meter], (sm) => {
-        sm.addHandler(meterX.top, (args, { answer }) => {
+        sm.implement(meterX.top, (args, { answer }) => {
           rated.push(args);
           return answer.rated();
         });
-        sm.addHandler(meterX.inside, (args, { answer }) => {
+        sm.implement(meterX.inside, (args, { answer }) => {
           rated.push(args);
           return answer.rated();
         });
@@ -202,7 +202,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { fader: { side: "left" as const, value: undefined } };
       const moved: unknown[] = [];
       apply(target, [fader], (sm) => {
-        sm.addHandler(faderX.move, (args, { answer }) => {
+        sm.implement(faderX.move, (args, { answer }) => {
           moved.push(args);
           return answer.moved();
         });
@@ -237,7 +237,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { dial: { level: -1 } };
       const levels: number[] = [];
       apply(target, [dial], (sm) => {
-        sm.addHandler(dialSet.apply, ({ level }, { answer }) => {
+        sm.implement(dialSet.apply, ({ level }, { answer }) => {
           levels.push(level);
           return answer.applied();
         });
@@ -271,7 +271,7 @@ describe("update handlers run when their arguments changed", () => {
         },
       });
       const target = { dial: { level: 0 } };
-      apply(target, [dial], (sm) => sm.addHandler(dialSet.apply, (_args, { answer }) => answer.applied()));
+      apply(target, [dial], (sm) => sm.implement(dialSet.apply, (_args, { answer }) => answer.applied()));
 
       dispatch(target, turn({ level: 1 }));
       const changed = built;
@@ -300,7 +300,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { dial: { level: 5, text: "" } };
       const levels: number[] = [];
       apply(target, [dial], (sm) => {
-        sm.addHandler(dialSet.apply, ({ level }, { answer }) => {
+        sm.implement(dialSet.apply, ({ level }, { answer }) => {
           levels.push(level);
           return level > 10 ? answer.tooHigh() : answer.applied();
         });
@@ -346,7 +346,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { lamp: { on: false }, meter: { turns: 0, on: false } };
       const shown: unknown[] = [];
       apply(target, [lamp, meter], (sm) => {
-        sm.addHandler(meterX.show, (args, { answer }) => {
+        sm.implement(meterX.show, (args, { answer }) => {
           shown.push(args);
           return answer.shown();
         });
@@ -403,8 +403,8 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { main: knob.x({ level: 0, shown: 0 }), note: 0 } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
-        sm.addHandler(panelX.follow, (args, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
+        sm.implement(panelX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });
@@ -453,8 +453,8 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { main: knob.x({ level: 0, shown: 0 }), tally: tally.x({ count: 0 }) } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
-        sm.addHandler(panelX.follow, (args, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
+        sm.implement(panelX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });
@@ -509,9 +509,9 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { main: knob.x({ level: 0, shown: 0 }) } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
-        sm.addHandler(knobX.show, (_args, { answer }) => answer.showed());
-        sm.addHandler(panelX.follow, (args, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => answer.applied({ level }));
+        sm.implement(knobX.show, (_args, { answer }) => answer.showed());
+        sm.implement(panelX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });
@@ -534,11 +534,11 @@ describe("update handlers run when their arguments changed", () => {
       const target = { knob: { level: 0, shown: 0 } };
       const calls: string[] = [];
       apply(target, [knob], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => {
           calls.push(`apply ${level}`);
           return answer.applied({ level });
         });
-        sm.addHandler(knobX.show, ({ shown }, { answer }) => {
+        sm.implement(knobX.show, ({ shown }, { answer }) => {
           calls.push(`show ${shown}`);
           return answer.showed();
         });
@@ -554,11 +554,11 @@ describe("update handlers run when their arguments changed", () => {
       const target = { knob: { level: 0, shown: 0 } };
       const applied: unknown[] = [];
       apply(target, [knob], (sm) => {
-        sm.addHandler(knobX.apply, (args, { answer }) => {
+        sm.implement(knobX.apply, (args, { answer }) => {
           applied.push(args);
           return answer.applied({ level: args.level });
         });
-        sm.addHandler(knobX.show, (_args, { answer }) => answer.showed());
+        sm.implement(knobX.show, (_args, { answer }) => answer.showed());
       });
 
       expect(dispatch(target, nudge({ level: 3 })).kind).toBe(ResultKind.OK);
@@ -579,11 +579,11 @@ describe("update handlers run when their arguments changed", () => {
       const target = { knob: { level: 0, shown: 0 }, tally: { count: 0 } };
       const applied: unknown[] = [];
       apply(target, [knob, tally], (sm) => {
-        sm.addHandler(knobX.apply, (args, { answer }) => {
+        sm.implement(knobX.apply, (args, { answer }) => {
           applied.push(args);
           return answer.applied({ level: args.level });
         });
-        sm.addHandler(knobX.show, (_args, { answer }) => answer.showed());
+        sm.implement(knobX.show, (_args, { answer }) => answer.showed());
       });
       const before = { ...target };
 
@@ -620,8 +620,8 @@ describe("update handlers run when their arguments changed", () => {
       const target = { lamp: { watts: 0 } };
       const showed: unknown[] = [];
       apply(target, [lamp], (sm) => {
-        sm.addHandler(lampOn.arrive, (_args, { answer }) => answer.arrived({ watts: 5 }));
-        sm.addHandler(lampOn.show, (args, { answer }) => {
+        sm.implement(lampOn.arrive, (_args, { answer }) => answer.arrived({ watts: 5 }));
+        sm.implement(lampOn.show, (args, { answer }) => {
           showed.push(args);
           return answer.showed();
         });
@@ -658,8 +658,8 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { lamp: lamp.off({ why: "" }) } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(lampOn.arrive, (_args, { answer }) => answer.noPower());
-        sm.addHandler(panelX.follow, (args, { answer }) => {
+        sm.implement(lampOn.arrive, (_args, { answer }) => answer.noPower());
+        sm.implement(panelX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });
@@ -709,15 +709,15 @@ describe("update handlers run when their arguments changed", () => {
         const target = { pair: { a: 0, b: 0 } };
         const calls = { count: 0 };
         apply(target, [pair], (sm) => {
-          sm.addHandler(pairX.left, ({ a }, { answer }) => {
+          sm.implement(pairX.left, ({ a }, { answer }) => {
             calls.count++;
             return answer.movedB({ to: a + 1 });
           });
-          sm.addHandler(pairX.right, ({ b }, { answer }) => {
+          sm.implement(pairX.right, ({ b }, { answer }) => {
             calls.count++;
             return answer.movedA({ to: b + 1 });
           });
-          sm.addHandler(pairY.arrive, (_args, { answer }) => answer.refused());
+          sm.implement(pairY.arrive, (_args, { answer }) => answer.refused());
         });
         return { target, calls };
       }
@@ -781,7 +781,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { main: knob.x({ level: 0, count: 0 }) } };
       const levels: number[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => {
           levels.push(level);
           return answer.applied();
         });
@@ -813,7 +813,7 @@ describe("update handlers run when their arguments changed", () => {
       const target = { board: { knobs } };
       const levels: number[] = [];
       apply(target, [board], (sm) => {
-        sm.addHandler(knobX.apply, ({ level }, { answer }) => {
+        sm.implement(knobX.apply, ({ level }, { answer }) => {
           levels.push(level);
           return answer.applied();
         });
@@ -844,11 +844,11 @@ describe("update handlers run when their arguments changed", () => {
       const target = { board: { knobs } };
       const followed: unknown[] = [];
       apply(target, [board], (sm) => {
-        sm.addHandler(boardX.follow, (args, { answer }) => {
+        sm.implement(boardX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });
-        sm.addHandler(knobX.apply, (_args, { answer }) => answer.applied());
+        sm.implement(knobX.apply, (_args, { answer }) => answer.applied());
       });
       return { target, followed };
     }
@@ -897,8 +897,8 @@ describe("update handlers run when their arguments changed", () => {
       const target = { panel: { lamp: lamp.off({ watts: 1 }), note: "" } };
       const followed: unknown[] = [];
       apply(target, [panel], (sm) => {
-        sm.addHandler(lampOn.arrive, (_args, { answer }) => answer.noPower());
-        sm.addHandler(panelX.follow, (args, { answer }) => {
+        sm.implement(lampOn.arrive, (_args, { answer }) => answer.noPower());
+        sm.implement(panelX.follow, (args, { answer }) => {
           followed.push(args);
           return answer.followed();
         });

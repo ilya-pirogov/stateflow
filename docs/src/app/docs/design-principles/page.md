@@ -197,7 +197,7 @@ export const qualityActive = defineFlow(quality.active, {
 // The handler applies what the row approved.
 import { qualityActive } from "./quality";
 
-sm.addHandler(qualityActive.switchSource, ({ id }, { answer }) => {
+sm.implement(qualityActive.switchSource, ({ id }, { answer }) => {
   if (id !== null) {
     switchTo(id);
   }
@@ -211,7 +211,7 @@ An unknown quality is Rejected before any effect runs, and the current one retur
 
 A state file is the one place that says what a thing is, what it can be and what happens to it: its variants, the rows by which each answers a signal, a fact or an outcome, the handlers each variant's flow declares with their arguments and their outcomes, each outcome with its row, the states it holds, and the events the application hears.
 
-- **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation, and an implementation is typed from its declaration. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the program answers: one an implementation never answers, and every outcome of a handler no `addHandler` call registers.
+- **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation, and an implementation is typed from its declaration. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the program answers: one an implementation never answers, and every outcome of a handler no `implement` call registers.
 - **The logic first.** The tools' `dummies(target)` stand in for every declared handler of one target, so the whole logic of a product is written and tested before any real handler exists; the real handlers come last, on that frame (see [Testing](/docs/testing)).
 - **Read from the source.** `listStates` lists a flow's whole tree from its definitions, and the tools draw it (`drawStates`) and report it one fact per line (`flowReport`).
 

@@ -129,15 +129,15 @@ describe("transition", () => {
   /** Registers `handlers`, the refs of a variant's `recorded`: each records "<exit|update|enter> <instance>" to `calls`
    * and passes. */
   function recordOn(sm: StateManager, handlers: Recorded, calls: string[]): void {
-    sm.addHandler(handlers.leave, ({ s }, { answer }) => {
+    sm.implement(handlers.leave, ({ s }, { answer }) => {
       calls.push(`exit ${String(s)}`);
       return answer.left();
     });
-    sm.addHandler(handlers.change, ({ s }, { answer }) => {
+    sm.implement(handlers.change, ({ s }, { answer }) => {
       calls.push(`update ${String(s)}`);
       return answer.changed();
     });
-    sm.addHandler(handlers.arrive, ({ s }, { answer }) => {
+    sm.implement(handlers.arrive, ({ s }, { answer }) => {
       calls.push(`enter ${String(s)}`);
       return answer.arrived();
     });
@@ -224,7 +224,7 @@ describe("transition", () => {
       const jobDone = defineFlow(job.done, { handlers: { work } });
       const entries: StateFlowLogEntry[] = [];
       const t = { job: { n: 0 } };
-      applyFlow(t, [job], (sm) => sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(100, answer.worked)), {
+      applyFlow(t, [job], (sm) => sm.implement(jobDone.work, (_args, { answer }) => answerAfter(100, answer.worked)), {
         logHandlers: [(entry) => entries.push(entry)],
       });
       const heard: string[] = [];
@@ -262,11 +262,11 @@ describe("transition", () => {
       const order: string[] = [];
       const target = { job: { n: 0 }, led: { n: 0 } };
       applyFlow(target, [job, led], (sm) => {
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           order.push(`work sees ${String(target.job)} and ${String(target.led)}`);
           return answer.worked();
         });
-        sm.addHandler(light, (_args, { answer }) => {
+        sm.implement(light, (_args, { answer }) => {
           order.push("led enter");
           return answer.lit();
         });
@@ -297,11 +297,11 @@ describe("transition", () => {
         target,
         [job, lamp],
         (sm) => {
-          sm.addHandler(jobDone.work, async (_args, { answer }) => {
+          sm.implement(jobDone.work, async (_args, { answer }) => {
             worked += 1;
             return answer.worked();
           });
-          sm.addHandler(light, (_args, { answer }) => answer.noPower());
+          sm.implement(light, (_args, { answer }) => answer.noPower());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -333,15 +333,15 @@ describe("transition", () => {
       const t = make(
         job,
         (sm) => {
-          sm.addHandler(jobIdle.leave, ({ s }) => {
+          sm.implement(jobIdle.leave, ({ s }) => {
             calls.push(`exit ${String(s)}`);
             throw new Error("idle exit boom");
           });
-          sm.addHandler(jobIdle.arrive, ({ s }, { answer }) => {
+          sm.implement(jobIdle.arrive, ({ s }, { answer }) => {
             calls.push(`enter ${String(s)}`);
             return answer.arrived();
           });
-          sm.addHandler(jobDone.work, async (_args, { answer }) => answer.worked());
+          sm.implement(jobDone.work, async (_args, { answer }) => answer.worked());
         },
         entries,
       );
@@ -386,7 +386,7 @@ describe("transition", () => {
         target,
         [job, lamp],
         (sm) => {
-          sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, () => answer[answered]()));
+          sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, () => answer[answered]()));
           for (const flow of [jobIdle, jobDone, jobFailed]) {
             recordOn(sm, flow, calls);
           }
@@ -426,7 +426,7 @@ describe("transition", () => {
       const entries: StateFlowLogEntry[] = [];
       const t = make(
         job,
-        (sm) => sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)),
+        (sm) => sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)),
         entries,
       );
       const before = t.job;
@@ -481,22 +481,22 @@ describe("transition", () => {
       defineFlow(job.failed, resetting(job));
       const calls: Array<[string, AbortSignal, unknown]> = [];
       const t = make(job, (sm) => {
-        sm.addHandler(jobDone.first, async ({ key }, { answer, signal }) => {
+        sm.implement(jobDone.first, async ({ key }, { answer, signal }) => {
           calls.push(["done first", signal, key]);
           await sleep(10);
           return answer.firstDone();
         });
-        sm.addHandler(jobDone.second, async ({ key }, { answer, signal }) => {
+        sm.implement(jobDone.second, async ({ key }, { answer, signal }) => {
           calls.push(["done second", signal, key]);
           await sleep(10);
           return answer.secondDone();
         });
-        sm.addHandler(partB.load, async ({ key }, { answer, signal }) => {
+        sm.implement(partB.load, async ({ key }, { answer, signal }) => {
           calls.push(["part.b", signal, key]);
           return answer.loaded();
         });
-        sm.addHandler(partA.touch, (_args, { answer }) => answer.touched());
-        sm.addHandler(partA.arrive, (_args, { answer }) => answer.partArrived());
+        sm.implement(partA.touch, (_args, { answer }) => answer.touched());
+        sm.implement(partA.arrive, (_args, { answer }) => answer.partArrived());
       });
 
       const r = dispatch(t, start());
@@ -568,8 +568,8 @@ describe("transition", () => {
       const target = { job: { n: 0, notes: [] } };
       applyFlow(target, [job], (sm) => {
         // The first answers an outcome with data at once; the second still sees next unfolded.
-        sm.addHandler(jobDone.first, async (_args, { answer }) => answer.noted({ note: "first" }));
-        sm.addHandler(jobDone.second, async ({ next, snapshot, key }, { answer, signal }) => {
+        sm.implement(jobDone.first, async (_args, { answer }) => answer.noted({ note: "first" }));
+        sm.implement(jobDone.second, async ({ next, snapshot, key }, { answer, signal }) => {
           seen.push([String(next), Object.is(snapshot, next), String(target.job), key, signal instanceof AbortSignal]);
           await sleep(1);
           return answer.passed();
@@ -632,10 +632,10 @@ describe("transition", () => {
           [job],
           (sm) => {
             // The first answers last, and still folds first: the fold follows the call order.
-            sm.addHandler(jobDone.slow, (_args, { answer }) => answerAfter(20, () => answer.notedSlow({ note: "a" })));
-            sm.addHandler(jobDone.fast, (_args, { answer }) => answerAfter(10, () => answer.notedFast({ note: "b" })));
-            sm.addHandler(jobDone.plain, async (_args, { answer }) => answer[last]());
-            sm.addHandler(jobDone.attach, ({ notes }, { answer }) => {
+            sm.implement(jobDone.slow, (_args, { answer }) => answerAfter(20, () => answer.notedSlow({ note: "a" })));
+            sm.implement(jobDone.fast, (_args, { answer }) => answerAfter(10, () => answer.notedFast({ note: "b" })));
+            sm.implement(jobDone.plain, async (_args, { answer }) => answer[last]());
+            sm.implement(jobDone.attach, ({ notes }, { answer }) => {
               entered.push([...notes]);
               return answer.attached();
             });
@@ -743,7 +743,7 @@ describe("transition", () => {
         }
         const target = { job: { n: 0 } };
         const entries: StateFlowLogEntry[] = [];
-        applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, (_args, { answer }) => settle(answer)), {
+        applyFlow(target, [job], (sm) => sm.implement(jobDone.work, (_args, { answer }) => settle(answer)), {
           logHandlers: [(entry) => entries.push(entry)],
         });
 
@@ -889,25 +889,25 @@ describe("transition", () => {
         target,
         [job],
         (sm) => {
-          sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked));
-          sm.addHandler(jobRunning.leave, (_args, { answer }) => {
+          sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked));
+          sm.implement(jobRunning.leave, (_args, { answer }) => {
             calls.push("exit running");
             return kind === "exit" ? refuse(answer.cannotLeave) : answer.left();
           });
-          sm.addHandler(jobDone.arrive, (_args, { answer }) => {
+          sm.implement(jobDone.arrive, (_args, { answer }) => {
             calls.push("enter done");
             return kind === "enter" ? refuse(answer.cannotArrive) : answer.arrived();
           });
-          sm.addHandler(partA.touch, (_args, { answer }) => {
+          sm.implement(partA.touch, (_args, { answer }) => {
             calls.push("update part");
             return kind === "update" ? refuse(answer.cannotTouch) : answer.touched();
           });
-          sm.addHandler(jobFailed.arrive, (_args, { answer }) => {
+          sm.implement(jobFailed.arrive, (_args, { answer }) => {
             calls.push("enter failed");
             return answer.arrived();
           });
-          sm.addHandler(partA.arrive, (_args, { answer }) => answer.partArrived());
-          sm.addHandler(partB.load, async (_args, { answer }) => answer.loaded());
+          sm.implement(partA.arrive, (_args, { answer }) => answer.partArrived());
+          sm.implement(partB.load, async (_args, { answer }) => answer.loaded());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -956,9 +956,9 @@ describe("transition", () => {
       const t = make(
         job,
         (sm) => {
-          sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked));
+          sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked));
           recordOn(sm, jobIdle, calls);
-          sm.addHandler(jobDone.attach, ({ s }, { answer }) => {
+          sm.implement(jobDone.attach, ({ s }, { answer }) => {
             calls.push(`enter ${String(s)}`);
             return answer.cannotAttach();
           });
@@ -1010,8 +1010,8 @@ describe("transition", () => {
       let entered = 0;
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobDone.load, async (_args, { answer }) => answer.loaded({ size: 1 }));
-        sm.addHandler(jobDone.show, (_args, { answer }) => {
+        sm.implement(jobDone.load, async (_args, { answer }) => answer.loaded({ size: 1 }));
+        sm.implement(jobDone.show, (_args, { answer }) => {
           entered += 1;
           return answer.shown();
         });
@@ -1042,15 +1042,15 @@ describe("transition", () => {
         defineFlow(job.failed, resetting(job));
         const calls: string[] = [];
         const t = make(job, (sm) => {
-          sm.addHandler(partB.load, async ({ key }, { answer }) => {
+          sm.implement(partB.load, async ({ key }, { answer }) => {
             calls.push(`work ${String(key)}`);
             return refuses ? answer.noPart() : answer.loaded();
           });
-          sm.addHandler(partA.arrive, ({ part: p, key }, { answer }) => {
+          sm.implement(partA.arrive, ({ part: p, key }, { answer }) => {
             calls.push(`enter ${String(p)} at ${String(key)} from ${String(t.job.parts?.get(key as string))}`);
             return answer.partArrived();
           });
-          sm.addHandler(partA.touch, (_args, { answer }) => answer.touched());
+          sm.implement(partA.touch, (_args, { answer }) => answer.touched());
         });
 
         const outcome = await dispatch(t, start()).done();
@@ -1133,9 +1133,9 @@ describe("transition", () => {
           quiet: { n: 0 },
         };
         applyFlow(target, [job, cache, quiet], (sm) => {
-          sm.addHandler(mark, (_args, { answer }) => answer.labeled({ label: "temp" }));
-          sm.addHandler(count, (_args, { answer }) => answer.counted({ hits: 7 }));
-          sm.addHandler(jobDone.work, (_args, { answer }) =>
+          sm.implement(mark, (_args, { answer }) => answer.labeled({ label: "temp" }));
+          sm.implement(count, (_args, { answer }) => answer.counted({ hits: 7 }));
+          sm.implement(jobDone.work, (_args, { answer }) =>
             answerAfter(10, () => (succeeds ? answer.worked() : answer.refused())),
           );
         });
@@ -1178,7 +1178,7 @@ describe("transition", () => {
       let refuse = false;
       const target = { strict: { job: job.idle({ n: 0 }) } };
       applyFlow(target, [strict], (sm) =>
-        sm.addHandler(jobDone.work, async (_args, { answer }) => (refuse ? answer.refused() : answer.worked())),
+        sm.implement(jobDone.work, async (_args, { answer }) => (refuse ? answer.refused() : answer.worked())),
       );
 
       expect((await dispatch(target, start()).done()).kind).toBe(ResultKind.OK);
@@ -1199,12 +1199,12 @@ describe("transition", () => {
       const jobFailed = defineFlow(job.failed, { ...resetting(job), handlers: { arrive: recorded.arrive } });
       const calls: Array<[string, unknown, unknown]> = [];
       const t = make(job, (sm) => {
-        sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.refused));
-        sm.addHandler(jobRunning.leave, ({ s }, { answer }) => {
+        sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.refused));
+        sm.implement(jobRunning.leave, ({ s }, { answer }) => {
           calls.push(["exit running", s, t.job]);
           return answer.left();
         });
-        sm.addHandler(jobFailed.arrive, ({ s }, { answer }) => {
+        sm.implement(jobFailed.arrive, ({ s }, { answer }) => {
           calls.push(["enter failed", s, t.job]);
           return answer.arrived();
         });
@@ -1251,7 +1251,7 @@ describe("transition", () => {
       });
       defineFlow(job.failed, resetting(job));
       const t = make(job, (sm) =>
-        sm.addHandler(jobDone.work, (_args, { answer, signal }) =>
+        sm.implement(jobDone.work, (_args, { answer, signal }) =>
           // Answers at once when aborted, so an accepted abort's wait ends at once.
           answerOrAbort(workMs, signal, answer.worked, answer.cutOff),
         ),
@@ -1380,7 +1380,7 @@ describe("transition", () => {
       });
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           if (how === "refuse") {
             return answer.refused();
           }
@@ -1393,13 +1393,13 @@ describe("transition", () => {
           return how === "fold" ? answer.loaded({ n: 1 }) : answer.worked();
         });
         // Reached only when the work succeeded and its outcome folded.
-        sm.addHandler(jobDone.attach, (_args, { answer }) => {
+        sm.implement(jobDone.attach, (_args, { answer }) => {
           if (how === "twice") {
             throw new Error("cannot attach");
           }
           return answer.cannotAttach();
         });
-        sm.addHandler(jobDone.show, (_args, { answer }) => {
+        sm.implement(jobDone.show, (_args, { answer }) => {
           if (how === "twice") {
             throw new Error("no screen");
           }
@@ -1459,16 +1459,16 @@ describe("transition", () => {
       const calls: string[] = [];
       const target = { job: { n: 0, lamp: lamp.off({ watts: 5 }) } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(warm, (_args, { answer }) => answerAfter(10, answer.noPower));
-        sm.addHandler(jobActive.enter, ({ s }, { answer }) => {
+        sm.implement(warm, (_args, { answer }) => answerAfter(10, answer.noPower));
+        sm.implement(jobActive.enter, ({ s }, { answer }) => {
           calls.push(`enter ${String(s)}`);
           return answer.entered();
         });
-        sm.addHandler(jobActive.exit, ({ s }, { answer }) => {
+        sm.implement(jobActive.exit, ({ s }, { answer }) => {
           calls.push(`exit ${String(s)}`);
           return answer.exited();
         });
-        sm.addHandler(jobActive.update, ({ s }, { answer }) => {
+        sm.implement(jobActive.update, ({ s }, { answer }) => {
           calls.push(`update ${String(s)}`);
           return answer.updated();
         });
@@ -1549,7 +1549,7 @@ describe("transition", () => {
         const target = { slot: { producer: made.producer.idle({ id: "p" }) } };
         // Never runs, but the first send checks that every declared handler is set.
         applyFlow(target, [made.slot], (sm) =>
-          sm.addHandler(made.producerActive.create, async (_args, { answer }) => answer.created()),
+          sm.implement(made.producerActive.create, async (_args, { answer }) => answer.created()),
         );
         const before = target.slot;
 
@@ -1576,7 +1576,7 @@ describe("transition", () => {
       });
       const target = { slot: { producer: producer.idle({ id: "p" }) } };
       applyFlow(target, [slot], (sm) =>
-        sm.addHandler(producerActive.create, (_args, { answer }) => answerAfter(10, answer.created)),
+        sm.implement(producerActive.create, (_args, { answer }) => answerAfter(10, answer.created)),
       );
       const typed = target as unknown as { slot: InstanceOf<typeof slot> };
 
@@ -1656,8 +1656,8 @@ describe("transition", () => {
           define(made);
           const t = makePanel(made, (sm) => {
             if (setting === "declared and set" || setting === "set and stood in for") {
-              sm.addHandler(light, async (_args, { answer }) => answer.lit());
-              sm.addHandler(warm, async (_args, { answer }) => answer.warmed());
+              sm.implement(light, async (_args, { answer }) => answer.lit());
+              sm.implement(warm, async (_args, { answer }) => answer.warmed());
             }
           });
           // The stand-in never runs: the reducer's answer is an Error before any handler is called.
@@ -1875,19 +1875,19 @@ describe("transition", () => {
         const calls: string[] = [];
         const target = { track: { id: 0 } };
         applyFlow(target, [track], (sm) => {
-          sm.addHandler(trackActive.work, async (_args, { answer }) => {
+          sm.implement(trackActive.work, async (_args, { answer }) => {
             calls.push("work");
             return answer.worked();
           });
-          sm.addHandler(trackActive.update, (_args, { answer }) => {
+          sm.implement(trackActive.update, (_args, { answer }) => {
             calls.push("update active");
             return answer.updated();
           });
-          sm.addHandler(trackActive.exit, (_args, { answer }) => {
+          sm.implement(trackActive.exit, (_args, { answer }) => {
             calls.push("exit active");
             return answer.exited();
           });
-          sm.addHandler(trackActive.enter, (_args, { answer }) => {
+          sm.implement(trackActive.enter, (_args, { answer }) => {
             calls.push("enter active");
             return answer.entered();
           });
@@ -1913,7 +1913,7 @@ describe("transition", () => {
   describe("the lock and the log", () => {
     it("a lock() caller waits until the end commits, and the holder's dispose waits too; so does sync()", async () => {
       const { job, jobDone } = defineWorkingJob();
-      const t = make(job, (sm) => sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(100, answer.worked)));
+      const t = make(job, (sm) => sm.implement(jobDone.work, (_args, { answer }) => answerAfter(100, answer.worked)));
       const holder = await lock(t);
       expect(holder(start()).kind).toBe(ResultKind.InTransition);
 
@@ -1940,7 +1940,7 @@ describe("transition", () => {
 
     it("both commits deliver a FlowChange: prev to temp, then temp to next", async () => {
       const { job, jobDone } = defineWorkingJob();
-      const t = make(job, (sm) => sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)));
+      const t = make(job, (sm) => sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)));
       const changes: FlowChange[] = [];
       using _subscriber = subscribeFlow(t, (c) => changes.push(c));
 
@@ -1983,7 +1983,7 @@ describe("transition", () => {
         defineFlow(job.failed, resetting(job));
         let worked = 0;
         const t = make(job, (sm) =>
-          sm.addHandler(jobDone.work, async (_args, { answer }) => {
+          sm.implement(jobDone.work, async (_args, { answer }) => {
             worked += 1;
             return answer.worked();
           }),
@@ -2010,7 +2010,7 @@ describe("transition", () => {
       defineFlow(aux.off, { signals: { start: (s) => StateResult.transition(aux.on(s), aux.busy(s), aux.off(s)) } });
       const both = { job: { n: 0 }, aux: { n: 0 } };
       applyFlow(both, [job, aux], (sm) =>
-        sm.addHandler(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)),
+        sm.implement(jobDone.work, (_args, { answer }) => answerAfter(10, answer.worked)),
       );
 
       const r = dispatch(both, start());
@@ -2102,7 +2102,7 @@ describe("transition", () => {
         target,
         [job],
         (sm) =>
-          sm.addHandler(jobDone.work, async (_args, { answer }) => {
+          sm.implement(jobDone.work, async (_args, { answer }) => {
             worked += 1;
             return answer.worked();
           }),
@@ -2127,7 +2127,7 @@ describe("transition", () => {
       let workSignal: AbortSignal | undefined;
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addHandler(jobDone.work, async (_args, { answer, signal }) => {
+        sm.implement(jobDone.work, async (_args, { answer, signal }) => {
           workSignal = signal;
           return answer.worked();
         }),
@@ -2155,7 +2155,7 @@ describe("transition", () => {
       });
       defineFlow(job.running, { signals: { bump: (s) => ({ n: s.n + 1 }) } });
       const target = { job: { n: 0 } };
-      applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, () => never()));
+      applyFlow(target, [job], (sm) => sm.implement(jobDone.work, () => never()));
       const holder = await lock(target);
       const r = holder(start());
       const queued = holder(bump());

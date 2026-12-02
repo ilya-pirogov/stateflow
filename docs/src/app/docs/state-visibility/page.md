@@ -154,7 +154,7 @@ const lampOn = defineFlow(lamp.on, {
 
 const entries: StateFlowLogEntry[] = [];
 const desk = { lamp: { watts: 60 } };
-applyFlow(desk, [lamp], (sm) => sm.addHandler(lampOn.light, (_args, { answer }) => answer.burntOut()), {
+applyFlow(desk, [lamp], (sm) => sm.implement(lampOn.light, (_args, { answer }) => answer.burntOut()), {
   logHandlers: [(entry) => entries.push(entry)],
 });
 

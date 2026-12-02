@@ -872,7 +872,7 @@ export function isFlowDefined(variant: StateVariant): boolean {
  *     such outcome needs one.
  *   - an outcome of a background handler: the row decides the outcome's step, as a signal's row does. One with data
  *     and a refusal need one.
- *   Each handler's ref, `<state>.<variant>.<name>`, is what StateManager.addHandler registers its implementation by.
+ *   Each handler's ref, `<state>.<variant>.<name>`, is what StateManager.implement registers its implementation by.
  * - `takes`: entries `{ from: () => [refs], rows }`, by which the variant takes other states' outcomes: a row per
  *   outcome name, which takes that outcome of each handler `from` returns. A row may name a handler of a state the
  *   flow never holds: it is accepted and never runs.

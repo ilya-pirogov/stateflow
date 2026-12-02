@@ -149,7 +149,7 @@ describe("abort", () => {
 
   /** A target whose transition into done has `implementation` as its work. */
   function makeWithWork({ job, jobDone }: WorkingJob, implementation: Work, entries: StateFlowLogEntry[] = []) {
-    return make(job, (sm) => sm.addHandler(jobDone.work, implementation), entries);
+    return make(job, (sm) => sm.implement(jobDone.work, implementation), entries);
   }
 
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -224,12 +224,12 @@ describe("abort", () => {
         const signals: AbortSignal[] = [];
         const t = make(job, (sm) => {
           for (const handler of [jobDone.first, jobDone.second]) {
-            sm.addHandler(handler, (_args, { signal }) => {
+            sm.implement(handler, (_args, { signal }) => {
               signals.push(signal);
               return new Promise<never>(() => {});
             });
           }
-          sm.addHandler(jobDone.refuser, async (_args, { answer }) => {
+          sm.implement(jobDone.refuser, async (_args, { answer }) => {
             if (kind !== "failed") {
               return new Promise<never>(() => {});
             }
@@ -356,7 +356,7 @@ describe("abort", () => {
       const t: Target = make(
         job,
         (sm) => {
-          sm.addHandler(jobDone.quick, async (_args, { answer, signal }) => {
+          sm.implement(jobDone.quick, async (_args, { answer, signal }) => {
             workSignal = signal;
             signal.addEventListener("abort", () => {
               seenAtAbort = String(t.job);
@@ -364,12 +364,12 @@ describe("abort", () => {
             await sleep(5);
             return answer.quickDone();
           });
-          sm.addHandler(jobDone.refuser, async (_args, { answer }) => {
+          sm.implement(jobDone.refuser, async (_args, { answer }) => {
             await sleep(10);
             return answer.refused();
           });
           // Ignores the signal and settles long after the failure.
-          sm.addHandler(jobDone.slow, async (_args, { answer }) => {
+          sm.implement(jobDone.slow, async (_args, { answer }) => {
             await sleep(50);
             return answer.slowDone();
           });
@@ -423,11 +423,11 @@ describe("abort", () => {
       });
       let workSignal: AbortSignal | undefined;
       const t = make(job, (sm) => {
-        sm.addHandler(jobDone.waits, (_args, { signal }) => {
+        sm.implement(jobDone.waits, (_args, { signal }) => {
           workSignal = signal;
           return new Promise<never>(() => {});
         });
-        sm.addHandler(jobDone.work, async () => {
+        sm.implement(jobDone.work, async () => {
           throw new Error("boom");
         });
       });
@@ -486,14 +486,14 @@ describe("abort", () => {
       let seenAtAbort: string | undefined;
       const t = { job: { n: 0 } };
       applyFlow(t, [job], (sm) => {
-        sm.addHandler(jobDone.work, async (_args, { answer, signal }) => {
+        sm.implement(jobDone.work, async (_args, { answer, signal }) => {
           workSignal = signal;
           signal.addEventListener("abort", () => {
             seenAtAbort = String(t.job);
           });
           return how === "fold" ? answer.loaded({ n: 1 }) : answer.worked();
         });
-        sm.addHandler(jobDone.attach, (_args, { answer }) => answer.refused());
+        sm.implement(jobDone.attach, (_args, { answer }) => answer.refused());
       });
       const send = await lock(t);
 
@@ -726,7 +726,7 @@ describe("abort", () => {
       const jobDone = defineFlow(job.done, { handlers: { work } });
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addHandler(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked)),
+        sm.implement(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked)),
       );
       const send = await lock(target);
       const original = send(start());
@@ -888,8 +888,8 @@ describe("abort", () => {
         target,
         [job, lamp],
         (sm) => {
-          sm.addHandler(jobDone.work, honouring);
-          sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
+          sm.implement(jobDone.work, honouring);
+          sm.implement(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );
@@ -942,8 +942,8 @@ describe("abort", () => {
       defineFlow(lamp.broken, { failure: (s, { reason }) => ({ ...s, reason }) });
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked));
-        sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
+        sm.implement(jobDone.work, (_args, { answer, signal }) => honour(signal, answer.worked));
+        sm.implement(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
       });
       const typed = target as unknown as { job: InstanceOf<typeof job>; lamp: InstanceOf<typeof lamp> };
       const send = await lock(target);
@@ -999,8 +999,8 @@ describe("abort", () => {
       const lamp = defineLamp(seen);
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(jobDone.work, honouring);
-        sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => {
+        sm.implement(jobDone.work, honouring);
+        sm.implement(jobStopped.refuseStop, (_args, { answer }) => {
           if (refuse === "throws") {
             throw stopBoom;
           }
@@ -1037,8 +1037,8 @@ describe("abort", () => {
       const lamp = defineLamp(seen);
       const target = { job: { n: 0 }, lamp: { n: 0 } };
       applyFlow(target, [job, lamp], (sm) => {
-        sm.addHandler(jobDone.work, honouring);
-        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.implement(jobDone.work, honouring);
+        sm.implement(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const send = await lock(target);
       const original = send(start());
@@ -1081,8 +1081,8 @@ describe("abort", () => {
       });
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobDone.work, honouring);
-        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.implement(jobDone.work, honouring);
+        sm.implement(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const typed = target as unknown as Target;
       const send = await lock(target);
@@ -1118,16 +1118,16 @@ describe("abort", () => {
       const calls: string[] = [];
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) => {
-        sm.addHandler(jobDone.work, honouring);
-        sm.addHandler(jobStopped.arrive, ({ s }, { answer }) => {
+        sm.implement(jobDone.work, honouring);
+        sm.implement(jobStopped.arrive, ({ s }, { answer }) => {
           calls.push(`enter ${String(s)}`);
           return answer.arrived();
         });
-        sm.addHandler(jobStopped.leave, ({ s }, { answer }) => {
+        sm.implement(jobStopped.leave, ({ s }, { answer }) => {
           calls.push(`exit ${String(s)}`);
           return answer.left();
         });
-        sm.addHandler(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
+        sm.implement(jobIdle.refuseGoingBack, (_args, { answer }) => answer.cannotGoBack());
       });
       const send = await lock(target);
       send(start());
@@ -1163,8 +1163,8 @@ describe("abort", () => {
       const t = make(
         job,
         (sm) => {
-          sm.addHandler(jobDone.work, honouring);
-          sm.addHandler(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
+          sm.implement(jobDone.work, honouring);
+          sm.implement(jobStopped.refuseStop, (_args, { answer }) => answer.cannotStop());
         },
         entries,
       );
@@ -1240,11 +1240,11 @@ describe("abort", () => {
         let workSignal: AbortSignal | undefined;
         const target = { media: { producer: producer.idle({ id: "cam" }) } };
         applyFlow(target, [media], (sm) => {
-          sm.addHandler(producerActive.create, (_args, { answer, signal }) => {
+          sm.implement(producerActive.create, (_args, { answer, signal }) => {
             workSignal = signal;
             return honour(signal, answer.created);
           });
-          sm.addHandler(mediaIdle.refuseClose, (_args, { answer }) => answer.cannotClose());
+          sm.implement(mediaIdle.refuseClose, (_args, { answer }) => answer.cannotClose());
         });
         const typed = target as unknown as { media: InstanceOf<typeof media> };
         const send = await lock(target);
@@ -1329,8 +1329,8 @@ describe("abort", () => {
       try {
         const target = { media: { producers: producer.items().with("cam", producer.idle({ id: "cam" })) } };
         applyFlow(target, [media], (sm) => {
-          sm.addHandler(producerActive.create, (_args, { answer, signal }) => honour(signal, answer.created));
-          sm.addHandler(mediaClosed.refuseClose, (_args, { answer }) => answer.cannotClose());
+          sm.implement(producerActive.create, (_args, { answer, signal }) => honour(signal, answer.created));
+          sm.implement(mediaClosed.refuseClose, (_args, { answer }) => answer.cannotClose());
         });
         const typed = target as unknown as { media: InstanceOf<typeof media> };
         const send = await lock(target);

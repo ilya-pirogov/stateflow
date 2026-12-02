@@ -1,7 +1,7 @@
 /**
  * The outcome check. The types keep an implementation to the outcomes its handler declares. This check reads the other
  * direction: each declared outcome is answered somewhere in the implementation's calls.
- * - a registration: an `addHandler(ref, implementation)` call, which sets the implementation of one declared handler;
+ * - a registration: an `implement(ref, implementation)` call, which sets the implementation of one declared handler;
  * - an answer factory: one of the functions an implementation answers by, `answer.done()`, each making one outcome;
  * - the walk (walk-calls.ts, walkCalls): how the check reads an implementation's code and the code it calls.
  */
@@ -18,7 +18,7 @@ interface UnansweredOutcome {
   /** The outcome's name, as its handler declares it. */
   readonly outcome: string;
   /**
-   * The addHandler call, `<file>:<line>`, the file as the program names it; empty when no addHandler call the check
+   * The implement call, `<file>:<line>`, the file as the program names it; empty when no implement call the check
    * can read registers the handler.
    */
   readonly registered: string;
@@ -32,7 +32,7 @@ interface UnansweredOutcome {
 }
 
 /**
- * An addHandler call whose handler the check cannot read: a generic helper's type parameter types its ref
+ * An implement call whose handler the check cannot read: a generic helper's type parameter types its ref
  * (`ref: R`, `ref: HandlerRef<Id>`, `refs[key]`), so it names no one handler. It lists itself in `unfollowed`, and
  * registers nothing the check can see: a declared handler that only such calls register has its outcomes listed too.
  */
@@ -43,9 +43,9 @@ type UnreadRegistration = { readonly kind: "unread" } & Pick<UnansweredOutcome, 
  * type alias `Answers` of the engine's folder (outcomes.ts). A project's own type of that name is not the engine's.
  * What a signature returns does not tell: a function typed to return an outcome may only throw.
  *
- * The engine's folder is that of the `StateManager.addHandler` a registration calls (see registers): the engine
- * declares `addHandler` and `Answers` in one folder, in its source and in its build. A project that declares its own
- * `StateManager` with an `addHandler` beside its own `Answers` is taken for the engine.
+ * The engine's folder is that of the `StateManager.implement` a registration calls (see registers): the engine
+ * declares `implement` and `Answers` in one folder, in its source and in its build. A project that declares its own
+ * `StateManager` with an `implement` beside its own `Answers` is taken for the engine.
  */
 function isAnswerFactory(signature: ts.Signature, engineFolder: string): boolean {
   const declared = signature.declaration;
@@ -64,14 +64,14 @@ const declarationAt = 1;
 /**
  * Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers, and the registrations
  * it cannot read. Each finding says its `kind`:
- * - `unanswered`: an outcome that the implementation an `addHandler` call registers does not answer, whatever handler
+ * - `unanswered`: an outcome that the implementation an `implement` call registers does not answer, whatever handler
  *   it registers;
  * - `unanswered` with `registered` empty: an outcome of a handler of `definitions`, or of the definitions they hold at
- *   any depth (see listStates), that no `addHandler` call registers;
- * - `unread`: an `addHandler` call whose handler it cannot read (see UnreadRegistration).
+ *   any depth (see listStates), that no `implement` call registers;
+ * - `unread`: an `implement` call whose handler it cannot read (see UnreadRegistration).
  *
  * It builds a TypeScript program of the files `tsconfig` names, test files left out, and throws when that program does
- * not compile. In the program's own sources it reads the handler from the type of an `addHandler` call's first
+ * not compile. In the program's own sources it reads the handler from the type of an `implement` call's first
  * argument. It walks the second, the implementation, as walkCalls does, within its limits. An outcome counts as
  * answered when a walked body calls one of that handler's answer factories, `answer.gotStream(...)`, or hands the
  * factory to a call, `.catch(answer.lost)`. Each registration is checked on its own, so two implementations of one
@@ -121,7 +121,7 @@ export function checkOutcomes(
   }
 
   /**
-   * The findings of `call`, `addHandler(<ref>, <implementation>)`. `handler` is the one handler its ref names, or
+   * The findings of `call`, `implement(<ref>, <implementation>)`. `handler` is the one handler its ref names, or
    * undefined when it names none: the registration is then reported as not read.
    */
   function check(
@@ -170,19 +170,19 @@ export function checkOutcomes(
   }
 
   /**
-   * Whether `method`, a declaration a call resolves to, is `StateManager.addHandler`, however the call is written.
+   * Whether `method`, a declaration a call resolves to, is `StateManager.implement`, however the call is written.
    * It is recognized by the engine's names of the interface and the method (handlers.ts).
    */
   function registers(method: ts.Declaration): boolean {
     return (
       ts.isMethodSignature(method) &&
       ts.isInterfaceDeclaration(method.parent) &&
-      `${method.parent.name.text}.${method.name.getText()}` === "StateManager.addHandler"
+      `${method.parent.name.text}.${method.name.getText()}` === "StateManager.implement"
     );
   }
 
   const registrations = callsOf(program, registers).flatMap((call) => {
-    // A cast: an addHandler call written with its two arguments has both. One written with a spread argument has not,
+    // A cast: an implement call written with its two arguments has both. One written with a spread argument has not,
     // and the check throws.
     const ref = checker.getTypeAtLocation(call.arguments[0] as ts.Expression);
     // A ref chosen at run time, `first ? a : b`, has a union type: the implementation is registered for each.

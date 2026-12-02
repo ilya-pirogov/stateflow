@@ -65,7 +65,7 @@ const levelHigh = defineFlow(level.high, {
 /** A target of `level` on the flow config `flow`. */
 function meter(flow: FlowConfig): { level: { n: number } } {
   const target = { level: { n: 0 } };
-  applyFlow(target, [level], (sm) => sm.addHandler(levelHigh.light, (_args, { answer }) => answer.lit()), flow);
+  applyFlow(target, [level], (sm) => sm.implement(levelHigh.light, (_args, { answer }) => answer.lit()), flow);
   return target;
 }
 // A shelf of books by key, which is used once a book was put on it, and stays used when they are taken off.
@@ -174,7 +174,7 @@ function switchOf(flow: FlowConfig): object {
     [toggle],
     (sm) => {
       for (const handlers of [toggleOn, toggleOff]) {
-        sm.addHandler(handlers.count, (_args, { answer }) => {
+        sm.implement(handlers.count, (_args, { answer }) => {
           enterCalls++;
           return answer.counted();
         });
@@ -205,7 +205,7 @@ function deckOf(flow: FlowConfig, tracks: Items<typeof track>): object {
     target,
     [deck],
     (sm) =>
-      sm.addHandler(deckOn.count, (_args, { answer }) => {
+      sm.implement(deckOn.count, (_args, { answer }) => {
         enterCalls++;
         return answer.counted();
       }),
@@ -254,7 +254,7 @@ type Work = (
 /** A target of `job` on the flow config `flow`, whose work is `work`. */
 function jobOf(flow: FlowConfig, work: Work): object {
   const target = { job: { n: 0 } };
-  applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, work), flow);
+  applyFlow(target, [job], (sm) => sm.implement(jobDone.work, work), flow);
   return target;
 }
 // A pair whose go is a transition of the pair and of its part, each with a work: the pair's answers at once and the
@@ -291,8 +291,8 @@ function pairOf(flow: FlowConfig): object {
     target,
     [pair],
     (sm) => {
-      sm.addHandler(pairDone.work, async (_args, { answer }) => answer.done());
-      sm.addHandler(partBusy.work, neverAnswering);
+      sm.implement(pairDone.work, async (_args, { answer }) => answer.done());
+      sm.implement(partBusy.work, neverAnswering);
     },
     flow,
   );
@@ -319,7 +319,7 @@ function loadOf(flow: FlowConfig): { load: { code: number } } {
   applyFlow(
     target,
     [load],
-    (sm) => sm.addHandler(loadOn.fetch, async (_args, { answer }) => answer.gone({ code: 410 })),
+    (sm) => sm.implement(loadOn.fetch, async (_args, { answer }) => answer.gone({ code: 410 })),
     flow,
   );
   return target;
@@ -349,7 +349,7 @@ function potOf(flow: FlowConfig): { pot: { n: number } } {
   applyFlow(
     target,
     [pot],
-    (sm) => sm.addHandler(potHot.cool, async (_args, { answer }) => answer.cooled({ n: ++calls })),
+    (sm) => sm.implement(potHot.cool, async (_args, { answer }) => answer.cooled({ n: ++calls })),
     flow,
   );
   return target;
@@ -399,7 +399,7 @@ const kilnLit = defineFlow(kiln.lit, {
 /** A target of `kiln` on the flow config `flow`, whose reading never comes. */
 function kilnOf(flow: FlowConfig): { kiln: { n: number } } {
   const target = { kiln: { n: 0 } };
-  applyFlow(target, [kiln], (sm) => sm.addHandler(kilnLit.read, neverAnswering), flow);
+  applyFlow(target, [kiln], (sm) => sm.implement(kilnLit.read, neverAnswering), flow);
   return target;
 }
 /** Runs `scenario` and returns the first target the engine was told a dispatch of meanwhile. */
@@ -574,7 +574,7 @@ describe("recordSessions and replay", () => {
     const ends: Array<string | null> = [];
     const pondOf = (flow: FlowConfig) => {
       const target = { pond: { n: 0 } };
-      applyFlow(target, [pond], (sm) => sm.addHandler(pondCalm.settle, neverAnswering), flow);
+      applyFlow(target, [pond], (sm) => sm.implement(pondCalm.settle, neverAnswering), flow);
       // the object's own reaction to a stir that committed at once
       listen(target, pond.events.stirred, () => {
         const reaction = async () => {
@@ -817,7 +817,7 @@ describe("recordSessions and replay", () => {
         target,
         [tray],
         (sm) =>
-          sm.addHandler(
+          sm.implement(
             cupHot.cool,
             ({ key }, { answer }) =>
               new Promise((resolve) => answers.set(key, () => resolve(answer.cupCooled({ n: ++answered })))),
@@ -899,7 +899,7 @@ describe("recordSessions and replay", () => {
         target,
         [kiln],
         (sm) =>
-          sm.addHandler(
+          sm.implement(
             kilnLit.read,
             (_args, { answer }) => new Promise((resolve) => (answerReading = () => resolve(answer.reading()))),
           ),
@@ -977,8 +977,8 @@ describe("recordSessions and replay", () => {
       target,
       [fast, stuck],
       (sm) => {
-        sm.addHandler(fastDone.work, async (_args, { answer }) => answer.done());
-        sm.addHandler(stuckDone.work, neverAnswering);
+        sm.implement(fastDone.work, async (_args, { answer }) => answer.done());
+        sm.implement(stuckDone.work, neverAnswering);
       },
       { timers: clock },
     );

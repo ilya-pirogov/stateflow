@@ -47,8 +47,8 @@ describe("handler result", () => {
   type Answer = (answer: Readonly<Record<string, () => object>>) => unknown;
 
   /**
-   * An implementation of any handler that answers by `answer`, untyped as a stand-in is. Cast where addHandler registers
-   * it: a function written for every handler does not fit the type addHandler gives one handler's implementation.
+   * An implementation of any handler that answers by `answer`, untyped as a stand-in is. Cast where implement registers
+   * it: a function written for every handler does not fit the type implement gives one handler's implementation.
    */
   const answering =
     (answer: Answer) =>
@@ -99,8 +99,8 @@ describe("handler result", () => {
       target,
       [light],
       (sm) => {
-        sm.addHandler(h, answering(answer) as never);
-        sm.addHandler(mend, answering(mendAnswer) as never);
+        sm.implement(h, answering(answer) as never);
+        sm.implement(mend, answering(mendAnswer) as never);
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -337,10 +337,10 @@ describe("handler result", () => {
    * answering ok.
    */
   function registerExits(sm: StateManager, { lightOff, lightOn }: TwoExits, first: Answer, second: Answer) {
-    sm.addHandler(lightOff.first, answering(first) as never);
-    sm.addHandler(lightOff.second, answering(second) as never);
-    sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit());
-    sm.addHandler(lightOn.announce, (_args, { answer }) => answer.announced());
+    sm.implement(lightOff.first, answering(first) as never);
+    sm.implement(lightOff.second, answering(second) as never);
+    sm.implement(lightOn.light, (_args, { answer }) => answer.lit());
+    sm.implement(lightOn.announce, (_args, { answer }) => answer.announced());
   }
 
   it("every handler of the failing moment runs, of every state, and of two rejected outcomes the first is the result; the later moments, the commit and the commit handlers do not", () => {
@@ -349,23 +349,23 @@ describe("handler result", () => {
     const ran: string[] = [];
     const target = { light: { n: 0 }, fan: { n: 0 } };
     applyFlow(target, [light, fan], (sm) => {
-      sm.addHandler(lightOff.first, (_args, { answer }) => {
+      sm.implement(lightOff.first, (_args, { answer }) => {
         ran.push("light exit 1");
         return answer.notNow();
       });
-      sm.addHandler(lightOff.second, (_args, { answer }) => {
+      sm.implement(lightOff.second, (_args, { answer }) => {
         ran.push("light exit 2");
         return answer.secondRefuses();
       });
-      sm.addHandler(fanOff.leave, (_args, { answer }) => {
+      sm.implement(fanOff.leave, (_args, { answer }) => {
         ran.push("fan exit");
         return answer.left();
       });
-      sm.addHandler(lightOn.light, (_args, { answer }) => {
+      sm.implement(lightOn.light, (_args, { answer }) => {
         ran.push("light enter");
         return answer.lit();
       });
-      sm.addHandler(lightOn.announce, (_args, { answer }) => {
+      sm.implement(lightOn.announce, (_args, { answer }) => {
         ran.push("light commit");
         return answer.announced();
       });
@@ -404,7 +404,7 @@ describe("handler result", () => {
     const target = { light: { n: 0 }, fan: { n: 0 } };
     applyFlow(target, [exits.light, fan], (sm) => {
       // fan's handler is registered first, but light comes first in the flow, so its exit is called first.
-      sm.addHandler(fanOff.leave, (_args, { answer }) => answer.refuses());
+      sm.implement(fanOff.leave, (_args, { answer }) => answer.refuses());
       registerExits(
         sm,
         exits,
@@ -481,7 +481,7 @@ describe("handler result", () => {
       handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ignored("already lit") } } },
     });
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit()));
+    applyFlow(target, [light], (sm) => sm.implement(lightOn.light, (_args, { answer }) => answer.lit()));
 
     expect(dispatch(target, toggle()).kind).toBe(ResultKind.OK);
     expect(String(target.light)).toBe("light.on(n=1)");
@@ -502,7 +502,7 @@ describe("handler result", () => {
     });
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(lightOn.announce, answering(answer) as never), {
+    applyFlow(target, [light], (sm) => sm.implement(lightOn.announce, answering(answer) as never), {
       logHandlers: [(entry) => entries.push(entry)],
     });
 

@@ -92,8 +92,8 @@ import { StateFlowError, TransitionAborted } from "./utils";
  *
  * // audioMuted and videoPlaying are what the defineFlow calls of audio.muted and video.playing returned.
  * applyFlow(mediaController, [audioState, videoState], (sm) => {
- *   sm.addHandler(audioMuted.muteEl, muteEl);
- *   sm.addHandler(videoPlaying.pauseEl, pauseEl);
+ *   sm.implement(audioMuted.muteEl, muteEl);
+ *   sm.implement(videoPlaying.pauseEl, pauseEl);
  * });
  * ```
  */

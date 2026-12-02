@@ -126,13 +126,13 @@ defineFlow(lamp.on, {
 
 applyFlow({ lamp: { level: 0 } }, [lamp], (sm) => {
   // an implementation registered for a handler the flow does not declare
-  sm.addHandler(lampOn.glow, () => ignored()); // EXPECT ERROR
+  sm.implement(lampOn.glow, () => ignored()); // EXPECT ERROR
 
   // an answer with wrong data: hummed carries a pitch, a number
-  sm.addHandler(lampOn.hum, (_args, { answer }) => answer.hummed({ pitch: "high" })); // EXPECT ERROR
+  sm.implement(lampOn.hum, (_args, { answer }) => answer.hummed({ pitch: "high" })); // EXPECT ERROR
 
   // an answer under a name the handler does not declare
-  sm.addHandler(lampOn.blink, (_args, { answer }) => answer.blinkd()); // EXPECT ERROR
+  sm.implement(lampOn.blink, (_args, { answer }) => answer.blinkd()); // EXPECT ERROR
 });
 
 // ===== 3. A row that asks for a call =====

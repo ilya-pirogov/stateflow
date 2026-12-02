@@ -95,7 +95,7 @@ describe("Result", () => {
       });
       const target = { lamp: { n: 0 } };
       applyFlow(target, [lamp], (sm) =>
-        sm.addHandler(lampOn.light, () => {
+        sm.implement(lampOn.light, () => {
           throw error;
         }),
       );
@@ -132,7 +132,7 @@ describe("Result", () => {
       const throwing = (thrown: unknown) => {
         const target = { lamp: { thrown: null } };
         applyFlow(target, [lamp], (sm) =>
-          sm.addHandler(lampOn.light, () => {
+          sm.implement(lampOn.light, () => {
             throw thrown;
           }),
         );

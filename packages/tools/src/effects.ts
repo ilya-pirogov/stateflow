@@ -40,10 +40,10 @@ function declared(expression: ts.Expression): ts.Node {
 
 /** The line of `call` when it registers a handler, as listEffects says; none for any other call. */
 function lineOf(call: ts.CallExpression, world: string[]): string[] {
-  // `addHandler(<declared handler>, <implementation>)`.
+  // `implement(<declared handler>, <implementation>)`.
   const [registered, implementation] = call.arguments;
   if (
-    !/(?:^|\.)addHandler$/.test(call.expression.getText()) ||
+    !/(?:^|\.)implement$/.test(call.expression.getText()) ||
     registered === undefined ||
     implementation === undefined
   ) {
@@ -62,7 +62,7 @@ function lineOf(call: ts.CallExpression, world: string[]): string[] {
 /**
  * One line per handler registration in `text`, the source of `file` (whose extension says whether it is TSX), in file
  * order, with the handler as the registration writes it: `<handler>: <uses>` for
- * `addHandler(<handler>, <implementation>)`: the declared handler's text, `microphoneLive.openStream`, or the name it
+ * `implement(<handler>, <implementation>)`: the declared handler's text, `microphoneLive.openStream`, or the name it
  * was given (`resetCanceller` after `const { resetCanceller } = microphoneLive`). The uses are each `<world>.<member>`
  * the implementation's function, its callbacks included, reads or calls on an expression written as one of `world`
  * (`world`, `this.world`): each once, in the order first written, space-separated.

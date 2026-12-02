@@ -215,7 +215,7 @@
  * };
  *
  * applyFlow(mediaCtrl, [audio], (sm) => {
- *   sm.addHandler(audioMuted.muteEl, (_args, { answer }) => {
+ *   sm.implement(audioMuted.muteEl, (_args, { answer }) => {
  *     if (mediaCtrl.el.muted) {
  *       return answer.already();
  *     }

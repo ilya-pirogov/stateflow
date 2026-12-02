@@ -265,7 +265,7 @@ another's outcome names the handler it takes it from.
 
 `defineFlow` returns the variant's refs, one per handler it declares, by name. A ref's type carries its id and the
 handler's declaration without its rows, which type everything that names the handler: its registration
-(`StateManager.addHandler`, `Implementation`, `Answers`), its records (`Result.outcomesOf`), its outcome's data
+(`StateManager.implement`, `Implementation`, `Answers`), its records (`Result.outcomesOf`), its outcome's data
 (`OutcomeData`), the rows that take its outcomes (`takes`), and the tools (`dummies`, `checkOutcomes`). A state file
 keeps them in a const named after the state and the variant, `linkUp` for `link.up`, and a handlers file imports it.
 
@@ -720,7 +720,7 @@ variant's `defineFlow` returned:
 
 ```typescript {% shorthand=true %}
 interface StateManager {
-  addHandler<R extends HandlerRef>(handler: R, implementation: Implementation<R>): void;
+  implement<R extends HandlerRef>(handler: R, implementation: Implementation<R>): void;
 }
 
 type Implementation<R extends HandlerRef> = (
@@ -748,7 +748,7 @@ type Implementation<R extends HandlerRef> = (
   and a commit handler get none: an exit releases, and makes nothing to release.
 - Every declared handler of every definition the flow holds or whose `.holds()` name them needs an implementation:
   the target's first send throws, naming each one that has none (SF103). A test stands in for all of them instead
-  (see [replaceHandlers](#replace-handlers)). A second `addHandler` of one handler on one target throws (SF094).
+  (see [replaceHandlers](#replace-handlers)). A second `implement` of one handler on one target throws (SF094).
 - No implementation may send to or dispose its own target synchronously: that throws. A follow-up belongs after the
   send returns, through `lock()`.
 
@@ -780,26 +780,26 @@ The player whose `driverState` is defined above:
 ```typescript
 function playerHandlers(sm: StateManager): void {
   // The work: the request takes the transition's signal, so an abort or the timeout cancels it.
-  sm.addHandler(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
+  sm.implement(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
     const manifest = await fetchManifest(url, { signal });
     signal.throwIfAborted();
     return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
   });
 
   // The end step's enter handlers run after the work's outcome folded, so the manifest is in props.
-  sm.addHandler(driverActive.attach, ({ manifest }, { answer }) => {
+  sm.implement(driverActive.attach, ({ manifest }, { answer }) => {
     if (manifest === null) {
       return answer.nothingToAttach();
     }
     attach(manifest);
     return answer.attached();
   });
-  sm.addHandler(driverActive.detach, (_args, { answer }) => {
+  sm.implement(driverActive.detach, (_args, { answer }) => {
     detach();
     return answer.detached();
   });
 
-  sm.addHandler(driverFailed.showFailure, ({ reason }, { answer }) => {
+  sm.implement(driverFailed.showFailure, ({ reason }, { answer }) => {
     showError(reason);
     return answer.shown();
   });
@@ -822,10 +822,10 @@ The link of [Declared handlers](#declared-handlers), on a connection that opens 
 const net = { link: { url: "", conn: null, reason: null } };
 
 applyFlow(net, [link], (sm) => {
-  sm.addHandler(linkUp.connect, async ({ url }, { answer }) =>
+  sm.implement(linkUp.connect, async ({ url }, { answer }) =>
     answer.connected({ conn: DisposableBox.of(openConnection(url)) }),
   );
-  sm.addHandler(linkUp.sendPing, ({ conn }, { answer }) => {
+  sm.implement(linkUp.sendPing, ({ conn }, { answer }) => {
     conn.deref().send("ping");
     return answer.sent();
   });
@@ -1235,7 +1235,7 @@ const audioMuted = defineFlow(audio.muted, {
 
 const speaker = { audio: { volume: 1 } };
 applyFlow(speaker, [audio], (sm) => {
-  sm.addHandler(audioMuted.silence, (_args, { answer }) => answer.silenced());
+  sm.implement(audioMuted.silence, (_args, { answer }) => answer.silenced());
 });
 
 listStates([audio]);
@@ -1461,7 +1461,7 @@ defineFlow(lamp.broken, {
 
 const desk = { lamp: { reason: null, crashed: false } };
 applyFlow(desk, [lamp], (sm) => {
-  sm.addHandler(lampOn.powerUp, (_args, { answer }) => answer.burntOut());
+  sm.implement(lampOn.powerUp, (_args, { answer }) => answer.burntOut());
 });
 {
   await using send = await lock(desk);
@@ -1623,7 +1623,7 @@ defineFlow(orderState.payFailed, { failure: (o, { reason }) => ({ ...o, reason: 
 const shop = { order: { total: 40, reason: null } };
 applyFlow(shop, [orderState], (sm) => {
   // A throw, a rejection or the timeout commits payFailed, and then aborts the signal.
-  sm.addHandler(orderPaid.charge, async ({ total }, { answer, signal }) => {
+  sm.implement(orderPaid.charge, async ({ total }, { answer, signal }) => {
     await processPayment(total, { signal });
     signal.throwIfAborted();
     return answer.charged();
@@ -1769,7 +1769,7 @@ defineFlow(page.failed, {
 const tab = { page: { url: "https://example.com/gone", retryable: null } };
 
 applyFlow(tab, [page], (sm) => {
-  sm.addHandler(pageLoaded.fetchPage, async ({ url }, { answer, signal }) => {
+  sm.implement(pageLoaded.fetchPage, async ({ url }, { answer, signal }) => {
     const response = await fetch(url, { signal });
     return response.ok ? answer.fetched() : answer.refused({ status: response.status });
   });
@@ -1821,7 +1821,7 @@ const sourceOnline = defineFlow(source.online, {
 
 const feed = { source: { url: "", poll: null } };
 applyFlow(feed, [source], (sm) => {
-  sm.addHandler(sourceOnline.repoll, ({ url, old }, { answer, signal }) => {
+  sm.implement(sourceOnline.repoll, ({ url, old }, { answer, signal }) => {
     const poll = startPoll(url);
     // Not committed: the new poll stops. Committed: the old one stops.
     signal.addEventListener("abort", () => poll.stop());
@@ -2106,7 +2106,7 @@ It is thrown, or carried by an Error result, for:
   variant, a transitional asynchronous variant, a variant named `items`, `events`, `name`, `length`, `caller` or
   `arguments` (SF091), a key of `.signals()` or `.facts()` that is not its message's name;
 - an instance whose props hold a nested state where `.holds()` does not declare it (SF102);
-- a second `addHandler` of one handler on one target (SF094), and a target's first send while a declared handler
+- a second `implement` of one handler on one target (SF094), and a target's first send while a declared handler
   has no implementation (SF103);
 - an implementation's or a stand-in's answer that no answer factory of its handler made (SF053), a promise from an
   enter, update, exit or call handler (SF050), and a transition handler's return that is no promise (SF052);
@@ -2380,7 +2380,7 @@ function checkOutcomes(definitions: readonly StateDefinition[], options: { reado
       kind: "unanswered";
       handler: string;    // "<state>.<variant>.<name>"
       outcome: string;
-      registered: string; // the addHandler call, "<file>:<line>"; "" when none registers the handler
+      registered: string; // the implement call, "<file>:<line>"; "" when none registers the handler
       unfollowed: string[];
     }
   | { kind: "unread"; registered: string; unfollowed: string[] }
@@ -2388,15 +2388,15 @@ function checkOutcomes(definitions: readonly StateDefinition[], options: { reado
 ```
 
 Lists the declared outcomes that nothing answers, a `timedOut` aside, which the engine answers: each outcome that the
-implementation an `addHandler` call registers does not answer, whatever handler it registers, and each outcome of a
-handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `addHandler` call
+implementation an `implement` call registers does not answer, whatever handler it registers, and each outcome of a
+handler of `definitions`, or of the definitions their `.holds()` declare at any depth, that no `implement` call
 registers. It builds the TypeScript program of the files `tsconfig` names, test files left out, takes each
-implementation given as the second argument of an `addHandler` call, reads the handler from the type of the first, and
+implementation given as the second argument of an `implement` call, reads the handler from the type of the first, and
 walks the implementation's body and every function of the program's own sources, the engine's excepted, that the walked
 code calls or names. An outcome counts as answered when a walked body calls one of the handler's answer factories,
 `answer.gotStream(...)`, or hands the factory to a helper. Each finding says its `kind`. An outcome nothing answers is
-`unanswered`: one an implementation does not answer names its `addHandler` call in `registered`; one of a handler no
-`addHandler` call registers has `registered` empty, so a product on dummies is reported for each handler it has not
+`unanswered`: one an implementation does not answer names its `implement` call in `registered`; one of a handler no
+`implement` call registers has `registered` empty, so a product on dummies is reported for each handler it has not
 written yet. Each registration is checked on its own, so two implementations of one handler are each reported.
 `unfollowed` lists the calls and names in the walked bodies that reach no function body in the sources, which may answer what was
 not seen.
@@ -2428,12 +2428,12 @@ listed in `unfollowed` too. A parameter's default is not read, and the calls in 
 only where a class written in the walked code is written. The walk reads no flow: a branch never taken and code after
 a return count as any other.
 
-Its limits: an `addHandler` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
+Its limits: an `implement` call inside a generic helper, whose ref a type parameter types, names no one handler: it is
 a finding of its own, of kind `unread`, never a pass, and the handler it registers is reported as registered by no
 call. An answer factory is told by where it is declared: in the type `Answers` of the engine's folder, so a type of the
-program's own by that name is no factory. The engine's folder is that of the `StateManager.addHandler` a call resolves
+program's own by that name is no factory. The engine's folder is that of the `StateManager.implement` a call resolves
 to, an interface and a method told by their names. It throws while the program does not compile. In a program that
-maps two copies of the engine to their sources, a walk takes as the engine's the copy whose `addHandler` the call
+maps two copies of the engine to their sources, a walk takes as the engine's the copy whose `implement` the call
 resolves to, and walks the other copy's functions as the program's own.
 
 ### drawStates

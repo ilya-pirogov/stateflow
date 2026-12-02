@@ -113,9 +113,7 @@ const dimmerOn = defineFlow(dimmer.on, {
   },
 });
 const lights = { dimmer: { level: 0, shown: 0 } };
-applyFlow(lights, [dimmer], (sm) =>
-  sm.addHandler(dimmerOn.apply, ({ level }, { answer }) => answer.applied({ level })),
-);
+applyFlow(lights, [dimmer], (sm) => sm.implement(dimmerOn.apply, ({ level }, { answer }) => answer.applied({ level })));
 let level = 0;
 
 describe("dispatch", () => {

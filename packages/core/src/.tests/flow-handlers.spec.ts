@@ -102,31 +102,31 @@ describe("handlers declared in defineFlow", () => {
   /** Registers every handler of the lamp, each recording its name and arguments in `seen`. */
   function lampHandlers(lampOn: ReturnType<typeof defineLamp>["lampOn"], seen: Array<[string, object]>) {
     return (sm: StateManager) => {
-      sm.addHandler(lampOn.heat, async (args, { answer }) => {
+      sm.implement(lampOn.heat, async (args, { answer }) => {
         seen.push(["heat", args]);
         return answer.heated({ temp: 80 });
       });
-      sm.addHandler(lampOn.shine, (args, { answer }) => {
+      sm.implement(lampOn.shine, (args, { answer }) => {
         seen.push(["shine", args]);
         return answer.lit({ watts: args.level * 10 });
       });
-      sm.addHandler(lampOn.adjust, (args, { answer }) => {
+      sm.implement(lampOn.adjust, (args, { answer }) => {
         seen.push(["adjust", args]);
         return answer.adjusted({ watts: args.level * 10 });
       });
-      sm.addHandler(lampOn.cool, (args, { answer }) => {
+      sm.implement(lampOn.cool, (args, { answer }) => {
         seen.push(["cool", args]);
         return answer.cooled();
       });
-      sm.addHandler(lampOn.announce, (args, { answer }) => {
+      sm.implement(lampOn.announce, (args, { answer }) => {
         seen.push(["announce", args]);
         return answer.announced();
       });
-      sm.addHandler(lampOn.hum, (args, { answer }) => {
+      sm.implement(lampOn.hum, (args, { answer }) => {
         seen.push(["hum", args]);
         return answer.hummed();
       });
-      sm.addHandler(lampOn.flash, (args, { answer }) => {
+      sm.implement(lampOn.flash, (args, { answer }) => {
         seen.push(["flash", args]);
         return answer.flashed();
       });
@@ -221,14 +221,14 @@ describe("handlers declared in defineFlow", () => {
       const { kettle, kettleBoiling, kettlePoured } = defineKettle();
       const whistled: object[] = [];
       const target = apply({ kettle: { temp: 0 } }, [kettle], (sm) => {
-        sm.addHandler(kettleBoiling.watch, async (_args, { answer }) =>
+        sm.implement(kettleBoiling.watch, async (_args, { answer }) =>
           outcome === "boiled" ? answer.boiled({ temp: 100 }) : answer[outcome](),
         );
-        sm.addHandler(kettleBoiling.whistle, (args, { answer }) => {
+        sm.implement(kettleBoiling.whistle, (args, { answer }) => {
           whistled.push(args);
           return answer.whistled();
         });
-        sm.addHandler(kettlePoured.tip, async (_args, { answer }) => answer.tipped());
+        sm.implement(kettlePoured.tip, async (_args, { answer }) => answer.tipped());
       });
 
       const done = await dispatch(target, switchOn()).done();
@@ -279,8 +279,8 @@ describe("handlers declared in defineFlow", () => {
     const sourceHandlers =
       (sourceOn: ReturnType<typeof defineSource>["sourceOn"], watts: number, hum: "quiet" | "stalled") =>
       (sm: StateManager) => {
-        sm.addHandler(sourceOn.shine, (_args, { answer }) => answer.lit({ watts }));
-        sm.addHandler(sourceOn.hum, async (_args, { answer }) =>
+        sm.implement(sourceOn.shine, (_args, { answer }) => answer.lit({ watts }));
+        sm.implement(sourceOn.hum, async (_args, { answer }) =>
           hum === "quiet" ? answer.quiet() : answer.stalled({ code: watts }),
         );
       };
@@ -454,7 +454,7 @@ describe("handlers declared in defineFlow", () => {
         ],
       });
       const register = (sm: StateManager) =>
-        sm.addHandler(sourceOn.hum, async (_args, { answer }) => answer.stalled({ code: 1 }));
+        sm.implement(sourceOn.hum, async (_args, { answer }) => answer.stalled({ code: 1 }));
 
       const ranIn = async (states: object[]) => {
         ran.length = 0;
@@ -501,7 +501,7 @@ describe("handlers declared in defineFlow", () => {
         },
       },
       [board],
-      (sm) => sm.addHandler(tagOn.watch, async ({ key }, { answer }) => answer.done({ n: key === "a" ? 7 : 9 })),
+      (sm) => sm.implement(tagOn.watch, async ({ key }, { answer }) => answer.done({ n: key === "a" ? 7 : 9 })),
     );
 
     await dispatch(target, start()).done();
@@ -529,8 +529,8 @@ describe("handlers declared in defineFlow", () => {
     defineFlow(lamp.broken, { failure: (l, failure) => ({ ...l, failure }) });
     const failureWhen = (glow: "breaks" | "throws") => {
       const target = apply({ lamp: { failure: null } }, [lamp], (sm) => {
-        sm.addHandler(lampOn.shine, (_args, { answer }) => answer.lit());
-        sm.addHandler(lampOn.glow, (_args, { answer }) => {
+        sm.implement(lampOn.shine, (_args, { answer }) => answer.lit());
+        sm.implement(lampOn.glow, (_args, { answer }) => {
           if (glow === "throws") {
             throw new Error("the socket sparked");
           }
@@ -573,7 +573,7 @@ describe("handlers declared in defineFlow", () => {
     defineFlow(door.ajar, { handlers: { creak: { on: "enter", args: () => ({}), outcomes: { creaked: ok() } } } });
 
     expect(() => dispatch(target, open())).toThrow(
-      `Object: no implementation is set for door.ajar.creak; register each with addHandler, or replace the handlers with replaceHandlers${suffix("SF103")}`,
+      `Object: no implementation is set for door.ajar.creak; register each with implement, or replace the handlers with replaceHandlers${suffix("SF103")}`,
     );
   });
 
@@ -597,7 +597,7 @@ describe("handlers declared in defineFlow", () => {
     const meter = defineState<{ watts: number }>().name("meter").variant("idle", { initial: true }).build();
     defineFlow(meter.idle, { takes: [{ from: () => [lampOn.shine], rows: { lit: (m, { watts }) => ({ watts }) } }] });
     const target = apply({ lamp: { watts: 0 }, meter: { watts: 0 } }, [lamp, meter], (sm) =>
-      sm.addHandler(lampOn.shine, (_args, { answer }) => answer.lit({ watts: 9 })),
+      sm.implement(lampOn.shine, (_args, { answer }) => answer.lit({ watts: 9 })),
     );
     const stoodIn: unknown[] = [];
 
@@ -664,19 +664,19 @@ describe("handlers declared in defineFlow", () => {
         },
         [microphoneState],
         (sm) => {
-          sm.addHandler(microphoneLive.openStream, async (_args, { answer: answers }) =>
+          sm.implement(microphoneLive.openStream, async (_args, { answer: answers }) =>
             answer === "gotStream"
               ? answers.gotStream({ stream: DisposableBox.of(new OpenStream(opened)) })
               : answers.refused({ name: "NotAllowedError" }),
           );
-          sm.addHandler(microphoneLive.applyEnabled, ({ stream, enabled }, { answer: answers }) => {
+          sm.implement(microphoneLive.applyEnabled, ({ stream, enabled }, { answer: answers }) => {
             if (stream === null) {
               return answers.noStream();
             }
             stream.deref().track.enabled = enabled;
             return answers.applied();
           });
-          sm.addHandler(microphoneLive.resetCanceller, ({ stream }, { answer: answers }) => {
+          sm.implement(microphoneLive.resetCanceller, ({ stream }, { answer: answers }) => {
             const { echoCanceller } = stream.deref().track;
             if (echoCanceller === null) {
               return answers.noCanceller();

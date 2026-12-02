@@ -66,7 +66,7 @@ describe("reducers", () => {
       applyFlow(target, [s], (sm) =>
         // A declared handler is not given the instance its step replaces; it runs before that step commits, so the
         // target still holds that instance.
-        sm.addHandler(track, ({ state }, { answer }) => {
+        sm.implement(track, ({ state }, { answer }) => {
           updates.push(`${String(target.s)} -> ${String(state)}`);
           return answer.tracked();
         }),
@@ -172,7 +172,7 @@ describe("reducers", () => {
         },
       });
       const other = { folded: { n: 0 } };
-      applyFlow(other, [folded], (sm) => sm.addHandler(finish, (_args, { answer }) => answer.done({ n: 1 })));
+      applyFlow(other, [folded], (sm) => sm.implement(finish, (_args, { answer }) => answer.done({ n: 1 })));
 
       const f = dispatch(other, go());
 
@@ -544,7 +544,7 @@ describe("reducers", () => {
         },
       });
       applyFlow(target, [s], (sm) => {
-        sm.addHandler(finish, (_args, { answer }) => answer.done({ n: 1 }));
+        sm.implement(finish, (_args, { answer }) => answer.done({ n: 1 }));
       });
 
       const r = dispatch(target, go());
@@ -586,19 +586,19 @@ describe("reducers", () => {
       target,
       [s],
       (sm) => {
-        sm.addHandler(sX.track, (_args, { answer }) => {
+        sm.implement(sX.track, (_args, { answer }) => {
           handlers();
           return answer.tracked();
         });
-        sm.addHandler(sX.arrive, (_args, { answer }) => {
+        sm.implement(sX.arrive, (_args, { answer }) => {
           handlers();
           return answer.arrived();
         });
-        sm.addHandler(sX.leave, (_args, { answer }) => {
+        sm.implement(sX.leave, (_args, { answer }) => {
           handlers();
           return answer.left();
         });
-        sm.addHandler(sX.announce, (_args, { answer }) => {
+        sm.implement(sX.announce, (_args, { answer }) => {
           commits();
           return answer.announced();
         });

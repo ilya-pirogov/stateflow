@@ -46,8 +46,8 @@ describe("the list of effects", () => {
     // The list is read from syntax alone, so the handler a new registration names need not be declared.
     const handler = listedOn(
       microphone.replace(
-        "sm.addHandler(microphoneLive.applyEnabled,",
-        "sm.addHandler(microphoneFailed.announce, () => browser.announce());\n    sm.addHandler(microphoneLive.applyEnabled,",
+        "sm.implement(microphoneLive.applyEnabled,",
+        "sm.implement(microphoneFailed.announce, () => browser.announce());\n    sm.implement(microphoneLive.applyEnabled,",
       ),
     );
     expect([added(before, call), added(call, before)]).toEqual([
@@ -66,7 +66,7 @@ describe("the list of effects", () => {
 for (const onEnter of []) world.wrong();
 function onEnter(): void;
 function onEnter() { world.right(); this.world.light(); }
-sm.addHandler(sA.light, onEnter);`;
+sm.implement(sA.light, onEnter);`;
     expect(listEffects("a.ts", text, ["world", "this.world"])).toEqual(["sA.light: world.right this.world.light"]);
   });
 
@@ -77,11 +77,11 @@ const { announce } = trackOn;
 function start() { device.start(); }
 const stop = () => device?.stop();
 applyFlow(this, [track], (sm) => {
-  sm.addHandler(trackOn.start, start);
-  sm.addHandler(trackOn.stop, stop);
-  sm.addHandler(playerReady.light, (_args, { answer }) => { world.light(false); return answer.lit(); });
-  sm.addHandler(announce, this.announce.bind(this));
-  sm.addHandler(trackOn.load, async function load({ url }) { await device.load(url); world.notify(device.name); return other.load(); });
+  sm.implement(trackOn.start, start);
+  sm.implement(trackOn.stop, stop);
+  sm.implement(playerReady.light, (_args, { answer }) => { world.light(false); return answer.lit(); });
+  sm.implement(announce, this.announce.bind(this));
+  sm.implement(trackOn.load, async function load({ url }) { await device.load(url); world.notify(device.name); return other.load(); });
 });`;
     expect(listEffects("a.ts", text, ["world", "device"])).toEqual([
       "trackOn.start: device.start",
@@ -96,8 +96,8 @@ applyFlow(this, [track], (sm) => {
 describe("the command", () => {
   const dir = mkdtempSync(join(tmpdir(), "effects-"));
   const [out, a, b] = [join(dir, "effects.txt"), join(dir, "a.ts"), join(dir, "b.ts")];
-  writeFileSync(a, "sm.addHandler(trackOn.light, () => world.light(true));\n");
-  writeFileSync(b, "sm.addHandler(trackOn.stop, () => device.stop());\n");
+  writeFileSync(a, "sm.implement(trackOn.light, () => world.light(true));\n");
+  writeFileSync(b, "sm.implement(trackOn.stop, () => device.stop());\n");
   const command = fileURLToPath(new URL("../list-effects.ts", import.meta.url));
   const run = (...args: string[]) => execFileSync(process.execPath, [command, ...args], { encoding: "utf8" });
 

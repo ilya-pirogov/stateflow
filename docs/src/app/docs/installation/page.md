@@ -8,7 +8,7 @@ Install the packages, set up TypeScript, and run a first flow. {% .lead %}
 ## Package Installation
 
 {% callout type="note" %}
-StateFlow's types need **TypeScript 5.6+**: `addHandler` uses `NoInfer` (5.4), and `Items` returns `MapIterator`
+StateFlow's types need **TypeScript 5.6+**: `implement` uses `NoInfer` (5.4), and `Items` returns `MapIterator`
 (5.6). The package is built for ES2020 and polyfills `Symbol.dispose` and `Symbol.asyncDispose`, so it runs on
 Node.js 18+ and current browsers.
 {% /callout %}
@@ -190,7 +190,7 @@ for ES2020. A bundler that targets ES2020 or later takes it as it is.
 3. Define signals, facts and a state, with the events it tells
 4. Give each variant its rows and declare its handlers with `defineFlow`
 5. Test the logic on the tools' dummies
-6. Put the state on a target with `applyFlow`, and register the real handlers with `addHandler`
+6. Put the state on a target with `applyFlow`, and register the real handlers with `implement`
 7. Send signals through `lock()`, and listen to the events in the UI
 {% /callout %}
 
@@ -226,7 +226,7 @@ console.log(`${app.counter}`); // "counter.active(count=1)"
 - **`State object <name> not found`** from `applyFlow`: the target holds no props under that state's name.
 - **`<target> doesn't contain state flows`**: a call on a target that `applyFlow` never set up.
 - **`no implementation is set for <handlers>`** from the first send: a declared handler has no implementation;
-  register each with `addHandler`, or stand in for them in a test (`dummies` of the tools).
+  register each with `implement`, or stand in for them in a test (`dummies` of the tools).
 - **`Lock is held`** or **`A transition is pending`** from `dispatch()`: send through `lock()` instead.
 - **`Cannot dispatch to <name> from inside its own dispatch`**: a handler sent a signal to its own target; a
   follow-up belongs to the same dispatch (see [Signal system](/docs/signal-system#follow-ups-belong-to-the-same-dispatch)).

@@ -121,11 +121,11 @@ describe("commit handlers", () => {
       t,
       [lamp],
       (sm) => {
-        sm.addHandler(lampOn.light, (_args, { answer }) => {
+        sm.implement(lampOn.light, (_args, { answer }) => {
           seen.push(`enter sees ${String(t.lamp)}`);
           return answer.lit();
         });
-        sm.addHandler(lampOn.announce, (args, { answer }) => {
+        sm.implement(lampOn.announce, (args, { answer }) => {
           seen.push(`commit sees ${String(t.lamp)}`);
           calls.push(args);
           return answer.announced();
@@ -159,11 +159,11 @@ describe("commit handlers", () => {
     const t = { lamp: { level: 0 } } as unknown as Lamp;
     const fired: string[] = [];
     applyFlow(t, [lamp], (sm) => {
-      sm.addHandler(lampOn.announce, ({ state }, { answer }) => {
+      sm.implement(lampOn.announce, ({ state }, { answer }) => {
         fired.push(`on ${String(state)}`);
         return answer.announced();
       });
-      sm.addHandler(lampOff.announce, ({ state }, { answer }) => {
+      sm.implement(lampOff.announce, ({ state }, { answer }) => {
         fired.push(`off ${String(state)}`);
         return answer.announced();
       });
@@ -200,10 +200,10 @@ describe("commit handlers", () => {
       t,
       [lamp],
       (sm) => {
-        sm.addHandler(lampOn.explode, () => {
+        sm.implement(lampOn.explode, () => {
           throw new Error("boom");
         });
-        sm.addHandler(lampOn.afterExplode, (_args, { answer }) => {
+        sm.implement(lampOn.afterExplode, (_args, { answer }) => {
           later.push("ran");
           return answer.ran();
         });
@@ -245,10 +245,10 @@ describe("commit handlers", () => {
     const late = new Error("late failure");
     try {
       applyFlow(t, [lamp], (sm) => {
-        sm.addHandler(lampOn.announce, async () => {
+        sm.implement(lampOn.announce, async () => {
           throw late;
         });
-        sm.addHandler(lampOff.announce, (_args, { answer }) => answer.announced());
+        sm.implement(lampOff.announce, (_args, { answer }) => answer.announced());
       });
 
       const r = dispatch(t, toggle());
@@ -274,16 +274,16 @@ describe("commit handlers", () => {
     const order: string[] = [];
     const working = deferred<void>();
     applyFlow(t, [job], (sm) => {
-      sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => {
+      sm.implement(jobRunning.noteRunning, (_args, { answer }) => {
         order.push(`commit running, getter ${String(t.job)}`);
         return answer.noted();
       });
-      sm.addHandler(jobDone.work, async (_args, { answer }) => {
+      sm.implement(jobDone.work, async (_args, { answer }) => {
         order.push("work starts");
         await working.promise;
         return answer.worked();
       });
-      sm.addHandler(jobDone.noteDone, (_args, { answer }) => {
+      sm.implement(jobDone.noteDone, (_args, { answer }) => {
         order.push(`commit done, getter ${String(t.job)}`);
         return answer.noted();
       });
@@ -335,15 +335,15 @@ describe("commit handlers", () => {
     const t = { room: {} } as unknown as { room: StateInstance<{ members?: Items<typeof member> }> };
     const fired: Array<{ label: string; state: string; key: unknown }> = [];
     applyFlow(t, [room], (sm) => {
-      sm.addHandler(roomOpen.record, (args, { answer }) => {
+      sm.implement(roomOpen.record, (args, { answer }) => {
         fired.push({ label: "room", ...args });
         return answer.recorded();
       });
-      sm.addHandler(memberWaiting.record, (args, { answer }) => {
+      sm.implement(memberWaiting.record, (args, { answer }) => {
         fired.push({ label: "member", ...args });
         return answer.recorded();
       });
-      sm.addHandler(memberActive.record, (args, { answer }) => {
+      sm.implement(memberActive.record, (args, { answer }) => {
         fired.push({ label: "member", ...args });
         return answer.recorded();
       });
@@ -392,7 +392,7 @@ describe("commit handlers", () => {
     let synced1: Promise<void> | null = null;
     let locked1: Promise<unknown> | null = null;
     applyFlow(t1, [job1], (sm) => {
-      sm.addHandler(job1Running.noteRunning, (_args, { answer }) => {
+      sm.implement(job1Running.noteRunning, (_args, { answer }) => {
         synced1 = sync(t1).then(() => {
           order1.push(`sync resolved at ${String(t1.job)}`);
         });
@@ -402,7 +402,7 @@ describe("commit handlers", () => {
         });
         return answer.noted();
       });
-      sm.addHandler(job1Done.noteDone, (_args, { answer }) => answer.noted());
+      sm.implement(job1Done.noteDone, (_args, { answer }) => answer.noted());
     });
 
     const r1 = dispatch(t1, start());
@@ -421,7 +421,7 @@ describe("commit handlers", () => {
     let synced2: Promise<void> | null = null;
     let locked2: Promise<unknown> | null = null;
     applyFlow(t2, [job2], (sm) => {
-      sm.addHandler(job2Running.noteRunning, (_args, { answer }) => {
+      sm.implement(job2Running.noteRunning, (_args, { answer }) => {
         synced2 = sync(t2).then(() => {
           order2.push(`sync resolved at ${String(t2.job)}`);
         });
@@ -431,11 +431,11 @@ describe("commit handlers", () => {
         });
         return answer.noted();
       });
-      sm.addHandler(job2Done.work, async (_args, { answer }) => {
+      sm.implement(job2Done.work, async (_args, { answer }) => {
         await working.promise;
         return answer.worked();
       });
-      sm.addHandler(job2Done.noteDone, (_args, { answer }) => answer.noted());
+      sm.implement(job2Done.noteDone, (_args, { answer }) => answer.noted());
     });
 
     const r2 = dispatch(t2, start());
@@ -459,15 +459,15 @@ describe("commit handlers", () => {
       t,
       [job],
       (sm) => {
-        sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => {
+        sm.implement(jobRunning.noteRunning, (_args, { answer }) => {
           disposeFlow(t);
           return answer.noted();
         });
-        sm.addHandler(jobDone.work, async (_args, { answer }) => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           order.push("work starts");
           return answer.worked();
         });
-        sm.addHandler(jobDone.noteDone, (_args, { answer }) => answer.noted());
+        sm.implement(jobDone.noteDone, (_args, { answer }) => answer.noted());
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -514,10 +514,10 @@ describe("commit handlers", () => {
         t,
         [job],
         (sm) => {
-          sm.addHandler(jobRunning.noteRunning, () => {
+          sm.implement(jobRunning.noteRunning, () => {
             throw error();
           });
-          sm.addHandler(jobDone.noteDone, (_args, { answer }) => answer.noted());
+          sm.implement(jobDone.noteDone, (_args, { answer }) => answer.noted());
         },
         { logHandlers: [(entry) => entries.push(entry)] },
       );

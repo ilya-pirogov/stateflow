@@ -56,8 +56,8 @@ describe("MockStateFlowLogger", () => {
 
   /** Registers active's handlers: checkCount refuses a count above 10, noteUpdate has nothing to do. */
   function register(sm: StateManager): void {
-    sm.addHandler(testActive.checkCount, ({ count }, { answer }) => (count > 10 ? answer.tooHigh() : answer.fine()));
-    sm.addHandler(testActive.noteUpdate, (_args, { answer }) => answer.nothing());
+    sm.implement(testActive.checkCount, ({ count }, { answer }) => (count > 10 ? answer.tooHigh() : answer.fine()));
+    sm.implement(testActive.noteUpdate, (_args, { answer }) => answer.nothing());
   }
 
   let context: { test: { count: number } };

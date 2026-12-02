@@ -119,13 +119,13 @@ export interface StateManager {
    * (checkHandlersSet in stand-ins.ts).
    * @throws StateFlowError SF094 when the handler has an implementation on this target already
    */
-  addHandler<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
+  implement<R extends HandlerRef>(handler: R, implementation: NoInfer<Implementation<R>>): void;
 }
 
-/** The StateManager whose addHandler registers into `implementations`. */
+/** The StateManager whose implement registers into `implementations`. */
 export function stateManager(implementations: Implementations): StateManager {
   return {
-    addHandler: (handler, implementation) => {
+    implement: (handler, implementation) => {
       if (implementations.has(handler)) {
         throw new StateFlowError(
           "SF094",

@@ -61,30 +61,30 @@ export const lampOn = defineFlow(lamp.on, {
 });
 
 // The arguments are the builder's, and an enter or update handler gets the step's signal.
-sm.addHandler(lampOn.light, ({ level }, { answer, signal }) =>
+sm.implement(lampOn.light, ({ level }, { answer, signal }) =>
   signal.aborted ? answer.dark() : answer.lit({ watts: level }),
 );
 // The builder makes no such argument.
-sm.addHandler(lampOn.follow, ({ level }, { answer }) => answer.followed()); // EXPECT ERROR
+sm.implement(lampOn.follow, ({ level }, { answer }) => answer.followed()); // EXPECT ERROR
 // An enter, update or exit handler answers at once: a promise does not compile.
-sm.addHandler(lampOn.light, async (_args, { answer }) => answer.dark()); // EXPECT ERROR
+sm.implement(lampOn.light, async (_args, { answer }) => answer.dark()); // EXPECT ERROR
 // A commit handler may return a promise, which the engine does not await.
-sm.addHandler(lampOn.announce, async (_args, { answer }) => answer.quiet());
+sm.implement(lampOn.announce, async (_args, { answer }) => answer.quiet());
 // An exit handler gets no signal.
-sm.addHandler(lampOff.release, (_args, { signal }) => signal as never); // EXPECT ERROR
+sm.implement(lampOff.release, (_args, { signal }) => signal as never); // EXPECT ERROR
 // A commit handler gets no signal either.
-sm.addHandler(lampOn.announce, (_args, { signal }) => signal as never); // EXPECT ERROR
+sm.implement(lampOn.announce, (_args, { signal }) => signal as never); // EXPECT ERROR
 declare const dark: ReturnType<Answers<typeof lampOn.light>["dark"]>;
 // Another handler's outcome is not this one's.
-sm.addHandler(lampOn.follow, () => dark); // EXPECT ERROR
+sm.implement(lampOn.follow, () => dark); // EXPECT ERROR
 // noOutcome is a stand-in's answer, never an implementation's.
-sm.addHandler(lampOn.light, () => noOutcome); // EXPECT ERROR
+sm.implement(lampOn.light, () => noOutcome); // EXPECT ERROR
 // A refusal's data is of the declared type.
-sm.addHandler(lampOff.release, (_args, { answer }) => answer.stuck({ why: 1 })); // EXPECT ERROR
+sm.implement(lampOff.release, (_args, { answer }) => answer.stuck({ why: 1 })); // EXPECT ERROR
 // A commit delegate keeps the outcome's type.
-sm.addHandler(lampOn.light, (_args, { answer }) => answer.dark().onCommit(() => {}));
+sm.implement(lampOn.light, (_args, { answer }) => answer.dark().onCommit(() => {}));
 // A commit handler's outcome carries no commit delegate: its step has committed already.
-sm.addHandler(lampOn.announce, (_args, { answer }) => answer.quiet().onCommit(() => {})); // EXPECT ERROR
+sm.implement(lampOn.announce, (_args, { answer }) => answer.quiet().onCommit(() => {})); // EXPECT ERROR
 
 export const kettle = defineState<{ cups: number }>()
   .name("kettle")
@@ -102,7 +102,7 @@ const kettleHot = defineFlow(kettle.hot, {
   handlers: { whistle: { on: "background", args: () => ({}), outcomes: { whistled: ok() } } },
 });
 
-// The exported type annotates an implementation of every moment, as addHandler takes it: one that answers at once for
+// The exported type annotates an implementation of every moment, as implement takes it: one that answers at once for
 // an enter, update, exit or call handler, by a promise for a transition handler, either way for a commit or a
 // background handler.
 const light: Implementation<typeof lampOn.light> = (_args, { answer }) => answer.lit({ watts: 1 });
@@ -112,13 +112,13 @@ const pour: Implementation<typeof kettleCold.pour> = (_args, { answer }) => answ
 const heat: Implementation<typeof kettleBoiling.heat> = async (_args, { answer }) => answer.hot();
 const announce: Implementation<typeof lampOn.announce> = async (_args, { answer }) => answer.announced();
 const whistle: Implementation<typeof kettleHot.whistle> = (_args, { answer }) => answer.whistled();
-sm.addHandler(lampOn.light, light);
-sm.addHandler(lampOn.follow, follow);
-sm.addHandler(lampOff.release, release);
-sm.addHandler(kettleCold.pour, pour);
-sm.addHandler(kettleBoiling.heat, heat);
-sm.addHandler(lampOn.announce, announce);
-sm.addHandler(kettleHot.whistle, whistle);
+sm.implement(lampOn.light, light);
+sm.implement(lampOn.follow, follow);
+sm.implement(lampOff.release, release);
+sm.implement(kettleCold.pour, pour);
+sm.implement(kettleBoiling.heat, heat);
+sm.implement(lampOn.announce, announce);
+sm.implement(kettleHot.whistle, whistle);
 // An enter handler that answers by a promise is refused where it is written, as is a transition handler that answers
 // at once.
 export const lateLight: Implementation<typeof lampOn.light> = async (_a, { answer }) => answer.dark(); // EXPECT ERROR
@@ -413,5 +413,5 @@ export const sameProps: InstanceOf<typeof bulb> = torch.idle({ on: true }); // E
 
 // A reducer's answer and a handler's answer do not mix: a StateResult from an implementation, and an outcome from a
 // row.
-sm.addHandler(lampOn.light, () => StateResult.ignored("dark")); // EXPECT ERROR
+sm.implement(lampOn.light, () => StateResult.ignored("dark")); // EXPECT ERROR
 defineFlow(lamp.off, { signals: { toggle: () => dark } }); // EXPECT ERROR

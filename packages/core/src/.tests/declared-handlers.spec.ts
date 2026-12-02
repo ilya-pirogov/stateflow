@@ -84,19 +84,19 @@ describe("declared synchronous handlers", () => {
       const target = { lamp: { level: 0, label: "desk" }, meter: { count: 0 } };
       const seen: Array<[string, unknown, string]> = [];
       apply(target, [lamp, meter], (sm) => {
-        sm.addHandler(lampOff.release, (args, { answer }) => {
+        sm.implement(lampOff.release, (args, { answer }) => {
           seen.push(["release", args, variantOf(target.lamp)]);
           return answer.released();
         });
-        sm.addHandler(meterReading.show, (args, { answer }) => {
+        sm.implement(meterReading.show, (args, { answer }) => {
           seen.push(["show", args, variantOf(target.lamp)]);
           return answer.shown();
         });
-        sm.addHandler(lampOn.light, (args, { answer }) => {
+        sm.implement(lampOn.light, (args, { answer }) => {
           seen.push(["light", args, variantOf(target.lamp)]);
           return answer.lit();
         });
-        sm.addHandler(lampOn.announce, (args, { answer }) => {
+        sm.implement(lampOn.announce, (args, { answer }) => {
           seen.push(["announce", args, variantOf(target.lamp)]);
           return answer.announced();
         });
@@ -131,11 +131,11 @@ describe("declared synchronous handlers", () => {
       const order: string[] = [];
       const entries = apply(target, [lamp], (sm) => {
         // Registered in the other order than declared: the declaration decides.
-        sm.addHandler(lampOn.first, (_args, { answer }) => {
+        sm.implement(lampOn.first, (_args, { answer }) => {
           order.push("first");
           return answer.done();
         });
-        sm.addHandler(lampOn.second, (_args, { answer }) => {
+        sm.implement(lampOn.second, (_args, { answer }) => {
           order.push("second");
           return answer.done();
         });
@@ -194,7 +194,7 @@ describe("declared synchronous handlers", () => {
       const target = { room: { bulbs: bulb.items().with("ceiling", bulb.dark({ watts: 60 })) }, meter: { count: 0 } };
       const got: unknown[] = [];
       apply(target, [room, meter], (sm) => {
-        sm.addHandler(bulbGlowing.glow, (args, { answer }) => {
+        sm.implement(bulbGlowing.glow, (args, { answer }) => {
           got.push(args);
           return answer.glowed();
         });
@@ -221,7 +221,7 @@ describe("declared synchronous handlers", () => {
       const target = { lamp: { socket: Box.of("wall") } };
       let called = false;
       const entries = apply(target, [lamp], (sm) => {
-        sm.addHandler(lampOn.light, (_args, { answer }) => {
+        sm.implement(lampOn.light, (_args, { answer }) => {
           called = true;
           return answer.lit();
         });
@@ -252,7 +252,7 @@ describe("declared synchronous handlers", () => {
       });
       const target = { lamp: { socket: Box.of("wall") } };
       const entries = apply(target, [lamp], (sm) => {
-        sm.addHandler(lampOn.announce, (_args, { answer }) => answer.announced());
+        sm.implement(lampOn.announce, (_args, { answer }) => answer.announced());
       });
 
       expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
@@ -290,16 +290,16 @@ describe("declared synchronous handlers", () => {
       const tools: Record<string, object> = {};
       let blow = true;
       apply(target, [lamp], (sm) => {
-        sm.addHandler(lampOff.release, (_args, given) => {
+        sm.implement(lampOff.release, (_args, given) => {
           tools.release = given;
           return given.answer.released();
         });
-        sm.addHandler(lampOn.light, (_args, given) => {
+        sm.implement(lampOn.light, (_args, given) => {
           tools.light = given;
           return given.answer.lit();
         });
-        sm.addHandler(lampOn.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
-        sm.addHandler(lampOn.announce, (_args, given) => {
+        sm.implement(lampOn.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
+        sm.implement(lampOn.announce, (_args, given) => {
           tools.announce = given;
           return given.answer.announced();
         });
@@ -333,14 +333,14 @@ describe("declared synchronous handlers", () => {
       expect(lampOff.light).not.toBe(lampOn.light);
     });
 
-    it("a second addHandler for one declared handler on one target throws, naming it (SF094)", () => {
+    it("a second implement for one declared handler on one target throws, naming it (SF094)", () => {
       const { lamp, lampOn } = defineLamp();
       const target = { lamp: { level: 0, label: "" } };
 
       expect(() =>
         apply(target, [lamp], (sm) => {
-          sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit());
-          sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit());
+          sm.implement(lampOn.light, (_args, { answer }) => answer.lit());
+          sm.implement(lampOn.light, (_args, { answer }) => answer.lit());
         }),
       ).toThrow(
         `lamp.on.light has an implementation already; a declared handler takes one per target${suffix("SF094")}`,

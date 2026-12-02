@@ -160,7 +160,7 @@ describe("declared events", () => {
       target,
       [room, lamp, mic, clock],
       (sm) => {
-        sm.addHandler(
+        sm.implement(
           lampOn.heat,
           (_args, { answer }) =>
             new Promise((resolve) => {
@@ -168,7 +168,7 @@ describe("declared events", () => {
               burnOuts.push(() => resolve(answer.burnt()));
             }),
         );
-        sm.addHandler(
+        sm.implement(
           micLive.openTrack,
           (_args, { answer }) => new Promise((resolve) => answers.push(() => resolve(answer.opened()))),
         );
@@ -314,7 +314,7 @@ describe("declared events", () => {
       });
       const target = { kiln: { n: 0 } };
       const entries: StateFlowLogEntry[] = [];
-      applyFlow(target, [kiln], (sm) => sm.addHandler(kilnFiring.ignite, (_args, { answer }) => answer.wet()), {
+      applyFlow(target, [kiln], (sm) => sm.implement(kilnFiring.ignite, (_args, { answer }) => answer.wet()), {
         logHandlers: [(entry) => entries.push(entry)],
       });
       const state = heard(target, kiln.events.variant);
@@ -349,7 +349,7 @@ describe("declared events", () => {
         target,
         [lamp],
         (sm) => {
-          sm.addHandler(
+          sm.implement(
             lampOn.heat,
             (_args, { answer }) =>
               new Promise((resolve) => {

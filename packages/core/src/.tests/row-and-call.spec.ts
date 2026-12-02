@@ -74,7 +74,7 @@ describe("a call by name", () => {
     const target = { socket: { id: "s1" } };
     const seen: Array<[unknown, AbortSignal]> = [];
     apply(target, [socket], (sm) => {
-      sm.addHandler(socketLive.beep, (args, { answer, signal }) => {
+      sm.implement(socketLive.beep, (args, { answer, signal }) => {
         seen.push([args, signal]);
         return answer.beeped();
       });
@@ -118,11 +118,11 @@ describe("a call by name", () => {
     const target = { room: { bells }, lamp: { level: 0 } };
     const order: string[] = [];
     apply(target, [room, lamp], (sm) => {
-      sm.addHandler(bellLive.beep, ({ id }, { answer }) => {
+      sm.implement(bellLive.beep, ({ id }, { answer }) => {
         order.push(`beep ${id}`);
         return answer.beeped();
       });
-      sm.addHandler(lampOn.light, (_args, { answer }) => {
+      sm.implement(lampOn.light, (_args, { answer }) => {
         order.push("light");
         return answer.lit({ level: 1 });
       });
@@ -152,7 +152,7 @@ describe("a call by name", () => {
     const target = { socket: { id: "s1" } };
     const beeped: unknown[] = [];
     apply(target, [socket], (sm) => {
-      sm.addHandler(socketLive.beep, (args, { answer }) => {
+      sm.implement(socketLive.beep, (args, { answer }) => {
         beeped.push(args);
         return answer.beeped();
       });

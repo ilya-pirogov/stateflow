@@ -46,7 +46,7 @@ describe("handler arguments", () => {
     const seen: unknown[] = [];
     const target = { light: { n: 0 } };
     applyFlow(target, [light], (sm) => {
-      sm.addHandler(lightOff.release, ({ left }, { answer }) => {
+      sm.implement(lightOff.release, ({ left }, { answer }) => {
         seen.push(left);
         return answer.released();
       });
@@ -82,16 +82,16 @@ describe("handler arguments", () => {
     const stepSignals: unknown[] = [];
     const target = { light: { n: 0 } };
     applyFlow(target, [light], (sm) => {
-      sm.addHandler(lightOff.release, (_args, given) => {
+      sm.implement(lightOff.release, (_args, given) => {
         tools.push(["exit", Object.keys(given)]);
         return given.answer.released();
       });
-      sm.addHandler(lightOn.light, (_args, given) => {
+      sm.implement(lightOn.light, (_args, given) => {
         tools.push(["enter", Object.keys(given)]);
         stepSignals.push(given.signal);
         return given.answer.lit();
       });
-      sm.addHandler(lightOn.adjust, (_args, given) => {
+      sm.implement(lightOn.adjust, (_args, given) => {
         tools.push(["update", Object.keys(given)]);
         stepSignals.push(given.signal);
         return given.answer.adjusted();
@@ -117,7 +117,7 @@ describe("handler arguments", () => {
     let signal: unknown;
     const t = { job: { n: 0 } };
     applyFlow(t, [job], (sm) =>
-      sm.addHandler(jobDone.load, async (_args, given) => {
+      sm.implement(jobDone.load, async (_args, given) => {
         tools.push(["transition", Object.keys(given)]);
         signal = given.signal;
         return given.answer.loaded();
@@ -157,7 +157,7 @@ describe("handler arguments", () => {
     const seen: unknown[] = [];
     const target = { light: { n: 0 }, other: { v: 0 } };
     applyFlow(target, [light, other], (sm) => {
-      sm.addHandler(lightOn.light, (args, { answer }) => {
+      sm.implement(lightOn.light, (args, { answer }) => {
         seen.push(args.light, args.other);
         return answer.lit();
       });
@@ -197,7 +197,7 @@ describe("handler arguments", () => {
     });
     const target = { light: { n: 0 }, other: { v: 0 } };
     applyFlow(target, [light, other], (sm) => {
-      sm.addHandler(lightOn.light, (_args, { answer }) => answer.lit());
+      sm.implement(lightOn.light, (_args, { answer }) => answer.lit());
     });
 
     dispatch(target, toggle());
@@ -236,15 +236,15 @@ describe("handler arguments", () => {
     const calls: unknown[][] = [];
     const target = { machine: { main: part.a({ n: 0 }), spares: part.items().with("s1", part.a({ n: 0 })) } };
     applyFlow(target, [machine], (sm) => {
-      sm.addHandler(partA.detach, ({ key }, given) => {
+      sm.implement(partA.detach, ({ key }, given) => {
         calls.push(["exit", key, Object.keys(given)]);
         return given.answer.detached();
       });
-      sm.addHandler(partB.attach, ({ key }, { answer, signal }) => {
+      sm.implement(partB.attach, ({ key }, { answer, signal }) => {
         calls.push(["enter", key, signal instanceof AbortSignal]);
         return answer.attached();
       });
-      sm.addHandler(partB.adjust, ({ key }, { answer, signal }) => {
+      sm.implement(partB.adjust, ({ key }, { answer, signal }) => {
         calls.push(["update", key, signal instanceof AbortSignal]);
         return answer.adjusted();
       });
@@ -291,12 +291,12 @@ describe("handler arguments", () => {
     const calls: unknown[] = [];
     const target = { dial: { n: 0 } };
     applyFlow(target, [dial], (sm) => {
-      sm.addHandler(dialOn.adjust, (args, { answer }) => {
+      sm.implement(dialOn.adjust, (args, { answer }) => {
         calls.push(["update", args]);
         return answer.adjusted();
       });
       // It never answers, so the change of n starts it again.
-      sm.addHandler(dialOn.watch, (args) => {
+      sm.implement(dialOn.watch, (args) => {
         calls.push(["background", args]);
         return new Promise<never>(() => {});
       });
@@ -332,7 +332,7 @@ describe("handler arguments", () => {
     const make = (label: string) => {
       const target = { pair: { a: left.x({ n: 0 }), b: right.x({ n: 0 }), c: left.x({ n: 0 }) } };
       applyFlow(target, [pair], (sm) => {
-        sm.addHandler(leftX.note, ({ n }, { answer }) => {
+        sm.implement(leftX.note, ({ n }, { answer }) => {
           calls.push(`${label}: left ${n}`);
           return answer.noted();
         });

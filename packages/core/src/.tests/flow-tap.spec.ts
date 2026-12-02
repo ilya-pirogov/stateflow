@@ -89,7 +89,7 @@ describe("addFlowTap", () => {
   });
 
   type PrepareRef = typeof lightReady.prepare;
-  /** An implementation of prepare, the whole work of light's transition, as addHandler takes it: one that answers by a
+  /** An implementation of prepare, the whole work of light's transition, as implement takes it: one that answers by a
    * promise. */
   type Prepare = (
     args: object,
@@ -112,7 +112,7 @@ describe("addFlowTap", () => {
   /** A target of light, with `prepare` as its work: by default one that never answers, for a case that starts none. */
   function make(prepare: Prepare = () => new Promise(() => {})): Target {
     const target = { light: { n: 0 } };
-    applyFlow(target, [light], (sm) => sm.addHandler(lightReady.prepare, prepare));
+    applyFlow(target, [light], (sm) => sm.implement(lightReady.prepare, prepare));
     return target as unknown as Target;
   }
 
@@ -120,9 +120,9 @@ describe("addFlowTap", () => {
   function makeHandled(lightAnswer: "lit" | "dark", prepareAnswer: "prepared" | "unprepared" = "prepared"): Target {
     const target = { light: { n: 0 } };
     applyFlow(target, [handled], (sm) => {
-      sm.addHandler(handledOn.light, (_args, { answer }) => answer[lightAnswer]());
-      sm.addHandler(handledReady.prepare, async (_args, { answer }) => answer[prepareAnswer]());
-      sm.addHandler(handledFailed.note, (_args, { answer }) => answer.noted());
+      sm.implement(handledOn.light, (_args, { answer }) => answer[lightAnswer]());
+      sm.implement(handledReady.prepare, async (_args, { answer }) => answer[prepareAnswer]());
+      sm.implement(handledFailed.note, (_args, { answer }) => answer.noted());
     });
     return target as unknown as Target;
   }

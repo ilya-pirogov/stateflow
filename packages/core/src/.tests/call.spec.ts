@@ -101,7 +101,7 @@ describe("the call", () => {
     const target = { socket: { id: "s1" } };
     const seen: Array<[unknown, AbortSignal]> = [];
     apply(target, [caller], (sm) => {
-      sm.addHandler(callerLive.beep, (args, { answer, signal }) => {
+      sm.implement(callerLive.beep, (args, { answer, signal }) => {
         seen.push([args, signal]);
         return answer.beeped();
       });
@@ -119,7 +119,7 @@ describe("the call", () => {
     const { caller, callerLive } = defineCaller("socket");
     const target = { socket: { id: "s1" } };
     const entries = apply(target, [caller], (sm) => {
-      sm.addHandler(callerLive.beep, (_args, { answer }) => answer.beeped());
+      sm.implement(callerLive.beep, (_args, { answer }) => answer.beeped());
     });
 
     expect(dispatch(target, tick()).kind).toBe(ResultKind.OK);
@@ -143,11 +143,11 @@ describe("the call", () => {
     const target = { room: { bells }, lamp: { level: 0, outcome: null } };
     const order: string[] = [];
     apply(target, [room, lamp], (sm) => {
-      sm.addHandler(callerLive.beep, ({ id }, { answer }) => {
+      sm.implement(callerLive.beep, ({ id }, { answer }) => {
         order.push(`beep ${id}`);
         return answer.beeped();
       });
-      sm.addHandler(lampOn.light, (_args, { answer }) => {
+      sm.implement(lampOn.light, (_args, { answer }) => {
         order.push("light");
         return answer.lit({ level: 1 });
       });
@@ -163,7 +163,7 @@ describe("the call", () => {
     const { caller, callerLive } = defineCaller("socket");
     const target = { socket: { id: "s1" } };
     const entries = apply(target, [caller], (sm) => {
-      sm.addHandler(callerLive.beep, (_args, { answer }) => answer.quiet());
+      sm.implement(callerLive.beep, (_args, { answer }) => answer.quiet());
     });
     const told: Array<[string, string, string]> = [];
     const removeTap = addFlowTap({
@@ -200,8 +200,8 @@ describe("the call", () => {
     const target = { lamp: { level: 0, outcome: null }, socket: { id: "s1" } };
     const signals: AbortSignal[] = [];
     apply(target, [lamp, caller], (sm) => {
-      sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
-      sm.addHandler(callerLive.beep, (_args, { answer, signal }) => {
+      sm.implement(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
+      sm.implement(callerLive.beep, (_args, { answer, signal }) => {
         signals.push(signal);
         return answer.refused();
       });
@@ -232,7 +232,7 @@ describe("the call", () => {
     const ran: string[] = [];
     let bRefuses = true;
     apply(target, [room], (sm) => {
-      sm.addHandler(callerLive.beep, ({ id }, { answer }) =>
+      sm.implement(callerLive.beep, ({ id }, { answer }) =>
         id === "b" && bRefuses ? answer.refused() : answer.beeped().onCommit(() => ran.push(id)),
       );
     });
@@ -265,8 +265,8 @@ describe("the call", () => {
     const target = { lamp: { level: 0, outcome: null }, socket: { id: "s1" } };
     let beeped = false;
     apply(target, [lamp, socket], (sm) => {
-      sm.addHandler(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
-      sm.addHandler(socketLive.beep, (_args, { answer }) => {
+      sm.implement(lampOn.light, (_args, { answer }) => answer.lit({ level: 1 }));
+      sm.implement(socketLive.beep, (_args, { answer }) => {
         beeped = true;
         return answer.beeped();
       });
@@ -303,8 +303,8 @@ describe("the call", () => {
     const target = { socket: { id: "s1" } };
     const beeped: unknown[] = [];
     apply(target, [socket], (sm) => {
-      sm.addHandler(socketLive.listen, async (_args, { answer }) => answer.heard());
-      sm.addHandler(socketLive.beep, (args, { answer }) => {
+      sm.implement(socketLive.listen, async (_args, { answer }) => answer.heard());
+      sm.implement(socketLive.beep, (args, { answer }) => {
         beeped.push(args);
         return answer.beeped();
       });
@@ -343,14 +343,14 @@ describe("the call", () => {
     const target = { job: { n: 0 } };
     let beeped = false;
     apply(target, [job], (sm) => {
-      sm.addHandler(
+      sm.implement(
         jobDone.work,
         (_args, { answer }) =>
           new Promise((resolve) => {
             finish = () => resolve(answer.worked());
           }),
       );
-      sm.addHandler(jobWaiting.beep, (_args, { answer }) => {
+      sm.implement(jobWaiting.beep, (_args, { answer }) => {
         beeped = true;
         return answer.beeped();
       });
@@ -403,14 +403,14 @@ describe("the call", () => {
     const beeped: unknown[] = [];
     apply(target, [job, meter], (sm) => {
       // The work ends when its transition is aborted.
-      sm.addHandler(
+      sm.implement(
         jobDone.work,
         (_args, { signal }) =>
           new Promise((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason));
           }),
       );
-      sm.addHandler(jobWaiting.beep, (args, { answer }) => {
+      sm.implement(jobWaiting.beep, (args, { answer }) => {
         beeped.push(args);
         return answer.beeped();
       });

@@ -180,7 +180,7 @@ describe("Items", () => {
     const target = { board: { tags } };
     const updates: unknown[] = [];
     applyFlow(target, [board], (sm) => {
-      sm.addHandler(tagOn.note, ({ key, element }, { answer }) => {
+      sm.implement(tagOn.note, ({ key, element }, { answer }) => {
         updates.push([key, String(element)]);
         return answer.noted();
       });
@@ -243,7 +243,7 @@ describe("Items", () => {
     function makeBoard({ tag, tagLit, board }: Board, enterLit: (answer: Answers<Light>) => AnswerOf<Light>) {
       const target = { board: { tags: tag.items({ key: (t) => t.id }).with(tag.on({ id: "a", n: 0 })) } };
       applyFlow(target, [board], (sm) => {
-        sm.addHandler(tagLit.light, (_args, { answer }) => enterLit(answer));
+        sm.implement(tagLit.light, (_args, { answer }) => enterLit(answer));
       });
       return target;
     }

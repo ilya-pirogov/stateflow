@@ -131,7 +131,7 @@ describe("every declared handler is set", () => {
       apply(target, [machine], () => {});
 
       expect(() => dispatch(target, start())).toThrow(
-        `Object: no implementation is set for motor.idle.brake, motor.running.spin; register each with addHandler, or replace the handlers with replaceHandlers${suffix("SF103")}`,
+        `Object: no implementation is set for motor.idle.brake, motor.running.spin; register each with implement, or replace the handlers with replaceHandlers${suffix("SF103")}`,
       );
       expect(variantOf(target.machine.motor)).toBe("motor.idle");
     });
@@ -139,7 +139,7 @@ describe("every declared handler is set", () => {
     it("names only the handlers that have none, and a send under a lock throws as a bare dispatch does", async () => {
       const { motor, motorIdle } = defineMotor();
       const target = { motor: { rpm: 0 } };
-      apply(target, [motor], (sm) => sm.addHandler(motorIdle.brake, (_args, { answer }) => answer.braked()));
+      apply(target, [motor], (sm) => sm.implement(motorIdle.brake, (_args, { answer }) => answer.braked()));
 
       await using send = await lock(target);
       expect(() => send(start())).toThrow("no implementation is set for motor.running.spin;");
@@ -178,7 +178,7 @@ describe("every declared handler is set", () => {
       const target = { motor: { rpm: 0 } };
       const calls: string[] = [];
       apply(target, [motor], (sm) =>
-        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
+        sm.implement(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         }),
@@ -200,7 +200,7 @@ describe("every declared handler is set", () => {
       const target = { motor: { rpm: 0 } };
       const calls: string[] = [];
       apply(target, [motor], (sm) =>
-        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
+        sm.implement(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         }),
@@ -303,7 +303,7 @@ describe("every declared handler is set", () => {
       const other = { motor: { rpm: 0 } };
       const calls: string[] = [];
       const setup = (sm: StateManager) =>
-        sm.addHandler(motorIdle.brake, (_args, { answer }) => {
+        sm.implement(motorIdle.brake, (_args, { answer }) => {
           calls.push("real brake");
           return answer.braked();
         });

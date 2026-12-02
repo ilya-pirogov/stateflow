@@ -62,13 +62,13 @@ export const socketLive = defineFlow(socket.live, {
 });
 
 // The implementation gets the arguments the row passes, the step's signal, and the factories of its outcomes.
-sm.addHandler(socketLive.sendPing, ({ ws }, { answer, signal }) =>
+sm.implement(socketLive.sendPing, ({ ws }, { answer, signal }) =>
   ws === "" || signal.aborted ? answer.nothingToSend() : answer.pinged(),
 );
 // It answers at once: a promise does not compile.
-sm.addHandler(socketLive.sendPing, async (_args, { answer }) => answer.pinged()); // EXPECT ERROR
+sm.implement(socketLive.sendPing, async (_args, { answer }) => answer.pinged()); // EXPECT ERROR
 // Its factories take no data.
-sm.addHandler(socketLive.sendPing, (_args, { answer }) => answer.pinged({ at: 1 })); // EXPECT ERROR
+sm.implement(socketLive.sendPing, (_args, { answer }) => answer.pinged({ at: 1 })); // EXPECT ERROR
 
 // The arguments are the declared ones.
 defineFlow(socket.live, {

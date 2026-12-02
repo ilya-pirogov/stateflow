@@ -314,7 +314,7 @@ const playerPlaying = defineFlow(playerState.playing, {
 });
 
 // The handler loads only what the row resolved; the element's load event sends srcLoaded.
-sm.addHandler(playerPlaying.loadPending, ({ url }, { answer }) => {
+sm.implement(playerPlaying.loadPending, ({ url }, { answer }) => {
   if (url === null) {
     return answer.nothing();
   }
@@ -406,7 +406,7 @@ const app = {
 };
 
 applyFlow(app, [connectionState, mediaState, playbackState], (sm) => {
-  sm.addHandler(connectionConnected.openSocket, async ({ url }, { answer, signal }) => {
+  sm.implement(connectionConnected.openSocket, async ({ url }, { answer, signal }) => {
     const token = await auth.token({ signal });
     // In a DisposableBox the socket is the engine's: it disposes it at every end that does not commit it.
     const socket = DisposableBox.of(await openSocket(url, token, { signal }));
@@ -419,13 +419,13 @@ applyFlow(app, [connectionState, mediaState, playbackState], (sm) => {
 
   // The temp's exit handler runs in every step that leaves it: the end, the failed end, an abort's step. After a
   // refused end step it runs again in the failed end, so hiding twice must be harmless.
-  sm.addHandler(connectionConnecting.hideIndicator, (_args, { answer }) => {
+  sm.implement(connectionConnecting.hideIndicator, (_args, { answer }) => {
     hideConnectingIndicator();
     return answer.hidden();
   });
 
   // The load's work; playback takes the outcome it answers, as its row above says.
-  sm.addHandler(mediaReady.probe, async ({ url }, { answer, signal }) =>
+  sm.implement(mediaReady.probe, async ({ url }, { answer, signal }) =>
     answer.loaded({ duration: await probeDuration(url, { signal }) }),
   );
 
@@ -473,7 +473,7 @@ const streamLive = defineFlow(stream.live, {
   },
 });
 
-sm.addHandler(streamLive.recode, ({ codec, old }, { answer, signal }) => {
+sm.implement(streamLive.recode, ({ codec, old }, { answer, signal }) => {
   const decoder = createDecoder(codec);
   signal.addEventListener("abort", () => decoder.close(), { once: true });
   return answer.decoding({ decoder: Box.of(decoder) }).onCommit(() => old?.deref().close());
@@ -524,7 +524,7 @@ interface Services {
 
 function registerAnalytics(sm: StateManager, services: Services): void {
   // A report to the outside belongs to a commit handler: it runs after the commit and cannot refuse it.
-  sm.addHandler(playbackPlaying.announce, ({ position }, { answer }) => {
+  sm.implement(playbackPlaying.announce, ({ position }, { answer }) => {
     services.analytics.track("playback_started", { position });
     return answer.told();
   });
@@ -545,17 +545,17 @@ function forwardVideoEvents(target: object, video: HTMLVideoElement): void {
 }
 
 function registerVideo(sm: StateManager, video: HTMLVideoElement): void {
-  sm.addHandler(playbackPlaying.startVideo, (_args, { answer }) => {
+  sm.implement(playbackPlaying.startVideo, (_args, { answer }) => {
     void video.play();
     return answer.started();
   });
-  sm.addHandler(playbackPlaying.seekVideo, ({ position }, { answer }) => {
+  sm.implement(playbackPlaying.seekVideo, ({ position }, { answer }) => {
     if (Math.abs(video.currentTime - position) > 0.5) {
       video.currentTime = position;
     }
     return answer.moved();
   });
-  sm.addHandler(playbackPaused.pauseVideo, (_args, { answer }) => {
+  sm.implement(playbackPaused.pauseVideo, (_args, { answer }) => {
     video.pause();
     return answer.halted();
   });

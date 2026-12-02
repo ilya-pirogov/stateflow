@@ -16,7 +16,7 @@ import { StateFlowError } from "./utils";
 /**
  * The handlers `target`'s flow declares, as plain data JSON.stringify writes as it is: each with its variant as
  * "<state>.<variant>", its kind (the moment it runs at, a Moment), its declared name, and `set`, what runs for it:
- * "stand-in" while replaceHandlers is in force, else "implementation" when addHandler registered one; null when none
+ * "stand-in" while replaceHandlers is in force, else "implementation" when implement registered one; null when none
  * is, which a send refuses (see dispatchNow in flow.ts).
  *
  * They are the handlers of the definitions of the target's states and of those their `.holds()` declare, at any depth,
@@ -61,7 +61,7 @@ export function checkHandlersSet(target: object, meta: StateFlowMeta): void {
     const names = missing.map(({ variant, name }) => `${variant}.${name}`).join(", ");
     throw new StateFlowError(
       "SF103",
-      `${meta.name}: no implementation is set for ${names}; register each with addHandler, or replace the handlers with replaceHandlers`,
+      `${meta.name}: no implementation is set for ${names}; register each with implement, or replace the handlers with replaceHandlers`,
     );
   }
   meta.handlersVerifiedAt = defineFlowCalls;

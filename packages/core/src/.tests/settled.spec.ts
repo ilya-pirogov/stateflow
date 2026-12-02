@@ -154,7 +154,7 @@ describe("settled", () => {
     // A bare dispatch starts a transition no lock holds; the lock settled takes waits for it to end.
     const loading = { job: {} };
     applyFlow(loading, [job], (sm) => {
-      sm.addHandler(jobLoaded.fetch, () => new Promise(() => {}));
+      sm.implement(jobLoaded.fetch, () => new Promise(() => {}));
     });
     dispatch(loading, signals.load());
 

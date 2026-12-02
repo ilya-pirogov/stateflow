@@ -71,14 +71,14 @@ describe("a failed that holds the instance the step before it entered or updated
    * since a handler runs before its step commits; each is undone when its step's signal aborts.
    */
   function switchBulb(sm: StateManager, { lampOn }: Room, world: string[], held: () => Lamp): void {
-    sm.addHandler(lampOn.light, ({ watts }, { answer, signal }) => {
+    sm.implement(lampOn.light, ({ watts }, { answer, signal }) => {
       world.push(`on ${watts}`);
       signal.addEventListener("abort", () => world.push(`off ${watts}`));
 
       return answer.lit();
     });
 
-    sm.addHandler(lampOn.dim, ({ watts }, { answer, signal }) => {
+    sm.implement(lampOn.dim, ({ watts }, { answer, signal }) => {
       const before = held().watts;
       world.push(`${before} to ${watts}`);
       signal.addEventListener("abort", () => world.push(`${watts} back to ${before}`));
@@ -98,7 +98,7 @@ describe("a failed that holds the instance the step before it entered or updated
         ["dimming", made.roomDimming],
         ["lit", made.roomLit],
       ] as const) {
-        sm.addHandler(flow.power, (_args, { answer }) => {
+        sm.implement(flow.power, (_args, { answer }) => {
           if (name !== refusing) {
             return answer.powered();
           }
@@ -237,7 +237,7 @@ describe("a failed that holds the instance the step before it entered or updated
     const typed = target as unknown as { lamp: Lamp };
     applyFlow(target, [lamp, fuse], (sm) => {
       switchBulb(sm, made, world, () => typed.lamp);
-      sm.addHandler(blow, (_args, { answer }) => {
+      sm.implement(blow, (_args, { answer }) => {
         world.push("no power");
         return answer.noPower();
       });
@@ -280,11 +280,11 @@ describe("a failed that holds the instance the step before it entered or updated
     const entered: unknown[] = [];
     const target = { host: { els: el.items() } };
     applyFlow(target, [host], (sm) => {
-      sm.addHandler(arrive, ({ key }, { answer }) => {
+      sm.implement(arrive, ({ key }, { answer }) => {
         entered.push(key);
         return answer.arrived();
       });
-      sm.addHandler(occupy, (_args, { answer }) => answer.busy());
+      sm.implement(occupy, (_args, { answer }) => answer.busy());
     });
 
     const result = dispatch(target, add());

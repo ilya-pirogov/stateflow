@@ -82,9 +82,9 @@ describe("the data of a handler's refusal", () => {
   type Target = { job: StateInstance<Props> };
 
   /**
-   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose addHandler
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose implement
    * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
-   * unregistered. The target's first send needs every declared handler, and a second addHandler of one handler throws.
+   * unregistered. The target's first send needs every declared handler, and a second implement of one handler throws.
    */
   function withDefaults(
     setup: (sm: StateManager) => void,
@@ -94,10 +94,10 @@ describe("the data of a handler's refusal", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -114,9 +114,9 @@ describe("the data of a handler's refusal", () => {
       target,
       [job],
       withDefaults(setup, (sm) => {
-        sm.addHandler(jobLoaded.fetch, async (_args, { answer }) => answer.fetched());
-        sm.addHandler(jobOpened.check, (_args, { answer }) => answer.passed());
-        sm.addHandler(jobOpened.recheck, (_args, { answer }) => answer.fine());
+        sm.implement(jobLoaded.fetch, async (_args, { answer }) => answer.fetched());
+        sm.implement(jobOpened.check, (_args, { answer }) => answer.passed());
+        sm.implement(jobOpened.recheck, (_args, { answer }) => answer.fine());
       }),
     );
     return target as unknown as Target;
@@ -130,10 +130,8 @@ describe("the data of a handler's refusal", () => {
   });
 
   it("a transition handler's refusal with data reaches the failed end's reducer, which decides from the data alone", async () => {
-    const final = make((sm) => sm.addHandler(jobLoaded.fetch, async (_args, { answer }) => answer.no({ final: true })));
-    const again = make((sm) =>
-      sm.addHandler(jobLoaded.fetch, async (_args, { answer }) => answer.no({ final: false })),
-    );
+    const final = make((sm) => sm.implement(jobLoaded.fetch, async (_args, { answer }) => answer.no({ final: true })));
+    const again = make((sm) => sm.implement(jobLoaded.fetch, async (_args, { answer }) => answer.no({ final: false })));
 
     await dispatch(final, load()).done();
     await dispatch(again, load()).done();
@@ -151,7 +149,7 @@ describe("the data of a handler's refusal", () => {
   });
 
   it("an enter handler's refusal of a failed step carries its data the same way, and the dispatch's result holds it", () => {
-    const target = make((sm) => sm.addHandler(jobOpened.check, (_args, { answer }) => answer.no({ final: true })));
+    const target = make((sm) => sm.implement(jobOpened.check, (_args, { answer }) => answer.no({ final: true })));
 
     const result = dispatch(target, open());
 
@@ -162,12 +160,12 @@ describe("the data of a handler's refusal", () => {
   it("a refused abort's step carries its data to the aborted transition's failed, as kind aborted", async () => {
     const target = make((sm) => {
       // A fetch that stops when it is aborted.
-      sm.addHandler(
+      sm.implement(
         jobLoaded.fetch,
         (_args, { answer, signal }) =>
           new Promise((resolve) => signal.addEventListener("abort", () => resolve(answer.fetched()))),
       );
-      sm.addHandler(jobOpened.check, (_args, { answer }) => answer.no({ final: true }));
+      sm.implement(jobOpened.check, (_args, { answer }) => answer.no({ final: true }));
     });
 
     dispatch(target, load());
@@ -185,12 +183,12 @@ describe("the data of a handler's refusal", () => {
 
   it("of two refusals that merge, the earlier keeps its data; an Error that wins carries none", () => {
     const twoRejected = make((sm) => {
-      sm.addHandler(jobOpened.check, (_args, { answer }) => answer.first({ final: true }));
-      sm.addHandler(jobOpened.recheck, (_args, { answer }) => answer.second({ final: false }));
+      sm.implement(jobOpened.check, (_args, { answer }) => answer.first({ final: true }));
+      sm.implement(jobOpened.recheck, (_args, { answer }) => answer.second({ final: false }));
     });
     const errorWins = make((sm) => {
-      sm.addHandler(jobOpened.check, (_args, { answer }) => answer.first({ final: true }));
-      sm.addHandler(jobOpened.recheck, () => {
+      sm.implement(jobOpened.check, (_args, { answer }) => answer.first({ final: true }));
+      sm.implement(jobOpened.recheck, () => {
         throw new Error("boom");
       });
     });
@@ -206,7 +204,7 @@ describe("the data of a handler's refusal", () => {
 
   it("the failed end gets a frozen copy, as a signal gets its payload, so props that keep it leave the handler's object alone", () => {
     const given = { final: true };
-    const target = make((sm) => sm.addHandler(jobOpened.check, (_args, { answer }) => answer.no(given)));
+    const target = make((sm) => sm.implement(jobOpened.check, (_args, { answer }) => answer.no(given)));
 
     dispatch(target, open());
     given.final = false;
@@ -217,7 +215,7 @@ describe("the data of a handler's refusal", () => {
 
   it("what the data holds deeper stays the handler's object, neither copied nor frozen, as in a signal's payload", () => {
     const given = { detail: { status: 404 } };
-    const target = make((sm) => sm.addHandler(jobOpened.check, (_args, { answer }) => answer.no(given)));
+    const target = make((sm) => sm.implement(jobOpened.check, (_args, { answer }) => answer.no(given)));
 
     dispatch(target, open());
     given.detail.status = 410;
@@ -229,7 +227,7 @@ describe("the data of a handler's refusal", () => {
 
   it("onCommit keeps the data of the refusal it is called on", () => {
     const target = make((sm) =>
-      sm.addHandler(jobOpened.check, (_args, { answer }) => answer.no({ final: true }).onCommit(() => {})),
+      sm.implement(jobOpened.check, (_args, { answer }) => answer.no({ final: true }).onCommit(() => {})),
     );
 
     dispatch(target, open());
@@ -240,7 +238,7 @@ describe("the data of a handler's refusal", () => {
   it("a refusal without data carries none: no data key for the reducer, no data on the result, and a text and log entry of the reason alone", async () => {
     const entries: StateFlowLogEntry[] = [];
     removals.push(addGlobalLogHandler((entry) => entries.push(entry)));
-    const target = make((sm) => sm.addHandler(jobOpened.check, (_args, { answer }) => answer.bare()));
+    const target = make((sm) => sm.implement(jobOpened.check, (_args, { answer }) => answer.bare()));
 
     const result = dispatch(target, open());
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -275,7 +273,7 @@ describe("the data of a handler's refusal", () => {
       }),
     );
     const live = make((sm) =>
-      sm.addHandler(jobLoaded.fetch, async (_args, { answer }) => answer.gone({ final: true, code: 410 })),
+      sm.implement(jobLoaded.fetch, async (_args, { answer }) => answer.gone({ final: true, code: 410 })),
     );
     await dispatch(live, load()).done();
 
@@ -291,7 +289,7 @@ describe("the data of a handler's refusal", () => {
     // The replay answers the outcome the recording names, with the recorded data.
     const record: { name: keyof Answers<typeof jobLoaded.fetch>; data: Refusal } = JSON.parse(recorded[0]);
     const replayed = make((sm) =>
-      sm.addHandler(jobLoaded.fetch, async (_args, { answer }) => answer[record.name](record.data)),
+      sm.implement(jobLoaded.fetch, async (_args, { answer }) => answer[record.name](record.data)),
     );
     await dispatch(replayed, load()).done();
 

@@ -84,7 +84,7 @@ describe("FlowChange.dispatchOrder", () => {
   it("a declared transition's temp step and end carry the numbers of their own entries, the end's a later one", async () => {
     const entries: StateFlowLogEntry[] = [];
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, async (_args, { answer }) => answer.worked()), {
+    applyFlow(target, [job], (sm) => sm.implement(jobDone.work, async (_args, { answer }) => answer.worked()), {
       logHandlers: [(entry) => entries.push(entry)],
     });
     const changes: FlowChange[] = [];

@@ -279,7 +279,7 @@ const finder = { search: { query: "", hits: [], reason: null } as SearchProps };
 
 applyFlow(finder, [search], (sm) => {
   // The work. Its signal is the transition's AbortSignal, which fetch takes.
-  sm.addHandler(searchLoaded.fetchHits, async ({ query }, { answer, signal }) => {
+  sm.implement(searchLoaded.fetchHits, async ({ query }, { answer, signal }) => {
     const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
     signal.throwIfAborted();
     if (!response.ok) {
@@ -364,7 +364,7 @@ const uploadDiscarded = defineFlow(upload.discarded, {
 const desk = { upload: { file: "" } };
 const told: string[] = []; // stands in for the server
 applyFlow(desk, [upload], (sm) => {
-  sm.addHandler(uploadDiscarded.tellServer, async ({ file }, { answer }) => {
+  sm.implement(uploadDiscarded.tellServer, async ({ file }, { answer }) => {
     told.push(file);
     return answer.forgotten();
   });

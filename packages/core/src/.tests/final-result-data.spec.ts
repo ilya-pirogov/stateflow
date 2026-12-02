@@ -52,9 +52,9 @@ describe("finalResultData", () => {
   });
 
   /**
-   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose addHandler
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose implement
    * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
-   * unregistered. The target's first send needs every declared handler, and a second addHandler of one handler throws.
+   * unregistered. The target's first send needs every declared handler, and a second implement of one handler throws.
    */
   function withDefaults(
     setup: (sm: StateManager) => void,
@@ -64,10 +64,10 @@ describe("finalResultData", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -78,10 +78,10 @@ describe("finalResultData", () => {
 
   /** Every handler of the lamp answering ok at once. */
   function lampDefaults(sm: StateManager): void {
-    sm.addHandler(lampOn.first, (_args, { answer }) => answer.firstDone());
-    sm.addHandler(lampOn.second, (_args, { answer }) => answer.secondDone());
-    sm.addHandler(lampOn.third, (_args, { answer }) => answer.thirdDone());
-    sm.addHandler(lampLit.glow, async (_args, { answer }) => answer.glowing());
+    sm.implement(lampOn.first, (_args, { answer }) => answer.firstDone());
+    sm.implement(lampOn.second, (_args, { answer }) => answer.secondDone());
+    sm.implement(lampOn.third, (_args, { answer }) => answer.thirdDone());
+    sm.implement(lampLit.glow, async (_args, { answer }) => answer.glowing());
   }
 
   /** The entry of `signal` dispatched once to a fresh lamp whose handlers `init` registers, the rest answering ok. */
@@ -113,7 +113,7 @@ describe("finalResultData", () => {
     [
       "InTransition",
       warm(),
-      (sm: StateManager) => sm.addHandler(lampLit.glow, async (_args, { answer }) => answer.glowing()),
+      (sm: StateManager) => sm.implement(lampLit.glow, async (_args, { answer }) => answer.glowing()),
       "InTransition",
       { kind: "InTransition", message: null, code: null, errors: [] },
     ],
@@ -121,7 +121,7 @@ describe("finalResultData", () => {
       "Error",
       toggle(),
       (sm: StateManager) =>
-        sm.addHandler(lampOn.first, () => {
+        sm.implement(lampOn.first, () => {
           throw new TypeError("no bulb");
         }),
       "TypeError: no bulb",
@@ -138,13 +138,13 @@ describe("finalResultData", () => {
 
   it("merged Errors are one flat list of name and message, in merge order, though the merges nest", async () => {
     const entry = await entryOf(toggle(), (sm) => {
-      sm.addHandler(lampOn.first, () => {
+      sm.implement(lampOn.first, () => {
         throw new TypeError("a");
       });
-      sm.addHandler(lampOn.second, () => {
+      sm.implement(lampOn.second, () => {
         throw new RangeError("b");
       });
-      sm.addHandler(lampOn.third, () => {
+      sm.implement(lampOn.third, () => {
         throw new Error("c");
       });
     });
@@ -201,7 +201,7 @@ describe("finalResultData", () => {
     ["an Error whose message is undefined", withMessage(undefined), "Error", [{ name: "Error", message: "" }]],
   ])("%s a handler threw is one error of strings, read as the text reads it, and survives JSON", async (_what, thrown, text, errors) => {
     const entry = await entryOf(toggle(), (sm) =>
-      sm.addHandler(lampOn.first, () => {
+      sm.implement(lampOn.first, () => {
         throw thrown;
       }),
     );
@@ -231,7 +231,7 @@ describe("finalResultData", () => {
       [lamp],
       withDefaults(
         (sm) =>
-          sm.addHandler(lampOn.first, () => {
+          sm.implement(lampOn.first, () => {
             throw new Sneaky("m");
           }),
         lampDefaults,

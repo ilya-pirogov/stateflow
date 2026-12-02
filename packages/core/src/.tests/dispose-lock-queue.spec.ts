@@ -46,7 +46,7 @@ describe("disposeFlow and the lock queue", () => {
 
   /** The setup of every target here but the one that lets its load end: loaded's transition handler fetch, which the
    * first send checks is set even when nothing loads, never answers. */
-  const fetchNever = (sm: StateManager): void => sm.addHandler(dqLoaded.fetch, () => new Promise<never>(() => {}));
+  const fetchNever = (sm: StateManager): void => sm.implement(dqLoaded.fetch, () => new Promise<never>(() => {}));
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -122,7 +122,7 @@ describe("disposeFlow and the lock queue", () => {
       endWork = resolve;
     });
     applyFlow(player, [s], (sm) => {
-      sm.addHandler(dqLoaded.fetch, async (_args, { answer }) => {
+      sm.implement(dqLoaded.fetch, async (_args, { answer }) => {
         await ended;
         return answer.fetched();
       });

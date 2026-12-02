@@ -185,9 +185,9 @@ describe("listStates and listHandlers", () => {
     const a = make();
     const b = make();
     applyFlow(a, [player], (sm) =>
-      sm.addHandler(playerReady.fetch, async ({ url }, { answer }) => answer.loaded({ url })),
+      sm.implement(playerReady.fetch, async ({ url }, { answer }) => answer.loaded({ url })),
     );
-    applyFlow(b, [player], (sm) => sm.addHandler(trackPlaying.start, (_args, { answer }) => answer.started()));
+    applyFlow(b, [player], (sm) => sm.implement(trackPlaying.start, (_args, { answer }) => answer.started()));
     expect(listHandlers(a)).toStrictEqual([
       { variant: "player.ready", kind: "transition", name: "fetch", set: "implementation" },
       { variant: "track.playing", kind: "enter", name: "start", set: null },
@@ -299,7 +299,7 @@ describe("listStates and listHandlers", () => {
       const link = defineLink(socket);
       const target = { link: { socket: socket.closed({ url: "" }) } };
       applyFlow(target, [link], (sm) => {
-        sm.addHandler(socketOpen.greet, (_args, { answer }) => answer.greeted());
+        sm.implement(socketOpen.greet, (_args, { answer }) => answer.greeted());
       });
 
       expect(listHandlers(target)).toStrictEqual([
@@ -313,7 +313,7 @@ describe("listStates and listHandlers", () => {
     it("listHandlers lists every declared handler as a stand-in while replaceHandlers is in force, and what was set before after its dispose", () => {
       const { socket, socketOpen } = defineSocket();
       const target = { socket: { url: "" } };
-      applyFlow(target, [socket], (sm) => sm.addHandler(socketOpen.greet, (_args, { answer }) => answer.greeted()));
+      applyFlow(target, [socket], (sm) => sm.implement(socketOpen.greet, (_args, { answer }) => answer.greeted()));
       const sets = () => listHandlers(target).map((entry) => entry.set);
 
       {
@@ -331,7 +331,7 @@ describe("listStates and listHandlers", () => {
 
   it("returns data that survives a JSON round trip unchanged", () => {
     const target = make();
-    applyFlow(target, [player], (sm) => sm.addHandler(trackPlaying.start, (_args, { answer }) => answer.started()));
+    applyFlow(target, [player], (sm) => sm.implement(trackPlaying.start, (_args, { answer }) => answer.started()));
     const states = listStates([player, track]);
     const handlers = listHandlers(target);
     expect(JSON.parse(JSON.stringify(states))).toStrictEqual(states);

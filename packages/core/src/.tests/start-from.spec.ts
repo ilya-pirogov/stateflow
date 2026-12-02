@@ -57,15 +57,15 @@ describe("a flow that starts from a given state", () => {
   const lampHandlers =
     (ran: () => void = () => {}) =>
     (sm: StateManager): void => {
-      sm.addHandler(lampOn.power, async (_args, { answer }) => {
+      sm.implement(lampOn.power, async (_args, { answer }) => {
         ran();
         return answer.powered();
       });
-      sm.addHandler(lampOn.glow, (_args, { answer }) => {
+      sm.implement(lampOn.glow, (_args, { answer }) => {
         ran();
         return answer.glowing();
       });
-      sm.addHandler(lampOn.show, (_args, { answer }) => {
+      sm.implement(lampOn.show, (_args, { answer }) => {
         ran();
         return answer.shown();
       });
@@ -178,7 +178,7 @@ describe("a flow that starts from a given state", () => {
       target,
       [pump, station],
       (sm) =>
-        sm.addHandler(pumpRunning.prime, (args) => {
+        sm.implement(pumpRunning.prime, (args) => {
           primed.push(args);
           return new Promise(() => {});
         }),

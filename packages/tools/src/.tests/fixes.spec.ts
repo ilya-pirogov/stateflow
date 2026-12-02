@@ -53,7 +53,7 @@ function lampWithWorld() {
   const world: string[] = [];
   const target = { lamp: { n: 0 } };
   applyFlow(target, [lamp], (sm) =>
-    sm.addHandler(lampOn.light, (_args, { answer }) => {
+    sm.implement(lampOn.light, (_args, { answer }) => {
       world.push("light on");
       return answer.lit();
     }),
@@ -144,7 +144,7 @@ it("under handlersOff a declared transition's work answers noOutcome, so it ends
   const world: string[] = [];
   const target = { job: { n: 0 } };
   applyFlow(target, [job], (sm) =>
-    sm.addHandler(jobDone.work, async (_args, { answer }) => {
+    sm.implement(jobDone.work, async (_args, { answer }) => {
       world.push("worked");
       return answer.did();
     }),

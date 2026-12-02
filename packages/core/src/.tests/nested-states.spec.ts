@@ -596,7 +596,7 @@ describe("nested states", () => {
         const keys: unknown[] = [];
         let finish: () => void = () => {};
         const t = makeMedia({ producer, media }, (sm) =>
-          sm.addHandler(producerActive.create, ({ key }, { answer }) => {
+          sm.implement(producerActive.create, ({ key }, { answer }) => {
             keys.push(key);
             return new Promise((resolve) => {
               finish = () => resolve(answer[answered]());
@@ -975,7 +975,7 @@ describe("nested states", () => {
       const t = { hall: {} } as unknown as { hall: InstanceOf<typeof hall> };
       const seen: ReducerContext[] = [];
       applyFlow(t, [hall], (sm) =>
-        sm.addHandler(seatTaken.take, ({ ctx }, { answer }) => {
+        sm.implement(seatTaken.take, ({ ctx }, { answer }) => {
           seen.push(ctx);
           return answer.seated();
         }),
@@ -1131,11 +1131,11 @@ describe("nested states", () => {
         t,
         [hall],
         (sm) => {
-          sm.addHandler(seatFree.take, ({ key }, { answer }) => {
+          sm.implement(seatFree.take, ({ key }, { answer }) => {
             order.push(`seat ${String(key)} enters while hall is ${String(stateVar(t.hall))}`);
             return answer.taken();
           });
-          sm.addHandler(hallReady.load, async (_args, { answer }) => {
+          sm.implement(hallReady.load, async (_args, { answer }) => {
             order.push(`work runs while hall is ${String(stateVar(t.hall))}`);
             return answer.loaded();
           });

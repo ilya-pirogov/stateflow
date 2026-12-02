@@ -93,7 +93,7 @@ export type StateFlowMeta = {
   logGroup: LogGroup | null;
 
   // The handlers and their background runs.
-  /** The implementations of declared handlers the initializer registered (see StateManager.addHandler). */
+  /** The implementations of declared handlers the initializer registered (see StateManager.implement). */
   implementations: Implementations;
   /** What stands in for every declared handler while replaceHandlers is in force, null otherwise. */
   handlersReplacedBy: StandIn | null;

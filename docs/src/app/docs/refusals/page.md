@@ -84,7 +84,7 @@ defineFlow(printer.jammed, {
 
 const office = { printer: { pages: 0, jammedAt: null, reason: null } };
 applyFlow(office, [printer], (sm) => {
-  sm.addHandler(printerPrinting.feed, ({ pages }, { answer }) => answer.jammed({ sheet: Math.min(pages, 3) }));
+  sm.implement(printerPrinting.feed, ({ pages }, { answer }) => answer.jammed({ sheet: Math.min(pages, 3) }));
 });
 
 // The results are read with the printer's state, once the lock is let go.
@@ -167,7 +167,7 @@ defineFlow(report.unsent, {
 /** A report on `clock`, whose upload is `upload`. */
 function newReport(clock: TestClock, upload: Implementation<typeof reportSubmitted.upload>) {
   const target = { report: { retryable: null, reason: null } };
-  applyFlow(target, [report], (sm) => sm.addHandler(reportSubmitted.upload, upload), { timers: clock });
+  applyFlow(target, [report], (sm) => sm.implement(reportSubmitted.upload, upload), { timers: clock });
   return target;
 }
 

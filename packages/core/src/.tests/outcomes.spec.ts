@@ -115,21 +115,21 @@ describe("outcomes of declared synchronous handlers", () => {
       const registered = new Set<HandlerRef>();
       setup({
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           registered.add(handler);
-          sm.addHandler(handler, implementation);
+          sm.implement(handler, implementation);
         },
       } as StateManager);
       const { open, check, apply, close, announce, watch } = streamLive;
       const { note } = streamFailed;
       const defaults: Array<[HandlerRef, () => void]> = [
-        [open, () => sm.addHandler(open, (_args, { answer }) => answer.none())],
-        [check, () => sm.addHandler(check, (_args, { answer }) => answer.fine())],
-        [apply, () => sm.addHandler(apply, (_args, { answer }) => answer.skipped())],
-        [close, () => sm.addHandler(close, (_args, { answer }) => answer.closed())],
-        [announce, () => sm.addHandler(announce, (_args, { answer }) => answer.announced())],
-        [watch, () => sm.addHandler(watch, () => new Promise<never>(() => {}))],
-        [note, () => sm.addHandler(note, (_args, { answer }) => answer.noted())],
+        [open, () => sm.implement(open, (_args, { answer }) => answer.none())],
+        [check, () => sm.implement(check, (_args, { answer }) => answer.fine())],
+        [apply, () => sm.implement(apply, (_args, { answer }) => answer.skipped())],
+        [close, () => sm.implement(close, (_args, { answer }) => answer.closed())],
+        [announce, () => sm.implement(announce, (_args, { answer }) => answer.announced())],
+        [watch, () => sm.implement(watch, () => new Promise<never>(() => {}))],
+        [note, () => sm.implement(note, (_args, { answer }) => answer.noted())],
       ];
       for (const [handler, register] of defaults) {
         if (!registered.has(handler)) {
@@ -153,8 +153,8 @@ describe("outcomes of declared synchronous handlers", () => {
       const { stream, streamLive, streamFailed } = defineStream();
       const announced: unknown[] = [];
       const { target } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
-        sm.addHandler(streamLive.announce, (args, { answer }) => {
+        sm.implement(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        sm.implement(streamLive.announce, (args, { answer }) => {
           announced.push(args);
           return answer.announced();
         });
@@ -170,7 +170,7 @@ describe("outcomes of declared synchronous handlers", () => {
     it("an update handler's ok outcome with data folds likewise", () => {
       const { stream, streamLive, streamFailed } = defineStream();
       const { target } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.apply, ({ volume }, { answer }) => answer.applied({ volume: volume * 10 }));
+        sm.implement(streamLive.apply, ({ volume }, { answer }) => answer.applied({ volume: volume * 10 }));
       });
       dispatch(target, start());
 
@@ -182,10 +182,10 @@ describe("outcomes of declared synchronous handlers", () => {
     it("an ok outcome without data and an ignored outcome change nothing, at entry, update and exit, and the step commits", async () => {
       const { stream, streamLive, streamFailed } = defineStream();
       const { target, entries } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.open, (_args, { answer }) => answer.plain());
-        sm.addHandler(streamLive.check, (_args, { answer }) => answer.fine());
-        sm.addHandler(streamLive.apply, (_args, { answer }) => answer.skipped());
-        sm.addHandler(streamLive.close, (_args, { answer }) => answer.left());
+        sm.implement(streamLive.open, (_args, { answer }) => answer.plain());
+        sm.implement(streamLive.check, (_args, { answer }) => answer.fine());
+        sm.implement(streamLive.apply, (_args, { answer }) => answer.skipped());
+        sm.implement(streamLive.close, (_args, { answer }) => answer.left());
       });
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
@@ -226,7 +226,7 @@ describe("outcomes of declared synchronous handlers", () => {
       });
       const target = { stream: blank };
       applyFlow(target, [stream], (sm) => {
-        sm.addHandler(open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        sm.implement(open, (_args, { answer }) => answer.opened({ track: "mic" }));
       });
 
       const result = dispatch(target, start());
@@ -245,13 +245,13 @@ describe("outcomes of declared synchronous handlers", () => {
       // Each target refuses at the handler it names; every other handler of it answers without refusing.
       const refusing = (refuse: "open" | "apply" | "close") =>
         applyStream({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, { answer }) =>
+          sm.implement(streamLive.open, (_args, { answer }) =>
             refuse === "open" ? answer.refused(refusal) : answer.plain(),
           );
-          sm.addHandler(streamLive.apply, (_args, { answer }) =>
+          sm.implement(streamLive.apply, (_args, { answer }) =>
             refuse === "apply" ? answer.ended() : answer.skipped(),
           );
-          sm.addHandler(streamLive.close, (_args, { answer }) =>
+          sm.implement(streamLive.close, (_args, { answer }) =>
             refuse === "close" ? answer.stuck({ why: "busy" }) : answer.closed(),
           );
         }).target;
@@ -307,7 +307,7 @@ describe("outcomes of declared synchronous handlers", () => {
       const failures: FailureData[] = [];
       const { stream, streamLive, streamFailed } = defineStream(failures);
       const { target } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.open, () => {
+        sm.implement(streamLive.open, () => {
           throw new Error("no device");
         });
       });
@@ -323,8 +323,8 @@ describe("outcomes of declared synchronous handlers", () => {
       const failures: FailureData[] = [];
       const { stream, streamLive, streamFailed } = defineStream(failures);
       const { target } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.open, (_args, { answer }) => answer.refused({ code: 1 }));
-        sm.addHandler(streamLive.check, (_args, { answer }) => answer.blown());
+        sm.implement(streamLive.open, (_args, { answer }) => answer.refused({ code: 1 }));
+        sm.implement(streamLive.check, (_args, { answer }) => answer.blown());
       });
 
       dispatch(target, start());
@@ -346,7 +346,7 @@ describe("outcomes of declared synchronous handlers", () => {
       });
       defineFlow(lamp.broken, { failure: undefined });
       const target = { lamp: { watts: 60 } };
-      applyFlow(target, [lamp], (sm) => sm.addHandler(bulb, (_args, { answer }) => answer.blown()), {
+      applyFlow(target, [lamp], (sm) => sm.implement(bulb, (_args, { answer }) => answer.blown()), {
         logHandlers: [() => {}],
       });
 
@@ -361,7 +361,7 @@ describe("outcomes of declared synchronous handlers", () => {
     it("is logged by name and refuses nothing", async () => {
       const { stream, streamLive, streamFailed } = defineStream();
       const { target, entries } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.announce, (_args, { answer }) => answer.quiet());
+        sm.implement(streamLive.announce, (_args, { answer }) => answer.quiet());
       });
 
       expect(dispatch(target, start()).kind).toBe(ResultKind.OK);
@@ -423,7 +423,7 @@ describe("outcomes of declared synchronous handlers", () => {
         target,
         [stream, panel],
         withTheRest({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+          sm.implement(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
         }),
       );
 
@@ -443,7 +443,7 @@ describe("outcomes of declared synchronous handlers", () => {
         target,
         [stream, panel],
         withTheRest({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, { answer }) =>
+          sm.implement(streamLive.open, (_args, { answer }) =>
             answerWith === "none" ? answer.none() : answer.refused({ code: 1 }),
           );
         }),
@@ -473,7 +473,7 @@ describe("outcomes of declared synchronous handlers", () => {
         target,
         [desk],
         withTheRest({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+          sm.implement(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
         }),
       );
 
@@ -490,14 +490,14 @@ describe("outcomes of declared synchronous handlers", () => {
       const thrown = new Error("no device");
       const answering = (answer: "refuse" | "throw") =>
         applyStream({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, tools) => {
+          sm.implement(streamLive.open, (_args, tools) => {
             if (answer === "throw") {
               throw thrown;
             }
             return tools.answer.refused({ code: 2 });
           });
-          sm.addHandler(streamLive.check, (_args, tools) => tools.answer.fine());
-          sm.addHandler(streamFailed.note, (_args, tools) => tools.answer.noted());
+          sm.implement(streamLive.check, (_args, tools) => tools.answer.fine());
+          sm.implement(streamFailed.note, (_args, tools) => tools.answer.noted());
         }).target;
 
       const refused = dispatch(answering("refuse"), start());
@@ -568,14 +568,14 @@ describe("outcomes of declared synchronous handlers", () => {
       });
       const pendingTarget = { job: { n: 0 } };
       applyFlow(pendingTarget, [working], (sm) => {
-        sm.addHandler(workingRunning.mark, (_args, { answer }) => answer.marked());
-        sm.addHandler(workingDone.finish, (_args, { answer }) => answer.finished());
-        sm.addHandler(workingDone.work, async (_args, { answer }) => answer.worked());
+        sm.implement(workingRunning.mark, (_args, { answer }) => answer.marked());
+        sm.implement(workingDone.finish, (_args, { answer }) => answer.finished());
+        sm.implement(workingDone.work, async (_args, { answer }) => answer.worked());
       });
       const endedTarget = { job: { n: 0 } };
       applyFlow(endedTarget, [plain], (sm) => {
-        sm.addHandler(plainRunning.mark, (_args, { answer }) => answer.marked());
-        sm.addHandler(plainDone.finish, (_args, { answer }) => answer.finished());
+        sm.implement(plainRunning.mark, (_args, { answer }) => answer.marked());
+        sm.implement(plainDone.finish, (_args, { answer }) => answer.finished());
       });
 
       const pending = dispatch(pendingTarget, start());
@@ -591,8 +591,8 @@ describe("outcomes of declared synchronous handlers", () => {
     it("a send whose step started a background handler reports its handlers' records on its result and on its done(), the background handler's after them", async () => {
       const { stream, streamLive, streamFailed } = defineStream();
       const { target } = applyStream({ stream, streamLive, streamFailed }, (sm) => {
-        sm.addHandler(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
-        sm.addHandler(streamLive.watch, async (_args, { answer }) => answer.watched());
+        sm.implement(streamLive.open, (_args, { answer }) => answer.opened({ track: "mic" }));
+        sm.implement(streamLive.watch, async (_args, { answer }) => answer.watched());
       });
       await using send = await lock(target);
 
@@ -611,14 +611,14 @@ describe("outcomes of declared synchronous handlers", () => {
       const ran: string[] = [];
       const checking = (blow: boolean) =>
         applyStream({ stream, streamLive, streamFailed }, (sm) => {
-          sm.addHandler(streamLive.open, (_args, { answer }) =>
+          sm.implement(streamLive.open, (_args, { answer }) =>
             answer.plain().onCommit(
               () => ran.push("first"),
               () => ran.push("second"),
             ),
           );
-          sm.addHandler(streamLive.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
-          sm.addHandler(streamLive.announce, (_args, { answer }) => {
+          sm.implement(streamLive.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
+          sm.implement(streamLive.announce, (_args, { answer }) => {
             ran.push("commit");
             return answer.announced();
           });

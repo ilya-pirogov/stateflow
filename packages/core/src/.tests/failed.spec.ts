@@ -39,9 +39,9 @@ describe("failed", () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   /**
-   * `setup`, then each of `defaults`, through a copy of `sm` whose addHandler registers a handler only the first time
+   * `setup`, then each of `defaults`, through a copy of `sm` whose implement registers a handler only the first time
    * it is given one, so each default stands in for a handler `setup` left unregistered: the target's first send needs
-   * every declared handler, and a second addHandler of one handler throws. The copy's `implementation: never` accepts
+   * every declared handler, and a second implement of one handler throws. The copy's `implementation: never` accepts
    * any handler's implementation.
    */
   function withDefaults(
@@ -52,10 +52,10 @@ describe("failed", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -171,21 +171,21 @@ describe("failed", () => {
           calls.push(label);
         }
       };
-      sm.addHandler(flow.leave, ({ s }, { answer }) => {
+      sm.implement(flow.leave, ({ s }, { answer }) => {
         note(`exit ${String(s)}`);
         return answer.left();
       });
-      sm.addHandler(flow.change, ({ s }, { answer }) => {
+      sm.implement(flow.change, ({ s }, { answer }) => {
         const label = `update ${String(s)} from ${String(held())}`;
         note(label);
         return refusals[label] === "stuck" ? answer.changeStuck() : answer.changed();
       });
-      sm.addHandler(flow.arrive, ({ s }, { answer }) => {
+      sm.implement(flow.arrive, ({ s }, { answer }) => {
         const label = `enter ${String(s)} from ${String(held())}`;
         note(label);
         return answer[refusals[label] ?? "arrived"]();
       });
-      sm.addHandler(flow.settle, ({ s }, { answer }) => {
+      sm.implement(flow.settle, ({ s }, { answer }) => {
         note(`commit ${String(s)}`);
         return answer.settled();
       });
@@ -235,15 +235,15 @@ describe("failed", () => {
       const calls: string[] = [];
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorClosed.first, (_args, { answer }) => {
+        sm.implement(doorClosed.first, (_args, { answer }) => {
           calls.push("exit first");
           return answer.refusedFirst();
         });
-        sm.addHandler(doorClosed.second, () => {
+        sm.implement(doorClosed.second, () => {
           calls.push("exit second");
           throw new Error("second");
         });
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => {
+        sm.implement(doorOpen.arrive, (_args, { answer }) => {
           calls.push("enter door.open");
           return answer.arrived();
         });
@@ -371,15 +371,15 @@ describe("failed", () => {
       const typed = target as unknown as DoorTarget;
       applyFlow(target, [door, gate], (sm) => {
         record(sm, flows, ["closed", "open", "jammed"], calls, {}, () => typed.door);
-        sm.addHandler(gateDown.lower, (_args, { answer }) => {
+        sm.implement(gateDown.lower, (_args, { answer }) => {
           calls.push("exit gate.down");
           return answer.lowered();
         });
-        sm.addHandler(gateUp.raise, (_args, { answer }) => {
+        sm.implement(gateUp.raise, (_args, { answer }) => {
           calls.push("enter gate.up");
           return answer.gateStuck();
         });
-        sm.addHandler(gateDown.close, (_args, { answer }) => {
+        sm.implement(gateDown.close, (_args, { answer }) => {
           calls.push("enter gate.down");
           return answer.closedGate();
         });
@@ -507,29 +507,29 @@ describe("failed", () => {
         const typed = target as unknown as { panel: InstanceOf<typeof panel>; door: InstanceOf<Door> };
         applyFlow(target, [panel, door], (sm) => {
           for (const flow of [lampFlows.off, lampFlows.on, lampFlows.broken]) {
-            sm.addHandler(flow.leave, ({ variant: name }, { answer }) => {
+            sm.implement(flow.leave, ({ variant: name }, { answer }) => {
               calls.push(`exit ${name}`);
               return answer.lampLeft();
             });
-            sm.addHandler(flow.arrive, ({ variant: name }, { answer }) => {
+            sm.implement(flow.arrive, ({ variant: name }, { answer }) => {
               calls.push(`enter ${name}`);
               return flow === lampFlows.on ? answer.noPower() : answer.lampArrived();
             });
-            sm.addHandler(flow.change, ({ variant: name }, { answer }) => {
+            sm.implement(flow.change, ({ variant: name }, { answer }) => {
               calls.push(`update ${name}`);
               return answer.lampChanged();
             });
           }
           for (const flow of [panelFlows.idle, panelFlows.busy]) {
-            sm.addHandler(flow.leave, ({ variant: name }, { answer }) => {
+            sm.implement(flow.leave, ({ variant: name }, { answer }) => {
               calls.push(`exit ${name}`);
               return answer.panelLeft();
             });
-            sm.addHandler(flow.arrive, ({ variant: name }, { answer }) => {
+            sm.implement(flow.arrive, ({ variant: name }, { answer }) => {
               calls.push(`enter ${name}`);
               return answer.panelArrived();
             });
-            sm.addHandler(flow.change, ({ variant: name }, { answer }) => {
+            sm.implement(flow.change, ({ variant: name }, { answer }) => {
               calls.push(`update ${name}`);
               return answer.panelChanged();
             });
@@ -602,19 +602,19 @@ describe("failed", () => {
         });
         const calls: string[] = [];
         const register = (sm: StateManager): void => {
-          sm.addHandler(lampOff.leave, ({ lamp: left, key }, { answer }) => {
+          sm.implement(lampOff.leave, ({ lamp: left, key }, { answer }) => {
             calls.push(`exit ${left} ${String(key)}`);
             return answer.left();
           });
-          sm.addHandler(lampOff.arrive, ({ lamp: entered }, { answer }) => {
+          sm.implement(lampOff.arrive, ({ lamp: entered }, { answer }) => {
             calls.push(`enter ${entered}`);
             return answer.arrived();
           });
-          sm.addHandler(slotIdle.change, ({ n }, { answer }) => {
+          sm.implement(slotIdle.change, ({ n }, { answer }) => {
             calls.push(`update slot n=${n}`);
             return answer.changed();
           });
-          sm.addHandler(gateDown.lift, (_args, { answer }) => {
+          sm.implement(gateDown.lift, (_args, { answer }) => {
             calls.push("update gate");
             return answer.stuck();
           });
@@ -714,11 +714,11 @@ describe("failed", () => {
         target,
         [made.job],
         withDefaults(init, (sm) => {
-          sm.addHandler(made.jobIdle.release, (_args, { answer }) => answer.released());
-          sm.addHandler(made.jobIdle.unlock, (_args, { answer }) => answer.unlocked());
-          sm.addHandler(made.jobRunning.begin, (_args, { answer }) => answer.begun());
-          sm.addHandler(made.jobDone.work, async (_args, { answer }) => answer.worked());
-          sm.addHandler(made.jobFailed.mend, (_args, { answer }) => answer.mended());
+          sm.implement(made.jobIdle.release, (_args, { answer }) => answer.released());
+          sm.implement(made.jobIdle.unlock, (_args, { answer }) => answer.unlocked());
+          sm.implement(made.jobRunning.begin, (_args, { answer }) => answer.begun());
+          sm.implement(made.jobDone.work, async (_args, { answer }) => answer.worked());
+          sm.implement(made.jobFailed.mend, (_args, { answer }) => answer.mended());
         }),
       );
       return target as unknown as { job: InstanceOf<Job["job"]> };
@@ -745,8 +745,8 @@ describe("failed", () => {
     it("a handler of a step refused it and the reducer gave no failed, as only an ok answer may: the state is as it was, and the result is the merged refusal", () => {
       const made = defineJob();
       const t = makeJob(made, (sm) => {
-        sm.addHandler(made.jobIdle.release, (_args, { answer }) => answer.first());
-        sm.addHandler(made.jobIdle.unlock, (_args, { answer }) => answer.second());
+        sm.implement(made.jobIdle.release, (_args, { answer }) => answer.first());
+        sm.implement(made.jobIdle.unlock, (_args, { answer }) => answer.second());
       });
       const before = t.job;
 
@@ -758,7 +758,7 @@ describe("failed", () => {
 
     it("a handler of a step refused it and a failed is given: failed commits with the refusal as its reason, and the result is the merged refusal", () => {
       const made = defineJob();
-      const t = makeJob(made, (sm) => sm.addHandler(made.jobRunning.begin, (_args, { answer }) => answer.busy()));
+      const t = makeJob(made, (sm) => sm.implement(made.jobRunning.begin, (_args, { answer }) => answer.busy()));
 
       const result = dispatch(t, start());
 
@@ -777,7 +777,7 @@ describe("failed", () => {
       ] as const) {
         const made = defineJob();
         const t = makeJob(made, (sm) =>
-          sm.addHandler(
+          sm.implement(
             made.jobDone.work,
             work === "refuses" ? async (_args, { answer }) => answer.noRoute() : () => new Promise<never>(() => {}),
           ),
@@ -795,8 +795,8 @@ describe("failed", () => {
     it("a handler of the step into failed refused it: failed commits anyway with its reason, and the result is that handler's Error", async () => {
       const made = defineJob();
       const t = makeJob(made, (sm) => {
-        sm.addHandler(made.jobDone.work, async (_args, { answer }) => answer.noRoute());
-        sm.addHandler(made.jobFailed.mend, (_args, { answer }) => answer.jamRefuses());
+        sm.implement(made.jobDone.work, async (_args, { answer }) => answer.noRoute());
+        sm.implement(made.jobFailed.mend, (_args, { answer }) => answer.jamRefuses());
       });
 
       const outcome = await dispatch(t, start()).done();
@@ -811,7 +811,7 @@ describe("failed", () => {
     it("an abort was accepted: the state is the abort reducer's; the transition's result is Rejected 'aborted by stop', the abort's that of its step", async () => {
       const made = defineJob();
       const t = makeJob(made, (sm) =>
-        sm.addHandler(made.jobDone.work, (_args, { signal }) => {
+        sm.implement(made.jobDone.work, (_args, { signal }) => {
           return new Promise<never>((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason));
           });
@@ -831,7 +831,7 @@ describe("failed", () => {
 
     it("disposeFlow ran during the work: nothing more commits, and the result is an Error", async () => {
       const made = defineJob();
-      const t = makeJob(made, (sm) => sm.addHandler(made.jobDone.work, () => new Promise<never>(() => {})));
+      const t = makeJob(made, (sm) => sm.implement(made.jobDone.work, () => new Promise<never>(() => {})));
       const r = dispatch(t, start());
 
       disposeFlow(t);
@@ -874,8 +874,8 @@ describe("failed", () => {
         });
         const target = { door: { n: 0 } };
         applyFlow(target, [door], (sm) => {
-          sm.addHandler(doorClosed.release, (_args, { answer }) => answer[answers[0]]());
-          sm.addHandler(doorClosed.unlatch, (_args, { answer }) => answer[answers[1]]());
+          sm.implement(doorClosed.release, (_args, { answer }) => answer[answers[0]]());
+          sm.implement(doorClosed.unlatch, (_args, { answer }) => answer[answers[1]]());
         });
         const typed = target as unknown as { door: InstanceOf<typeof door> };
 
@@ -907,10 +907,10 @@ describe("failed", () => {
       defineFlow(door.jammed, { failure: withReason });
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorOpen.first, () => {
+        sm.implement(doorOpen.first, () => {
           throw new Error("broken");
         });
-        sm.addHandler(doorOpen.second, () => {
+        sm.implement(doorOpen.second, () => {
           throw new Error("worse");
         });
       });
@@ -944,7 +944,7 @@ describe("failed", () => {
       const broken = new Error("broken");
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) =>
-        sm.addHandler(arrive, () => {
+        sm.implement(arrive, () => {
           throw broken;
         }),
       );
@@ -1023,12 +1023,12 @@ describe("failed", () => {
       const seen: string[] = [];
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => answer.stuck());
-        sm.addHandler(doorJammed.note, ({ reason }, { answer }) => {
+        sm.implement(doorOpen.arrive, (_args, { answer }) => answer.stuck());
+        sm.implement(doorJammed.note, ({ reason }, { answer }) => {
           seen.push(`enter sees ${String(reason)}`);
           return answer.noted({ note: "seen" });
         });
-        sm.addHandler(doorJammed.settle, ({ reason, notes }, { answer }) => {
+        sm.implement(doorJammed.settle, ({ reason, notes }, { answer }) => {
           seen.push(`commit sees ${reason}, ${notes}`);
           return answer.settled();
         });
@@ -1063,8 +1063,8 @@ describe("failed", () => {
       });
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => answer.stuck());
-        sm.addHandler(doorJammed.note, (_args, { answer }) => answer.failure({ note: "from the handler" }));
+        sm.implement(doorOpen.arrive, (_args, { answer }) => answer.stuck());
+        sm.implement(doorJammed.note, (_args, { answer }) => answer.failure({ note: "from the handler" }));
       });
 
       const result = dispatch(target, push());
@@ -1099,8 +1099,8 @@ describe("failed", () => {
       });
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => answer.stuck());
-        sm.addHandler(doorJammed.note, (_args, { answer }) => answer.noted({ note: "noted" }));
+        sm.implement(doorOpen.arrive, (_args, { answer }) => answer.stuck());
+        sm.implement(doorJammed.note, (_args, { answer }) => answer.noted({ note: "noted" }));
       });
 
       const result = dispatch(target, push());
@@ -1132,7 +1132,7 @@ describe("failed", () => {
         handlers: { occupy: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected("no room") } } },
       });
       const target = { panel: { lamp: lamp.off({ watts: 1 }) } };
-      applyFlow(target, [panel], (sm) => sm.addHandler(occupy, (_args, { answer }) => answer.noRoom()));
+      applyFlow(target, [panel], (sm) => sm.implement(occupy, (_args, { answer }) => answer.noRoom()));
       const typed = target as unknown as { panel: InstanceOf<typeof panel> };
 
       const result = dispatch(target, push());
@@ -1226,7 +1226,7 @@ describe("failed", () => {
       const entered: string[] = [];
       const target = { panel: { lamp: lamp.off({ watts: 1 }) } };
       applyFlow(target, [panel], (sm) => {
-        sm.addHandler(light, (_args, { answer }) => {
+        sm.implement(light, (_args, { answer }) => {
           entered.push("lamp.on");
           return answer.lit();
         });
@@ -1298,7 +1298,7 @@ describe("failed", () => {
       defineFlow(panel.jammed, { failure: (p, { reason }) => ({ ...p, reason }) });
       const target = { panel: { lamp: lamp.off({ watts: 1 }) } };
       applyFlow(target, [panel], (sm) => {
-        sm.addHandler(lampOn.light, (_args, { answer }) => answer.noPower());
+        sm.implement(lampOn.light, (_args, { answer }) => answer.noPower());
       });
       const typed = target as unknown as { panel: InstanceOf<typeof panel> };
 
@@ -1324,7 +1324,7 @@ describe("failed", () => {
       defineFlow(panel.idle, { signals: { go: (p) => StateResult.ok(panel.busy(p), panel.jammed(p)) } });
       const target = { panel: { lamp: lamp.off({ watts: 1 }) } };
       applyFlow(target, [panel], (sm) => {
-        sm.addHandler(lampOn.light, (_args, { answer }) => answer.noPower());
+        sm.implement(lampOn.light, (_args, { answer }) => answer.noPower());
       });
 
       const result = dispatch(target, go());
@@ -1384,33 +1384,33 @@ describe("failed", () => {
         [panel],
         (sm) => {
           for (const flow of [lampOff, lampOn]) {
-            sm.addHandler(flow.leave, ({ lamp: left }, { answer }) => {
+            sm.implement(flow.leave, ({ lamp: left }, { answer }) => {
               calls.push(`exit ${left}`);
               return answer.lampLeft();
             });
-            sm.addHandler(flow.change, ({ lamp: changed }, { answer }) => {
+            sm.implement(flow.change, ({ lamp: changed }, { answer }) => {
               calls.push(`update ${changed}`);
               return answer.lampChanged();
             });
           }
           // The target holds the lamp before the step, since a handler runs before its step commits.
-          sm.addHandler(lampOff.arrive, ({ lamp: entered }, { answer }) => {
+          sm.implement(lampOff.arrive, ({ lamp: entered }, { answer }) => {
             calls.push(`enter ${entered} from ${String(typed.panel.lamp)}`);
             return answer.lampArrived();
           });
-          sm.addHandler(lampOn.arrive, ({ lamp: entered }, { answer }) => {
+          sm.implement(lampOn.arrive, ({ lamp: entered }, { answer }) => {
             calls.push(`enter ${entered} from ${String(typed.panel.lamp)}`);
             return answer.noPower();
           });
-          sm.addHandler(panelIdle.leave, ({ panel: left }, { answer }) => {
+          sm.implement(panelIdle.leave, ({ panel: left }, { answer }) => {
             calls.push(`exit ${left}`);
             return answer.panelLeft();
           });
-          sm.addHandler(panelIdle.change, ({ panel: changed }, { answer }) => {
+          sm.implement(panelIdle.change, ({ panel: changed }, { answer }) => {
             calls.push(`update ${changed}`);
             return answer.panelChanged();
           });
-          sm.addHandler(panelIdle.arrive, ({ panel: entered }, { answer }) => {
+          sm.implement(panelIdle.arrive, ({ panel: entered }, { answer }) => {
             calls.push(`enter ${entered} from ${String(typed.panel)}`);
             return answer.panelArrived();
           });
@@ -1466,7 +1466,7 @@ describe("failed", () => {
     function makeRack({ box, boxFull, shelf, rack }: ReturnType<typeof defineRack>) {
       const target = { rack: { shelf: shelf.low({ box: box.empty({ n: 0 }) }) } };
       applyFlow(target, [rack], (sm) => {
-        sm.addHandler(boxFull.fill, (_args, { answer }) => answer.tooHeavy());
+        sm.implement(boxFull.fill, (_args, { answer }) => answer.tooHeavy());
       });
       return target as unknown as { rack: InstanceOf<typeof rack> };
     }
@@ -1582,15 +1582,15 @@ describe("failed", () => {
     /** Records "<kind> <instance>" for every enter, exit and update handler of the lamp; off's enter refuses. */
     function recordLamp(sm: StateManager, flows: LampFlows, calls: string[]): void {
       for (const flow of [flows.off, flows.on]) {
-        sm.addHandler(flow.arrive, ({ lamp: entered }, { answer }) => {
+        sm.implement(flow.arrive, ({ lamp: entered }, { answer }) => {
           calls.push(`enter ${entered}`);
           return flow === flows.off ? answer.noSwitch() : answer.lampArrived();
         });
-        sm.addHandler(flow.leave, ({ lamp: left }, { answer }) => {
+        sm.implement(flow.leave, ({ lamp: left }, { answer }) => {
           calls.push(`exit ${left}`);
           return answer.lampLeft();
         });
-        sm.addHandler(flow.change, ({ lamp: changed }, { answer }) => {
+        sm.implement(flow.change, ({ lamp: changed }, { answer }) => {
           calls.push(`update ${String(changed)}`);
           return answer.lampChanged();
         });
@@ -1600,15 +1600,15 @@ describe("failed", () => {
     /** Records "<kind> <instance>" for every enter, exit and update handler of the panel. */
     function recordPanel(sm: StateManager, flows: PanelFlows, calls: string[]): void {
       for (const flow of [flows.idle, flows.busy]) {
-        sm.addHandler(flow.arrive, ({ panel: entered }, { answer }) => {
+        sm.implement(flow.arrive, ({ panel: entered }, { answer }) => {
           calls.push(`enter ${entered}`);
           return answer.panelArrived();
         });
-        sm.addHandler(flow.leave, ({ panel: left }, { answer }) => {
+        sm.implement(flow.leave, ({ panel: left }, { answer }) => {
           calls.push(`exit ${left}`);
           return answer.panelLeft();
         });
-        sm.addHandler(flow.change, ({ panel: changed }, { answer }) => {
+        sm.implement(flow.change, ({ panel: changed }, { answer }) => {
           calls.push(`update ${String(changed)}`);
           return answer.panelChanged();
         });
@@ -1801,23 +1801,23 @@ describe("failed", () => {
       const calls: string[] = [];
       const target = { door: { n: 0 }, gate: { n: 0 }, bell: { n: 0 } };
       applyFlow(target, [door, gate, bell], (sm) => {
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => answer.stuck());
-        sm.addHandler(lower, ({ s }, { answer }) => {
+        sm.implement(doorOpen.arrive, (_args, { answer }) => answer.stuck());
+        sm.implement(lower, ({ s }, { answer }) => {
           calls.push(`exit ${String(s)}`);
           return answer.gateRefuses();
         });
-        sm.addHandler(ring, ({ s }, { answer }) => {
+        sm.implement(ring, ({ s }, { answer }) => {
           calls.push(`update ${String(s)}`);
           if (String(s) === "bell.quiet(n=9)") {
             throw new Error("bell broke");
           }
           return answer.rung();
         });
-        sm.addHandler(doorJammed.arrive, ({ s }, { answer }) => {
+        sm.implement(doorJammed.arrive, ({ s }, { answer }) => {
           calls.push(`enter ${String(s)}`);
           return answer.jamRefuses();
         });
-        sm.addHandler(doorJammed.settle, ({ s }, { answer }) => {
+        sm.implement(doorJammed.settle, ({ s }, { answer }) => {
           calls.push(`commit ${String(s)}`);
           return answer.settled();
         });
@@ -1900,11 +1900,11 @@ describe("failed", () => {
       const committed: string[] = [];
       const target = { door: { n: 0 } };
       applyFlow(target, [door], (sm) => {
-        sm.addHandler(doorOpen.arrive, (_args, { answer }) => answer.stuck());
-        sm.addHandler(doorJammed.first, (_args, { answer }) => answer.noted({ note: "first" }));
-        sm.addHandler(doorJammed.second, (_args, { answer }) => answer.broken({ note: "broken" }));
-        sm.addHandler(doorJammed.last, (_args, { answer }) => answer.notedLast({ note: "last" }));
-        sm.addHandler(doorJammed.settle, ({ s }, { answer }) => {
+        sm.implement(doorOpen.arrive, (_args, { answer }) => answer.stuck());
+        sm.implement(doorJammed.first, (_args, { answer }) => answer.noted({ note: "first" }));
+        sm.implement(doorJammed.second, (_args, { answer }) => answer.broken({ note: "broken" }));
+        sm.implement(doorJammed.last, (_args, { answer }) => answer.notedLast({ note: "last" }));
+        sm.implement(doorJammed.settle, ({ s }, { answer }) => {
           committed.push(String(s));
           return answer.settled();
         });
@@ -1950,11 +1950,11 @@ describe("failed", () => {
     const entered: unknown[] = [];
     const target = { host: { els: el.items() } };
     applyFlow(target, [host], (sm) => {
-      sm.addHandler(arrive, ({ key }, { answer }) => {
+      sm.implement(arrive, ({ key }, { answer }) => {
         entered.push(key);
         return answer.arrived();
       });
-      sm.addHandler(occupy, (_args, { answer }) => answer.busy());
+      sm.implement(occupy, (_args, { answer }) => answer.busy());
     });
 
     const result = dispatch(target, add());
@@ -1983,7 +1983,7 @@ describe("failed", () => {
     const target = { door: { failure: null } };
     let refuse = true;
     applyFlow(target, [door], (sm) => {
-      sm.addHandler(arrive, (_args, { answer }) => (refuse ? answer.stuck() : answer.arrived()));
+      sm.implement(arrive, (_args, { answer }) => (refuse ? answer.stuck() : answer.arrived()));
     });
     const typed = target as unknown as { door: StateInstance<{ failure: string | null }> };
 

@@ -31,9 +31,9 @@ describe("commit delegates", () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   /**
-   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose addHandler
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose implement
    * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
-   * unregistered. The target's first send needs every declared handler, and a second addHandler of one handler throws.
+   * unregistered. The target's first send needs every declared handler, and a second implement of one handler throws.
    */
   function withDefaults(
     setup: (sm: StateManager) => void,
@@ -43,10 +43,10 @@ describe("commit delegates", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -112,15 +112,15 @@ describe("commit delegates", () => {
   /** Every handler of `lamp` answering an outcome that changes nothing and carries no delegate. */
   function lampDefaults(lamp: Lamp) {
     return (sm: StateManager): void => {
-      sm.addHandler(lamp.off.settle, (_args, { answer }) => answer.settled());
-      sm.addHandler(lamp.off.release, (_args, { answer }) => answer.released());
-      sm.addHandler(lamp.off.announce, (_args, { answer }) => answer.announced());
-      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.plain());
-      sm.addHandler(lamp.on.check, (_args, { answer }) => answer.fine());
-      sm.addHandler(lamp.on.leave, (_args, { answer }) => answer.left());
-      sm.addHandler(lamp.on.announce, (_args, { answer }) => answer.announced());
-      sm.addHandler(lamp.broken.mend, (_args, { answer }) => answer.mended());
-      sm.addHandler(lamp.broken.inspect, (_args, { answer }) => answer.inspected());
+      sm.implement(lamp.off.settle, (_args, { answer }) => answer.settled());
+      sm.implement(lamp.off.release, (_args, { answer }) => answer.released());
+      sm.implement(lamp.off.announce, (_args, { answer }) => answer.announced());
+      sm.implement(lamp.on.light, (_args, { answer }) => answer.plain());
+      sm.implement(lamp.on.check, (_args, { answer }) => answer.fine());
+      sm.implement(lamp.on.leave, (_args, { answer }) => answer.left());
+      sm.implement(lamp.on.announce, (_args, { answer }) => answer.announced());
+      sm.implement(lamp.broken.mend, (_args, { answer }) => answer.mended());
+      sm.implement(lamp.broken.inspect, (_args, { answer }) => answer.inspected());
     };
   }
 
@@ -147,11 +147,11 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.light, (_args, { answer }) => {
+      sm.implement(lamp.on.light, (_args, { answer }) => {
         seen.push(`enter sees ${String(t.lamp)}`);
         return answer.plain().onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`));
       });
-      sm.addHandler(lamp.on.announce, (_args, { answer }) => {
+      sm.implement(lamp.on.announce, (_args, { answer }) => {
         seen.push("commit handler");
         return answer.announced();
       });
@@ -169,13 +169,13 @@ describe("commit delegates", () => {
     const ran: string[] = [];
     let exits = 0;
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.off.release, (_args, { answer }) => {
+      sm.implement(lamp.off.release, (_args, { answer }) => {
         const call = ++exits;
         return answer.released().onCommit(() => ran.push(`off's exit call ${call}`));
       });
-      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.plain().onCommit(() => ran.push("on's delegate")));
-      sm.addHandler(lamp.on.check, (_args, { answer }) => answer.blown());
-      sm.addHandler(lamp.broken.mend, (_args, { answer }) =>
+      sm.implement(lamp.on.light, (_args, { answer }) => answer.plain().onCommit(() => ran.push("on's delegate")));
+      sm.implement(lamp.on.check, (_args, { answer }) => answer.blown());
+      sm.implement(lamp.broken.mend, (_args, { answer }) =>
         answer.mended().onCommit(() => ran.push(`broken's sees ${String(t.lamp)}`)),
       );
     });
@@ -193,7 +193,7 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.leave, (_args, { answer }) =>
+      sm.implement(lamp.on.leave, (_args, { answer }) =>
         answer.left().onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`)),
       );
     });
@@ -209,7 +209,7 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeLamp(lamp, (sm, t) => {
-      sm.addHandler(lamp.on.light, (_args, { answer }) =>
+      sm.implement(lamp.on.light, (_args, { answer }) =>
         answer.lit({ level: 70 }).onCommit(() => seen.push(`delegate sees ${String(t.lamp)}`)),
       );
     });
@@ -238,22 +238,20 @@ describe("commit delegates", () => {
       target,
       [lamp.state, meter],
       withDefaults((sm) => {
-        sm.addHandler(lamp.on.leave, (_args, { answer }) =>
+        sm.implement(lamp.on.leave, (_args, { answer }) =>
           answer.left().onCommit(
             () => order.push("exit 1"),
             () => order.push("exit 2"),
           ),
         );
-        sm.addHandler(meterCounting.count, (_args, { answer }) =>
-          answer.counted().onCommit(() => order.push("update")),
-        );
-        sm.addHandler(lamp.off.settle, (_args, { answer }) =>
+        sm.implement(meterCounting.count, (_args, { answer }) => answer.counted().onCommit(() => order.push("update")));
+        sm.implement(lamp.off.settle, (_args, { answer }) =>
           answer
             .settled()
             .onCommit(() => order.push("enter 1"))
             .onCommit(() => order.push("enter 2")),
         );
-        sm.addHandler(lamp.off.announce, (_args, { answer }) => {
+        sm.implement(lamp.off.announce, (_args, { answer }) => {
           order.push("commit handler");
           return answer.announced();
         });
@@ -276,7 +274,7 @@ describe("commit delegates", () => {
     const target = makeLamp(
       lamp,
       (sm) => {
-        sm.addHandler(lamp.on.light, (_args, { answer }) =>
+        sm.implement(lamp.on.light, (_args, { answer }) =>
           answer.plain().onCommit(
             () => {
               throw new Error("boom");
@@ -311,7 +309,7 @@ describe("commit delegates", () => {
 
     // An ignored outcome refuses nothing, so its step commits.
     const ignoring = makeLamp(lamp, (sm) => {
-      sm.addHandler(lamp.on.light, (_args, { answer }) => {
+      sm.implement(lamp.on.light, (_args, { answer }) => {
         const carrying = answer.litAlready().onCommit(() => ran.push("ignored's"));
         carried.push(carrying);
         return carrying;
@@ -324,13 +322,13 @@ describe("commit delegates", () => {
     // The rejected outcome refuses its step, which drops it; the failed step commits whatever its handlers answer.
     ran.length = 0;
     const failing = makeLamp(lamp, (sm) => {
-      sm.addHandler(lamp.on.light, (_args, { answer }) => answer.noBulb().onCommit(() => ran.push("refusal's")));
-      sm.addHandler(lamp.broken.mend, (_args, { answer }) => {
+      sm.implement(lamp.on.light, (_args, { answer }) => answer.noBulb().onCommit(() => ran.push("refusal's")));
+      sm.implement(lamp.broken.mend, (_args, { answer }) => {
         const carrying = answer.stillBroken().onCommit(() => ran.push("mend's"));
         carried.push(carrying);
         return carrying;
       });
-      sm.addHandler(lamp.broken.inspect, (_args, { answer }) => answer.noFuse().onCommit(() => ran.push("inspect's")));
+      sm.implement(lamp.broken.inspect, (_args, { answer }) => answer.noFuse().onCommit(() => ran.push("inspect's")));
     });
     dispatch(failing, toggle());
     expect(String(failing.lamp)).toBe("lamp.broken(level=0)");
@@ -401,12 +399,12 @@ describe("commit delegates", () => {
       withDefaults(
         (sm) => init(sm, target),
         (sm) => {
-          sm.addHandler(job.running.begin, (_args, { answer }) => answer.begun());
-          sm.addHandler(job.done.first, async (_args, { answer }) => answer.loaded());
-          sm.addHandler(job.done.second, async (_args, { answer }) => answer.passed());
-          sm.addHandler(job.done.finish, (_args, { answer }) => answer.finished());
-          sm.addHandler(job.done.check, (_args, { answer }) => answer.fine());
-          sm.addHandler(job.failed.mend, (_args, { answer }) => answer.mended());
+          sm.implement(job.running.begin, (_args, { answer }) => answer.begun());
+          sm.implement(job.done.first, async (_args, { answer }) => answer.loaded());
+          sm.implement(job.done.second, async (_args, { answer }) => answer.passed());
+          sm.implement(job.done.finish, (_args, { answer }) => answer.finished());
+          sm.implement(job.done.check, (_args, { answer }) => answer.fine());
+          sm.implement(job.failed.mend, (_args, { answer }) => answer.mended());
         },
       ),
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -421,19 +419,19 @@ describe("commit delegates", () => {
     const seen: string[] = [];
     let finish: () => void = () => {};
     const target = makeJob(job, (sm, t) => {
-      sm.addHandler(job.running.begin, (_args, { answer }) =>
+      sm.implement(job.running.begin, (_args, { answer }) =>
         answer.begun().onCommit(() => seen.push(`temp's sees ${String(t.job)}`)),
       );
-      sm.addHandler(job.done.first, async (_args, { answer }) => {
+      sm.implement(job.done.first, async (_args, { answer }) => {
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
         return answer.loaded().onCommit(() => seen.push(`first work's sees ${String(t.job)}`));
       });
-      sm.addHandler(job.done.second, async (_args, { answer }) =>
+      sm.implement(job.done.second, async (_args, { answer }) =>
         answer.cached().onCommit(() => seen.push("second work's")),
       );
-      sm.addHandler(job.done.finish, (_args, { answer }) =>
+      sm.implement(job.done.finish, (_args, { answer }) =>
         answer.finished().onCommit(() => seen.push(`end's sees ${String(t.job)}`)),
       );
     });
@@ -459,10 +457,10 @@ describe("commit delegates", () => {
 
     const seen: string[] = [];
     const target = makeJob(job, (sm, t) => {
-      sm.addHandler(job.done.first, async (_args, { answer }) => answer.loaded().onCommit(() => seen.push("work's")));
-      sm.addHandler(job.done.finish, (_args, { answer }) => answer.finished().onCommit(() => seen.push("end's")));
-      sm.addHandler(job.done.check, (_args, { answer }) => answer.diskFull());
-      sm.addHandler(job.failed.mend, (_args, { answer }) =>
+      sm.implement(job.done.first, async (_args, { answer }) => answer.loaded().onCommit(() => seen.push("work's")));
+      sm.implement(job.done.finish, (_args, { answer }) => answer.finished().onCommit(() => seen.push("end's")));
+      sm.implement(job.done.check, (_args, { answer }) => answer.diskFull());
+      sm.implement(job.failed.mend, (_args, { answer }) =>
         answer.mended().onCommit(() => seen.push(`failed end's sees ${String(t.job)}`)),
       );
     });
@@ -481,10 +479,10 @@ describe("commit delegates", () => {
 
         const seen: string[] = [];
         const target = makeJob(job, (sm) => {
-          sm.addHandler(job.done.first, async (_args, { answer }) =>
+          sm.implement(job.done.first, async (_args, { answer }) =>
             answer.loaded().onCommit(() => seen.push("passing work's")),
           );
-          sm.addHandler(job.done.second, (_args, { answer }) =>
+          sm.implement(job.done.second, (_args, { answer }) =>
             ending === "refused"
               ? Promise.resolve(answer.noDisk().onCommit(() => seen.push("refusing work's")))
               : new Promise<never>(() => {}),
@@ -510,7 +508,7 @@ describe("commit delegates", () => {
     const target = makeJob(
       job,
       (sm) => {
-        sm.addHandler(job.done.first, async (_args, { answer }) =>
+        sm.implement(job.done.first, async (_args, { answer }) =>
           answer.loaded().onCommit(() => {
             throw new Error("boom");
           }),

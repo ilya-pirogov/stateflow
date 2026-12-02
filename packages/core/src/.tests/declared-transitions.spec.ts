@@ -177,17 +177,17 @@ describe("declared transition handlers", () => {
         const calls: unknown[] = [];
         const signals: AbortSignal[] = [];
         const { target } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, async (args, { answer, signal }) => {
+          sm.implement(flow.jobReady.load, async (args, { answer, signal }) => {
             calls.push(["declared", args]);
             signals.push(signal);
             return answer.cached();
           });
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer, signal }) => {
+          sm.implement(flow.jobReady.probe, async (_args, { answer, signal }) => {
             calls.push(["probe"]);
             signals.push(signal);
             return answer.probed();
           });
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -213,14 +213,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const shown: unknown[] = [];
         const { target, entries, sizes } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, ({ key }, { answer, signal }) =>
             answerAfter(delay(key), signal, () => answer.loaded({ size: sizeOf(key) })),
           );
-          sm.addHandler(flow.jobReady.show, (args, { answer }) => {
+          sm.implement(flow.jobReady.show, (args, { answer }) => {
             shown.push(args);
             return answer.shown();
           });
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
         });
 
         const r = dispatch(target, start());
@@ -246,11 +246,11 @@ describe("declared transition handlers", () => {
           const taken: string[] = [];
           const flow = defineDesk([], taken);
           const { target, entries, variants, sizes } = applyDesk(flow, keys, (sm) => {
-            sm.addHandler(flow.jobReady.load, async (_args, { answer }) =>
+            sm.implement(flow.jobReady.load, async (_args, { answer }) =>
               answered === "cached" ? answer.cached() : answer.skipped(),
             );
-            sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
-            sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+            sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+            sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
           });
 
           expect((await dispatch(target, start()).done()).kind, `${keys} ${answered}`).toBe(ResultKind.OK);
@@ -282,14 +282,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk(failures, taken);
         const signals: Record<string, AbortSignal> = {};
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) => {
+          sm.implement(flow.jobReady.load, ({ key }, { answer, signal }) => {
             signals[key] = signal;
             return key === "a"
               ? answerAfter(5, signal, () => answer.refused({ status: 503 }))
               : answerAfter(20, signal, () => answer.loaded({ size: 2 }));
           });
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -322,13 +322,13 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const { target } = applyDesk(flow, keys, (sm) => {
           // b answers first.
-          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, ({ key }, { answer, signal }) =>
             key === "a"
               ? answerAfter(20, signal, () => answer.loaded({ size: 1 }))
               : answerAfter(10, signal, () => answer.cached()),
           );
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -366,11 +366,11 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, async (_args, { answer }) => answer.cached());
-          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, async (_args, { answer }) => answer.cached());
+          sm.implement(flow.jobReady.probe, (_args, { answer, signal }) =>
             answerAfter(1000, signal, () => answer.probed()),
           );
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -396,14 +396,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const signals: AbortSignal[] = [];
         const { target } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, (_args, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, (_args, { answer, signal }) =>
             answerAfter(5, signal, () => answer.refused({ status: 500 })),
           );
-          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) => {
+          sm.implement(flow.jobReady.probe, (_args, { answer, signal }) => {
             signals.push(signal);
             return answerAfter(1000, signal, () => answer.probed());
           });
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -431,11 +431,9 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, sizes } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, async (_args, { answer }) => answer.loaded({ size: 7 }));
-          sm.addHandler(flow.jobReady.probe, (_args, { answer, signal }) =>
-            answerAfter(5, signal, () => answer.lost()),
-          );
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.load, async (_args, { answer }) => answer.loaded({ size: 7 }));
+          sm.implement(flow.jobReady.probe, (_args, { answer, signal }) => answerAfter(5, signal, () => answer.lost()));
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -459,11 +457,11 @@ describe("declared transition handlers", () => {
       for (const keys of TRANSITIONS) {
         const flow = defineDesk();
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, (_args, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, (_args, { answer, signal }) =>
             answerAfter(1000, signal, () => answer.cached()),
           );
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());
@@ -493,14 +491,14 @@ describe("declared transition handlers", () => {
         const flow = defineDesk();
         const ran: string[] = [];
         const { target, variants } = applyDesk(flow, keys, (sm) => {
-          sm.addHandler(flow.jobReady.load, async ({ key }, { answer }) =>
+          sm.implement(flow.jobReady.load, async ({ key }, { answer }) =>
             answer.cached().onCommit(() => ran.push(`load ${key}`)),
           );
           // b's end step is refused, so it goes to its failed and its delegates are dropped.
-          sm.addHandler(flow.jobReady.show, ({ key }, { answer }) =>
+          sm.implement(flow.jobReady.show, ({ key }, { answer }) =>
             key === "b" ? answer.blocked() : answer.shown().onCommit(() => ran.push(`show ${key}`)),
           );
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
         });
 
         await dispatch(target, start()).done();
@@ -516,11 +514,11 @@ describe("declared transition handlers", () => {
       for (const first of ["a", "b"] as const) {
         const flow = defineDesk();
         const { target, variants, sizes } = applyDesk(flow, ["a", "b"], (sm) => {
-          sm.addHandler(flow.jobReady.load, ({ key }, { answer, signal }) =>
+          sm.implement(flow.jobReady.load, ({ key }, { answer, signal }) =>
             answerAfter(key === first ? 10 : 20, signal, () => answer.loaded({ size: sizeOf(key) })),
           );
-          sm.addHandler(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
-          sm.addHandler(flow.jobReady.show, (_args, { answer }) => answer.shown());
+          sm.implement(flow.jobReady.probe, async (_args, { answer }) => answer.probed());
+          sm.implement(flow.jobReady.show, (_args, { answer }) => answer.shown());
         });
 
         const r = dispatch(target, start());

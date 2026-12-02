@@ -14,8 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ok<{ stream: Stream }>("got a stream").row((mic, { stream }) => ({ ...mic, stream }))`. An outcome that needs no
   row is its declaration alone; a missing row and a row where none is allowed do not compile. `defineFlow` returns the
   refs of the handlers it declares, `const microphoneLive = defineFlow(microphone.live, { ... })`, by which
-  `sm.addHandler(microphoneLive.openStream, implementation)` registers one; a handler's id stays
+  `sm.implement(microphoneLive.openStream, implementation)` registers one; a handler's id stays
   `<state>.<variant>.<name>`.
+- `StateManager.addHandler` is now `implement`: `sm.implement(ref, implementation)`. The tools' outcome check and
+  `listEffects` read `implement` calls.
 - A variant takes another state's outcome under `takes: [{ from: () => [microphoneLive.openStream], rows: { gotStream:
   (meter, { stream }) => ... } }]`: the row names the handlers whose outcome it takes, and its data is typed from
   their declarations. `from` is a function, called once every module has loaded, so state files may import each other.

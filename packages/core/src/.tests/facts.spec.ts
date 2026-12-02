@@ -65,7 +65,7 @@ describe("facts", () => {
     applyFlow(
       target,
       [mic],
-      (sm) => sm.addHandler(micLive.openTrack, async (_args, { answer }) => answer.gotTrack({ label })),
+      (sm) => sm.implement(micLive.openTrack, async (_args, { answer }) => answer.gotTrack({ label })),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
     return { target, entries };
@@ -176,7 +176,7 @@ describe("facts", () => {
     defineFlow(job.failed, {});
     const entries: StateFlowLogEntry[] = [];
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.load, async (_args, { answer }) => answer.loaded()), {
+    applyFlow(target, [job], (sm) => sm.implement(jobDone.load, async (_args, { answer }) => answer.loaded()), {
       logHandlers: [(entry) => entries.push(entry)],
     });
 

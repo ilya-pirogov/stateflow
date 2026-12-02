@@ -98,9 +98,9 @@ describe("the step's AbortSignal", () => {
   }
 
   /**
-   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose addHandler
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose implement
    * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
-   * unregistered. The target's first send needs every declared handler, and a second addHandler of one handler throws.
+   * unregistered. The target's first send needs every declared handler, and a second implement of one handler throws.
    */
   function withDefaults(
     setup: (sm: StateManager) => void,
@@ -110,10 +110,10 @@ describe("the step's AbortSignal", () => {
       const registered = new Set<HandlerRef>();
       const once = {
         ...sm,
-        addHandler: (handler: HandlerRef, implementation: never) => {
+        implement: (handler: HandlerRef, implementation: never) => {
           if (!registered.has(handler)) {
             registered.add(handler);
-            sm.addHandler(handler, implementation);
+            sm.implement(handler, implementation);
           }
         },
       } as StateManager;
@@ -125,11 +125,11 @@ describe("the step's AbortSignal", () => {
   /** Every handler of `poller` answering an outcome that changes nothing. */
   function pollerDefaults(poller: Poller) {
     return (sm: StateManager): void => {
-      sm.addHandler(poller.polling.begin, (_args, { answer }) => answer.begun());
-      sm.addHandler(poller.polling.check, (_args, { answer }) => answer.fine());
-      sm.addHandler(poller.polling.adjust, (_args, { answer }) => answer.adjusted());
-      sm.addHandler(poller.polling.recheck, (_args, { answer }) => answer.stillFine());
-      sm.addHandler(poller.polling.release, (_args, { answer }) => answer.released());
+      sm.implement(poller.polling.begin, (_args, { answer }) => answer.begun());
+      sm.implement(poller.polling.check, (_args, { answer }) => answer.fine());
+      sm.implement(poller.polling.adjust, (_args, { answer }) => answer.adjusted());
+      sm.implement(poller.polling.recheck, (_args, { answer }) => answer.stillFine());
+      sm.implement(poller.polling.release, (_args, { answer }) => answer.released());
     };
   }
 
@@ -146,10 +146,10 @@ describe("the step's AbortSignal", () => {
 
     const polls: Poll[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addHandler(poller.polling.begin, (_args, { answer, signal }) =>
+      sm.implement(poller.polling.begin, (_args, { answer, signal }) =>
         answer.started({ poll: startPoll(polls, signal) }),
       );
-      sm.addHandler(poller.polling.check, (_args, { answer }) => answer.noElement());
+      sm.implement(poller.polling.check, (_args, { answer }) => answer.noElement());
     });
     const before = target.poller;
 
@@ -166,10 +166,10 @@ describe("the step's AbortSignal", () => {
 
     const polls: Poll[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addHandler(poller.polling.adjust, (_args, { answer, signal }) =>
+      sm.implement(poller.polling.adjust, (_args, { answer, signal }) =>
         answer.restarted({ poll: startPoll(polls, signal) }),
       );
-      sm.addHandler(poller.polling.recheck, (_args, { answer }) => answer.stillNoElement());
+      sm.implement(poller.polling.recheck, (_args, { answer }) => answer.stillNoElement());
     });
 
     // start enters polling; the update handlers run only on bump.
@@ -191,10 +191,10 @@ describe("the step's AbortSignal", () => {
         const poller = definePoller();
 
         return makePoller(poller, (sm) => {
-          sm.addHandler(poller.polling.begin, (_args, { answer, signal }) =>
+          sm.implement(poller.polling.begin, (_args, { answer, signal }) =>
             answer.started({ poll: startPoll(polls, signal) }),
           );
-          sm.addHandler(poller.polling.check, () => {
+          sm.implement(poller.polling.check, () => {
             throw new Error("no element");
           });
         });
@@ -209,7 +209,7 @@ describe("the step's AbortSignal", () => {
         });
 
         return makePoller(poller, (sm) => {
-          sm.addHandler(poller.polling.begin, (_args, { answer, signal }) =>
+          sm.implement(poller.polling.begin, (_args, { answer, signal }) =>
             answer.started({ poll: startPoll(polls, signal) }),
           );
         });
@@ -270,10 +270,10 @@ describe("the step's AbortSignal", () => {
       target,
       [poller.state, lamp],
       withDefaults((sm) => {
-        sm.addHandler(poller.polling.begin, (_args, { answer, signal }) =>
+        sm.implement(poller.polling.begin, (_args, { answer, signal }) =>
           answer.started({ poll: startPoll(polls, signal) }),
         );
-        sm.addHandler(lampOn.light, (_args, { answer }) => answer.noBulb());
+        sm.implement(lampOn.light, (_args, { answer }) => answer.noBulb());
       }, pollerDefaults(poller)),
     );
     const before = { ...target };
@@ -316,7 +316,7 @@ describe("the step's AbortSignal", () => {
     const polls: Poll[] = [];
     const target = { poller: { n: 0, poll: null } };
     applyFlow(target, [poller], (sm) => {
-      sm.addHandler(pollerPolling.begin, (_args, { answer, signal }) => {
+      sm.implement(pollerPolling.begin, (_args, { answer, signal }) => {
         const poll: Poll = { running: true };
         polls.push(poll);
 
@@ -343,15 +343,15 @@ describe("the step's AbortSignal", () => {
     const signals: AbortSignal[] = [];
     let refuse = false;
     const target = makePoller(poller, (sm) => {
-      sm.addHandler(poller.polling.begin, (_args, { answer, signal }) => {
+      sm.implement(poller.polling.begin, (_args, { answer, signal }) => {
         signals.push(signal);
         return answer.started({ poll: startPoll(polls, signal) });
       });
-      sm.addHandler(poller.polling.adjust, (_args, { answer, signal }) => {
+      sm.implement(poller.polling.adjust, (_args, { answer, signal }) => {
         signals.push(signal);
         return refuse ? answer.refused() : answer.adjusted();
       });
-      sm.addHandler(poller.polling.release, (_args, { answer }) => (refuse ? answer.stuck() : answer.released()));
+      sm.implement(poller.polling.release, (_args, { answer }) => (refuse ? answer.stuck() : answer.released()));
     });
 
     dispatch(target, start());
@@ -407,7 +407,7 @@ describe("the step's AbortSignal", () => {
     const target = { poller: { n: 0, poll: null } };
     applyFlow(target, [poller], (sm) => {
       for (const variant of [pollerPolling, pollerStalled]) {
-        sm.addHandler(variant.begin, ({ variant: name }, { answer, signal }) => {
+        sm.implement(variant.begin, ({ variant: name }, { answer, signal }) => {
           const poll = { variant: name, running: true };
           polls.push(poll);
 
@@ -417,7 +417,7 @@ describe("the step's AbortSignal", () => {
 
           return answer.started({ poll: Box.of(poll) });
         });
-        sm.addHandler(variant.check, (_args, { answer }) => answer.noElement());
+        sm.implement(variant.check, (_args, { answer }) => answer.noElement());
       }
     });
     const typed = target as unknown as { poller: InstanceOf<typeof poller> };
@@ -465,11 +465,11 @@ describe("the step's AbortSignal", () => {
     const poll: Poll = { running: true };
     const target = { job: { poll: null } };
     applyFlow(target, [job], (sm) => {
-      sm.addHandler(jobRunning.work, async (_args, { answer, signal }) => {
+      sm.implement(jobRunning.work, async (_args, { answer, signal }) => {
         work = signal;
         return answer.worked();
       });
-      sm.addHandler(jobRunning.begin, (_args, { answer, signal }) => {
+      sm.implement(jobRunning.begin, (_args, { answer, signal }) => {
         end = signal;
 
         signal.addEventListener("abort", () => {
@@ -478,7 +478,7 @@ describe("the step's AbortSignal", () => {
 
         return answer.started({ poll: Box.of(poll) });
       });
-      sm.addHandler(jobRunning.check, (_args, { answer }) => answer.noWorker());
+      sm.implement(jobRunning.check, (_args, { answer }) => answer.noWorker());
     });
 
     const result = await dispatch(target, start()).done();
@@ -497,7 +497,7 @@ describe("the step's AbortSignal", () => {
 
     const thrown: unknown[] = [];
     const target = makePoller(poller, (sm) => {
-      sm.addHandler(poller.polling.begin, (_args, { answer, signal }) => {
+      sm.implement(poller.polling.begin, (_args, { answer, signal }) => {
         signal.addEventListener("abort", () => {
           try {
             dispatch(target, stop());
@@ -508,7 +508,7 @@ describe("the step's AbortSignal", () => {
 
         return answer.begun();
       });
-      sm.addHandler(poller.polling.check, (_args, { answer }) => answer.noElement());
+      sm.implement(poller.polling.check, (_args, { answer }) => answer.noElement());
     });
 
     dispatch(target, start());

@@ -106,7 +106,7 @@ describe("FlowConfig.timers", () => {
   /** A target on `timers` whose transition into done has `work` as its work. */
   function make(timers: FlowConfig["timers"], work: Work): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addHandler(jobDone.work, work), { timers });
+    applyFlow(target, [job], (sm) => sm.implement(jobDone.work, work), { timers });
     return target as unknown as Target;
   }
 
@@ -265,8 +265,8 @@ describe("FlowConfig.timers", () => {
       target,
       [a, b],
       (sm) => {
-        sm.addHandler(aWork, work);
-        sm.addHandler(bWork, work);
+        sm.implement(aWork, work);
+        sm.implement(bWork, work);
       },
       { timers: clock },
     );
@@ -321,8 +321,8 @@ describe("FlowConfig.timers", () => {
       target,
       [a, b],
       (sm) => {
-        sm.addHandler(aWork, () => new Promise<never>(() => {}));
-        sm.addHandler(bWork, () => new Promise<never>(() => {}));
+        sm.implement(aWork, () => new Promise<never>(() => {}));
+        sm.implement(bWork, () => new Promise<never>(() => {}));
       },
       { timers: new SendingClock() },
     );

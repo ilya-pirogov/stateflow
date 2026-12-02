@@ -20,7 +20,7 @@ dummies, before any real handler exists; the real handlers come last, on that fr
 - **Declared, so checked.** The engine refuses a target's first send while a declared handler has no implementation.
   An implementation is registered by the handler's ref and typed from its declaration: its arguments, and one answer
   factory per outcome. `checkOutcomes` of the tools reports each outcome the definitions declare that nothing in the
-  program answers: one an implementation never answers, and every outcome of a handler no `addHandler` call registers.
+  program answers: one an implementation never answers, and every outcome of a handler no `implement` call registers.
   Each finding says its `kind`: an outcome `unanswered`, or a registration the check could not read, `unread`.
 - **Logic first, on dummies.** `dummies(target)` of the tools stands in for every declared handler of a target, with a
   spy and the declared outcomes to answer; a test scripts only the answers it is about.
@@ -42,7 +42,7 @@ npm install @state-flow/core
 npm install --save-dev @state-flow/tools
 ```
 
-**Requirements.** The types need **TypeScript 5.6+**: `addHandler` uses `NoInfer` (5.4), and `Items` returns
+**Requirements.** The types need **TypeScript 5.6+**: `implement` uses `NoInfer` (5.4), and `Items` returns
 `MapIterator` (5.6). The package is built for ES2020 and polyfills `Symbol.dispose` and `Symbol.asyncDispose`, so it
 runs on Node.js 18+ and current browsers. The examples use `using` and `await using`, which need the
 `ESNext.Disposable` lib. `@state-flow/tools` is a development dependency, shipped as TypeScript source.
@@ -395,7 +395,7 @@ export interface Browser {
 /** The microphone's handlers on `browser`: `new Microphone(microphoneHandlers(navigator.mediaDevices))`. */
 export function microphoneHandlers(browser: Browser) {
   return (sm: StateManager, mic: Microphone): void => {
-    sm.addHandler(microphoneLive.openStream, async ({ constraints }, { answer }) => {
+    sm.implement(microphoneLive.openStream, async ({ constraints }, { answer }) => {
       if (constraints === false) {
         return answer.nothingAsked();
       }
@@ -413,7 +413,7 @@ export function microphoneHandlers(browser: Browser) {
       }
     });
 
-    sm.addHandler(microphoneLive.applyEnabled, ({ stream, enabled }, { answer }) => {
+    sm.implement(microphoneLive.applyEnabled, ({ stream, enabled }, { answer }) => {
       if (stream === null) {
         return answer.noStream();
       }
@@ -425,7 +425,7 @@ export function microphoneHandlers(browser: Browser) {
       return answer.applied();
     });
 
-    sm.addHandler(microphoneLive.resetCanceller, ({ stream }, { answer }) => {
+    sm.implement(microphoneLive.resetCanceller, ({ stream }, { answer }) => {
       const canceller = stream.deref().track.echoCanceller;
       if (canceller === null) {
         return answer.noCanceller();
@@ -466,7 +466,7 @@ browser, does. `drawStates` of the tools draws the microphone's diagram from the
 | **Row** | What a variant does with one signal, fact or outcome: a pure function from the instance to props (the variant stays), an instance of its state, or a `StateResult`. `defineFlow(variant, { signals, facts, handlers, takes, failure })` gives a variant its rows and its handlers; an outcome's row is written on its declaration, `ok<D>("reason").row(fn)`, and another state's outcome is taken under `takes`. |
 | **Step** | One message taken by a target: the rows decide, the handlers inside the step run, and the instances commit. A refused step commits nothing, or the failed its row named. |
 | **Declared handler** | `{ on, args, outcomes }` under `handlers` in a variant's `defineFlow`. `on` is `enter`, `update`, `exit`, `commit`, `transition`, `background` or `call`; `args` builds what it gets from the instance; `outcomes` are what it may answer: `ok`, `ignored`, `rejected`, each with a reason and the type of its data, and `timedOut(ms)`, which only a background handler declares. |
-| **`addHandler`** | Registers the implementation of a declared handler by its ref, which `defineFlow` returns (`microphoneLive.openStream`), in `applyFlow`'s setup. The first send throws while one is missing (SF103). |
+| **`implement`** | Registers the implementation of a declared handler by its ref, which `defineFlow` returns (`microphoneLive.openStream`), in `applyFlow`'s setup. The first send throws while one is missing (SF103). |
 | **Declared transition** | `StateResult.transition(next, temp, failed, options?)`: temp commits at once, the transition handlers of the asynchronous variant next enters do the work under the lock, then next or failed commits. |
 | **Background handler** | Work that does not hold the lock: started once its variant is entered, aborted when the node leaves it; its outcome is a step of its own, and `done()` of the send whose step, or whose transition's end, started it waits for that step. |
 | **Call** | `StateResult.call("<handler>", args)`: the node stays as it is, and the call handler of that name runs in the step. |

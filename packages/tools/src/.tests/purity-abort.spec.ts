@@ -181,7 +181,7 @@ it("passes a flow whose declared handler reads the clock: every declared handler
   const run = async () => {
     const target = { stamped: { at: 0 } };
     applyFlow(target, [stamped], (sm) =>
-      sm.addHandler(stampedOn.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
+      sm.implement(stampedOn.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
     );
     await using send = await lock(target);
     await send(stamp()).done();
@@ -326,7 +326,7 @@ type JobHandler = (
  * box whose dispose releases through the world, as a socket's close does. */
 const startJob = (handler: (world: JobWorld) => JobHandler) => async (world: JobWorld) => {
   const target = { job: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
-  applyFlow(target, [jobs], (sm) => sm.addHandler(jobsDone.load, handler(world)));
+  applyFlow(target, [jobs], (sm) => sm.implement(jobsDone.load, handler(world)));
   await using send = await lock(target);
   await send(jobSignals.start()).done();
 };
@@ -395,7 +395,7 @@ it("names a background handler that goes on after its wait", async () => {
   const failure = await checkAbort(jobWorld, async (world) => {
     const target = { reader: { text: "" } };
     applyFlow(target, [readers], (sm) =>
-      sm.addHandler(readersReading.load, async (_args, { answer }) => {
+      sm.implement(readersReading.load, async (_args, { answer }) => {
         world.use(await world.load("a"));
         return answer.loaded();
       }),

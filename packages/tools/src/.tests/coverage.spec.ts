@@ -116,8 +116,8 @@ class Job {
       this,
       [job],
       (sm) => {
-        sm.addHandler(jobRunning.work, work);
-        sm.addHandler(jobRunning.noteRunning, (_args, { answer }) => answer.noted());
+        sm.implement(jobRunning.work, work);
+        sm.implement(jobRunning.noteRunning, (_args, { answer }) => answer.noted());
       },
       { timers: clock },
     );

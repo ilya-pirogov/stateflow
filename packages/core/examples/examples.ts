@@ -250,15 +250,15 @@ export async function runCounterExample(world: World): Promise<string[]> {
   // moment. The callback registers an implementation for each handler the flows declare, by its ref: it gets the
   // arguments its declaration builds and answers one of its outcomes
   applyFlow(target, [first, second] as const, (sm) => {
-    sm.addHandler(secondGood.lightOn, (_args, { answer }) => {
+    sm.implement(secondGood.lightOn, (_args, { answer }) => {
       world.light(true);
       return answer.lit();
     });
-    sm.addHandler(secondGood.lightOff, (_args, { answer }) => {
+    sm.implement(secondGood.lightOff, (_args, { answer }) => {
       world.light(false);
       return answer.dark();
     });
-    sm.addHandler(secondDone.notifyDone, ({ counter }, { answer }) => {
+    sm.implement(secondDone.notifyDone, ({ counter }, { answer }) => {
       world.notify(`counter done at ${counter}`);
       return answer.told();
     });
@@ -391,16 +391,16 @@ export class Player {
 
   constructor(world: World) {
     applyFlow(this, [driverState], (sm) => {
-      sm.addHandler(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
+      sm.implement(driverActive.fetchManifest, async ({ url }, { answer, signal }) => {
         const manifest = await world.fetchManifest(url, { signal });
         signal.throwIfAborted();
         return manifest === null ? answer.noManifest() : answer.loaded({ manifest });
       });
-      sm.addHandler(driverActive.attach, ({ manifest }, { answer }) => {
+      sm.implement(driverActive.attach, ({ manifest }, { answer }) => {
         world.attach(manifest);
         return answer.attached();
       });
-      sm.addHandler(driverActive.detach, (_args, { answer }) => {
+      sm.implement(driverActive.detach, (_args, { answer }) => {
         world.detach();
         return answer.detached();
       });
@@ -661,17 +661,17 @@ export class Session {
   constructor(world: World) {
     applyFlow(this, [media], (sm) => {
       // A nested state's handlers are registered as a top-level state's are, and run for each node in their variant.
-      sm.addHandler(transportOpen.connect, async (_args, { answer, signal }) => {
+      sm.implement(transportOpen.connect, async (_args, { answer, signal }) => {
         const socket = await world.connect({ signal });
         signal.throwIfAborted();
         return answer.opened({ socket: Box.of(socket) });
       });
-      sm.addHandler(producerActive.produce, async ({ track }, { answer, signal }) => {
+      sm.implement(producerActive.produce, async ({ track }, { answer, signal }) => {
         const rtp = await world.produce(track.deref(), { signal });
         signal.throwIfAborted();
         return answer.created({ producer: Box.of(rtp) });
       });
-      sm.addHandler(producerActive.pauseOrResume, ({ rtp, paused }, { answer }) => {
+      sm.implement(producerActive.pauseOrResume, ({ rtp, paused }, { answer }) => {
         if (paused) {
           rtp.deref().pause();
         } else {
@@ -680,10 +680,10 @@ export class Session {
         return answer.applied();
       });
       // A commit delegate (onCommit) runs once the step commits; a refused step drops it.
-      sm.addHandler(producerActive.closeProducer, ({ rtp }, { answer }) =>
+      sm.implement(producerActive.closeProducer, ({ rtp }, { answer }) =>
         answer.closed().onCommit(() => rtp.deref().close()),
       );
-      sm.addHandler(transportOpen.closeSocket, ({ socket }, { answer }) =>
+      sm.implement(transportOpen.closeSocket, ({ socket }, { answer }) =>
         answer.disconnected().onCommit(() => socket.deref().close()),
       );
     });
