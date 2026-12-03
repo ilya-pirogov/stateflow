@@ -103,6 +103,11 @@ export function applyFlow<TStates extends Array<object>>(
   initializer: (sm: StateManager) => void,
   config: FlowConfig = {},
 ): void {
+  // A disposed target keeps its final instances (see disposeFlow) and takes no second flow.
+  const earlier = managementStateMap.get(target);
+  if (earlier?.disposed) {
+    throw disposedError(earlier);
+  }
   // The definitions of the initial instances. One that FlowConfig.start gives may be of another definition than the
   // state's own, and the flow holds that one.
   const roots: AnyDefinition[] = [];
@@ -388,8 +393,8 @@ async function releaseLock({ target, meta, id }: LockHandle): Promise<void> {
   }
 
   // The release tells every commit made since the last delivery point while this lock was held or being taken, the
-  // step that a background run's outcome decided during the waits above included. A disposed flow holds no states to
-  // compare.
+  // step that a background run's outcome decided during the waits above included. A disposed flow tells nothing at a
+  // release.
   if (!meta.disposed) {
     tellRelease(target, meta);
   }
@@ -593,8 +598,8 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
 }
 
 /**
- * Tears a flow down: removes its handlers and its state properties, then disposes every DisposableBox the final states
- * hold (see DisposableBox).
+ * Tears a flow down: removes its handlers, then disposes every DisposableBox the final states hold (see
+ * DisposableBox).
  *
  * A pending declared transition ends with no further commit:
  * - Its `done()` resolves to an Error. Each of its declared transition handlers gives a record of kind error in it,
@@ -609,6 +614,7 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
  * gets a record of kind dropped, and its late answer is dropped, with its DisposableBoxes.
  *
  * Afterwards:
+ * - each state property holds the instance committed last, a pending transition's temp included;
  * - every send answers Rejected "<name> is disposed", whatever its lock, one taken before included;
  * - every lock() still waiting, or called afterwards, resolves to such a sender (see lock);
  * - a second disposeFlow does nothing, so a listener of the work's signal may dispose its own target;
@@ -651,12 +657,10 @@ export function disposeFlow(target: object): void {
   meta.handlersReplacedBy = null;
   meta.reducers.clear();
   const final = prepareSnapshot(target, meta);
-  for (const state of meta.states) {
-    Reflect.deleteProperty(target, state[Symbol.toStringTag]);
-  }
   meta.disposed = true;
 
-  // A dispose that calls the flow finds it disposed. No state stays, so every DisposableBox the final states hold goes.
+  // A dispose that calls the flow finds it disposed. The flow owns no state any more, so every DisposableBox the final
+  // states hold goes.
   disposeCarried(meta, [final], [], {});
 
   // Last: abort() runs the signals' listeners inside the call, and a listener that disposes the target again

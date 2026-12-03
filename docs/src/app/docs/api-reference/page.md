@@ -1305,8 +1305,9 @@ Tears a flow down.
 function disposeFlow(target: object): void
 ```
 
-It removes the flow's implementations, stand-in and state properties, then disposes every
-[DisposableBox](#disposable-box) the final states hold. No handler runs, so no exit handler runs. A pending declared
+It removes the flow's implementations and stand-in, then disposes every [DisposableBox](#disposable-box) the final
+states hold. Each state property keeps the instance committed last, the temp when a declared transition is pending.
+No handler runs, so no exit handler runs. A pending declared
 transition ends with no further commit: its `done()` resolves to an Error, in which each of its transition handlers
 gives a record of kind `error` carrying a `TransitionAborted` of kind `disposed`; so do the `done()` of an abort waiting
 for its work and of every signal queued behind it, and the work's signal aborts last; the boxes of its next and of its

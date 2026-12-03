@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tools: the canonical print writes an Error as `{"$error":{"message":"<message>","name":"<name>"}}`; it was a
   reference, `{"$ref":<n>}`. `replay` and `parsePrint` read it back as an Error of that name and message, not of
   its class, so a row that keeps a thrown error's text replays as recorded.
+- `disposeFlow` leaves on each state property the instance committed last (a pending transition's temp), its
+  `DisposableBox`es disposed; in 2.1.0 it removed the property, which then read `undefined`. `applyFlow` on a disposed
+  target throws SF008, as every other call does; in 2.1.0 it threw SF010.
 
 ### Added
 

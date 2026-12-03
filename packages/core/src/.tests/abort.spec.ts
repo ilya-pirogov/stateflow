@@ -1424,13 +1424,18 @@ describe("abort", () => {
       const working = defineWorkingJob();
       const entries: StateFlowLogEntry[] = [];
       let workSignal: AbortSignal | undefined;
-      let tornDownAtAbort: boolean | undefined;
+      // What a dispatch threw at the abort: once the teardown is done, it is SF008.
+      let thrownAtAbort: unknown;
       const t: Target = makeWithWork(
         working,
         async (_args, { answer, signal }) => {
           workSignal = signal;
           signal.addEventListener("abort", () => {
-            tornDownAtAbort = !Reflect.has(t, "job");
+            try {
+              dispatch(t, poke());
+            } catch (e) {
+              thrownAtAbort = e;
+            }
           });
           await sleep(1000);
           return answer.worked();
@@ -1440,6 +1445,7 @@ describe("abort", () => {
       const holder = await lock(t);
       const original = holder(start());
       const queued = holder(poke());
+      const temp = t.job;
 
       disposeFlow(t);
 
@@ -1448,7 +1454,7 @@ describe("abort", () => {
         kind: "disposed",
         message: "flow disposed [SF046] Stop the work on abort and release what it acquired.",
       });
-      expect(tornDownAtAbort).toBe(true);
+      expect(String(thrownAtAbort)).toContain("is disposed [SF008]");
       const was = await original.done();
       expect(was.kind).toBe(ResultKind.Error);
       expect(was.error?.message).toBe(
@@ -1461,7 +1467,8 @@ describe("abort", () => {
       );
       // Neither the work's late OK nor the timeout (500 ms by default) commits or logs anything.
       await vi.advanceTimersByTimeAsync(1000);
-      expect(Reflect.has(t, "job")).toBe(false);
+      expect(t.job).toBe(temp);
+      expect(String(t.job)).toBe("job.running(n=0)");
       expect(entries.map((e) => e.transition)).toEqual(["temp"]);
       await holder[Symbol.asyncDispose]();
     });
@@ -1504,8 +1511,8 @@ describe("abort", () => {
       expect(o.error?.message).toBe(
         "flow disposed during the transition of job to job.done [SF044] Expect it when the object may be disposed during a transition.",
       );
-      // No step ran: the teardown removed the state and nothing put stopped in its place.
-      expect(Reflect.has(t, "job")).toBe(false);
+      // No step ran: the job is still in the transition's temp, and stopped never committed.
+      expect(String(t.job)).toBe("job.running(n=0)");
       await holder[Symbol.asyncDispose]();
     });
 
@@ -1549,10 +1556,23 @@ describe("abort", () => {
 
       expect(() => disposeFlow(t2)).not.toThrow();
       expect(secondDispose).toBeNull();
-      expect(Reflect.has(t2, "job")).toBe(false);
     });
 
-    it("after the teardown a second disposeFlow is a no-op, every send answers Rejected naming the flow as disposed and logs nothing, a send of a lock taken before and an abort included, lock resolves at once to such a sender, and a dispatch, sync, listen and subscribeFlow throw a StateFlowError naming it so", async () => {
+    it("leaves on the target each state's instance committed last, the very object read before the call", () => {
+      const job = definePoked();
+      const team = defineState<JobProps>().name("team").variant("only", { initial: true }).build();
+      const t = { job: { n: 0 }, team: { n: 7 } };
+      applyFlow(t, [job, team], () => {}, { logHandlers: [() => {}] });
+      dispatch(t, poke());
+      const before = { job: t.job, team: t.team };
+
+      disposeFlow(t);
+
+      expect(t.job).toBe(before.job);
+      expect(t.team).toBe(before.team);
+    });
+
+    it("after the teardown a second disposeFlow is a no-op, every send answers Rejected naming the flow as disposed and logs nothing, a send of a lock taken before and an abort included, lock resolves at once to such a sender, and a dispatch, sync, listen, subscribeFlow and applyFlow throw a StateFlowError naming it so", async () => {
       const job = definePoked();
       const entries: StateFlowLogEntry[] = [];
       const t = { job: { n: 0 } };
@@ -1567,6 +1587,7 @@ describe("abort", () => {
       await expect(sync(t)).rejects.toThrow(disposed);
       throwsStateFlowError(() => listen(t, job.events.poked, () => {}), disposed);
       throwsStateFlowError(() => subscribeFlow(t, () => {}), disposed);
+      throwsStateFlowError(() => applyFlow(t, [job], () => {}), "Object is disposed [SF008]");
 
       // The lock taken before the dispose: its sends answer Rejected, an abort's too.
       const held = send(poke());

@@ -838,7 +838,7 @@ describe("failed", () => {
       await vi.advanceTimersByTimeAsync(100);
 
       expect((await r.done()).kind).toBe(ResultKind.Error);
-      expect(Reflect.has(t, "job")).toBe(false);
+      expect(String(t.job)).toBe("job.running(n=0)");
     });
   });
 
