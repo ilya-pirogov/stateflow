@@ -56,7 +56,8 @@ export interface StateFlowLogEntry {
   /** The declared events the entry's delivery point decided, in the order they were decided: `event` the event's id,
    * `<state>.<name>`, and `stateName` the node's path, as in stateChanges. One whose builder threw is listed with
    * `error`, the string form of the throw, and delivered nothing. Empty for a step that is no delivery point. A lock's
-   * release that decided events writes an entry of its own for them, whose `messageKind` and signal are "release". */
+   * release that decided events writes an entry of its own for them, whose `messageKind` and signal are "release",
+   * unless only muted sends committed under the lock since the last delivery point. */
   events: Array<{
     event: string;
     stateName: string;

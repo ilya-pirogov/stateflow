@@ -421,6 +421,136 @@ describe("declared events", () => {
     });
   });
 
+  /** A release writes its entry only when a step whose own entry is written committed under the lock since the last
+   * delivery point; the listeners hear what it decided either way. */
+  describe("the release's entry and muted sends", () => {
+    /** Each entry as its signal, its kind and the nodes of its events. */
+    const written = (entries: StateFlowLogEntry[]) =>
+      entries.map((entry) => [entry.signal, entry.messageKind, entry.events.map(({ stateName }) => stateName)]);
+
+    it("a lock whose only send is muted writes no entry, and its listener hears the event", async () => {
+      const { target, entries } = applyAll();
+      const renamed = heard(target, member.events.renamed);
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }), { mute: true });
+      }
+      await tick();
+
+      expect(renamed).toEqual(['room.members[a]: {"from":"a","to":"x"}']);
+      expect(entries).toEqual([]);
+    });
+
+    it("a lock whose send is not muted writes the release's entry", async () => {
+      const { target, entries } = applyAll();
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }));
+      }
+      await tick();
+
+      expect(written(entries)).toEqual([
+        [String(rename({ id: "a", name: "x" })), "signal", []],
+        ["release", "release", ["room.members[a]"]],
+      ]);
+    });
+
+    it("a lock with a muted and an unmuted committing send writes one release entry with the events of both", async () => {
+      const { target, entries } = applyAll();
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }), { mute: true });
+        send(rename({ id: "b", name: "y" }));
+      }
+      await tick();
+
+      expect(written(entries)).toEqual([
+        [String(rename({ id: "b", name: "y" })), "signal", []],
+        ["release", "release", ["room.members[a]", "room.members[b]"]],
+      ]);
+    });
+
+    it('a send muted with "ignored" that commits writes its entry, and the release writes its own', async () => {
+      const { target, entries } = applyAll();
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }), { mute: "ignored" });
+      }
+      await tick();
+
+      expect(written(entries)).toEqual([
+        [String(rename({ id: "a", name: "x" })), "signal", []],
+        ["release", "release", ["room.members[a]"]],
+      ]);
+    });
+
+    it("an Ignored send beside a muted committing one commits nothing, so the release writes no entry", async () => {
+      const { target, entries } = applyAll();
+      // cut has a row only in lamp.warming: on an off lamp it is Ignored.
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }), { mute: true });
+        send(cut());
+      }
+      await tick();
+      expect(written(entries)).toEqual([[String(cut()), "signal", []]]);
+    });
+
+    it("a lock whose only send commits nothing, then a lock whose only send is muted: the second writes no entry", async () => {
+      const { target, entries } = applyAll();
+      // No member has the key zz: the row returns its own instance, so the send commits and changes nothing.
+      {
+        await using send = await lock(target);
+        send(rename({ id: "zz", name: "q" }));
+      }
+      await tick();
+      {
+        await using send = await lock(target);
+        send(rename({ id: "b", name: "y" }), { mute: true });
+      }
+      await tick();
+
+      expect(written(entries)).toEqual([[String(rename({ id: "zz", name: "q" })), "signal", []]]);
+    });
+
+    it("an unmuted commit told at a transition's delivery point, then only muted commits under the same lock: no release entry", async () => {
+      const { target, entries, warmUps } = applyAll();
+      {
+        await using send = await lock(target);
+        send(rename({ id: "a", name: "x" }));
+        const warming = send(warm());
+        warmUps[0]();
+        await warming.done();
+        send(rename({ id: "b", name: "y" }), { mute: true });
+      }
+      await tick();
+
+      expect(written(entries)).toEqual([
+        [String(rename({ id: "a", name: "x" })), "signal", []],
+        [String(warm()), "signal", ["room.members[a]", "lamp"]],
+        [String(warm()), "signal", ["lamp"]],
+      ]);
+    });
+
+    it("a muted send that declares a transition, then a muted plain send, write nothing", async () => {
+      const { target, entries, warmUps } = applyAll();
+      const lit = heard(target, lamp.events.variant);
+      const renamed = heard(target, member.events.renamed);
+      {
+        await using send = await lock(target);
+        const warming = send(warm(), { mute: true });
+        warmUps[0]();
+        await warming.done();
+        send(rename({ id: "a", name: "x" }), { mute: true });
+      }
+      await tick();
+
+      expect(lit).toEqual(['lamp: "lamp.warming"', 'lamp: "lamp.on"']);
+      expect(renamed).toEqual(['room.members[a]: {"from":"a","to":"x"}']);
+      expect(entries).toEqual([]);
+    });
+  });
+
   describe("a background handler's answer, by where it folds", () => {
     it("folded while no lock is held, it is told at once", async () => {
       const { target, entries, answers } = applyAll();

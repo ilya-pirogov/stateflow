@@ -278,7 +278,8 @@ function commitStep(
   // A step of a declared transition has its entry marked so: the temp step, the end, and the failed step of either.
   // An accepted abort's run has the works of the transitions it ends.
   const ofTransition = collector.ofTransition || run.works !== undefined;
-  collector.logEvents(tellCommit(meta, toCommit, done.changes, ofTransition));
+  // A committing step is never Ignored, so only `mute: true` keeps its entry unwritten (see finish in run.ts).
+  collector.logEvents(tellCommit(meta, toCommit, done.changes, ofTransition, run.mute === true));
 
   // A throw is caught here, as a commit handler's is: in a temp step the transition is pending already.
   for (const { call, name, delegate } of carried.delegates) {

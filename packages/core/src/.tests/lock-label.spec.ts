@@ -280,5 +280,16 @@ describe("lock(target, label) — grouped logging", () => {
         "groupEnd",
       ]);
     });
+
+    it("is not written when only muted sends committed, and the label opens no group", async () => {
+      {
+        await using send = await lock(counting, "count quietly");
+        send(signals.go(), { mute: true });
+      }
+      await tick();
+
+      expect(timeline).toEqual([]);
+      expect(entries).toEqual([]);
+    });
   });
 });

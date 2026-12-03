@@ -83,6 +83,9 @@ export type StateFlowMeta = {
   /** The committed states at the last delivery point of declared events, the initial ones at first. The next delivery
    * point compares the committed states with them (see tellEvents in events.ts). */
   statesAtLastDelivery: FlowSnapshot;
+  /** Whether a step whose own log entry is written committed under a lock since the last delivery point (see
+   * tellRelease in events.ts). */
+  releaseWritesEntry: boolean;
   /** The listeners of each declared event (see listen in events.ts). */
   listeners: Map<EventRef, Set<Listener>>;
 
@@ -227,7 +230,9 @@ export interface DispatchOptions {
    */
   abort?: boolean;
   /** `true`: write no log entry for this dispatch (none of a transition it declares). `"ignored"`: write none only
-   * when its result is Ignored, so a frequent signal that rows mostly ignore is logged when a row acts on it. */
+   * when its result is Ignored, so a frequent signal that rows mostly ignore is logged when a row acts on it. A lock's
+   * release writes no entry when only muted sends committed under it since the last delivery point; the listeners hear
+   * their events all the same. */
   mute?: boolean | "ignored";
 }
 

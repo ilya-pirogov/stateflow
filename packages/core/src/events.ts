@@ -53,6 +53,7 @@ function tellEvents(
   changes: readonly StateChange[],
 ): StateFlowLogEntry["events"] {
   const before = meta.statesAtLastDelivery;
+  meta.releaseWritesEntry = false;
   if (changes.length === 0) {
     return [];
   }
@@ -143,9 +144,10 @@ function deliverEvent(meta: StateFlowMeta, event: EventRef, payload: unknown, at
 
 /**
  * Tells the declared events of a step's commit when the commit is a delivery point (see tellEvents), and returns them
- * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff, and
+ * for the step's entry, none otherwise; `committed` is what it committed, `changes` its own diff,
  * `ofTransition` says it is a step of a declared transition: its temp step, or the step that ends it (its next state,
- * its failed state, whichever handler refused, or an accepted abort's step):
+ * its failed state, whichever handler refused, or an accepted abort's step), and `muted` that the step's own entry is
+ * not written:
  * - with no lock held or being taken (see StateFlowMeta.lockHolder), every commit is a delivery point;
  * - under a lock, a step of a declared transition is one too. The lock's release waits for its transitions, so the
  *   application must see the temp state while their work runs, and where the work ended before the holder's next send
@@ -157,24 +159,31 @@ export function tellCommit(
   committed: FlowSnapshot,
   changes: readonly StateChange[],
   ofTransition: boolean,
+  muted: boolean,
 ): StateFlowLogEntry["events"] {
   if (meta.lockHolder === null) {
     // The step's own diff is the diff from the states last told, since with no lock every commit before it was told at
     // once or at its lock's release; diffing them again costs about 3 % of "sync reducer dispatch" in state.bench.ts.
     return tellEvents(meta, committed, changes);
   }
-  return ofTransition
-    ? tellEvents(meta, committed, prepareStep(meta, meta.statesAtLastDelivery, committed).changes)
-    : [];
+  if (ofTransition) {
+    return tellEvents(meta, committed, prepareStep(meta, meta.statesAtLastDelivery, committed).changes);
+  }
+  if (!muted) {
+    meta.releaseWritesEntry = true;
+  }
+  return [];
 }
 
 /** Tells the declared events a lock's release decides (see tellEvents), and writes them to a log entry of their own,
- * of kind `release`, when it decided any. */
+ * of kind `release`, when it decided any and a step whose own entry is written committed since the last delivery
+ * point: what only muted steps committed is told and not logged, as a muted step's own events are. */
 export function tellRelease(target: object, meta: StateFlowMeta): void {
   const after = prepareSnapshot(target, meta);
+  const writesEntry = meta.releaseWritesEntry;
   // Only the node diff of the steps the lock committed is read: nothing runs.
   const decided = tellEvents(meta, after, prepareStep(meta, meta.statesAtLastDelivery, after).changes);
-  if (decided.length > 0) {
+  if (writesEntry && decided.length > 0) {
     const collector = new ResultCollector(meta.name, RELEASE);
     collector.logEvents(decided);
     finishEntry(meta, collector, meta.statesAtLastDelivery, Verdict.ok());

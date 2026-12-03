@@ -566,7 +566,7 @@ A state that the application must hear declares its events, as `connectionState`
 - **Tell narrowly.** An event's builder returns a payload only for the changes the application needs, so a listener runs only for those; a release tells once for all the commits made under its lock since the last delivery point.
 - **Count equal answers as no change.** With `equalAnswers: "value"` in the flow's config, a row's answer of its node's variant with equal props counts as the node's instance, so no handler runs and nothing commits there; the price is a walk of the props for such answers.
 - **Run an update handler only for what it applies.** Its builder returns only what the handler reads, so a step that changes other props runs nothing.
-- **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry. When rows ignore the signal most of the time and the log must show the one that acts on it, `{ mute: "ignored" }` writes none only for an Ignored result.
+- **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry, and a lock whose only commits are muted writes no `release` entry either. When rows ignore the signal most of the time and the log must show the one that acts on it, `{ mute: "ignored" }` writes none only for an Ignored result.
 - **Know the price of `DisposableBox`.** Until the process makes its first one, a send skips the box checks and scans. From then on, every send reads the props of every node of the states it may commit: on Node 24, a bare dispatch of a six-prop state with a nested state and a box takes about 10% longer than one with no box made (see [DisposableBox](/docs/api-reference#disposable-box)).
 
 ```typescript

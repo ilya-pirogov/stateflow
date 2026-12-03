@@ -926,7 +926,8 @@ function listen<P>(
   it. A throw from a builder is listed in the log entry and delivers nothing; a throw from a listener goes to
   `console.error`. Nothing an event does can break a commit.
 - A commit's events are in the log entry of the step that decided them; a lock's release that decided any writes an
-  entry of its own, whose message is `release`.
+  entry of its own, whose message is `release`, unless only muted sends committed under the lock since the last
+  delivery point.
 - A step that is a delivery point decides its events before its commit delegates run, so what a delegate starts is
   heard after them.
 - A payload decided under a lock may reach its listener while the lock is still held: a listener that sends takes the

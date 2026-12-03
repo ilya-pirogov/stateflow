@@ -173,6 +173,7 @@ export function applyFlow<TStates extends Array<object>>(
     flowSubscribers: new Set(),
     deliveriesWaiting: 0,
     statesAtLastDelivery: {},
+    releaseWritesEntry: false,
     listeners: new Map(),
     name: flowName,
     disposed: false,

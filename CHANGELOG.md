@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sm.implement(...pair)` or `defineFlow(...flow)`, and `drawStates` on a variant typed as the bare `StateVariant` and
   on a call of a definition typed as the bare `StateDefinition`. `checkOutcomes` reports such a registration as
   `unread`; `drawStates` draws such a variant's rows as not read and lists such a call as not followed.
+- A lock whose only commits came from sends with `{ mute: true }` no longer writes a `release` log entry for their
+  events, so a frequent muted signal no longer fills the log; the listeners still hear the events.
 
 ## [2.1.0] - 2026-11-29
 
