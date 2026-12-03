@@ -124,6 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A labeled `lock()` opened its `console.group` even when `consoleLogHandler` was not among the flow's log handlers, so
+  a flow that logs elsewhere left an empty header in the console for every labeled section. The group is now opened only
+  when `consoleLogHandler` is one of the flow's handlers, the global ones included; every handler still receives the
+  entries with `groupLabel` set. The same fix as 1.2.1 on the 1.x line.
 - The tools: a dummy's script for a transition or a background handler may be async,
   `world.answer(handler, async (args, answer) => { await other.load(); return answer.loaded(); })`. The run time
   awaited such a script already; its type refused it.

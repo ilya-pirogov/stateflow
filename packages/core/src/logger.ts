@@ -228,9 +228,9 @@ export const consoleLogHandler: StateFlowLogHandler = (entry: StateFlowLogEntry)
  *         ▶ [SF/player] play - OK
  *         ▶ [SF/driver] activate - OK
  *
- * Grouping is a console-presentation concern, so the `console.group`/`console.groupEnd` pair is
- * emitted for the label regardless of the configured handlers (the default sink is the console).
- * Each entry is also tagged with `groupLabel` so non-console handlers can group however they like.
+ * The group belongs to `consoleLogHandler`'s output: it is opened only when that handler is among
+ * the flow's handlers, so a flow that logs elsewhere leaves no empty header in the console.
+ * Each entry is also tagged with `groupLabel` so other handlers can group however they like.
  */
 export function emitGrouped(
   handlers: StateFlowLogHandler[],
@@ -242,9 +242,9 @@ export function emitGrouped(
     return;
   }
 
-  if (isConsoleSilenced()) {
-    // No console group when silenced (e.g. under vitest), but still deliver every entry to the
-    // handlers so structured/custom log sinks keep receiving them.
+  if (isConsoleSilenced() || !handlers.includes(consoleLogHandler)) {
+    // No console group when the console handler is silenced (e.g. under vitest) or absent, but
+    // still deliver every entry to the handlers so structured/custom log sinks keep receiving them.
     for (const entry of entries) {
       entry.groupLabel = label;
       if (context != null) {
