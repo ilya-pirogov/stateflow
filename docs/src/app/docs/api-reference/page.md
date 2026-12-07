@@ -1022,6 +1022,33 @@ async function configure() {
 } // the lock is released here, and the two entries log under one "configure" group
 ```
 
+### tryLock
+
+Takes the target's lock only when the lock is free and no declared transition is pending. It never waits: otherwise it
+returns `null` and claims no place in the lock's queue.
+
+```typescript {% shorthand=true %}
+function tryLock(target: object): DispatchFn | null
+```
+
+- The lock it returns is `lock()`'s without a label, released by `await using` in the same way.
+- It serves a periodic check, which must judge after the reports sent before it. Locks are served in the order asked
+  for, so a check that waits in `lock()` gets the lock before the reports that arrived during its wait: they queue
+  behind it, and the states it reads lack them. `tryLock` takes only a free lock, which every earlier caller has
+  released; with `null`, the check skips this turn and judges at the next.
+- On a disposed flow it still takes a free lock, and the lock's send answers `Rejected` (see
+  [disposeFlow](#dispose-flow)).
+
+```typescript
+setInterval(async () => {
+  await using send = tryLock(app); // await using skips null: there is nothing to release
+  if (send === null) {
+    return; // another caller holds the lock, or a transition is pending: check at the next tick
+  }
+  send(signals.stallCheck());
+}, 500);
+```
+
 ### dispatch
 
 Dispatches a signal without a lock.
@@ -1314,11 +1341,11 @@ for its work and of every signal queued behind it, and the work's signal aborts 
 work's outcomes are disposed then, or as a later answer settles. Every running background handler is aborted the same
 way: the `done()` of the send that started it gets a record of kind `dropped`, and its late answer is dropped, with its
 boxes. From then on every send answers `Rejected` `<name> is disposed`, whatever its lock, one taken before included,
-and every `lock()` still waiting, or called afterwards, gets such a sender (see [lock](#lock)). Every other call on the
-target afterwards throws a `StateFlowError` `<name> is disposed [SF008] <fix>`, except [settled](#settled) and
-`disposeFlow`: a second call does nothing, so a listener of the work's signal may dispose its own target. The deliveries
-set before it still run. A lock held or being taken at the dispose tells nothing at its release: the events that commits
-left for it are never decided.
+and every `lock()` still waiting, or called afterwards, gets such a sender (see [lock](#lock)); `tryLock()` hands one
+while no lock is held, and `null` while one is. Every other call on the target afterwards throws a `StateFlowError`
+`<name> is disposed [SF008] <fix>`, except [settled](#settled) and `disposeFlow`: a second call does nothing, so a
+listener of the work's signal may dispose its own target. The deliveries set before it still run. A lock held or being
+taken at the dispose tells nothing at its release: the events that commits left for it are never decided.
 
 `disposeFlow` throws inside a row, inside the target's own step, and for a target that was never applied.
 

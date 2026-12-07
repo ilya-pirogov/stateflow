@@ -90,8 +90,8 @@
  * - the queue: the sends made while a transition is pending. Each runs once none is pending (queue.ts).
  * - accepted abort: a send with `{ abort: true }` whose rows end pending transitions (see DispatchOptions.abort in
  *   meta.ts).
- * - the lock: what `lock(target)` takes. One holder sends at a time, and the others wait their turn. Its holder's id
- *   is `meta.lockHolder`.
+ * - the lock: what `lock(target)` takes, and `tryLock(target)` only when no lock is held and no declared transition is
+ *   pending. One holder sends at a time, and the others wait their turn. Its holder's id is `meta.lockHolder`.
  * - background run: one call of a background handler on a node, from the commit that started it until the step its
  *   outcome decides. It is no run.
  * - delivery point: where the declared events are decided: a lock's release, the commit of a declared transition's
@@ -146,8 +146,8 @@
  *
  * The modules by concern.
  * - index.ts: this map and the package's exports.
- * - flow.ts: the calls an application makes on a target: applyFlow, dispatch, lock, sync, settled, subscribeFlow and
- *   disposeFlow.
+ * - flow.ts: the calls an application makes on a target: applyFlow, dispatch, lock, tryLock, sync, settled,
+ *   subscribeFlow and disposeFlow.
  * - meta.ts: what the engine keeps for a target (StateFlowMeta), and the public types of a flow.
  * Defining:
  * - state.ts: defineState and defineFlow, and the types of definitions, variants and instances.
@@ -234,7 +234,7 @@ export { Box, BoxOptions, DisposableBox, isBox } from "./box";
 export { definitionOf, FrozenMap, FrozenSet, Items } from "./collections";
 export { listen } from "./events";
 
-export { applyFlow, dispatch, disposeFlow, lock, settled, subscribeFlow, sync } from "./flow";
+export { applyFlow, dispatch, disposeFlow, lock, settled, subscribeFlow, sync, tryLock } from "./flow";
 export { Implementation, StateManager } from "./handlers";
 export { listStates } from "./list-states";
 export { ResultCollector } from "./log-entry";

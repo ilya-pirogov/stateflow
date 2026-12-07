@@ -1,7 +1,8 @@
 /**
  * The calls an application makes on a target. applyFlow sets a flow up on it. dispatch and a lock's send send it a
  * signal. sync and settled wait for it. subscribeFlow observes its commits, and disposeFlow tears it down.
- * - lock is in parts, in the order they run: lock takes the lock, sendUnderLock is its send, releaseLock releases it.
+ * - lock is in parts, in the order they run: lock takes the lock (tryLock only when no lock is held and no declared
+ *   transition is pending), sendUnderLock is its send, releaseLock releases it.
  *   openLogGroup and emitLogGroup handle a labeled lock's log group: opened once the lock is held, emitted at the
  *   release.
  * - dispatchNow runs a send once its caller has checked that it may run now.
@@ -288,13 +289,7 @@ export function dispatch(target: object, signal: Signal, options: DispatchOption
  * ```
  */
 export async function lock(target: object, label?: string): Promise<DispatchFn> {
-  const handle: LockHandle = {
-    target,
-    // A disposed flow is answered with the sender below.
-    meta: metaEvenIfDisposed(target),
-    id: Symbol("lock"),
-  };
-  const { meta, id } = handle;
+  const { meta, id, send } = newLock(target);
   // Read before the first await. An async function runs in its caller's stack up to there, so a lock() called from a
   // UI event still runs inside that event's dispatch. A later send() runs after microtask hops that left it long
   // before.
@@ -302,12 +297,7 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
   const context = label != null ? getGlobalDispatchContext() : null;
   const askedAt = Date.now();
 
-  const send: DispatchFn = Object.assign(
-    (signal: Signal, options: DispatchOptions = {}): Result => sendUnderLock(handle, signal, options),
-    { [Symbol.asyncDispose]: () => releaseLock(handle) },
-  );
-
-  // A disposed flow has no lock to hand: lock() resolves at once, even while a lock taken before the dispose is held.
+  // On a disposed flow lock() claims nothing: it resolves at once, even while a lock taken before the dispose is held.
   if (meta.disposed) {
     return send;
   }
@@ -343,7 +333,55 @@ export async function lock(target: object, label?: string): Promise<DispatchFn> 
   return send;
 }
 
-/** One lock() call, as its send and its release share it. */
+/**
+ * Takes the target's lock only when the lock is free and no declared transition is pending. It never waits: otherwise
+ * it returns null and claims no place in the lock's queue.
+ *
+ * The lock is served in the order it was asked for: a lock() that waits gets it before every caller that asked after
+ * it. So a periodic check that waited for the lock would judge before the reports that arrived during its wait are
+ * sent, since they queue behind it. tryLock takes only a free lock, which every earlier caller has released; with null,
+ * the check skips this turn.
+ *
+ * The lock it returns is lock()'s without a label: `await using` releases it the same way. On a disposed flow it still
+ * takes a free lock, and the lock's send answers Rejected (see disposeFlow).
+ *
+ * @param target - Object containing the states to lock
+ * @returns The lock's send, or null
+ * @throws StateFlowError when the target is no flow
+ *
+ * @example
+ * ```ts
+ * await using send = tryLock(player); // await using skips null: there is nothing to release
+ * if (send === null) {
+ *   return; // another caller holds the lock, or a transition is pending: check at the next tick
+ * }
+ * send(facts.stallCheck({ currentTime: element.currentTime }));
+ * ```
+ */
+export function tryLock(target: object): DispatchFn | null {
+  const { meta, id, send } = newLock(target);
+  // lockQueue is non-empty only while lockHolder is set: releaseLock hands the lock straight to the next waiter, and
+  // disposeFlow empties the queue. Under a pending transition a send would only queue behind it (see sendUnderLock),
+  // and tryLock cannot wait for it.
+  if (meta.lockHolder != null || meta.pending.length > 0) {
+    return null;
+  }
+  meta.lockHolder = id;
+  return send;
+}
+
+/** A lock of `target` that holds nothing yet: lock() and tryLock() claim the target for its `id`. */
+function newLock(target: object): LockHandle & { send: DispatchFn } {
+  // metaEvenIfDisposed, not stateMeta: after disposeFlow the send answers Rejected instead of this call throwing.
+  const handle: LockHandle = { target, meta: metaEvenIfDisposed(target), id: Symbol("lock") };
+  const send: DispatchFn = Object.assign(
+    (signal: Signal, options: DispatchOptions = {}): Result => sendUnderLock(handle, signal, options),
+    { [Symbol.asyncDispose]: () => releaseLock(handle) },
+  );
+  return { ...handle, send };
+}
+
+/** One lock() or tryLock() call, as its send and its release share it. */
 type LockHandle = {
   target: object;
   meta: StateFlowMeta;
@@ -616,7 +654,8 @@ export function subscribeFlow(target: object, subscriber: FlowSubscriber): Dispo
  * Afterwards:
  * - each state property holds the instance committed last, a pending transition's temp included;
  * - every send answers Rejected "<name> is disposed", whatever its lock, one taken before included;
- * - every lock() still waiting, or called afterwards, resolves to such a sender (see lock);
+ * - every lock() still waiting, or called afterwards, resolves to such a sender (see lock), and tryLock hands one
+ *   while no lock is held, null while one is;
  * - a second disposeFlow does nothing, so a listener of the work's signal may dispose its own target;
  * - settled waits for the deliveries set before, which still run: an event's and a subscriber's arrive;
  * - a lock held or being taken at the dispose tells nothing at its release: the events that commits left for it are

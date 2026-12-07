@@ -90,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `tryLock(target)` takes the lock only when the lock is free and no declared transition is pending. Otherwise it
+  returns `null`, at once and without a place in the lock's queue. It serves a periodic check, which must judge on the
+  states as they are at its call and skips a busy turn.
 - `threw()`, an outcome a background handler may declare: the engine answers it when the handler's run fails (it or
   its builder throws, its promise rejects, or it answers what no factory made, SF053), with `{ error }`, and its row
   decides the step. A handler that declares none is unchanged. The tools' walk takes it by failing the held call; a
