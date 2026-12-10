@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { defineSignal } from "../signal";
-import { SIGNAL } from "../symbols";
+import { defineFact, defineSignal } from "../signal";
+import { MESSAGE_KIND } from "../symbols";
 
 describe("Signal Module", () => {
   describe("defineSignal", () => {
@@ -9,16 +9,16 @@ describe("Signal Module", () => {
       const play = defineSignal("play");
       const signal = play();
 
-      expect(signal[SIGNAL]).toBe(true);
+      expect(signal[MESSAGE_KIND]).toBe("signal");
       expect(String(signal)).toBe("play{}");
-      expect(Object.keys(signal)).toHaveLength(0); // SIGNAL is not enumerated
+      expect(Object.keys(signal)).toHaveLength(0); // MESSAGE_KIND is not enumerated
     });
 
     it("should create a signal definition with arguments", () => {
       const seek = defineSignal<{ time: number }>("seek", (a) => String(a.time));
       const signal = seek({ time: 100 });
 
-      expect(signal[SIGNAL]).toBe(true);
+      expect(signal[MESSAGE_KIND]).toBe("signal");
       expect(String(signal)).toBe("seek{100}");
       expect(signal).toHaveProperty("time", 100);
     });
@@ -91,6 +91,23 @@ describe("Signal Module", () => {
       expect(instance1).not.toBe(instance2);
       expect(instance1.value).toBe(1);
       expect(instance2.value).toBe(1);
+    });
+
+    it("a signal is a message of kind signal", () => {
+      expect(defineSignal("play")()[MESSAGE_KIND]).toBe("signal");
+    });
+  });
+
+  describe("defineFact", () => {
+    it("a fact is made as a signal is, named, frozen and with its payload, and its kind is fact", () => {
+      const trackEnded = defineFact<{ reason: string }>("trackEnded");
+      const fact = trackEnded({ reason: "unplugged" });
+
+      expect(trackEnded[Symbol.toStringTag]).toBe("trackEnded");
+      expect(String(fact)).toBe("trackEnded{reason=unplugged}");
+      expect(fact.reason).toBe("unplugged");
+      expect(Object.isFrozen(fact)).toBe(true);
+      expect(fact[MESSAGE_KIND]).toBe("fact");
     });
   });
 });

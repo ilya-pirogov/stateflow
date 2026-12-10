@@ -2,18 +2,30 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyFlow,
+  defineFact,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
   isState,
   isVariant,
+  ok,
   ResultKind,
   StateResult,
   stateVar,
 } from "..";
 import { getInitialState, getName } from "../state";
-import { IS_ASYNC, SIGNAL_REDUCERS, SIGNALS, VARIANT } from "../symbols";
+import {
+  FACT_REDUCERS,
+  FACTS,
+  FAILURE_ROW,
+  HANDLERS,
+  IS_ASYNC,
+  SIGNAL_REDUCERS,
+  SIGNALS,
+  TAKES,
+  VARIANT,
+} from "../symbols";
 
 describe("State Management Module", () => {
   describe("defineState", () => {
@@ -62,7 +74,7 @@ describe("State Management Module", () => {
         .variant("up", { initial: true })
         .variant("down")
         .build();
-      defineFlow(button.up, { toggle: (s) => button.down(s) });
+      defineFlow(button.up, { signals: { toggle: (s) => button.down(s) } });
 
       expect(Object.keys(lamp[SIGNALS] as object)).toEqual([]);
       expect(Object.isFrozen(lamp[SIGNALS])).toBe(true);
@@ -79,6 +91,21 @@ describe("State Management Module", () => {
       expect([String(both.lamp), String(both.button)]).toEqual(["lamp.off(on=F)", "button.down(n=0)"]);
     });
 
+    it(".facts() keeps the facts the state takes on the definition under FACTS, apart from its signals; a state without .facts() keeps a frozen empty record", () => {
+      const trackEnded = defineFact("trackEnded");
+      const mic = defineState<{ n: number }>()
+        .name("mic")
+        .signals(signals)
+        .facts({ trackEnded })
+        .variant("live", { initial: true })
+        .build();
+
+      expect(mic[FACTS]).toEqual({ trackEnded });
+      expect(mic[SIGNALS]).toBe(signals);
+      expect(Object.keys(counterState[FACTS] as object)).toEqual([]);
+      expect(Object.isFrozen(counterState[FACTS])).toBe(true);
+    });
+
     it("variant(name, { initial: true }) marks the variant applyFlow starts in; other variants are not initial", () => {
       const s = defineState<{ n: number }>()
         .name("s")
@@ -92,22 +119,33 @@ describe("State Management Module", () => {
       expect(stateVar(target.s)).toBe(s.b);
     });
 
-    it("variant(name, { results }) declares the named results of that variant only: build() puts a factory per result on its results", () => {
-      const s = defineState<{ n: number }>()
-        .name("s")
-        .variant("a", { initial: true, results: { done: (data) => Number(data), noted: (data) => String(data) } })
-        .variant("b")
-        .build();
+    it("defineFlow(variant, { handlers }) declares the handlers of that variant only: it returns a ref per handler", () => {
+      const s = defineState<{ n: number }>().name("s").variant("a", { initial: true }).variant("b").build();
+      const sA = defineFlow(s.a, {
+        handlers: {
+          done: { on: "enter", args: () => ({}), outcomes: { finished: ok() } },
+          noted: { on: "update", args: (x) => ({ n: x.n }), outcomes: { written: ok() } },
+        },
+      });
 
-      expect(Object.keys(s.a.results)).toEqual(["done", "noted"]);
-      expect(Object.keys(s.b.results)).toEqual([]);
-      expect(String(s.a.results.done(1))).toBe("OK(done)");
+      expect(Object.keys(sA)).toEqual(["done", "noted"]);
+      expect(Object.keys(s.b[HANDLERS])).toEqual([]);
+      expect(sA.done.id).toBe("s.a.done");
     });
 
-    it("build() refuses a variant named items, which is the definition's items() method", () => {
-      expect(() => defineState<{ n: number }>().name("bag").variant("items", { initial: true }).build()).toThrow(
-        "bag: a variant cannot be named items, which is the definition's items() method",
-      );
+    it("build() refuses a variant named items, name, length, caller or arguments, members the definition has already (SF091)", () => {
+      for (const name of ["items", "name", "length", "caller", "arguments"]) {
+        expect(() => defineState<{ n: number }>().name("bag").variant(name, { initial: true }).build(), name).toThrow(
+          `bag: a variant cannot be named ${name}: the definition has a member of that name`,
+        );
+      }
+    });
+
+    it("build() refuses a variant named events through a string, which the declared events would take the place of (SF091)", () => {
+      const fromConfig: string = "events";
+      expect(() =>
+        defineState<{ n: number }>().name("bag").variant("idle", { initial: true }).variant(fromConfig).build(),
+      ).toThrow("bag: a variant cannot be named events: the definition has a member of that name");
     });
 
     it("should throw error when building without variants", () => {
@@ -228,7 +266,7 @@ describe("State Management Module", () => {
     });
 
     it("defineFlow puts the reducers on the variant, keyed by their signal's name", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       const state = counterState.initial({ count: 0 });
       const signal = signals.increment();
@@ -238,8 +276,46 @@ describe("State Management Module", () => {
       expect(initialReducers.increment).toHaveBeenCalledTimes(1);
     });
 
+    it("the grouped form puts each group on a record of the variant: signals' and facts' rows by name, handlers by name with their ref and their declaration, whose outcomes carry their rows, takes as written, and the failure row", () => {
+      const trackEnded = defineFact("trackEnded");
+      const meter = defineState<{ n: number }>().name("meter").variant("idle", { initial: true }).build();
+      const meterIdle = defineFlow(meter.idle, {
+        handlers: { watch: { on: "background", args: () => ({}), outcomes: { seen: ok() } } },
+      });
+      const mic = defineState<{ n: number }>()
+        .name("mic")
+        .signals(signals)
+        .facts({ trackEnded })
+        .variant("live", { initial: true })
+        .build();
+      const increment = (m: { n: number }) => ({ n: m.n + 1 });
+      const ended = (m: { n: number }) => ({ n: m.n - 1 });
+      const failure = (m: { n: number }) => m;
+      const measured = ok<{ n: number }>().row((_m, { n }) => ({ n }));
+      const seen = (m: { n: number }) => m;
+      const from = () => [meterIdle.watch] as const;
+
+      const micLive = defineFlow(mic.live, {
+        signals: { increment },
+        facts: { trackEnded: ended },
+        handlers: { measure: { on: "enter", args: () => ({}), outcomes: { measured } } },
+        takes: [{ from, rows: { seen } }],
+        failure,
+      });
+
+      expect({ ...mic.live[SIGNAL_REDUCERS] }).toEqual({ increment });
+      expect({ ...mic.live[FACT_REDUCERS] }).toEqual({ trackEnded: ended });
+      expect(mic.live[HANDLERS].measure.ref).toBe(micLive.measure);
+      expect(mic.live[HANDLERS].measure.spec.outcomes.measured).toBe(measured);
+      expect(mic.live[TAKES]).toEqual([{ from, rows: { seen } }]);
+      expect(mic.live[FAILURE_ROW]).toBe(failure);
+      for (const record of [SIGNAL_REDUCERS, FACT_REDUCERS, HANDLERS, TAKES] as const) {
+        expect(Object.isFrozen(mic.live[record])).toBe(true);
+      }
+    });
+
     it("should freeze reducers after definition", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       expect(() => {
         counterState.initial[SIGNAL_REDUCERS].newReducer = () => {};
@@ -247,10 +323,10 @@ describe("State Management Module", () => {
     });
 
     it("should throw error when redefining flow", () => {
-      defineFlow(counterState.initial, initialReducers);
+      defineFlow(counterState.initial, { signals: initialReducers });
 
       expect(() => {
-        defineFlow(counterState.initial, initialReducers);
+        defineFlow(counterState.initial, { signals: initialReducers });
       }).toThrow("Flow is already defined");
     });
   });

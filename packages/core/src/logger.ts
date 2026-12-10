@@ -1,7 +1,12 @@
+import type { MessageKind } from "./signal";
+
 export interface StateFlowLogEntry {
   // Flow identification
   flowName: string;
   signal: string;
+  // The kind of the message `signal` names (see MessageKind); a declared transition's end entry names the kind of the
+  // message that declared the transition
+  messageKind: MessageKind;
   isAsync: boolean;
   startTime: number;
   duration?: number; // Present on the end entry of an asynchronous declared transition
@@ -17,9 +22,9 @@ export interface StateFlowLogEntry {
    * nothing, and "final" or "failed" on its end. A refused temp step keeps "temp", or, when its failed step commits,
    * is marked "failed". */
   transition?: "temp" | "final" | "failed";
-  /** Set on the entry of an accepted abort: the path of the node whose transition it aborted, as `job` or
-   * `media.producers[cam]`. */
-  aborted?: string;
+  /** Set on the entry of an accepted abort: the paths of the nodes whose transitions it aborted, as `job` or
+   * `media.producers[cam]`, in the engine's pre-order. */
+  aborted?: string[];
   message: string; // Formatted message suitable for logging
 
   // States
@@ -38,23 +43,24 @@ export interface StateFlowLogEntry {
   // entry that ends the transition: the Result it settled to, "unsettled at timeout", "unsettled at failure" (another
   // handler of the work refused first), or, in an accepted abort's entry, "dropped after abort: <result>" or "dropped
   // after abort: unsettled". A "commit" handler result is that of a commit handler: "OK" when it returned, the error
-  // when it threw; or the error a commit delegate threw (see HandlerResult.onCommit), named by the exit, update, enter
-  // or transition handler that returned it.
+  // when it threw; or the error a commit delegate threw (see DelegatingOutcome.onCommit), named by the handler that
+  // returned it. A "call" handler result is that of a call a reducer asked for (see StateResult.call): the outcome it
+  // answered, as `OK: pinged`, or its Error.
   handlerResults: Array<{
-    type: "enter" | "exit" | "update" | "commit" | "transition";
+    type: "enter" | "exit" | "update" | "commit" | "transition" | "call";
     handlerName: string;
     stateName: string;
     result: string;
   }>;
 
-  // The observers whose compare asked for their callback on a change of a node, named by its path as in stateChanges
-  // (with no compare for a nested node that held no instance of its state before): `needObserve` is true. One whose
-  // compare threw is listed too, with `needObserve` false and `error` the string form of the throw. An observer whose
-  // compare declined is not listed.
-  observers: Array<{
-    observerName: string;
+  /** The declared events the entry's delivery point decided, in the order they were decided: `event` the event's id,
+   * `<state>.<name>`, and `stateName` the node's path, as in stateChanges. One whose builder threw is listed with
+   * `error`, the string form of the throw, and delivered nothing. Empty for a step that is no delivery point. A lock's
+   * release that decided events writes an entry of its own for them, whose `messageKind` and signal are "release",
+   * unless only muted sends committed under the lock since the last delivery point. */
+  events: Array<{
+    event: string;
     stateName: string;
-    needObserve: boolean;
     error?: string;
   }>;
 
@@ -190,11 +196,9 @@ export const consoleLogHandler: StateFlowLogHandler = (entry: StateFlowLogEntry)
     return l;
   }, logs);
 
-  entry.observers.reduce((l, r) => {
+  entry.events.reduce((l, r) => {
     l[r.stateName] ??= [];
-    l[r.stateName].push(
-      `\tobserved by ${r.observerName}() => ${r.error === undefined ? r.needObserve : `threw ${r.error}`}`,
-    );
+    l[r.stateName].push(`\tevent ${r.event}${r.error === undefined ? "" : ` threw ${r.error}`}`);
     return l;
   }, logs);
 
@@ -225,9 +229,9 @@ export const consoleLogHandler: StateFlowLogHandler = (entry: StateFlowLogEntry)
  *         ▶ [SF/player] play - OK
  *         ▶ [SF/driver] activate - OK
  *
- * Grouping is a console-presentation concern, so the `console.group`/`console.groupEnd` pair is
- * emitted for the label regardless of the configured handlers (the default sink is the console).
- * Each entry is also tagged with `groupLabel` so non-console handlers can group however they like.
+ * The group belongs to `consoleLogHandler`'s output: it is opened only when that handler is among
+ * the flow's handlers, so a flow that logs elsewhere leaves no empty header in the console.
+ * Each entry is also tagged with `groupLabel` so other handlers can group however they like.
  */
 export function emitGrouped(
   handlers: StateFlowLogHandler[],
@@ -239,9 +243,9 @@ export function emitGrouped(
     return;
   }
 
-  if (isConsoleSilenced()) {
-    // No console group when silenced (e.g. under vitest), but still deliver every entry to the
-    // handlers so structured/custom log sinks keep receiving them.
+  if (isConsoleSilenced() || !handlers.includes(consoleLogHandler)) {
+    // No console group when the console handler is silenced (e.g. under vitest) or absent, but
+    // still deliver every entry to the handlers so structured/custom log sinks keep receiving them.
     for (const entry of entries) {
       entry.groupLabel = label;
       if (context != null) {

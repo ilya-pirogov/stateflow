@@ -2,21 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyFlow,
-  consoleLogHandler,
   type DispatchFn,
   defineFlow,
   defineSignal,
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
   lock,
-  observe,
+  ok,
   ResultKind,
   type StateFlowLogEntry,
   type StateInstance,
   StateResult,
-  setConsoleLogSilenced,
 } from "..";
 
 /**
@@ -47,19 +44,23 @@ describe("dispatch guards", () => {
     vi.useRealTimers();
   });
 
-  const defineLight = () => {
+  /** A light whose entry into on runs its enter handler entered, and on's refs. */
+  const defineEnteredLight = () => {
     const light = defineState<{ n: number }>()
       .name("light")
       .signals({ toggle })
       .variant("off", { initial: true })
       .variant("on")
       .build();
-    defineFlow(light.off, { toggle: (s) => light.on({ n: s.n + 1 }) });
-    defineFlow(light.on, { toggle: (s) => light.off(s) });
-    return light;
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      signals: { toggle: (s) => light.off(s) },
+      handlers: { entered: { on: "enter", args: () => ({}), outcomes: { entered: ok() } } },
+    });
+    return { light, lightOn };
   };
 
-  /** idle declares done through running; done's reducers queue up behind it in the tests. */
+  /** idle declares done through running; done's reducers queue up behind it in the tests. Returns done's refs too. */
   const defineJob = () => {
     const job = defineState<{ n: number }>()
       .name("job")
@@ -71,32 +72,37 @@ describe("dispatch guards", () => {
       .variant("broken")
       .build();
     defineFlow(job.idle, {
-      start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
-      poke: (s) => ({ n: s.n + 1 }),
+      signals: {
+        start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)),
+        poke: (s) => ({ n: s.n + 1 }),
+      },
     });
-    defineFlow(job.done, {
-      bump: (s) => ({ n: s.n + 1 }),
-      restart: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
-      // To its own variant with its own instance as temp, done is updated and nothing enters it: the transition has
-      // no work, and it ends inside the dispatch that declares it.
-      quick: (s, _signal, ctx) => StateResult.transition(job.done({ n: s.n + 5 }), job(ctx), job.failed(s)),
-      breakIt: (s) => job.broken(s),
+    const jobDone = defineFlow(job.done, {
+      signals: {
+        bump: (s) => ({ n: s.n + 1 }),
+        restart: (s) => StateResult.transition(job.done({ n: s.n + 1 }), job.running(s), job.failed(s)),
+        // To its own variant with its own instance as temp, done is updated and nothing enters it: the transition has
+        // no work, and it ends inside the dispatch that declares it.
+        quick: (s, _signal, ctx) => StateResult.transition(job.done({ n: s.n + 5 }), job(ctx), job.failed(s)),
+        breakIt: (s) => job.broken(s),
+      },
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
     });
-    return job;
+    return { job, jobDone };
   };
   type JobDef = ReturnType<typeof defineJob>;
   type JobTarget = { job: StateInstance<{ n: number }> };
 
   /** A job target whose transition into done takes 100 ms and returns OK. */
-  function makeJob(job: JobDef, entries: StateFlowLogEntry[] = []): JobTarget {
+  function makeJob({ job, jobDone }: JobDef, entries: StateFlowLogEntry[] = []): JobTarget {
     const target = { job: { n: 0 } };
     applyFlow(
       target,
       [job],
       (sm) =>
-        sm.addTransitionHandler(job.done, async () => {
+        sm.implement(jobDone.work, async (_args, { answer }) => {
           await sleep(100);
-          return HandlerResult.ok();
+          return answer.worked();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -104,16 +110,16 @@ describe("dispatch guards", () => {
   }
 
   it("a handler's synchronous dispatch to its own target throws; the handler's result in the log entry carries the Error, which refuses the outer dispatch", async () => {
-    const light = defineLight();
+    const { light, lightOn } = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     applyFlow(
       target,
       [light],
       (sm) =>
-        sm.addEnterHandler(light.on, function redispatch() {
+        sm.implement(lightOn.entered, (_args, { answer }) => {
           dispatch(target, toggle());
-          return HandlerResult.ok();
+          return answer.entered();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -122,7 +128,7 @@ describe("dispatch guards", () => {
 
     expect(r.kind).toBe(ResultKind.Error);
     expect(String(r)).toBe(
-      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
     );
     expect(String(target.light)).toBe("light.off(n=0)");
     await flush();
@@ -130,15 +136,15 @@ describe("dispatch guards", () => {
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
         type: "enter",
-        handlerName: "redispatch",
+        handlerName: "light.on.entered",
         result:
-          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       }),
     ]);
   });
 
   it("the lock holder's send from a handler inside the target's own step throws; the handler's result in the log entry carries the Error, which refuses the outer send", async () => {
-    const light = defineLight();
+    const { light, lightOn } = defineEnteredLight();
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 0 } };
     let send: DispatchFn | undefined;
@@ -146,9 +152,9 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) =>
-        sm.addEnterHandler(light.on, function resend() {
+        sm.implement(lightOn.entered, (_args, { answer }) => {
           send?.(toggle());
-          return HandlerResult.ok();
+          return answer.entered();
         }),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
@@ -158,7 +164,7 @@ describe("dispatch guards", () => {
 
     expect(r.kind).toBe(ResultKind.Error);
     expect(String(r)).toBe(
-      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
     );
     expect(String(target.light)).toBe("light.off(n=0)");
     await send[Symbol.asyncDispose]();
@@ -167,72 +173,11 @@ describe("dispatch guards", () => {
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
         type: "enter",
-        handlerName: "resend",
+        handlerName: "light.on.entered",
         result:
-          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+          "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       }),
     ]);
-  });
-
-  it("an observer compare that throws during a plain step's commit breaks nothing: the state is set, the dispatch is OK, the entry logs the throw as that observer's result, and console.error reports it", async () => {
-    const light = defineLight();
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const entries: StateFlowLogEntry[] = [];
-    const target = { light: { n: 0 } };
-    applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-    const thrown = new Error("compare boom");
-    using _observer = observe(
-      target,
-      [light.on],
-      function seen() {},
-      () => {
-        throw thrown;
-      },
-    );
-
-    const r = dispatch(target, toggle());
-
-    expect(r.kind).toBe(ResultKind.OK);
-    expect(String(target.light)).toBe("light.on(n=1)");
-    expect(error).toHaveBeenCalledWith("[SF/Object] the compare of observer seen on light.on threw:", thrown);
-    await flush();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].finalResult).toBe("OK");
-    expect(entries[0].observers).toEqual([
-      { stateName: "light", observerName: "seen", needObserve: false, error: "Error: compare boom" },
-    ]);
-    // The console handler prints the throw as the observer's result.
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    for (const quiet of ["groupCollapsed", "groupEnd", "debug"] as const) {
-      vi.spyOn(console, quiet).mockImplementation(() => {});
-    }
-    setConsoleLogSilenced(false);
-    try {
-      consoleLogHandler(entries[0]);
-    } finally {
-      setConsoleLogSilenced(null);
-    }
-    expect(log).toHaveBeenCalledWith("\tobserved by seen() => threw Error: compare boom");
-  });
-
-  it("an observer whose compare declines leaves no record in the step's entry", async () => {
-    const light = defineLight();
-    const entries: StateFlowLogEntry[] = [];
-    const target = { light: { n: 0 } };
-    applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
-    using _observer = observe(
-      target,
-      [light.on],
-      function seen() {},
-      () => false,
-    );
-
-    dispatch(target, toggle());
-
-    expect(String(target.light)).toBe("light.on(n=1)");
-    await flush();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].observers).toEqual([]);
   });
 
   it("a string form that throws while a plain step is logged leaves the dispatch: nothing commits, and the step's entry records the Error", async () => {
@@ -248,7 +193,7 @@ describe("dispatch guards", () => {
         return `n=${s.n}`;
       })
       .build();
-    defineFlow(light.off, { toggle: (s) => light.on({ n: s.n + 1 }) });
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
     const entries: StateFlowLogEntry[] = [];
     const target = { light: { n: 12 } };
     applyFlow(target, [light], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
@@ -262,9 +207,8 @@ describe("dispatch guards", () => {
   });
 
   it("the holder's send during a pending transition returns a pending result and is reduced after the end, in order", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
 
@@ -289,8 +233,7 @@ describe("dispatch guards", () => {
   });
 
   it("a bare dispatch during a pending transition throws, naming lock() and abort", () => {
-    const job = defineJob();
-    const target = makeJob(job);
+    const target = makeJob(defineJob());
     expect(dispatch(target, start()).kind).toBe(ResultKind.InTransition);
 
     expect(() => dispatch(target, poke())).toThrow(
@@ -299,9 +242,8 @@ describe("dispatch guards", () => {
   });
 
   it("{ mute: true } writes no entry and { mute: false } writes one", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
 
     dispatch(target, poke(), { mute: true });
     await flush();
@@ -320,8 +262,61 @@ describe("dispatch guards", () => {
     expect(String(target.job)).toBe("job.idle(n=3)");
   });
 
+  it('{ mute: "ignored" } writes no entry for an Ignored result and the usual entries for any other', async () => {
+    const entries: StateFlowLogEntry[] = [];
+    const target = makeJob(defineJob(), entries);
+    // A lamp whose rows refuse: toggle by a Rejected, breakIt by a throw.
+    const lamp = defineState<{ n: number }>()
+      .name("lamp")
+      .signals({ toggle, breakIt })
+      .variant("off", { initial: true })
+      .build();
+    defineFlow(lamp.off, {
+      signals: {
+        toggle: () => StateResult.rejected("stuck"),
+        breakIt: () => {
+          throw new Error("burnt");
+        },
+      },
+    });
+    const stuck = { lamp: { n: 0 } };
+    applyFlow(stuck, [lamp], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+
+    // idle has no row for bump.
+    expect(dispatch(target, bump(), { mute: "ignored" }).kind).toBe(ResultKind.Ignored);
+    {
+      await using send = await lock(target);
+      send(bump(), { mute: "ignored" });
+    }
+    dispatch(target, poke(), { mute: "ignored" });
+    dispatch(stuck, toggle(), { mute: "ignored" });
+    dispatch(stuck, breakIt(), { mute: "ignored" });
+    dispatch(target, start(), { mute: "ignored" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(entries.map((e) => `${e.signal} ${e.finalResult}`)).toEqual([
+      "poke{} OK",
+      "toggle{} Rejected: stuck",
+      "breakIt{} Error: burnt",
+      "start{} InTransition",
+      "start{} OK",
+    ]);
+  });
+
   it("disposeFlow from a handler inside the target's own step throws StateFlowError; the handler's result in the log entry carries it, the other handlers of its phase still run, and the dispatch is refused", async () => {
-    const light = defineLight();
+    // A light whose entry into on runs two enter handlers, disposer and then later.
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        disposer: { on: "enter", args: () => ({}), outcomes: { disposed: ok() } },
+        later: { on: "enter", args: () => ({}), outcomes: { ran: ok() } },
+      },
+    });
     const entries: StateFlowLogEntry[] = [];
     let laterRan = false;
     const target = { light: { n: 0 } };
@@ -329,13 +324,13 @@ describe("dispatch guards", () => {
       target,
       [light],
       (sm) => {
-        sm.addEnterHandler(light.on, function disposer() {
+        sm.implement(lightOn.disposer, (_args, { answer }) => {
           disposeFlow(target);
-          return HandlerResult.ok();
+          return answer.disposed();
         });
-        sm.addEnterHandler(light.on, function later() {
+        sm.implement(lightOn.later, (_args, { answer }) => {
           laterRan = true;
-          return HandlerResult.ok();
+          return answer.ran();
         });
       },
       { logHandlers: [(entry) => entries.push(entry)] },
@@ -352,11 +347,11 @@ describe("dispatch guards", () => {
     await flush();
     expect(entries[0].handlerResults).toEqual([
       expect.objectContaining({
-        handlerName: "disposer",
+        handlerName: "light.on.disposer",
         result:
           "StateFlowError: Cannot dispose Object from inside its own dispatch [SF043] Dispose after the dispatch returns.",
       }),
-      expect.objectContaining({ handlerName: "later", result: "OK" }),
+      expect.objectContaining({ handlerName: "light.on.later", result: "OK: ran" }),
     ]);
   });
 
@@ -364,7 +359,7 @@ describe("dispatch guards", () => {
     const cases: Array<[(target: object) => void, string]> = [
       [
         (target) => dispatch(target, poke()),
-        "Cannot dispatch to Object from inside its own dispatch [SF016] Return a named result from the handler, or send after the dispatch returns.",
+        "Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.",
       ],
       [
         (target) => disposeFlow(target),
@@ -372,12 +367,12 @@ describe("dispatch guards", () => {
       ],
     ];
     for (const [act, message] of cases) {
-      const job = defineJob();
+      const { job, jobDone } = defineJob();
       const target = { job: { n: 0 } };
       applyFlow(target, [job], (sm) =>
-        sm.addTransitionHandler(job.done, () => {
+        sm.implement(jobDone.work, (_args, { answer }) => {
           act(target);
-          return Promise.resolve(HandlerResult.ok());
+          return Promise.resolve(answer.worked());
         }),
       );
 
@@ -388,10 +383,37 @@ describe("dispatch guards", () => {
     }
   });
 
+  it("the lock holder's send from a transition handler's synchronous part throws, though the transition is pending, and queues nothing", async () => {
+    const { job, jobDone } = defineJob();
+    const target = { job: { n: 0 } };
+    let send: DispatchFn | undefined;
+    const thrown: string[] = [];
+    applyFlow(target, [job], (sm) =>
+      sm.implement(jobDone.work, (_args, { answer }) => {
+        try {
+          send?.(poke());
+        } catch (err) {
+          thrown.push(String(err));
+          throw err;
+        }
+        return Promise.resolve(answer.worked());
+      }),
+    );
+    send = await lock(target);
+
+    const outcome = await send(start()).done();
+
+    const message =
+      "StateFlowError: Cannot dispatch to Object from inside its own dispatch [SF016] Answer an outcome from the handler, or send after the dispatch returns.";
+    expect(thrown).toEqual([message]);
+    expect(String(outcome)).toBe(message);
+    expect(String(target.job)).toBe("job.failed(n=0)");
+    await send[Symbol.asyncDispose]();
+  });
+
   it("a queued send that declares a transition stops the drain: the sends queued after it are reduced after that cycle's end, in order", async () => {
-    const job = defineJob();
     const entries: StateFlowLogEntry[] = [];
-    const target = makeJob(job, entries);
+    const target = makeJob(defineJob(), entries);
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
     const restarted = holder(restart());
@@ -437,13 +459,18 @@ describe("dispatch guards", () => {
         return `n=${s.n}`;
       })
       .build();
-    defineFlow(job.idle, { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) });
-    defineFlow(job.done, { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) });
+    defineFlow(job.idle, {
+      signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
+    });
+    const jobDone = defineFlow(job.done, {
+      signals: { bump: (s) => ({ n: s.n + 1 }), breakIt: () => job.broken({ n: 13 }) },
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     const target = { job: { n: 0 } };
     applyFlow(target, [job], (sm) =>
-      sm.addTransitionHandler(job.done, async () => {
+      sm.implement(jobDone.work, async (_args, { answer }) => {
         await sleep(100);
-        return HandlerResult.ok();
+        return answer.worked();
       }),
     );
     const holder = await lock(target);
@@ -462,8 +489,7 @@ describe("dispatch guards", () => {
   });
 
   it("a queued send whose transition ends synchronously: the sends queued after it are reduced next, and all settle in queue order", async () => {
-    const job = defineJob();
-    const target = makeJob(job);
+    const target = makeJob(defineJob());
     const holder = await lock(target);
     expect(holder(start()).kind).toBe(ResultKind.InTransition);
     const quickly = holder(quick());

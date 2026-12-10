@@ -1,5 +1,12 @@
-import { FrozenMap, FrozenSet, isItems } from "./collections";
-import { isState } from "./state";
+/**
+ * Sealing an instance's props: their data is frozen and the nested states they hold are checked, before the instance
+ * is made (makeInstance in state.ts).
+ *
+ * Its words, defined at the top of index.ts: an instance, a nested state. Items is in collections.ts, Box in box.ts.
+ */
+import { definitionOf, FrozenMap, FrozenSet, type Items, isItems } from "./collections";
+import { isState, type StateInstance, type StateVariant } from "./state";
+import { DEF, HOLDS, VARIANT } from "./symbols";
 import { isImmutableValueLike, isPlainObject, StateFlowError } from "./utils";
 
 /** Refuses a live value found in a prop's data: a raw Set or Map, or an unfrozen instance of any other class. */
@@ -26,8 +33,8 @@ function refuseNestedState(key: string, value: object): never {
 }
 
 /**
- * The walk over data a caller froze: it only looks for nested states, freezing and judging nothing, because frozen
- * data is trusted as immutable. It goes into arrays, plain objects, FrozenMap keys and values and FrozenSet
+ * The walk over data a caller froze already: it only refuses nested states, and freezes and judges nothing, since
+ * frozen data is trusted as immutable. It goes into arrays, plain objects, FrozenMap keys and values, and FrozenSet
  * elements; never into a Box, whose content is a live resource, nor into any other frozen object.
  */
 function checkFrozenValue(key: string, v: unknown, seen: WeakSet<object>): void {
@@ -54,13 +61,15 @@ function checkFrozenValue(key: string, v: unknown, seen: WeakSet<object>): void 
   }
 }
 
+/** The freezing walk over a prop's data: freezes it deep, and refuses a live value (SF078) and a nested state inside it
+ * (SF079). */
 function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
   if (v === null || typeof v !== "object") {
     return; // primitive
   }
-  // A value that is ALREADY frozen — a Box (frozen in its own constructor), a FrozenSet/FrozenMap (ditto), a
-  // state instance or an Items, or a shared frozen default reused by-reference across many state constructions —
-  // is trusted as immutable: no freeze and no refusal, only the walk that refuses a nested state inside it.
+  // A value that is frozen already is trusted as immutable: a Box or a FrozenSet or FrozenMap, each frozen by its
+  // constructor, a state instance, an Items, or a frozen default that many instances share. It is neither frozen nor
+  // refused. Only the walk that refuses a nested state inside it runs.
   if (Object.isFrozen(v)) {
     checkFrozenValue(key, v, seen);
     return;
@@ -68,10 +77,9 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
   if (seen.has(v)) {
     return; // cycle guard
   }
-  // Plain objects/arrays are the overwhelmingly common case for state props, so they are checked
-  // FIRST (Array.isArray before the pricier isPlainObject, which walks the prototype chain):
-  // `isImmutableValueLike` below costs prototype look-ups that would otherwise run on every one of
-  // them for nothing (the "large nested POD" case of state.bench.ts measures it).
+  // A fast path: plain objects and arrays are most of a state's data, so they are checked first, Array.isArray before
+  // the dearer isPlainObject, which walks the prototype chain. It skips the prototype look-ups of isImmutableValueLike
+  // below (the "large nested POD" case of state.bench.ts measures it).
   if (Array.isArray(v) || isPlainObject(v)) {
     seen.add(v);
     for (const k of Object.keys(v)) {
@@ -81,27 +89,54 @@ function freezeValue(key: string, v: unknown, seen: WeakSet<object>): void {
     return;
   }
   if (isImmutableValueLike(v)) {
-    Object.freeze(v); // Error/RegExp/URL/Event — not already frozen, ruled out above
+    Object.freeze(v); // an Error, a RegExp, a URL or an event, not frozen yet
     return;
   }
   refuseLiveInstance(key, v);
 }
 
 /**
- * Seals a freshly-parsed state instance's own enumerable prop VALUES. Called from `factory()`
- * AFTER the parser and BEFORE the top-level `Object.freeze(inst)`. Does NOT freeze `inst` itself.
- * A prop that holds a state instance or an Items directly holds nested states, built and sealed
- * already; anywhere deeper in a prop's data, frozen or not, one is refused.
- * INVARIANT (enforced by discipline, documented here): anything entering a flat prop must be
- * transitively OWNED by the state — the owning reducer must clone a by-reference caller object
- * (structuredClone / parse-through-schema) before it enters props, or this freeze will lock the
- * caller's live object.
+ * Throws SF102 when `value`, the prop `prop` of an instance of `variant`, is a nested state or an Items whose
+ * definition the definition's `.holds()` does not declare there:
+ * - in a prop `.holds()` leaves out;
+ * - of a definition that is none of those it names there;
+ * - anywhere, when the definition declares nothing it holds.
+ * An Items is checked by its definition, not item by item, since with() takes only instances of that definition.
  */
-export function sealProps(inst: object): void {
+function checkHeld(variant: StateVariant, prop: string, value: StateInstance | Items<unknown, unknown>): void {
+  const held = isState(value) ? value[VARIANT][DEF] : definitionOf(value);
+  // Called here, when an instance is built, not when `.holds()` is: it may name a definition built after this one.
+  const declared = variant[DEF][HOLDS][prop]?.() ?? [];
+  if (!declared.includes(held)) {
+    throw new StateFlowError(
+      "SF102",
+      `${String(variant)}: ${prop} holds ${String(held)}; ` +
+        `${String(variant[DEF])} declares ${declared.length === 0 ? "none" : declared.join(", ")} there`,
+    );
+  }
+}
+
+/**
+ * Seals the props `inst` that `variant`'s parser returned. makeInstance in state.ts calls it after the parser, and
+ * freezes `inst` itself afterwards. For each own enumerable prop, read by its value (a getter the parser defines is
+ * called once):
+ * - a state instance or an Items held directly in a data property is a nested state, built and frozen already: it is
+ *   checked against what `variant` declares it holds (see checkHeld). One a getter returns is not checked;
+ * - any other data is frozen in place, deep except under a value that is frozen already (see freezeValue). A nested
+ *   state deeper in it is refused.
+ */
+export function sealProps(variant: StateVariant, inst: object): void {
   const seen = new WeakSet<object>();
   for (const key of Object.keys(inst)) {
-    const value = (inst as Record<string, unknown>)[key];
-    if (!isState(value) && !isItems(value)) {
+    const value: unknown = (inst as Record<string, unknown>)[key];
+    if (isState(value) || isItems(value)) {
+      // A getter's value is data the instance hands out, frozen and checked as data, but no place in the tree: the
+      // tree reads a position from a data property only (heldIn in tree.ts). So a nested state a getter returns holds
+      // no node and is not checked against `.holds()`.
+      if (Object.getOwnPropertyDescriptor(inst, key)?.get === undefined) {
+        checkHeld(variant, key, value);
+      }
+    } else {
       freezeValue(key, value, seen);
     }
   }

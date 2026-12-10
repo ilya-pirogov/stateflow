@@ -3,22 +3,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import {
-  defineState,
-  type EnterHandler,
-  type HandlerMocks,
-  type HandlerResult,
-  type InstanceOf,
-  type Result,
-  type StateHandler,
-  StateResult,
-  type TransitionHandler,
-  type UpdateHandler,
-} from "..";
+import { defineState, type InstanceOf, StateResult } from "..";
 import { type DEF, IS_ASYNC, type VARIANT } from "../symbols";
 
 /**
- * Typing. A claim that something does not compile is pinned by a compile fixture: `fixtures/typing.ts`
+ * Typing. A claim that something does not compile is pinned by a compile fixture under `fixtures/`: it
  * marks each line that must fail with a trailing `// EXPECT ERROR`, and the fixture compiled through the
  * TypeScript compiler API with the repository's compiler options must report diagnostics on exactly those lines.
  * tsconfig.json leaves the fixtures directory out, so typecheck does not fail on them. Relations that hold are
@@ -45,7 +34,7 @@ describe("typing", () => {
     return { diagnosed, marked };
   }
 
-  it("the fixture fails to compile exactly on its marked lines", () => {
+  it("the fixture fails to compile exactly on its marked lines: typing.ts", () => {
     const { diagnosed, marked } = compile(join(repo, "src/.tests/fixtures/typing.ts"));
 
     // The messages of unmarked lines show in the failure, so a wrong typing is readable from it.
@@ -59,7 +48,7 @@ describe("typing", () => {
     const driver = defineState<{ url: string; manifest: string | null }>()
       .name("driver")
       .variant("idle", { initial: true })
-      .variant("active", { async: true, results: { loaded: (data) => data as { manifest: string } } })
+      .variant("active", { async: true })
       .build();
 
     it("a variant declared with { async: true } carries true as its mark in its type, every other variant false", () => {
@@ -67,42 +56,11 @@ describe("typing", () => {
       expectTypeOf(driver.idle[IS_ASYNC]).toEqualTypeOf<false>();
     });
 
-    it("a variant's result factory takes the parser's return type and returns a HandlerResult of that variant", () => {
-      expectTypeOf(driver.active.results.loaded).parameter(0).toEqualTypeOf<{ manifest: string }>();
-      expectTypeOf(driver.active.results.loaded).returns.toEqualTypeOf<HandlerResult<"driver.active">>();
-    });
-
-    it("the four plain results fit every handler; a named result fits its variant's enter and update handlers, not its exit handlers", () => {
-      expectTypeOf<HandlerResult>().toMatchTypeOf<HandlerResult<"driver.active">>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<ReturnType<StateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<ReturnType<UpdateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().toMatchTypeOf<ReturnType<EnterHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().toMatchTypeOf<ReturnType<UpdateHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerResult<"driver.active">>().not.toMatchTypeOf<HandlerResult<"driver.idle">>();
-      expectTypeOf<HandlerResult<"driver.active">>().not.toMatchTypeOf<
-        ReturnType<StateHandler<typeof driver.active>>
-      >();
-    });
-
-    it("StateResult and HandlerResult are both Results and neither is the other", () => {
-      expectTypeOf<StateResult>().toMatchTypeOf<Result>();
-      expectTypeOf<HandlerResult>().toMatchTypeOf<Result>();
-      expectTypeOf<StateResult>().not.toMatchTypeOf<HandlerResult>();
-      expectTypeOf<HandlerResult>().not.toMatchTypeOf<StateResult>();
-    });
-
     it("ok takes an instance and a failed instance of the same type", () => {
       type Driver = ReturnType<typeof driver.idle>;
       type Failed = Parameters<typeof StateResult.ok<Driver>>[1];
       expectTypeOf<Driver>().toMatchTypeOf<Failed>();
       expectTypeOf(StateResult.ok<Driver>).returns.toEqualTypeOf<StateResult>();
-    });
-
-    it("handlers get the instance type of their variant", () => {
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>[0]>().toEqualTypeOf<
-        ReturnType<typeof driver.active>
-      >();
-      expectTypeOf<ReturnType<typeof driver.active>>().toMatchTypeOf<InstanceOf<typeof driver>>();
     });
 
     it("a definition's call and its variants' calls return one instance type", () => {
@@ -114,23 +72,6 @@ describe("typing", () => {
       expectTypeOf<
         InstanceOf<typeof driver>[typeof VARIANT][typeof DEF][typeof Symbol.toStringTag]
       >().toEqualTypeOf<"driver">();
-    });
-
-    it("an enter, update or transition handler takes five arguments, the last an AbortSignal, an exit handler four; a transition handler returns a promise of its variant's results", () => {
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<EnterHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<Parameters<UpdateHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<UpdateHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<Parameters<StateHandler<typeof driver.active>>["length"]>().toEqualTypeOf<4>();
-      expectTypeOf<Parameters<TransitionHandler<typeof driver.active>>["length"]>().toEqualTypeOf<5>();
-      expectTypeOf<Parameters<TransitionHandler<typeof driver.active>>[4]>().toEqualTypeOf<AbortSignal>();
-      expectTypeOf<ReturnType<TransitionHandler<typeof driver.active>>>().toEqualTypeOf<
-        Promise<HandlerResult<"driver.active">>
-      >();
-      expectTypeOf<Promise<HandlerResult>>().toMatchTypeOf<ReturnType<TransitionHandler<typeof driver.active>>>();
-      expectTypeOf<HandlerMocks<typeof driver.active>["transition"]>().toEqualTypeOf<
-        TransitionHandler<typeof driver.active> | undefined
-      >();
     });
   });
 });

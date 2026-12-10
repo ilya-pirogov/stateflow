@@ -4,11 +4,11 @@
  * What the rules cannot see:
  * - An engine function is seen only when called by its own bare name, so an import under another name and a namespace
  *   call (`sf.dispatch(...)`) are not seen.
- * - Another library's function of an engine function's name (a two-argument `dispatch`, a `lock`, a `defineFlow`, a
- *   method named like a handler adder) is checked as the engine's.
+ * - Another library's function of an engine function's name (a two-argument `dispatch`, a `lock`, a `defineFlow`) is
+ *   checked as the engine's.
  * - A local function named `lock` or `dispatch` is checked as the engine's.
- * - unnamed-handler judges only a function written in the call, so a handler passed through a variable is not seen.
- * - clock-in-reducer reads only defineFlow's arguments, so a reducer kept in a const and named there is not seen.
+ * - clock-in-reducer reads only defineFlow's arguments, so a row or an arguments builder kept in a const and named
+ *   there is not seen.
  * - catch-around-lock does not see a lock inside a function the try only calls, since whether its refusal reaches the
  *   catch is data flow; nor a catch on the lock's own promise chain (`lock(t).then(...).catch(...)`).
  * - bare-dispatch cannot tell a synchronous teardown from other code, so it reports a teardown's dispatch, which the
@@ -16,15 +16,9 @@
  * - import-in-state-file knows a relative import's file only when it is given, by its path with the extension cut, so
  *   it passes one of a file not given or named as a folder (`./track` for track/index.ts); it reports a path alias
  *   (`@/signals`) and a package of the workspace as any package. It passes any value of a file that calls defineState,
- *   defineFlow or defineSignal, so a state file reaches the world through such a file that also exports a device. It
- *   sees a state file only by a bare call (the first limit), and no dynamic import(), require, `import x = require()`
- *   or re-export (`export ... from`).
- *
- * Candidates tried and not shipped, as syntax cannot tell them from correct code:
- * - A send's outcome read before its `done()`: a queued send and a send that declares a transition both answer
- *   InTransition at once, and expect() asserts nothing on those two, so whether a read comes too early is data flow.
- * - A clock read anywhere in a file that calls defineFlow: such a file holds code that is no reducer, such as a spec's
- *   helper that stamps a log entry with Date.now(), so clock-in-reducer reads only defineFlow's arguments.
+ *   defineFlow, defineSignal or defineFact, so a state file reaches the world through such a file that also exports a
+ *   device. It sees a state file only by a bare call (the first limit), and no dynamic import(), require,
+ *   `import x = require()` or re-export (`export ... from`).
  */
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
@@ -63,30 +57,9 @@ function calls(node: ts.Node, ...names: string[]): boolean {
 }
 
 // Each rule is asked about every node of a file, with the paths of the files given that call none of defineState,
-// defineFlow and defineSignal (their extension cut, as an import names them); a node it matches is a finding at that
-// node's first line.
+// defineFlow, defineSignal and defineFact (their extension cut, as an import names them); a node it matches is a
+// finding at that node's first line.
 const rules = [
-  {
-    name: "unnamed-handler",
-    fix: "Register a named function (a declaration, a named function expression or a const holding it), so the log names the handler.",
-    // The engine names a handler by its function's name (utils.ts buildName); an arrow or anonymous function has
-    // none, in parentheses or under a cast too. An adder is matched by its name, called as a method or destructured,
-    // so another API's method of that name (a router's addEnterHandler) is reported too: only types tell them apart.
-    matches: (node: ts.Node) => {
-      if (!ts.isCallExpression(node) || node.arguments[1] === undefined) {
-        return false;
-      }
-      let handler = node.arguments[1];
-      while (ts.isParenthesizedExpression(handler) || ts.isAsExpression(handler) || ts.isSatisfiesExpression(handler)) {
-        handler = handler.expression;
-      }
-      return (
-        /(^|\.)add(Enter|Exit|Update|Transition|Commit)Handler$/.test(node.expression.getText()) &&
-        (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) &&
-        handler.name === undefined
-      );
-    },
-  },
   {
     name: "catch-around-lock",
     fix: "Take the lock outside any try with a catch: a refused lock or send is the caller's error, and await using releases the lock.",
@@ -148,10 +121,10 @@ const rules = [
   },
   {
     name: "clock-in-reducer",
-    fix: "Read the time where the signal is sent and pass it in the payload: a reducer that reads the clock is not pure.",
+    fix: "Read the time where the signal is sent and pass it in the payload: a row or an arguments builder that reads the clock is not pure, and arguments that change at every step run an update or a background handler again each time.",
     // Date.now(), performance.now() or a new Date with no argument, any object's Date or performance too (globalThis,
-    // window, self), inside a defineFlow call's arguments, where reducers are written in place; a reducer kept in a
-    // const and named there is not seen.
+    // window, self), inside a defineFlow call's arguments, where rows and handlers' arguments builders are written in
+    // place; one kept in a const and named there is not seen.
     matches: (node: ts.Node) =>
       ((ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
@@ -162,8 +135,8 @@ const rules = [
   },
   {
     name: "import-in-state-file",
-    fix: "A state file, one that calls defineState or defineFlow, imports values only from @state-flow/core and, by a relative path, from a file that calls defineState, defineFlow or defineSignal or one not among those checked; anything else only as types, with `import type`, so no reducer can reach the world through an import.",
-    // A file of signals and handlers holds no reducer, so it is not checked and a state file may import its signals.
+    fix: "A state file, one that calls defineState or defineFlow, imports values only from @state-flow/core and, by a relative path, from a file that calls defineState, defineFlow, defineSignal or defineFact or one not among those checked; anything else only as types, with `import type`, so no row can reach the world through an import.",
+    // A file of signals and handlers holds no row, so it is not checked and a state file may import its signals.
     // Only `import type` counts as types: `import { type A } from "x"` still loads "x" under verbatimModuleSyntax, and
     // biome's useImportType rewrites an all-type import as `import type`. Every import has a string literal for its
     // module; the check only narrows the type.
@@ -192,7 +165,7 @@ export function checkSources(files: Array<[file: string, text: string]>): Findin
     ([file, text]) => [file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)] as const,
   );
   const noDefinitionFiles = sources
-    .filter(([, source]) => !calls(source, "defineState", "defineFlow", "defineSignal"))
+    .filter(([, source]) => !calls(source, "defineState", "defineFlow", "defineSignal", "defineFact"))
     .map(([, source]) => resolve(source.fileName).replace(/\.[cm]?[jt]sx?$/, ""));
   const findings: Finding[] = [];
   // The file being visited, so that a node's file is not looked up through its parents.

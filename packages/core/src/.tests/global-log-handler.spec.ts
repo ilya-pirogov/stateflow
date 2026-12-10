@@ -21,10 +21,10 @@ describe("addGlobalLogHandler — global log-handler hook", () => {
     .build();
 
   defineFlow(s.idle, {
-    go: (state) => s.active({ n: state.n + 1 }),
+    signals: { go: (state) => s.active({ n: state.n + 1 }) },
   });
   defineFlow(s.active, {
-    go: (state) => ({ n: state.n + 1 }),
+    signals: { go: (state) => ({ n: state.n + 1 }) },
   });
 
   // StateFlow emits entries asynchronously (collector.finish().then(emit)).

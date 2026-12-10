@@ -25,13 +25,15 @@ describe("ctx.read and isIn", () => {
     .variant("fired")
     .build();
 
-  defineFlow(safety.on, { arm: (s) => safety.off({ ...s, armedBy: "arm" }) });
+  defineFlow(safety.on, { signals: { arm: (s) => safety.off({ ...s, armedBy: "arm" }) } });
   defineFlow(safety.off, {});
   defineFlow(trigger.idle, {
-    // The sibling by name: its variant decides, and its props are typed.
-    fire: (s, _, ctx) => {
-      const guard = ctx.read("safety");
-      return isIn(guard, "off") && guard.armedBy === "arm" ? trigger.fired({ shots: s.shots + 1 }) : s;
+    signals: {
+      // The sibling by name: its variant decides, and its props are typed.
+      fire: (s, _, ctx) => {
+        const guard = ctx.read("safety");
+        return isIn(guard, "off") && guard.armedBy === "arm" ? trigger.fired({ shots: s.shots + 1 }) : s;
+      },
     },
   });
   defineFlow(trigger.fired, {});
@@ -49,13 +51,24 @@ describe("ctx.read and isIn", () => {
     expect(gun.trigger.shots).toBe(1);
   });
 
+  it("isIn answers false for undefined, as a node that holds no instance is in no variant, and where it answers true the instance is defined, also inside another isIn", () => {
+    const instances = [safety.off({ armedBy: "arm" }), undefined];
+    expect(instances.map((instance) => (isIn(instance, "off") ? instance.armedBy : null))).toEqual(["arm", null]);
+    const nested = instances.map((instance) =>
+      isIn(instance, "on", "off") ? (isIn(instance, "on") ? "on" : instance.armedBy) : null,
+    );
+    expect(nested).toEqual(["arm", null]);
+  });
+
   it("a name the flow has no state of is the reducer's Error", () => {
     const bump = defineSignal("bump");
     const lone = defineState<{ n: number }>().name("lone").signals({ bump }).variant("only", { initial: true }).build();
     defineFlow(lone.only, {
-      bump: (s, _, ctx) => {
-        ctx.read("missing");
-        return s;
+      signals: {
+        bump: (s, _, ctx) => {
+          ctx.read("missing");
+          return s;
+        },
       },
     });
     const app = { lone: { n: 0 } };

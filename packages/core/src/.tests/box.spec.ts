@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyFlow, defineFlow, defineSignal, defineState, lock, observe, serializeDebug } from "..";
+import { applyFlow, defineFlow, defineSignal, defineState, listen, lock, serializeDebug } from "..";
 import { Box, isBox } from "../box";
 import { VARIANT } from "../symbols";
 
@@ -46,33 +46,39 @@ describe("Box", () => {
     expect(isBox(null)).toBe(false);
   });
 
-  it("deref throws inside a reducer, works in effects and observers", async () => {
+  it("deref throws inside a reducer, works in effects and in an event's listener", async () => {
     const bump = defineSignal("bump");
     const st = defineState<{ box: Box<MediaStream> }>()
       .name("hasbox")
       .signals({ bump })
       .variant("idle", { initial: true })
+      .events({ bumped: (_before, after) => after?.box })
       .build();
     let reducerThrew = false;
     let effectSaw: MediaStream | null = null;
     defineFlow(st.idle, {
-      bump: (state) => {
-        try {
-          state.box.deref(); // illegal in a reducer
-        } catch {
-          reducerThrew = true;
-        }
-        return st.idle(state);
+      signals: {
+        bump: (state) => {
+          try {
+            state.box.deref(); // illegal in a reducer
+          } catch {
+            reducerThrew = true;
+          }
+          return st.idle(state);
+        },
       },
     });
     const s = new MediaStream();
     const target = { hasbox: st.idle({ box: Box.of(s) }) };
     applyFlow(target, [st], () => {});
-    using _o = observe(target, [st.idle], (state) => {
-      effectSaw = state.box.deref(); // legal in an observer
+    using _l = listen(target, st.events.bumped, (box) => {
+      effectSaw = box.deref(); // legal in a listener
     });
-    await using send = await lock(target);
-    await send(bump()).done();
+    {
+      await using send = await lock(target);
+      await send(bump()).done();
+    }
+    // The lock's release decides the event, and its payload reaches the listener on a later timer turn.
     await new Promise((resolve) => setTimeout(resolve, 1));
     expect(reducerThrew).toBe(true);
     expect(effectSaw).toBe(s);

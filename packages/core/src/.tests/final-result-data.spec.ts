@@ -6,7 +6,8 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
+  type HandlerRef,
+  ok,
   type StateFlowLogEntry,
   type StateManager,
   StateResult,
@@ -22,6 +23,8 @@ describe("finalResultData", () => {
   const warm = defineSignal("warm");
   const bump = defineSignal("bump");
 
+  /** A lamp whose on declares the enter handlers first, second and third, and whose lit declares the transition
+   * handler glow. */
   const lamp = defineState<{ n: number }>()
     .name("lamp")
     .signals({ toggle, refuse, warm, bump })
@@ -31,16 +34,61 @@ describe("finalResultData", () => {
     .variant("lit", { async: true })
     .build();
   defineFlow(lamp.off, {
-    toggle: (s) => lamp.on({ n: s.n + 1 }),
-    refuse: () => StateResult.rejected("not now"),
-    warm: (s) => StateResult.transition(lamp.lit(s), lamp.warming(s), lamp.off(s)),
+    signals: {
+      toggle: (s) => lamp.on({ n: s.n + 1 }),
+      refuse: () => StateResult.rejected("not now"),
+      warm: (s) => StateResult.transition(lamp.lit(s), lamp.warming(s), lamp.off(s)),
+    },
+  });
+  const lampOn = defineFlow(lamp.on, {
+    handlers: {
+      first: { on: "enter", args: () => ({}), outcomes: { firstDone: ok() } },
+      second: { on: "enter", args: () => ({}), outcomes: { secondDone: ok() } },
+      third: { on: "enter", args: () => ({}), outcomes: { thirdDone: ok() } },
+    },
+  });
+  const lampLit = defineFlow(lamp.lit, {
+    handlers: { glow: { on: "transition", args: () => ({}), outcomes: { glowing: ok() } } },
   });
 
-  /** The entry of `signal` dispatched once to a fresh lamp whose handlers `init` registers. */
+  /**
+   * A setup that runs `setup`, then `defaults`, through a copy of `sm` (a plain object of functions) whose implement
+   * registers a handler only the first time it is given one, so each default stands in for a handler `setup` left
+   * unregistered. The target's first send needs every declared handler, and a second implement of one handler throws.
+   */
+  function withDefaults(
+    setup: (sm: StateManager) => void,
+    defaults: (sm: StateManager) => void,
+  ): (sm: StateManager) => void {
+    return (sm) => {
+      const registered = new Set<HandlerRef>();
+      const once = {
+        ...sm,
+        implement: (handler: HandlerRef, implementation: never) => {
+          if (!registered.has(handler)) {
+            registered.add(handler);
+            sm.implement(handler, implementation);
+          }
+        },
+      } as StateManager;
+      setup(once);
+      defaults(once);
+    };
+  }
+
+  /** Every handler of the lamp answering ok at once. */
+  function lampDefaults(sm: StateManager): void {
+    sm.implement(lampOn.first, (_args, { answer }) => answer.firstDone());
+    sm.implement(lampOn.second, (_args, { answer }) => answer.secondDone());
+    sm.implement(lampOn.third, (_args, { answer }) => answer.thirdDone());
+    sm.implement(lampLit.glow, async (_args, { answer }) => answer.glowing());
+  }
+
+  /** The entry of `signal` dispatched once to a fresh lamp whose handlers `init` registers, the rest answering ok. */
   async function entryOf(signal: ReturnType<typeof toggle>, init: (sm: StateManager) => void = () => {}) {
     const entries: StateFlowLogEntry[] = [];
     const target = { lamp: { n: 0 } };
-    applyFlow(target, [lamp], init, { logHandlers: [(entry) => entries.push(entry)] });
+    applyFlow(target, [lamp], withDefaults(init, lampDefaults), { logHandlers: [(entry) => entries.push(entry)] });
     await dispatch(target, signal).done();
     await new Promise((resolve) => setTimeout(resolve, 0));
     return entries[0];
@@ -65,7 +113,7 @@ describe("finalResultData", () => {
     [
       "InTransition",
       warm(),
-      (sm: StateManager) => sm.addTransitionHandler(lamp.lit, async () => HandlerResult.ok()),
+      (sm: StateManager) => sm.implement(lampLit.glow, async (_args, { answer }) => answer.glowing()),
       "InTransition",
       { kind: "InTransition", message: null, code: null, errors: [] },
     ],
@@ -73,13 +121,13 @@ describe("finalResultData", () => {
       "Error",
       toggle(),
       (sm: StateManager) =>
-        sm.addEnterHandler(lamp.on, () => {
+        sm.implement(lampOn.first, () => {
           throw new TypeError("no bulb");
         }),
       "TypeError: no bulb",
       { kind: "Error", message: null, code: null, errors: [{ name: "TypeError", message: "no bulb" }] },
     ],
-  ] as const)("%s: the data gives the kind, the message and the errors; the text is as before", async (_kind, signal, init, text, data) => {
+  ] as const)("%s: the data gives the kind, the message and the errors; the text is the one the entry's message holds", async (_kind, signal, init, text, data) => {
     const entry = await entryOf(signal, init);
 
     expect(entry.finalResult).toBe(text);
@@ -90,9 +138,15 @@ describe("finalResultData", () => {
 
   it("merged Errors are one flat list of name and message, in merge order, though the merges nest", async () => {
     const entry = await entryOf(toggle(), (sm) => {
-      sm.addEnterHandler(lamp.on, () => HandlerResult.error(new TypeError("a")));
-      sm.addEnterHandler(lamp.on, () => HandlerResult.error(new RangeError("b")));
-      sm.addEnterHandler(lamp.on, () => HandlerResult.error(new Error("c")));
+      sm.implement(lampOn.first, () => {
+        throw new TypeError("a");
+      });
+      sm.implement(lampOn.second, () => {
+        throw new RangeError("b");
+      });
+      sm.implement(lampOn.third, () => {
+        throw new Error("c");
+      });
     });
 
     expect(entry.finalResult).toBe("AggregateError: a; b; c");
@@ -147,7 +201,7 @@ describe("finalResultData", () => {
     ["an Error whose message is undefined", withMessage(undefined), "Error", [{ name: "Error", message: "" }]],
   ])("%s a handler threw is one error of strings, read as the text reads it, and survives JSON", async (_what, thrown, text, errors) => {
     const entry = await entryOf(toggle(), (sm) =>
-      sm.addEnterHandler(lamp.on, () => {
+      sm.implement(lampOn.first, () => {
         throw thrown;
       }),
     );
@@ -157,7 +211,7 @@ describe("finalResultData", () => {
     expect(JSON.parse(JSON.stringify(entry.finalResultData))).toEqual(entry.finalResultData);
   });
 
-  it("an error whose name throws after the text read it still gives its entry, with the text as before", async () => {
+  it("an error whose name throws after the text read it still gives its entry, with its text and no data", async () => {
     // The text reads the name three times: when the throw becomes a result, in the handler's result, in the final
     // result. Any later read throws.
     let reads = 0;
@@ -175,10 +229,13 @@ describe("finalResultData", () => {
     applyFlow(
       target,
       [lamp],
-      (sm) =>
-        sm.addEnterHandler(lamp.on, () => {
-          throw new Sneaky("m");
-        }),
+      withDefaults(
+        (sm) =>
+          sm.implement(lampOn.first, () => {
+            throw new Sneaky("m");
+          }),
+        lampDefaults,
+      ),
       { logHandlers: [(entry) => entries.push(entry)] },
     );
 

@@ -6,21 +6,21 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  FAILURE,
   FrozenSet,
-  HandlerResult,
+  type Implementation,
   type Items,
   lock,
-  mockHandlers,
+  ok,
   ResultKind,
+  rejected,
+  replaceHandlers,
   StateResult,
-  type TransitionHandler,
 } from "@state-flow/core";
 import { expect, it } from "vitest";
 import * as examples from "../../../core/examples/examples";
-import { checkAbort, checkPurity, neverAnswers } from "..";
+import { checkAbort, checkPurity, dummies } from "..";
 
-const { driverState, producer, recordingWorld, transport } = examples;
+const { driverActive, producerActive, recordingWorld, transportOpen } = examples;
 const scenarios = [examples.runCounterExample, examples.runPlayerExample, examples.runSessionExample];
 // A note is opened, then written twice. Each reducer of `write` sits in a definition of its own; `open` is pure.
 const noteSignals = { open: defineSignal("open"), write: defineSignal<{ text: string; at: number }>("write") };
@@ -28,8 +28,8 @@ type NoteProps = { text: string; extra: unknown };
 function defineNote(write: (s: NoteProps, payload: { text: string; at: number }) => NoteProps) {
   const note = defineState<NoteProps>().name("note").signals(noteSignals).variant("closed", { initial: true });
   const built = note.variant("open").build();
-  defineFlow(built.closed, { open: (s) => built.open(s) });
-  defineFlow(built.open, { write });
+  defineFlow(built.closed, { signals: { open: (s) => built.open(s) } });
+  defineFlow(built.open, { signals: { write } });
   return built;
 }
 const now = () => Date.now();
@@ -69,54 +69,72 @@ it("names a reducer that reads the clock, a random number, a counter or a rememb
   }
   expect(await checkPurity(() => writeNote("pure"))).toBeNull();
 });
-// A loader's result reducer and its failed's FAILURE reducer read the clock; both run at the transition's end.
+// A loader's row of got and its failed's failure row read the clock; both run at the transition's end.
 const loadSignals = { go: defineSignal("go"), stop: defineSignal("stop"), mark: defineSignal<{ at: number }>("mark") };
 const loader = defineState<{ at: number }>()
   .name("loader")
   .signals(loadSignals)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("done", { async: true, results: { got: (data) => data as { v: number } } })
+  .variant("done", { async: true })
   .variant("failed")
   .build();
 defineFlow(loader.idle, {
-  go: (s) => StateResult.transition(loader.done(s), loader.loading(s), loader.failed(s)),
-  mark: (s, { at }) => ({ ...s, at }),
+  signals: {
+    go: (s) => StateResult.transition(loader.done(s), loader.loading(s), loader.failed(s)),
+    mark: (s, { at }) => ({ ...s, at }),
+  },
 });
-defineFlow(loader.loading, { stop: (s) => loader.idle(s) });
-defineFlow(loader.done, {}, { got: (s) => ({ ...s, at: now() }) });
-defineFlow(loader.failed, {}, { [FAILURE]: (s) => ({ ...s, at: now() }) });
-async function load(): Promise<void> {
+defineFlow(loader.loading, { signals: { stop: (s) => loader.idle(s) } });
+const loaderDone = defineFlow(loader.done, {
+  handlers: {
+    fetch: {
+      on: "transition",
+      args: () => ({}),
+      outcomes: { got: ok<{ v: number }>().row((s) => ({ ...s, at: now() })), refused: rejected() },
+    },
+  },
+});
+defineFlow(loader.failed, { failure: (s) => ({ ...s, at: now() }) });
+/** What answers the loader's fetch in a run: typed as an implementation of it. */
+type Fetch = Implementation<typeof loaderDone.fetch>;
+/**
+ * A new loader whose fetch `fetch` answers. It stands in for the handler (see replaceHandlers): checkPurity keeps a
+ * stand-in its target has, and would stand in for an implementation.
+ */
+function applyLoader(fetch: Fetch) {
   const target = { loader: { at: 0 } };
   applyFlow(target, [loader], () => {});
+  replaceHandlers(target, () => (args, tools) => fetch(args as Parameters<Fetch>[0], tools as Parameters<Fetch>[1]));
+  return target;
+}
+/** Sends go to a new loader whose fetch `fetch` answers, and waits for the transition's end. */
+async function load(fetch: Fetch): Promise<void> {
+  const target = applyLoader(fetch);
   await using send = await lock(target);
   await send(loadSignals.go()).done();
 }
-it("names a result or FAILURE reducer that reads the clock at a transition's end", async () => {
-  const answers = {
-    afterTurn: async () => {
+it("names a row of an outcome or a failure row that reads the clock at a transition's end", async () => {
+  const answers: Record<string, Fetch> = {
+    afterTurn: async (_args, { answer }) => {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return loader.done.results.got({ v: 1 });
+      return answer.got({ v: 1 });
     },
-    atOnce: async () => loader.done.results.got({ v: 1 }),
-    rejects: async () => HandlerResult.rejected("no"),
+    atOnce: async (_args, { answer }) => answer.got({ v: 1 }),
+    rejects: async (_args, { answer }) => answer.refused(),
   };
-  for (const [name, transition] of Object.entries(answers)) {
-    using _mock = mockHandlers(loader.done, { transition });
-    expect(await checkPurity(load), name).toEqual({ state: "loader", signal: "go" });
+  for (const [name, fetch] of Object.entries(answers)) {
+    expect(await checkPurity(() => load(fetch)), name).toEqual({ state: "loader", signal: "go" });
   }
 });
 it("passes a pure reducer whose caller reads the clock while an abort waits for its work", async () => {
   // The work answers its abort 5 ms late; meanwhile the run reads the clock and later sends what it read.
-  using _mock = mockHandlers(loader.done, {
-    transition: (_n, _s, _p, _k, signal) =>
-      new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => setTimeout(() => reject(signal.reason), 5));
-      }),
-  });
+  const fetch: Fetch = (_args, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => setTimeout(() => reject(signal.reason), 5));
+    });
   const run = async () => {
-    const target = { loader: { at: 0 } };
-    applyFlow(target, [loader], () => {});
+    const target = applyLoader(fetch);
     const loading = (async () => {
       await using send = await lock(target);
       await send(loadSignals.go()).done();
@@ -141,12 +159,44 @@ it("passes a pure reducer whose caller reads the clock between two dispatches of
   };
   expect(await checkPurity(run)).toBeNull();
 });
+it("passes a flow whose declared handler reads the clock: every declared handler stands in", async () => {
+  const stamp = defineSignal("stamp");
+  const stamped = defineState<{ at: number }>()
+    .name("stamped")
+    .signals({ stamp })
+    .variant("idle", { initial: true })
+    .variant("on")
+    .build();
+  defineFlow(stamped.idle, { signals: { stamp: (s) => stamped.on(s) } });
+  const stampedOn = defineFlow(stamped.on, {
+    handlers: {
+      readClock: {
+        on: "enter",
+        args: () => ({}),
+        outcomes: { readAt: ok<{ at: number }>().row((s, { at }) => ({ ...s, at })) },
+      },
+    },
+  });
+  // Were the implementation to run, the second take would fold another time.
+  const run = async () => {
+    const target = { stamped: { at: 0 } };
+    applyFlow(target, [stamped], (sm) =>
+      sm.implement(stampedOn.readClock, (_args, { answer }) => answer.readAt({ at: Date.now() })),
+    );
+    await using send = await lock(target);
+    await send(stamp()).done();
+  };
+  expect(await checkPurity(run)).toBeNull();
+});
 // Every item takes tick; only item b's reducer reads the clock, and the holder has no reducer for it.
 const itemSignals = { tick: defineSignal("tick") };
 const item = defineState<{ n: number }>().name("item").signals(itemSignals).variant("on").build();
-defineFlow(item.on, { tick: (p, _payload, context) => item.on({ n: context.key === "b" ? now() : p.n + 1 }) });
+defineFlow(item.on, {
+  signals: { tick: (p, _payload, context) => item.on({ n: context.key === "b" ? now() : p.n + 1 }) },
+});
 const holder = defineState<{ items: Items<typeof item> }>()
   .name("holder")
+  .holds({ items: item })
   .signals(itemSignals)
   .variant("idle", { initial: true })
   .build();
@@ -166,35 +216,78 @@ it("names the nested node whose reducer answered differently, not its parent", a
   };
   expect(await checkPurity(run)).toEqual({ state: "holder.items[b]", signal: "tick" });
 });
-it("passes every reducer the examples' scenarios reach, with handlers off and with mocks for the world", async () => {
+it("passes every reducer the examples' scenarios reach, on a recording world and played again on dummies that give the world's answers", async () => {
   for (const run of scenarios) {
     expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
   }
-  // With mocks the transitions have work, so the scenarios also reach loaded, opened, created, driver.failed's FAILURE
-  // reducer (a missing manifest, a timeout), driver.activating's stop and media.active's close as abort reducers. The
-  // clock is varied in the FAILURE reducer on the missing manifest's end, not on the timeout's. No scenario reaches driver.failed's play, producer.active's resume, producer.failed's FAILURE, media.opening's close.
-  using _driver = mockHandlers(driverState.active, {
-    transition: async (next, _snapshot, _prev, _key, signal) =>
-      next.url.endsWith("/ok")
-        ? driverState.active.results.loaded({ manifest: { url: next.url, tracks: ["video"] } })
-        : next.url.endsWith("/missing")
-          ? HandlerResult.rejected("no manifest")
-          : neverAnswers(0, 0, 0, 0, signal),
-  });
-  using _transport = mockHandlers(transport.open, {
-    transition: async () => transport.open.results.opened({ socket: Box.of({ close() {} }) }),
-  });
-  using _producer = mockHandlers(producer.active, {
-    transition: async (p, _snapshot, _prev, _key, signal) =>
-      p.track.deref().id === "slow"
-        ? neverAnswers(0, 0, 0, 0, signal)
-        : producer.active.results.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
-  });
-  for (const run of scenarios.slice(1)) {
-    expect(await checkPurity(() => run(recordingWorld().world))).toBeNull();
+  // checkPurity stands in for every declared handler, so above every work answers no outcome. Below, the player's and
+  // the session's scenarios are played again on dummies that give the world's answers, so they also reach loaded,
+  // opened, created, driver.failed's `failure` row (a missing manifest, a timeout), driver.activating's stop and
+  // media.active's close as abort reducers. Unscripted, a dummy leaves a transition's call open, and an abort waits
+  // for its work, so each scenario answers the open call once its abort began; the engine drops that late answer. The
+  // clock is varied in the `failure` row on the missing manifest's end, not on the timeout's. No run reaches
+  // driver.failed's play, producer.active's resume, producer.failed's `failure` row, media.opening's close.
+  const { world } = recordingWorld();
+  const { fetchManifest } = driverActive;
+  const { produce } = producerActive;
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const playerScenario = async () => {
+    const player = new examples.Player(world);
+    {
+      using answered = dummies(player);
+      answered.answer(fetchManifest, ({ url }, answer) =>
+        url.endsWith("/ok") ? answer.loaded({ manifest: { url, tracks: ["video"] } }) : answer.noManifest(),
+      );
+      await player.play("https://example.com/ok");
+      await player.stop();
+      await player.play("https://example.com/missing").catch(() => {});
+      await player.stop();
+    }
+    // The world no longer answers: fetchManifest leaves each call open.
+    using silent = dummies(player);
+    await player.play("https://example.com/slow", 50).catch(() => {});
+    await player.stop();
+    const playing = player.play("https://example.com/slow").catch(() => {});
+    await turn(); // play holds the lock and its transition is pending
+    const stopping = player.stop();
+    silent
+      .pending(fetchManifest)
+      .at(-1)
+      ?.resolve((answer) => answer.noManifest());
+    await stopping;
+    await playing;
+  };
+  const sessionScenario = async () => {
+    const session = new examples.Session(world);
+    {
+      using answered = dummies(session);
+      answered.answer(transportOpen.connect, (_args, answer) => answer.opened({ socket: Box.of({ close() {} }) }));
+      answered.answer(produce, (_args, answer) =>
+        answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }),
+      );
+      await session.open();
+      await session.addProducer("cam", { id: "cam" });
+      await session.addProducer("mic", { id: "mic" });
+      await session.pause("cam");
+      await session.removeProducer("mic");
+    }
+    // The world no longer answers: produce leaves each call open.
+    using silent = dummies(session);
+    const adding = session.addProducer("slow", { id: "slow" }).catch(() => {});
+    await turn(); // addProducer holds the lock and its transition is pending
+    const closing = session.close();
+    silent
+      .pending(produce)
+      .at(-1)
+      ?.resolve((answer) => answer.created({ producer: Box.of({ close() {}, pause() {}, resume() {} }) }));
+    await closing;
+    await adding;
+  };
+  for (const run of [playerScenario, sessionScenario]) {
+    expect(await checkPurity(run)).toBeNull();
   }
 });
-// A job's transition handler loads from a world that answers on a timer and rejects once its signal aborts, as fetch.
+// A job's transition handler, load, loads from a world that answers on a timer and rejects once its signal aborts, as fetch.
 type JobWorld = {
   load(name: string, init?: { signal: AbortSignal }): Promise<string>;
   use(value: string): void;
@@ -218,59 +311,99 @@ const job = defineState<{ conn: DisposableBox<Disposable> }>()
   .signals(jobSignals)
   .variant("idle", { initial: true });
 const jobs = job.variant("starting", { transitional: true }).variant("done", { async: true }).variant("failed").build();
-defineFlow(jobs.idle, { start: (s) => StateResult.transition(jobs.done(s), jobs.starting(s), jobs.failed(s)) });
-type JobHandler = TransitionHandler<typeof jobs.done>;
+defineFlow(jobs.idle, {
+  signals: { start: (s) => StateResult.transition(jobs.done(s), jobs.starting(s), jobs.failed(s)) },
+});
+const jobsDone = defineFlow(jobs.done, {
+  handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
+});
+/** An implementation of the job's load, which, as a transition handler, answers by a promise. */
+type JobHandler = (
+  args: object,
+  tools: Parameters<Implementation<typeof jobsDone.load>>[1],
+) => Promise<Awaited<ReturnType<Implementation<typeof jobsDone.load>>>>;
 /** A run that starts a job whose transition handler is the one `handler` makes for the run's world. The job holds a
  * box whose dispose releases through the world, as a socket's close does. */
 const startJob = (handler: (world: JobWorld) => JobHandler) => async (world: JobWorld) => {
   const target = { job: { conn: DisposableBox.of({ [Symbol.dispose]: () => world.release() }) } };
-  applyFlow(target, [jobs], (sm) => sm.addTransitionHandler(jobs.done, handler(world)));
+  applyFlow(target, [jobs], (sm) => sm.implement(jobsDone.load, handler(world)));
   await using send = await lock(target);
   await send(jobSignals.start()).done();
 };
-// Each factory's const has another name than its handler: a bundler renames a function that shadows its const.
-const onAfterFirst = (world: JobWorld): JobHandler =>
-  async function goesOnAfterFirst() {
+const onAfterFirst =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer }) => {
     world.use(await world.load("a"));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const onAfterSecond = (world: JobWorld): JobHandler =>
-  async function goesOnAfterSecond(_n, _s, _p, _k, signal) {
+const onAfterSecond =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     world.use("start"); // no wait: it returns no Promise
     await world.load("a");
     signal.throwIfAborted();
     world.use(await world.load("b"));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const checking = (world: JobWorld): JobHandler =>
-  async function checksAfterEachWait(_n, _s, _p, _k, signal) {
+const checking =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     const a = await world.load("a");
     signal.throwIfAborted();
     const b = await world.load("b");
     signal.throwIfAborted();
     world.use(a + b);
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const passing = (world: JobWorld): JobHandler =>
-  async function passesTheSignal(_n, _s, _p, _k, signal) {
+const passing =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     world.use((await world.load("a", { signal })) + (await world.load("b", { signal })));
-    return HandlerResult.ok();
+    return answer.loaded();
   };
-const releasing = (world: JobWorld): JobHandler =>
-  async function releasesOnAbort(_n, _s, _p, _k, signal) {
+const releasing =
+  (world: JobWorld): JobHandler =>
+  async (_args, { answer, signal }) => {
     signal.addEventListener("abort", () => world.release());
     await world.load("a", { signal });
-    return HandlerResult.ok();
+    return answer.loaded();
   };
 it("does not count a release in the signal's abort listener or in the dispose of a box the flow holds", async () => {
   expect(await checkAbort(jobWorld, startJob(releasing))).toBeNull();
 });
 it("names a handler that goes on after its first or second wait; passes one that checks or passes its signal", async () => {
   const failure = (handler: string, wait: number) => ({ handler, wait, waitedOn: "load", used: "use" });
-  expect(await checkAbort(jobWorld, startJob(onAfterFirst))).toEqual(failure("goesOnAfterFirst", 1));
-  expect(await checkAbort(jobWorld, startJob(onAfterSecond))).toEqual(failure("goesOnAfterSecond", 2));
+  // A declared handler is named by its declared name.
+  expect(await checkAbort(jobWorld, startJob(onAfterFirst))).toEqual(failure("load", 1));
+  expect(await checkAbort(jobWorld, startJob(onAfterSecond))).toEqual(failure("load", 2));
   expect(await checkAbort(jobWorld, startJob(checking))).toBeNull();
   expect(await checkAbort(jobWorld, startJob(passing))).toBeNull();
+});
+// A reader whose background handler, load, loads in the background while the node stays reading.
+const readerSignals = { start: defineSignal("start") };
+const readers = defineState<{ text: string }>()
+  .name("reader")
+  .signals(readerSignals)
+  .variant("idle", { initial: true })
+  .variant("reading")
+  .build();
+defineFlow(readers.idle, { signals: { start: (s) => readers.reading(s) } });
+const readersReading = defineFlow(readers.reading, {
+  handlers: { load: { on: "background", args: () => ({}), outcomes: { loaded: ok().row((s) => s) } } },
+});
+it("names a background handler that goes on after its wait", async () => {
+  const failure = await checkAbort(jobWorld, async (world) => {
+    const target = { reader: { text: "" } };
+    applyFlow(target, [readers], (sm) =>
+      sm.implement(readersReading.load, async (_args, { answer }) => {
+        world.use(await world.load("a"));
+        return answer.loaded();
+      }),
+    );
+    await using send = await lock(target);
+    await send(readerSignals.start()).done();
+  });
+  expect(failure).toEqual({ handler: "load", wait: 1, waitedOn: "load", used: "use" });
 });
 it("passes every transition handler of the examples: fetchManifest, connect and produce", async () => {
   // The counter has none; the player waits four times on fetchManifest, the session once on connect, three on produce.

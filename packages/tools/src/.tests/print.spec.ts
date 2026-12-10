@@ -9,6 +9,7 @@ import {
   FrozenMap,
   FrozenSet,
   type Items,
+  type StateDefinition,
 } from "@state-flow/core";
 import { describe, expect, it } from "vitest";
 import { recordingWorld, Session } from "../../../core/examples/examples";
@@ -23,7 +24,11 @@ const hidden = defineState<{ secret: string }>()
   .build();
 // A collection of nested states.
 const leaf = defineState<{ text: string }>().name("leaf").variant("on", { initial: true }).build();
-const tree = defineState<{ tags: Items<typeof leaf> }>().name("tree").variant("on", { initial: true }).build();
+const tree = defineState<{ tags: Items<typeof leaf> }>()
+  .name("tree")
+  .holds({ tags: leaf })
+  .variant("on", { initial: true })
+  .build();
 /** A target whose flow starts `def` from `props`, which sit under the state's name. */
 function target(def: object, props: object): Record<string, unknown> {
   const made = { [String(def)]: props };
@@ -33,6 +38,16 @@ function target(def: object, props: object): Record<string, unknown> {
 const noted = (props: { [key: string]: unknown }) => printStates(target(note, props));
 const tagged = (tags: Items<typeof leaf>) => printStates(target(tree, { tags }));
 /** `levels` calls of `wrap`, each on the one before, from 0. */
+/**
+ * A note that holds a note in `nested`, at any depth, and data at the bottom. A state that holds itself names itself
+ * by a function, and its type is written out; `nested` holds data too, which .holds() cannot type, hence the cast.
+ */
+type NestedNote = StateDefinition<{ nested: unknown }, "kept", unknown, "note">;
+const nestedNote: NestedNote = defineState<{ nested: unknown }>()
+  .name("note")
+  .holds({ nested: () => nestedNote } as never)
+  .variant("kept", { initial: true })
+  .build();
 function nest(levels: number, wrap: (next: unknown) => unknown): unknown {
   let value: unknown = 0;
   for (let i = 0; i < levels; i++) {
@@ -51,7 +66,7 @@ function heldEqual(make: () => { [key: string]: unknown }): boolean {
     .signals({ go })
     .variant("x", { initial: true })
     .build();
-  defineFlow(def.x, { go: () => make() });
+  defineFlow(def.x, { signals: { go: () => make() } });
   const made = { s: make() };
   applyFlow(made, [def], () => {}, { equalAnswers: "value" });
   const before = made.s;
@@ -155,8 +170,9 @@ describe("printStates", () => {
     expect(noted({ a: Object.setPrototypeOf(() => {}, null) })).toBe(
       '{"note":{"$state":"note.kept","props":{"a":{"$ref":0}}}}',
     );
-    expect(noted({ a: fn, b: Symbol("s"), c: new Error("e"), d: fn })).toBe(
-      '{"note":{"$state":"note.kept","props":{"a":{"$ref":0},"b":{"$ref":1},"c":{"$ref":2},"d":{"$ref":0}}}}',
+    expect(noted({ a: fn, b: Symbol("s"), c: new RangeError("e"), d: fn })).toBe(
+      '{"note":{"$state":"note.kept","props":{"a":{"$ref":0},"b":{"$ref":1},' +
+        '"c":{"$error":{"message":"e","name":"RangeError"}},"d":{"$ref":0}}}}',
     );
     expect(
       noted({ u: undefined, n: Number.NaN, p: Infinity, m: -Infinity, i: BigInt(12), h: holed, $k: "\u0001é\n" }),
@@ -169,10 +185,18 @@ describe("printStates", () => {
     // Across two prints a box or a reference is told apart only by where it repeats, and NaN equals NaN.
     expect(noted({ a: Box.of({}) })).toBe(noted({ a: Box.of({}) }));
     expect(noted({ a: () => 1 })).toBe(noted({ a: () => 2 }));
+    // An Error is written by its name and message alone, though the engine compares two of them by identity.
+    expect(noted({ a: new Error("e") })).toBe(noted({ a: Object.assign(new Error("e"), { code: 7 }) }));
+    expect(noted({ a: new Error("e") })).not.toBe(noted({ a: new Error("f") }));
+    // What is thrown may hold a name that is no string: the print stays JSON.
+    expect(noted({ a: Object.assign(new Error("e"), { name: undefined }) })).toBe(
+      '{"note":{"$state":"note.kept","props":{"a":{"$error":{"message":"e","name":"undefined"}}}}}',
+    );
+    expect(heldEqual(() => ({ a: new Error("e") }))).toBe(false);
     expect(noted({ a: Number.NaN })).toBe(noted({ a: Number.NaN }));
-    // The engine holds NaN props and NaN map values different, and NaN set elements and map keys equal.
-    expect(heldEqual(() => ({ a: Number.NaN }))).toBe(false);
-    expect(heldEqual(() => ({ a: new FrozenMap([["k", Number.NaN]]) }))).toBe(false);
+    // The engine holds NaN equal to NaN as a prop, a map value, a set element and a map key, as the print does.
+    expect(heldEqual(() => ({ a: Number.NaN }))).toBe(true);
+    expect(heldEqual(() => ({ a: new FrozenMap([["k", Number.NaN]]) }))).toBe(true);
     expect(heldEqual(() => ({ a: new FrozenSet([Number.NaN]) }))).toBe(true);
     expect(heldEqual(() => ({ a: new FrozenMap([[Number.NaN, 1]]) }))).toBe(true);
   });
@@ -195,11 +219,11 @@ describe("printStates", () => {
     expect(noted({ v: Object.assign([1], { x: 1 }) })).toBe(noted({ v: [1] }));
     // Built outside the expect, so a throw of the engine's fails the line. States: each is checked as it is made,
     // with the one below as a direct prop, so the engine never walks the whole depth; the print does.
-    const tooDeep = { note: nest(20_000, (nested) => note.kept({ nested })) };
+    const tooDeep = { note: nest(20_000, (nested) => nestedNote.kept({ nested })) };
     expect(() => printStates(tooDeep)).toThrow(RangeError);
   });
   it("prints plain objects 2000 deep and states 50 deep", () => {
     expect(noted({ deep: nest(2000, (next) => ({ next })) })).toContain('{"next":0}');
-    expect(printStates({ note: nest(50, (nested) => note.kept({ nested })) })).toContain('"props":{"nested":0}');
+    expect(printStates({ note: nest(50, (nested) => nestedNote.kept({ nested })) })).toContain('"props":{"nested":0}');
   });
 });

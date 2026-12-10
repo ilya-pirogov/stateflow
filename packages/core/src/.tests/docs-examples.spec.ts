@@ -4,18 +4,19 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
- * The code blocks of the documentation, README.md and every page.md of the docs site, checked against the engine's
- * source.
+ * The code blocks of the documentation, README.md, the agent guide (packages/core/agent-guide.md) and every page.md of
+ * the docs site, checked against the engine's source.
  *
  * - A fence is ``` or ~~~, of any length and indentation. Every block in `typescript` or `ts` compiles, under the
  *   compiler options of the installation page's tsconfig block, and runs, as below. A block marked
  *   `{% shorthand=true %}` is an API signature in shorthand: it does not compile, every statement in it must declare
- *   an export of the engine by name (a function, class, interface, type or enum), and every member it lists must be
- *   a member of that export. A block marked
+ *   an export of the engine or of its tools by name (a function, class, interface, type or enum), and every member it
+ *   lists must be a member of that export. A block marked
  *   `{% unchecked="<reason>" %}`, and a block in another language, is a skipped test here that names its page, its
  *   line and the reason, so the run's summary counts every block it did not check.
  * - A block that imports from "@state-flow/core" or "vitest" is a file of its own. One whose first line is
- *   `// <name>.ts` is that file, which the other blocks import as "./<name>", from any page.
+ *   `// <name>.ts` is that file, which the other blocks import as "./<name>", from any page. An import from
+ *   "@state-flow/tools" imports the tools' source, which imports the engine's (see vitest.config.ts).
  * - Every other block is a fragment: a page's fragments make one module, in the page's order, with every export of
  *   the engine and of vitest imported and the page's stand-ins below defined.
  * - Every module runs, and the tests it defines run too.
@@ -55,7 +56,6 @@ const standIns: Record<string, string> = {
     const signals: any = new Proxy({}, { get: (_, name) => defineSignal(String(name)) });
     const fakeManifest: Manifest = { url: "", tracks: [] };
     const mediaStream = { getTracks: () => [] } as unknown as MediaStream;
-    function parseLoaded(data: unknown): { manifest: Manifest } { return data as { manifest: Manifest }; }
     async function fetchManifest(url: string, init: { signal: AbortSignal }): Promise<Manifest | null> {
       return fakeManifest;
     }
@@ -63,7 +63,6 @@ const standIns: Record<string, string> = {
     function detach(): void {}
     function showError(reason: string | null): void {}
     async function processPayment(total: number, init: { signal: AbortSignal }): Promise<void> {}
-    function createProducer(track: Track): RtpProducer { return { close() {} }; }
     function startPoll(url: string): Poll { return { stop() {} }; }
     function openConnection(url: string): Connection { return { send() {}, [Symbol.dispose]() {} }; }`,
   "docs/src/app/docs/architecture-guide/page.md": `
@@ -77,7 +76,8 @@ const standIns: Record<string, string> = {
     function hideConnectingIndicator(): void {}
     function loadSource(url: string): void {}
     function createDecoder(codec: string): Decoder { return { close() {} }; }
-    function renderMedia(state: unknown): void {}`,
+    function renderMedia(state: unknown): void {}
+    const services: Services = { analytics: { track() {} } };`,
   "docs/src/app/docs/boxing-live-resources/page.md": `
     const mediaStream = { getTracks: () => [] } as unknown as MediaStream;
     function openConnection(url: string): Connection { return { send() {}, [Symbol.dispose]() {} }; }
@@ -87,7 +87,6 @@ const standIns: Record<string, string> = {
       return { revision: 1 };
     }
     function showError(reason: string | null): void {}
-    function startPoll(url: string): Poll { return { stop() {} }; }
     function subscribe(room: string): Subscription { return { [Symbol.dispose]() {} }; }`,
   "docs/src/app/docs/design-principles/page.md": `
     import { quality } from "./quality";
@@ -97,31 +96,23 @@ const standIns: Record<string, string> = {
       .signals(mediaSignals)
       .variant("on", { initial: true })
       .build();
-    defineFlow(player.on, { play: (s) => s, seek: (s, { position }) => ({ position }) });
+    defineFlow(player.on, { signals: { play: (s) => s, seek: (s, { position }) => ({ position }) } });
     const app: any = { player: player.on({ position: 0 }) };
     applyFlow(app, [player], () => {});
     const sm = new Proxy({}, { get: () => () => {} }) as StateManager;
-    const email = "alice@example.com";
-    const password = "a long password";
     function switchTo(id: string): void {}
-    function updateUi(state: unknown): void {}`,
+    function updateUi(position: number): void {}`,
   "docs/src/app/docs/media-player-example/page.md": `
     function showLoadingSpinner(): void {}
     function hideLoadingSpinner(): void {}
     function setBufferingIndicator(stalled: boolean): void {}`,
-  "docs/src/app/docs/signal-system/page.md": `
-    function parseHits(data: unknown): { hits: readonly Hit[] } { return data as { hits: readonly Hit[] }; }`,
   "docs/src/app/docs/state-consistency/page.md": `
-    const sm = new Proxy({}, { get: () => () => {} }) as StateManager;
-    function startPoll(url: string): Poll { return { stop() {} }; }
-    async function startMediaPlayback(init: { signal: AbortSignal }): Promise<boolean> { return true; }
-    function hideSpinner(): void {}
-    function showReason(reason: string | null): void {}`,
+    function startPoll(url: string): Poll { return { stop() {} }; }`,
   "docs/src/app/docs/state-visibility/page.md": `
     const app: any = { connection: { url: "", attempts: 0, lastError: null } };
     const errorReporter = { report(message: string, details: object) {} };`,
   "docs/src/app/docs/testing/page.md": `
-    import { driverState, type Manifest } from "./player";
+    import { driverState, type Manifest, Player, playerSignals } from "./player";
     const fakeManifest: Manifest = { url: "https://example.com/a", tracks: ["video"] };`,
 };
 
@@ -129,6 +120,7 @@ const standIns: Record<string, string> = {
 type Block = { line: number; language: string; marker: string; lines: string[] };
 
 const engine = "../packages/core/src";
+const tools = "../packages/tools/src";
 const engineExports = ts
   .createSourceFile("index.ts", readFileSync(join(__dirname, "../index.ts"), "utf8"), ts.ScriptTarget.Latest)
   .statements.filter(ts.isExportDeclaration)
@@ -136,6 +128,7 @@ const engineExports = ts
 
 const pages = [
   "README.md",
+  "packages/core/agent-guide.md",
   ...readdirSync(join(repo, "docs/src/app"), { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith("page.md"))
     .map((path) => `docs/src/app/${path}`)
@@ -166,7 +159,7 @@ function assertStated(text: string): string {
 
 /**
  * Writes `blocks` of a page of `pageLines` lines into a module at their own lines, `head` on line 1 and `tail` after
- * the last; an import from the engine's package name imports its source instead.
+ * the last; an import from the engine's or the tools' package name imports its source instead.
  */
 function writeModule(file: string, pageLines: number, head: string, blocks: Block[], tail: string): void {
   const lines = new Array<string>(pageLines).fill("");
@@ -174,7 +167,10 @@ function writeModule(file: string, pageLines: number, head: string, blocks: Bloc
   for (const block of blocks) {
     lines.splice(block.line, block.lines.length, ...block.lines);
   }
-  const text = lines.join("\n").replaceAll('from "@state-flow/core"', `from "${engine}"`);
+  const text = lines
+    .join("\n")
+    .replaceAll('from "@state-flow/core"', `from "${engine}"`)
+    .replaceAll('from "@state-flow/tools"', `from "${tools}"`);
   writeFileSync(file, assertStated(`${text}\nimport { expect as expectStated } from "vitest";\n${tail}\n`));
 }
 
@@ -209,7 +205,7 @@ for (const page of pages) {
     } else if (block.marker === "{% shorthand=true %}") {
       shorthands.push([block.line, ts.createSourceFile(page, code, ts.ScriptTarget.Latest)]);
     } else if (/from "(@state-flow\/core|vitest)";$/m.test(code)) {
-      const file = join(out, `${/^\/\/ ([\w-]+)\.ts$/.exec(block.lines[0])?.[1] ?? at.replace(/\W/g, "_")}.ts`);
+      const file = join(out, `${/^\/\/ ([\w.-]+)\.ts$/.exec(block.lines[0])?.[1] ?? at.replace(/\W/g, "_")}.ts`);
       writeModule(file, pageLines, "", [block], "");
       files.push(file);
       runs.push([at, file]);
@@ -229,16 +225,24 @@ for (const page of pages) {
 const installation = readFileSync(join(repo, "docs/src/app/docs/installation/page.md"), "utf8");
 const tsconfig = /^```json\n(\{\n {2}"compilerOptions"[\s\S]*?)^```$/m.exec(installation)?.[1] ?? "";
 const { options, errors } = ts.convertCompilerOptionsFromJson(JSON.parse(tsconfig).compilerOptions, repo);
+// The tools' source imports the engine by its package name, which resolves to its build otherwise.
+options.paths = { "@state-flow/core": [join(__dirname, "../index.ts")] };
+const toolsIndex = join(repo, "packages/tools/src/index.ts");
 
 describe("the documentation's code blocks", () => {
   it("compile against the engine's source, and their signatures name its exports", () => {
-    const program = ts.createProgram(files, options);
+    const program = ts.createProgram([...files, toolsIndex], options);
     const checker = program.getTypeChecker();
-    const index = program.getSourceFile(join(__dirname, "../index.ts")) as ts.SourceFile;
     const exported = new Map(
-      checker
-        .getExportsOfModule(checker.getSymbolAtLocation(index) as ts.Symbol)
-        .map((symbol) => [symbol.name, checker.getAliasedSymbol(symbol)]),
+      [join(__dirname, "../index.ts"), toolsIndex].flatMap((path) =>
+        checker
+          .getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(path) as ts.SourceFile) as ts.Symbol)
+          // An export the index declares itself, as the tools' index declares TestClock and others, is no alias.
+          .map((symbol): [string, ts.Symbol] => [
+            symbol.name,
+            symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
+          ]),
+      ),
     );
     const misnamed = shorthands.flatMap(([line, block]) =>
       block.statements.flatMap((statement) => {
@@ -249,7 +253,7 @@ describe("the documentation's code blocks", () => {
         const at = `${block.fileName}:${line + 1 + block.getLineAndCharacterOfPosition(statement.getStart(block)).line}`;
         if (symbol === undefined) {
           return [
-            `${at}: a shorthand statement is a function, class, interface, type or enum named as an export of the engine; "${name}" is none`,
+            `${at}: a shorthand statement is a function, class, interface, type or enum named as an export of the engine or its tools; "${name}" is none`,
           ];
         }
         const members = [

@@ -8,12 +8,11 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  FAILURE,
   type FlowChange,
-  HandlerResult,
   type Items,
+  listen,
   lock,
-  observe,
+  ok,
   type ReducerContext,
   ResultKind,
   type StateFlowLogEntry,
@@ -44,24 +43,32 @@ describe("reducers", () => {
       .variant("z")
       .build();
 
-  // Log entries are delivered after the dispatch returns; observers and subscribers on a 0 ms timer.
+  // Log entries are delivered after the dispatch returns; events and subscribers on a 0 ms timer.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("a reducer returning props, an instance or ok(instance) commits the same, with the same handler calls", () => {
+    /** A state s, whose x's flow declares an update handler, track, given the new instance. */
+    const tracked = () =>
+      defineState<{ n: number }>().name("s").signals({ go }).variant("x", { initial: true }).build();
     const reducers = {
       props: (n: number) => ({ n: n + 1 }),
-      instance: (n: number, s: ReturnType<typeof xyz>) => s.x({ n: n + 1 }),
-      ok: (n: number, s: ReturnType<typeof xyz>) => StateResult.ok(s.x({ n: n + 1 })),
+      instance: (n: number, s: ReturnType<typeof tracked>) => s.x({ n: n + 1 }),
+      ok: (n: number, s: ReturnType<typeof tracked>) => StateResult.ok(s.x({ n: n + 1 })),
     };
     for (const [label, reducer] of Object.entries(reducers)) {
-      const s = xyz("s");
-      defineFlow(s.x, { go: (st) => reducer(st.n, s) });
+      const s = tracked();
+      const { track } = defineFlow(s.x, {
+        signals: { go: (st) => reducer(st.n, s) },
+        handlers: { track: { on: "update", args: (st) => ({ state: st }), outcomes: { tracked: ok() } } },
+      });
       const updates: string[] = [];
       const target = { s: { n: 0 } };
       applyFlow(target, [s], (sm) =>
-        sm.addUpdateHandler(s.x, (state, _snapshot, prev) => {
-          updates.push(`${String(prev)} -> ${String(state)}`);
-          return HandlerResult.ok();
+        // A declared handler is not given the instance its step replaces; it runs before that step commits, so the
+        // target still holds that instance.
+        sm.implement(track, ({ state }, { answer }) => {
+          updates.push(`${String(target.s)} -> ${String(state)}`);
+          return answer.tracked();
         }),
       );
 
@@ -82,7 +89,7 @@ describe("reducers", () => {
     for (const [label, ret] of returns) {
       const s = xyz("s");
       // Another state's instance breaks the reducer's type on purpose, hence the cast.
-      defineFlow(s.x, { go: ret as never });
+      defineFlow(s.x, { signals: { go: ret as never } });
       const target = { s: { n: 0 } };
       applyFlow(target, [s], () => {});
 
@@ -96,20 +103,18 @@ describe("reducers", () => {
     }
   });
 
-  it("a HandlerResult, undefined, null, a number or an engine result from a reducer is an Error; nothing commits", () => {
+  it("undefined, null, a number or an engine result from a reducer is an Error; nothing commits", () => {
     const returns: Array<[string, unknown]> = [
-      ["HandlerResult.ok()", HandlerResult.ok()],
-      ["HandlerResult.rejected()", HandlerResult.rejected("no")],
       ["undefined", undefined],
       ["null", null],
       ["a number", 42],
-      ["an engine result", HandlerResult.ok().merge(HandlerResult.ok())],
+      ["an engine result", Verdict.ok().merge(Verdict.ok())],
       ["a pending result", Verdict.pending(Promise.resolve(Verdict.ok()))],
     ];
     for (const [label, value] of returns) {
       const s = xyz("s");
       // These returns break the reducer's type on purpose, hence the cast.
-      defineFlow(s.x, { go: () => value as never });
+      defineFlow(s.x, { signals: { go: () => value as never } });
       const target = { s: { n: 0 } };
       applyFlow(target, [s], () => {});
 
@@ -123,7 +128,7 @@ describe("reducers", () => {
     }
   });
 
-  it("a signal reducer or a result reducer that returns a promise is an Error, since reducers are synchronous; nothing commits, and a rejection goes unreported", async () => {
+  it("a signal reducer or an outcome's row that returns a promise is an Error, since reducers are synchronous; nothing commits, and a rejection goes unreported", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown): void => {
       unhandled.push(reason);
@@ -133,9 +138,11 @@ describe("reducers", () => {
       const s = xyz("s");
       // An async reducer breaks the reducer's type on purpose, hence the cast.
       defineFlow(s.x, {
-        go: (async () => {
-          throw new Error("rejected later");
-        }) as never,
+        signals: {
+          go: (async () => {
+            throw new Error("rejected later");
+          }) as never,
+        },
       });
       const target = { s: { n: 0 } };
       applyFlow(target, [s], () => {});
@@ -152,18 +159,26 @@ describe("reducers", () => {
         .name("folded")
         .signals({ go })
         .variant("x", { initial: true })
-        .variant("y", { results: { done: (data) => Number(data) } })
+        .variant("y")
         .build();
-      defineFlow(folded.x, { go: (st) => folded.y(st) });
-      defineFlow(folded.y, {}, { done: (async (st: { n: number }) => st) as never });
+      defineFlow(folded.x, { signals: { go: (st) => folded.y(st) } });
+      const { finish } = defineFlow(folded.y, {
+        handlers: {
+          finish: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { done: ok<{ n: number }>().row((async (st: { n: number }) => st) as never) },
+          },
+        },
+      });
       const other = { folded: { n: 0 } };
-      applyFlow(other, [folded], (sm) => sm.addEnterHandler(folded.y, () => folded.y.results.done(1)));
+      applyFlow(other, [folded], (sm) => sm.implement(finish, (_args, { answer }) => answer.done({ n: 1 })));
 
       const f = dispatch(other, go());
 
       expect(f.kind).toBe(ResultKind.Error);
       expect(f.error?.message).toBe(
-        "folded: the result reducer done of folded.y returned a promise; reducers are synchronous [SF059] Return the next state synchronously; put the waiting in a transition handler.",
+        "folded: the row done of folded.y returned a promise; reducers are synchronous [SF059] Return the next state synchronously; put the waiting in a transition handler.",
       );
       expect(String(other.folded)).toBe("folded.x(n=0)");
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -186,7 +201,7 @@ describe("reducers", () => {
         return { n };
       })
       .build();
-    defineFlow(strict.x, { go: (s) => ({ n: s.n + 1 }) });
+    defineFlow(strict.x, { signals: { go: (s) => ({ n: s.n + 1 }) } });
     const target = { strict: { n: 0 } };
     applyFlow(target, [strict], () => {});
 
@@ -202,15 +217,19 @@ describe("reducers", () => {
     const b = xyz("b");
     const seen: string[] = [];
     defineFlow(a.x, {
-      go: (s, _signal, ctx) => {
-        seen.push(`a sees ${String(b(ctx))}`);
-        return a.y({ n: s.n + 1 });
+      signals: {
+        go: (s, _signal, ctx) => {
+          seen.push(`a sees ${String(b(ctx))}`);
+          return a.y({ n: s.n + 1 });
+        },
       },
     });
     defineFlow(b.x, {
-      go: (s, _signal, ctx) => {
-        seen.push(`b sees ${String(a(ctx))}`);
-        return b.y({ n: a(ctx).n + 10 });
+      signals: {
+        go: (s, _signal, ctx) => {
+          seen.push(`b sees ${String(a(ctx))}`);
+          return b.y({ n: a(ctx).n + 10 });
+        },
       },
     });
     const target = { a: { n: 0 }, b: { n: 0 } };
@@ -281,9 +300,11 @@ describe("reducers", () => {
       const ran: string[] = [];
       states.forEach((state, i) => {
         defineFlow(state.x, {
-          go: (s) => {
-            ran.push(String(state));
-            return reducers[i](s);
+          signals: {
+            go: (s) => {
+              ran.push(String(state));
+              return reducers[i](s);
+            },
           },
         });
       });
@@ -331,13 +352,15 @@ describe("reducers", () => {
       const b = xyz("b");
       let seen: ReducerContext | undefined;
       defineFlow(a.x, {
-        go: (s, _signal, ctx) => {
-          seen = ctx;
-          write(ctx);
-          return a.y(s);
+        signals: {
+          go: (s, _signal, ctx) => {
+            seen = ctx;
+            write(ctx);
+            return a.y(s);
+          },
         },
       });
-      defineFlow(b.x, { go: (s) => b.y(s) });
+      defineFlow(b.x, { signals: { go: (s) => b.y(s) } });
       const target = { a: { n: 0 }, b: { n: 0 } };
       applyFlow(target, [a, b], () => {});
 
@@ -357,9 +380,11 @@ describe("reducers", () => {
     const reader = xyz("reader");
     let seen: string[] = [];
     defineFlow(reader.x, {
-      go: (s, _signal, ctx) => {
-        seen = [String(parent(ctx)), String(key(ctx)), String(ctx.parent), String(ctx.key)];
-        return reader.y(s);
+      signals: {
+        go: (s, _signal, ctx) => {
+          seen = [String(parent(ctx)), String(key(ctx)), String(ctx.parent), String(ctx.key)];
+          return reader.y(s);
+        },
       },
     });
     const target = { parent: { n: 1 }, key: { n: 2 }, reader: { n: 0 } };
@@ -375,23 +400,25 @@ describe("reducers", () => {
     const leaf = defineState<{ n: number; tip?: ReturnType<typeof tip.x> }>()
       .name("leaf")
       .signals({ go })
+      .holds({ tip })
       .variant("x", { initial: true })
       .build();
     const holder = defineState<{ n: number; one: ReturnType<typeof leaf.x>; many: Items<typeof leaf> }>()
       .name("holder")
       .signals({ go })
+      .holds({ one: leaf, many: leaf })
       .variant("x", { initial: true })
       .variant("y")
       .build();
     // The parent changes in the same dispatch; its children's reducers still see it as it was.
-    defineFlow(holder.x, { go: (h) => holder.y(h) });
+    defineFlow(holder.x, { signals: { go: (h) => holder.y(h) } });
     const seen: Array<{ parent: unknown; key: unknown; read: unknown; frozen: boolean }> = [];
     const record = <T>(node: T, ctx: ReducerContext): T => {
       seen.push({ parent: ctx.parent, key: ctx.key, read: holder(ctx), frozen: Object.isFrozen(ctx) });
       return node;
     };
-    defineFlow(leaf.x, { go: (l, _signal, ctx) => record(l, ctx) });
-    defineFlow(tip.x, { go: (t, _signal, ctx) => record(t, ctx) });
+    defineFlow(leaf.x, { signals: { go: (l, _signal, ctx) => record(l, ctx) } });
+    defineFlow(tip.x, { signals: { go: (t, _signal, ctx) => record(t, ctx) } });
     const target = {
       holder: {
         n: 0,
@@ -422,7 +449,7 @@ describe("reducers", () => {
     const box = Box.of({ live: true });
     return [
       [
-        "Cannot deref a Box inside a reducer; read it in a handler (enter, exit, update, transition or commit) or an observer.",
+        "Cannot deref a Box inside a reducer; read it in a handler or in a listener of an event.",
         () => {
           box.deref();
         },
@@ -447,9 +474,11 @@ describe("reducers", () => {
       const s = xyz("s");
       const target = { s: { n: 0 } };
       defineFlow(s.x, {
-        go: () => {
-          call(target);
-          return s.y({ n: 1 });
+        signals: {
+          go: () => {
+            call(target);
+            return s.y({ n: 1 });
+          },
         },
       });
       applyFlow(target, [s], () => {});
@@ -466,9 +495,11 @@ describe("reducers", () => {
     const s = xyz("s");
     const target = { s: { n: 0 } };
     defineFlow(s.x, {
-      go: () => {
-        send(poke());
-        return s.y({ n: 1 });
+      signals: {
+        go: () => {
+          send(poke());
+          return s.y({ n: 1 });
+        },
       },
     });
     applyFlow(target, [s], () => {});
@@ -481,44 +512,44 @@ describe("reducers", () => {
     expect(String(target.s)).toBe("s.x(n=0)");
   });
 
-  it("Box.deref, dispatch and disposeFlow throw inside a result reducer, the FAILURE reducer included, which run in reducer scope", () => {
+  it("Box.deref, dispatch and disposeFlow throw inside an outcome's row, the failure row included, which run in reducer scope", () => {
     for (const [message, call] of reducerRefusals()) {
       const s = defineState<{ n: number }>()
         .name("s")
         .signals({ go })
         .variant("x", { initial: true })
-        .variant("y", { results: { done: (data) => Number(data) } })
+        .variant("y")
         .variant("z")
         .build();
       const target = { s: { n: 0 } };
-      defineFlow(s.x, { go: (st) => StateResult.ok(s.y(st), s.z(st)) });
-      defineFlow(
-        s.y,
-        {},
-        {
-          done: (st) => {
-            call(target);
-            return st;
+      defineFlow(s.x, { signals: { go: (st) => StateResult.ok(s.y(st), s.z(st)) } });
+      const { finish } = defineFlow(s.y, {
+        handlers: {
+          finish: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              done: ok<{ n: number }>().row((st) => {
+                call(target);
+                return st;
+              }),
+            },
           },
         },
-      );
-      defineFlow(
-        s.z,
-        {},
-        {
-          [FAILURE]: (st) => {
-            call(target);
-            return st;
-          },
+      });
+      defineFlow(s.z, {
+        failure: (st) => {
+          call(target);
+          return st;
         },
-      );
+      });
       applyFlow(target, [s], (sm) => {
-        sm.addEnterHandler(s.y, () => s.y.results.done(1));
+        sm.implement(finish, (_args, { answer }) => answer.done({ n: 1 }));
       });
 
       const r = dispatch(target, go());
 
-      // The result reducer's throw is the entry's failure; FAILURE's reducer in the failed step then throws too, and
+      // The row's throw is the entry's failure; the failure row in the failed step then throws too, and
       // the two merge. The failed step commits z without what that reducer would have folded.
       expect(r.kind, message).toBe(ResultKind.Error);
       const errors = (r.error as AggregateError).errors.map(String);
@@ -528,29 +559,54 @@ describe("reducers", () => {
   });
 
   it("a reducer that returns its own instance, bare or through ok, runs no handler, notifies no one and logs no change", async () => {
-    const s = xyz("s");
-    defineFlow(s.x, {
-      // The reducer's state is typed as its props, so ok() gets the instance from ctx.
-      go: (_st, _signal, ctx) => StateResult.ok(s(ctx)),
-      poke: (st) => st,
+    const s = defineState<{ n: number }>()
+      .name("s")
+      .signals({ go, poke })
+      .variant("x", { initial: true })
+      .events({ changed: (_before, after) => String(after) })
+      .build();
+    const sX = defineFlow(s.x, {
+      signals: {
+        // The reducer's state is typed as its props, so ok() gets the instance from ctx.
+        go: (_st, _signal, ctx) => StateResult.ok(s(ctx)),
+        poke: (st) => st,
+      },
+      handlers: {
+        track: { on: "update", args: (st) => ({ state: st }), outcomes: { tracked: ok() } },
+        arrive: { on: "enter", args: () => ({}), outcomes: { arrived: ok() } },
+        leave: { on: "exit", args: () => ({}), outcomes: { left: ok() } },
+        announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
+      },
     });
     const entries: StateFlowLogEntry[] = [];
-    const handlers = vi.fn(() => HandlerResult.ok());
+    const handlers = vi.fn();
     const commits = vi.fn();
     const target = { s: { n: 0 } };
     applyFlow(
       target,
       [s],
       (sm) => {
-        sm.addUpdateHandler(s.x, handlers);
-        sm.addEnterHandler(s.x, handlers);
-        sm.addExitHandler(s.x, handlers);
-        sm.addCommitHandler(s.x, commits);
+        sm.implement(sX.track, (_args, { answer }) => {
+          handlers();
+          return answer.tracked();
+        });
+        sm.implement(sX.arrive, (_args, { answer }) => {
+          handlers();
+          return answer.arrived();
+        });
+        sm.implement(sX.leave, (_args, { answer }) => {
+          handlers();
+          return answer.left();
+        });
+        sm.implement(sX.announce, (_args, { answer }) => {
+          commits();
+          return answer.announced();
+        });
       },
       { logHandlers: [(entry) => entries.push(entry)] },
     );
     const observed = vi.fn();
-    using _observer = observe(target, [s.x], observed, () => true);
+    using _listener = listen(target, s.events.changed, observed);
     const changes: FlowChange[] = [];
     using _subscriber = subscribeFlow(target, (change) => changes.push(change));
     const before = target.s;
@@ -587,8 +643,8 @@ describe("reducers", () => {
         .variant("x", { initial: true })
         .variant("y")
         .build();
-      defineFlow(a.x, { go: (s) => a.y(s) });
-      defineFlow(b.x, { go: (s) => b.y(s) });
+      defineFlow(a.x, { signals: { go: (s) => a.y(s) } });
+      defineFlow(b.x, { signals: { go: (s) => b.y(s) } });
       const target = { a: { n: 0 }, b: { n: 0 } };
       applyFlow(target, [a, b], () => {});
 
@@ -612,8 +668,8 @@ describe("reducers", () => {
         .variant("dark", { initial: true })
         .variant("lit")
         .build();
-      defineFlow(engine.off, { start: (s) => engine.on(s) });
-      defineFlow(dashboard.dark, { engineStarted: (s) => dashboard.lit(s) });
+      defineFlow(engine.off, { signals: { start: (s) => engine.on(s) } });
+      defineFlow(dashboard.dark, { signals: { engineStarted: (s) => dashboard.lit(s) } });
       const target = { engine: { n: 0 }, dashboard: { n: 0 } };
       applyFlow(target, [engine, dashboard], () => {});
 
@@ -625,7 +681,7 @@ describe("reducers", () => {
     it("a signal no variant has a reducer for is Ignored, with a message naming the signal and every state's variant", () => {
       const s = xyz("s");
       const t = xyz("t");
-      defineFlow(s.x, { poke: (st) => st });
+      defineFlow(s.x, { signals: { poke: (st) => st } });
       const target = { s: { n: 0 }, t: { n: 0 } };
       applyFlow(target, [s, t], () => {});
 
@@ -657,7 +713,7 @@ describe("reducers", () => {
       applyFlow(target, [s], () => {});
       expect(dispatch(target, go()).kind).toBe(ResultKind.Ignored);
 
-      defineFlow(s.x, { go: (st) => s.y(st) });
+      defineFlow(s.x, { signals: { go: (st) => s.y(st) } });
 
       expect(dispatch(target, go()).kind).toBe(ResultKind.OK);
       expect(String(target.s)).toBe("s.y(n=0)");

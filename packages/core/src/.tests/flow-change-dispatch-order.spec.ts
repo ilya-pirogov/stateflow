@@ -7,7 +7,7 @@ import {
   defineState,
   dispatch,
   type FlowChange,
-  HandlerResult,
+  ok,
   type StateFlowLogEntry,
   StateResult,
   subscribeFlow,
@@ -23,8 +23,8 @@ describe("FlowChange.dispatchOrder", () => {
 
   const left = defineState<{ n: number }>().name("left").signals({ go }).variant("idle", { initial: true }).build();
   const right = defineState<{ n: number }>().name("right").signals({ go }).variant("idle", { initial: true }).build();
-  defineFlow(left.idle, { go: (s) => ({ n: s.n + 1 }) });
-  defineFlow(right.idle, { go: (s) => ({ n: s.n + 1 }) });
+  defineFlow(left.idle, { signals: { go: (s) => ({ n: s.n + 1 }) } });
+  defineFlow(right.idle, { signals: { go: (s) => ({ n: s.n + 1 }) } });
 
   const job = defineState<{ n: number }>()
     .name("job")
@@ -34,7 +34,12 @@ describe("FlowChange.dispatchOrder", () => {
     .variant("done", { async: true })
     .variant("failed")
     .build();
-  defineFlow(job.idle, { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) });
+  defineFlow(job.idle, {
+    signals: { start: (s) => StateResult.transition(job.done(s), job.running(s), job.failed(s)) },
+  });
+  const jobDone = defineFlow(job.done, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+  });
 
   // subscribeFlow delivers on a 0 ms timer and log entries on a microtask, so one timer turn brings both.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -79,7 +84,7 @@ describe("FlowChange.dispatchOrder", () => {
   it("a declared transition's temp step and end carry the numbers of their own entries, the end's a later one", async () => {
     const entries: StateFlowLogEntry[] = [];
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], (sm) => sm.addTransitionHandler(job.done, async () => HandlerResult.ok()), {
+    applyFlow(target, [job], (sm) => sm.implement(jobDone.work, async (_args, { answer }) => answer.worked()), {
       logHandlers: [(entry) => entries.push(entry)],
     });
     const changes: FlowChange[] = [];

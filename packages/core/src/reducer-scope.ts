@@ -1,7 +1,7 @@
 /**
- * Module-private reducer-execution flag. Reducer code runs synchronously, in reducers.ts: signal reducers in
- * `reduce`, result reducers in `foldOne`, and a keyed set's key function in `changedKey`. So a boolean
- * save/restore around those calls cannot leak (a reducer cannot `await`).
+ * Module-private reducer-execution flag. What runs in reducer scope (signal reducers, rows of outcomes, a keyed set's
+ * key function and handlers' argument builders) runs synchronously, so a boolean save/restore around those calls
+ * cannot leak (a reducer cannot `await`).
  */
 let inReducer = false;
 

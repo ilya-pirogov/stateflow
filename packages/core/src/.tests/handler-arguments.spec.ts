@@ -6,54 +6,48 @@ import {
   defineSignal,
   defineState,
   dispatch,
-  HandlerResult,
   type InstanceOf,
   type Items,
-  type StateInstance,
+  ok,
+  type ReducerContext,
   StateResult,
 } from "..";
 
 /**
- * What a handler receives: the instance it is about (for an exit handler, the instance it leaves), the
- * step's snapshot, which is frozen, the previous instance as the third argument, and a nested state's key in its
- * parent's Items as the fourth (undefined at the top level and for a single nested state). An enter or update handler
- * gets its step's AbortSignal as a fifth, a transition handler its transition's.
+ * What a declared handler receives: the arguments its builder makes from the instance it is about (for an exit
+ * handler, the instance it leaves) and from a reducer's ctx on the step's snapshot, which reads the other states and a
+ * nested state's key in its parent's Items (undefined at the top level and for a single nested state), or for a
+ * background handler from an object that holds only that key; and, beside them, its tools: the factories of its
+ * outcomes, and for an enter or update handler its step's AbortSignal, for a transition handler its transition's.
+ * Definitions are made inside each test, because defineFlow binds once per variant.
  */
 describe("handler arguments", () => {
   const toggle = defineSignal("toggle");
   const bump = defineSignal("bump");
 
-  const light = defineState<{ n: number }>()
-    .name("light")
-    .signals({ toggle, bump })
-    .variant("off", { initial: true })
-    .variant("on")
-    .build();
-  defineFlow(light.off, { toggle: (s) => light.on({ n: s.n + 1 }) });
-  defineFlow(light.on, { bump: (s) => ({ n: s.n + 1 }) });
-
-  // No reducer changes `other`, so a write into the snapshot is the only way it could change.
   const other = defineState<{ v: number }>()
     .name("other")
     .signals({ toggle, bump })
     .variant("idle", { initial: true })
-    .variant("forged")
     .build();
 
-  type Target = { light: StateInstance<{ n: number }>; other: StateInstance<{ v: number }> };
-
-  function make(init: Parameters<typeof applyFlow>[2]): Target {
-    const target = { light: { n: 0 }, other: { v: 0 } };
-    applyFlow(target, [light, other], init);
-    return target as unknown as Target;
-  }
-
-  it("an exit handler receives the instance it leaves", () => {
+  it("an exit handler's builder receives the instance it leaves", () => {
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    const lightOff = defineFlow(light.off, {
+      signals: { toggle: (s) => light.on({ n: s.n + 1 }) },
+      handlers: { release: { on: "exit", args: (s) => ({ left: s }), outcomes: { released: ok() } } },
+    });
     const seen: unknown[] = [];
-    const target = make((sm) => {
-      sm.addExitHandler(light.off, (state) => {
-        seen.push(state);
-        return HandlerResult.ok();
+    const target = { light: { n: 0 } };
+    applyFlow(target, [light], (sm) => {
+      sm.implement(lightOff.release, ({ left }, { answer }) => {
+        seen.push(left);
+        return answer.released();
       });
     });
     const left = target.light;
@@ -65,59 +59,41 @@ describe("handler arguments", () => {
     expect(seen[0]).toBe(left);
   });
 
-  it("enter, exit and update handlers receive the previous instance as the third argument", () => {
-    const calls: Array<[string, unknown, unknown]> = [];
-    const target = make((sm) => {
-      sm.addEnterHandler(light.on, (state, _snapshot, prev) => {
-        calls.push(["enter", state, prev]);
-        return HandlerResult.ok();
-      });
-      sm.addExitHandler(light.off, (state, _snapshot, prev) => {
-        calls.push(["exit", state, prev]);
-        return HandlerResult.ok();
-      });
-      sm.addUpdateHandler(light.on, (state, _snapshot, prev) => {
-        calls.push(["update", state, prev]);
-        return HandlerResult.ok();
-      });
+  it("an exit implementation's tools hold its answers only; an enter or update one's also its step's AbortSignal; a transition one's its transition's AbortSignal", async () => {
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle, bump })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    const lightOff = defineFlow(light.off, {
+      signals: { toggle: (s) => light.on({ n: s.n + 1 }) },
+      handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok() } } },
     });
-
-    const off = target.light;
-    dispatch(target, toggle());
-    const on = target.light;
-    dispatch(target, bump());
-    const bumped = target.light;
-
-    // [kind, first argument, third argument]
-    const expected: Array<[string, unknown, unknown]> = [
-      ["exit", off, off],
-      ["enter", on, off],
-      ["update", bumped, on],
-    ];
-    expect(calls.map(([kind]) => kind)).toEqual(expected.map(([kind]) => kind));
-    calls.forEach(([kind, state, prev], i) => {
-      expect(prev, `${kind}: third argument`).toBe(expected[i][2]);
-      expect(state, `${kind}: first argument`).toBe(expected[i][1]);
+    const lightOn = defineFlow(light.on, {
+      signals: { bump: (s) => ({ n: s.n + 1 }) },
+      handlers: {
+        light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
+        adjust: { on: "update", args: (s) => ({ n: s.n }), outcomes: { adjusted: ok() } },
+      },
     });
-  });
-
-  it("an exit handler gets four arguments; an enter or update handler five, the fifth its step's AbortSignal; a transition handler five, the fifth its transition's AbortSignal", async () => {
-    const counts: Array<[string, number]> = [];
+    const tools: Array<[string, string[]]> = [];
     const stepSignals: unknown[] = [];
-    const target = make((sm) => {
-      sm.addExitHandler(light.off, (...args: unknown[]) => {
-        counts.push(["exit", args.length]);
-        return HandlerResult.ok();
+    const target = { light: { n: 0 } };
+    applyFlow(target, [light], (sm) => {
+      sm.implement(lightOff.release, (_args, given) => {
+        tools.push(["exit", Object.keys(given)]);
+        return given.answer.released();
       });
-      sm.addEnterHandler(light.on, (...args: unknown[]) => {
-        counts.push(["enter", args.length]);
-        stepSignals.push(args[4]);
-        return HandlerResult.ok();
+      sm.implement(lightOn.light, (_args, given) => {
+        tools.push(["enter", Object.keys(given)]);
+        stepSignals.push(given.signal);
+        return given.answer.lit();
       });
-      sm.addUpdateHandler(light.on, (...args: unknown[]) => {
-        counts.push(["update", args.length]);
-        stepSignals.push(args[4]);
-        return HandlerResult.ok();
+      sm.implement(lightOn.adjust, (_args, given) => {
+        tools.push(["update", Object.keys(given)]);
+        stepSignals.push(given.signal);
+        return given.answer.adjusted();
       });
     });
     dispatch(target, toggle());
@@ -131,23 +107,28 @@ describe("handler arguments", () => {
       .variant("done", { async: true })
       .variant("failed")
       .build();
-    defineFlow(job.idle, { go: (s, _signal, ctx) => StateResult.transition(job.done(s), job(ctx), job.failed(s)) });
+    defineFlow(job.idle, {
+      signals: { go: (s, _signal, ctx) => StateResult.transition(job.done(s), job(ctx), job.failed(s)) },
+    });
+    const jobDone = defineFlow(job.done, {
+      handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
+    });
     let signal: unknown;
     const t = { job: { n: 0 } };
     applyFlow(t, [job], (sm) =>
-      sm.addTransitionHandler(job.done, async (...args: unknown[]) => {
-        counts.push(["transition", args.length]);
-        signal = args[4];
-        return HandlerResult.ok();
+      sm.implement(jobDone.load, async (_args, given) => {
+        tools.push(["transition", Object.keys(given)]);
+        signal = given.signal;
+        return given.answer.loaded();
       }),
     );
     await dispatch(t, go()).done();
 
-    expect(counts).toEqual([
-      ["exit", 4],
-      ["enter", 5],
-      ["update", 5],
-      ["transition", 5],
+    expect(tools).toEqual([
+      ["exit", ["answer"]],
+      ["enter", ["answer", "signal"]],
+      ["update", ["answer", "signal"]],
+      ["transition", ["answer", "signal"]],
     ]);
     // One signal per step, and neither aborted: both steps committed.
     expect(stepSignals.map((s) => s instanceof AbortSignal && !s.aborted)).toEqual([true, true]);
@@ -155,12 +136,29 @@ describe("handler arguments", () => {
     expect(signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("a definition called on the snapshot a handler receives reads that snapshot's instance", () => {
+  it("a builder's ctx reads the other states on the snapshot of the handler's step", () => {
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        light: {
+          on: "enter",
+          args: (_s, ctx) => ({ light: ctx.read("light"), other: ctx.read("other") }),
+          outcomes: { lit: ok() },
+        },
+      },
+    });
     const seen: unknown[] = [];
-    const target = make((sm) => {
-      sm.addEnterHandler(light.on, (_state, snapshot) => {
-        seen.push(light(snapshot), other(snapshot));
-        return HandlerResult.ok();
+    const target = { light: { n: 0 }, other: { v: 0 } };
+    applyFlow(target, [light, other], (sm) => {
+      sm.implement(lightOn.light, (args, { answer }) => {
+        seen.push(args.light, args.other);
+        return answer.lit();
       });
     });
     const idle = target.other;
@@ -172,55 +170,82 @@ describe("handler arguments", () => {
     expect(seen[1]).toBe(idle);
   });
 
-  it("the snapshot a handler receives is frozen, and writing to it commits nothing", () => {
-    let snapshot: object | undefined;
+  it("the ctx a builder receives is frozen", () => {
+    let given: ReducerContext | undefined;
     let written: boolean | undefined;
-    const target = make((sm) => {
-      sm.addEnterHandler(light.on, (_state, snap) => {
-        snapshot = snap;
-        // Reflect.set reports a refused write with false instead of throwing.
-        written = Reflect.set(snap, "other", other.forged({ v: 1 }));
-        return HandlerResult.ok();
-      });
+    const light = defineState<{ n: number }>()
+      .name("light")
+      .signals({ toggle })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    defineFlow(light.off, { signals: { toggle: (s) => light.on({ n: s.n + 1 }) } });
+    const lightOn = defineFlow(light.on, {
+      handlers: {
+        light: {
+          on: "enter",
+          args: (_s, ctx) => {
+            given = ctx;
+            // Reflect.set reports a refused write with false instead of throwing.
+            written = Reflect.set(ctx, "read", () => undefined);
+            return {};
+          },
+          outcomes: { lit: ok() },
+        },
+      },
+    });
+    const target = { light: { n: 0 }, other: { v: 0 } };
+    applyFlow(target, [light, other], (sm) => {
+      sm.implement(lightOn.light, (_args, { answer }) => answer.lit());
     });
 
     dispatch(target, toggle());
 
-    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(Object.isFrozen(given)).toBe(true);
     expect(written).toBe(false);
-    expect(String(target.other)).toBe("other.idle(v=0)");
-    expect(String(target.light)).toBe("light.on(n=1)");
   });
 
-  it("a nested state's handlers get its key in the parent's Items as the fourth argument, undefined for a single nested state, and its enter and update handlers the step's AbortSignal as the fifth", () => {
+  it("a nested state's builders get its key in the parent's Items from their second argument, undefined for a single nested state, and its enter and update implementations the step's AbortSignal", () => {
     const set = defineSignal<{ n: number }>("set");
     const part = defineState<{ n: number }>().name("part").variant("a", { initial: true }).variant("b").build();
+    const partA = defineFlow(part.a, {
+      handlers: { detach: { on: "exit", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { detached: ok() } } },
+    });
+    const partB = defineFlow(part.b, {
+      handlers: {
+        attach: { on: "enter", args: (_p, ctx) => ({ key: ctx.key }), outcomes: { attached: ok() } },
+        adjust: { on: "update", args: (p, { key }) => ({ n: p.n, key }), outcomes: { adjusted: ok() } },
+      },
+    });
     const machine = defineState<{ main: InstanceOf<typeof part>; spares: Items<typeof part> }>()
       .name("machine")
+      .holds({ main: part, spares: part })
       .signals({ set })
       .variant("x", { initial: true })
       .build();
     // Every part moves to b with n, so each one exits a and enters b.
     defineFlow(machine.x, {
-      set: (m, { n }) => ({
-        main: part.b({ n }),
-        spares: [...m.spares.keys()].reduce((spares, key) => spares.with(key, part.b({ n })), m.spares),
-      }),
+      signals: {
+        set: (m, { n }) => ({
+          main: part.b({ n }),
+          spares: [...m.spares.keys()].reduce((spares, key) => spares.with(key, part.b({ n })), m.spares),
+        }),
+      },
     });
     const calls: unknown[][] = [];
     const target = { machine: { main: part.a({ n: 0 }), spares: part.items().with("s1", part.a({ n: 0 })) } };
     applyFlow(target, [machine], (sm) => {
-      sm.addExitHandler(part.a, (...args: unknown[]) => {
-        calls.push(["exit", args[3], args.length]);
-        return HandlerResult.ok();
+      sm.implement(partA.detach, ({ key }, given) => {
+        calls.push(["exit", key, Object.keys(given)]);
+        return given.answer.detached();
       });
-      sm.addEnterHandler(part.b, (_state, _snapshot, _prev, key, signal) => {
+      sm.implement(partB.attach, ({ key }, { answer, signal }) => {
         calls.push(["enter", key, signal instanceof AbortSignal]);
-        return HandlerResult.ok();
+        return answer.attached();
       });
-      sm.addUpdateHandler(part.b, (_state, _snapshot, _prev, key, signal) => {
+      sm.implement(partB.adjust, ({ key }, { answer, signal }) => {
         calls.push(["update", key, signal instanceof AbortSignal]);
-        return HandlerResult.ok();
+        return answer.adjusted();
       });
     });
 
@@ -228,8 +253,8 @@ describe("handler arguments", () => {
     dispatch(target, set({ n: 2 }));
 
     expect(calls).toEqual([
-      ["exit", "s1", 4],
-      ["exit", undefined, 4],
+      ["exit", "s1", ["answer"]],
+      ["exit", undefined, ["answer"]],
       ["enter", undefined, true],
       ["enter", "s1", true],
       ["update", undefined, true],
@@ -237,23 +262,78 @@ describe("handler arguments", () => {
     ]);
   });
 
-  it("handlers are registered per variant object: two definitions that share a name keep their own, and one definition's run wherever its instances are, in every target", () => {
+  it("an update handler's builder gets, beside the instance, a row's ctx; a background handler's an object that holds only the node's key", () => {
+    const open = defineSignal("open");
+    const set = defineSignal<{ n: number }>("set");
+    const dial = defineState<{ n: number }>()
+      .name("dial")
+      .signals({ open, set })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    defineFlow(dial.off, { signals: { open: (d) => dial.on(d) } });
+    const dialOn = defineFlow(dial.on, {
+      signals: { set: (_d, { n }) => ({ n }) },
+      handlers: {
+        adjust: {
+          on: "update",
+          args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+          outcomes: { adjusted: ok() },
+        },
+        watch: {
+          on: "background",
+          args: (d, ctx) => ({ n: d.n, given: Object.keys(ctx) }),
+          outcomes: { seen: ok() },
+        },
+      },
+    });
+    const calls: unknown[] = [];
+    const target = { dial: { n: 0 } };
+    applyFlow(target, [dial], (sm) => {
+      sm.implement(dialOn.adjust, (args, { answer }) => {
+        calls.push(["update", args]);
+        return answer.adjusted();
+      });
+      // It never answers, so the change of n starts it again.
+      sm.implement(dialOn.watch, (args) => {
+        calls.push(["background", args]);
+        return new Promise<never>(() => {});
+      });
+    });
+
+    dispatch(target, open());
+    dispatch(target, set({ n: 1 }));
+
+    expect(calls).toEqual([
+      ["background", { n: 0, given: ["key"] }],
+      ["update", { n: 1, given: ["parent", "key", "read"] }],
+      ["background", { n: 1, given: ["key"] }],
+    ]);
+  });
+
+  it("handlers are declared per variant object: two definitions that share a name keep their own, and one definition's run wherever its instances are, in every target", () => {
     const set = defineSignal<{ n: number }>("set");
     const left = defineState<{ n: number }>().name("member").variant("x", { initial: true }).build();
+    const leftX = defineFlow(left.x, {
+      handlers: { note: { on: "update", args: (m) => ({ n: m.n }), outcomes: { noted: ok() } } },
+    });
     const right = defineState<{ n: number }>().name("member").variant("x", { initial: true }).build();
     const pair = defineState<{ a: InstanceOf<typeof left>; b: InstanceOf<typeof right>; c: InstanceOf<typeof left> }>()
       .name("pair")
+      .holds({ a: left, b: right, c: left })
       .signals({ set })
       .variant("x", { initial: true })
       .build();
-    defineFlow(pair.x, { set: (_p, { n }) => ({ a: left.x({ n }), b: right.x({ n }), c: left.x({ n }) }) });
+    defineFlow(pair.x, {
+      signals: { set: (_p, { n }) => ({ a: left.x({ n }), b: right.x({ n }), c: left.x({ n }) }) },
+    });
     const calls: string[] = [];
     const make = (label: string) => {
       const target = { pair: { a: left.x({ n: 0 }), b: right.x({ n: 0 }), c: left.x({ n: 0 }) } };
       applyFlow(target, [pair], (sm) => {
-        sm.addUpdateHandler(left.x, (state) => {
-          calls.push(`${label}: left ${state.n}`);
-          return HandlerResult.ok();
+        sm.implement(leftX.note, ({ n }, { answer }) => {
+          calls.push(`${label}: left ${n}`);
+          return answer.noted();
         });
       });
       return target;

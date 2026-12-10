@@ -44,7 +44,7 @@ function resolveDisplayName(value: unknown, opts?: BoxOptions): string {
  * @example
  * ```ts
  * const camera = Box.of(mediaStream);
- * // ... later, from a handler (enter, exit, update, commit), a declared transition's work, or an observer:
+ * // ... later, from a handler or a listener of an event:
  * const stream = camera.deref(); // legal outside a reducer
  * stream.getTracks().forEach((t) => t.stop());
  * ```
@@ -59,7 +59,8 @@ export class Box<T> {
     this.#value = value;
     this.#n = boxCounter++;
     this.#displayName = resolveDisplayName(value, opts);
-    Object.defineProperty(this, BOX, { value: true, enumerable: false }); // brand — NEVER VARIANT
+    // The Box brand; never VARIANT, which would make isState take a Box for an instance.
+    Object.defineProperty(this, BOX, { value: true, enumerable: false });
     Object.freeze(this);
   }
 
@@ -81,17 +82,15 @@ export class Box<T> {
    * Returns the boxed value.
    *
    * @remarks
-   * Opaque owned handle. Reducers must not read live resources, so this THROWS a
-   * `StateFlowError` when called inside a reducer — read it from an enter, exit, update or commit
-   * handler, a declared transition's work, or an observer instead. It behaves the same while
-   * `setHandlersDisabled` is on: the switch stops handlers, and a deref is not one.
+   * Opaque owned handle. Reducers must not read live resources, so this THROWS a `StateFlowError` when called inside a
+   * reducer — read it from a handler or a listener of an event instead.
    * @throws {StateFlowError} When called synchronously inside a reducer.
    */
   deref(): T {
     if (isInReducer()) {
       throw new StateFlowError(
         "SF001",
-        "Cannot deref a Box inside a reducer; read it in a handler (enter, exit, update, transition or commit) or an observer.",
+        "Cannot deref a Box inside a reducer; read it in a handler or in a listener of an event.",
       );
     }
     return this.#value;
@@ -100,7 +99,7 @@ export class Box<T> {
   /**
    * True when `other` is a Box wrapping the same value (reference identity). Safe in ANY scope; never reads contents.
    *
-   * @param other - The value to compare against; anything but a Box gives false.
+   * @param other - The value to compare against; anything except a Box gives false.
    */
   equals(other: unknown): boolean {
     return other instanceof Box && this.#value === other.#value;
@@ -111,7 +110,10 @@ export class Box<T> {
     return `Box#${this.#n}`;
   }
 
-  /** The resolved display name (`opts.displayName` → `value.constructor.displayName` → `value.constructor.name` → `"Box"`). */
+  /**
+   * The resolved display name (`opts.displayName` → `value.constructor.displayName` → `value.constructor.name` →
+   * `"Box"`).
+   */
   get displayName(): string {
     return this.#displayName;
   }
@@ -141,35 +143,37 @@ export let madeDisposableBoxes = 0;
  * through its descriptor, so no getter runs; a symbol-keyed prop, and an array or an object in a prop, hold none. Two
  * boxes are one when {@link Box.equals} says so, so a value wrapped anew is the same box.
  *
- * Before any handler runs, a dispatch is refused, with an Error that names the places, when a face it may commit
- * (next, a failed, a declared transition's temp, its next and its failed end) holds one box in two places or a box the
- * engine disposed already, and when a declared transition's temp drops a box the committed states hold while its next
- * or its failed end holds it again: the temp's commit would dispose it. A step other than a step into failed is
- * refused the same way before its commit when the named results of its handlers, a transition's work's at its end,
- * fold in and other states take them, and that leaves one box in two places or places a disposed one. A transition's
- * end is checked so even with nothing to fold, since its next stands on the temp as it committed: a box the temp step's
- * fold dropped, which the temp's commit disposed, may stand in next again.
+ * Before any handler runs, a dispatch is refused, with an Error that names the places, when a face it may commit (next,
+ * a failed, a declared transition's temp, its next and its failed end) holds one box in two places or a box the engine
+ * disposed already, and when a declared transition's temp drops a box the committed states hold while its next or its
+ * failed end holds it again: the temp's commit would dispose it. A step other than a step into failed is refused the
+ * same way before its commit when the outcomes with data of its handlers, a transition's work's at its end, fold in and
+ * other states take them, and that leaves one box in two places or places a disposed one. A transition's end is checked
+ * so even with nothing to fold, since its next stands on the temp as it committed: a box the temp step's fold dropped,
+ * which the temp's commit disposed, may stand in next again.
  *
  * After every step, the engine disposes each box the step carried that no node of the committed states holds after it:
- * the boxes of the instances the step replaced, of every instance it planned, even one a named result then folded
- * over, and of the named results its handlers returned, as their data or in their data's props, at a transition's end
- * its work's too. So a box moved to another node, into a nested state or to another key of an Items stays. After a
- * commit this runs once the step's commit delegates and commit handlers ran. A refused step's boxes go with those of
- * the step into failed after it, so a box the failed commits stays: once that step's commit delegates and commit
- * handlers ran, or at once when it changes nothing. When a declared transition does not reach its next, the boxes of
- * that next as the reducer built it are disposed too, unless a node holds them: with the boxes of the step into failed
- * when the temp step or the end step is refused, and otherwise when the transition ends with no commit of its work's
- * results (a work refused, their fold or another state's answer failed, the timeout, an accepted abort, disposeFlow),
- * with the boxes those results carry, a result that settles later included: its transition handler listens for
- * nothing. disposeFlow disposes every box the final states hold.
+ * the boxes of the instances the step replaced, of every instance it planned, even one an outcome then folded over, and
+ * of the outcomes with data its handlers answered, as their data or in their data's props, at a transition's end its
+ * work's too. So a box moved to another node, into a nested state or to another key of an Items stays. After a commit
+ * this runs once the step's commit delegates and commit handlers ran. A refused step's boxes go with those of the step
+ * into failed after it, so a box the failed commits stays: once that step's commit delegates and commit handlers ran,
+ * or at once when it changes nothing. When a declared transition does not reach its next, the boxes of that next as the
+ * reducer built it are disposed too, unless a node holds them: with the boxes of the step into failed when the temp
+ * step or the end step is refused, and otherwise when the transition ends with no commit of its work's results (a work
+ * refused, their fold or another state's answer failed, the timeout, an accepted abort, disposeFlow), with the boxes
+ * those results carry, a result that settles later included: its transition handler listens for nothing. disposeFlow
+ * disposes every box the final states hold.
  *
  * The engine disposes a value once, through `Symbol.dispose`, or else `Symbol.asyncDispose`, not awaited. A throw or a
- * rejection goes to console.error. Disposal runs whether setHandlersDisabled is on or not.
+ * rejection goes to console.error.
  *
  * @example
  * ```ts
  * // The old connection is closed once a step commits the new one, the new one when its step does not commit.
- * sm.addEnterHandler(link.up, (s) => link.up.results.connected({ conn: DisposableBox.of(openConnection(s.url)) }));
+ * sm.implement(linkUp.connect, ({ url }, { answer }) =>
+ *   answer.connected({ conn: DisposableBox.of(openConnection(url)) }),
+ * );
  * ```
  */
 export class DisposableBox<T> extends Box<T> {

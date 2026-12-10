@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // import it from "@state-flow/core", so this pins the public export.
 import {
   applyFlow,
+  consoleLogHandler,
   defineFlow,
   defineSignal,
   defineState,
@@ -36,11 +37,13 @@ describe("lock(target, label) — dispatch context capture", () => {
     .build();
 
   defineFlow(s.idle, {
-    go: (state) => s.active({ n: state.n + 1 }),
+    signals: { go: (state) => s.active({ n: state.n + 1 }) },
   });
   defineFlow(s.active, {
-    go: (state) => ({ n: state.n + 1 }),
-    finish: (state) => s.idle(state),
+    signals: {
+      go: (state) => ({ n: state.n + 1 }),
+      finish: (state) => s.idle(state),
+    },
   });
 
   let app: { dcx: { n: number } };
@@ -56,8 +59,13 @@ describe("lock(target, label) — dispatch context capture", () => {
     groupSpy = vi.spyOn(console, "group").mockImplementation(() => {});
     vi.spyOn(console, "groupEnd").mockImplementation(() => {});
 
+    // The console handler's own output; the header belongs to it, so it is among the handlers.
+    vi.spyOn(console, "groupCollapsed").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+
     applyFlow(app, [s], () => {}, {
-      logHandlers: [(entry: StateFlowLogEntry): void => void entries.push(entry)],
+      logHandlers: [(entry: StateFlowLogEntry): void => void entries.push(entry), consoleLogHandler],
     });
   });
 

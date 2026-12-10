@@ -3,32 +3,39 @@ title: Installation
 description: Get started with StateFlow in your project
 ---
 
-Install the package, set up TypeScript, and run a first flow. {% .lead %}
+Install the packages, set up TypeScript, and run a first flow. {% .lead %}
 
 ## Package Installation
 
 {% callout type="note" %}
-StateFlow's types need **TypeScript 5.6+**: the handler adders use `NoInfer` (5.4), and `Items` returns
-`MapIterator` (5.6). The package is built for ES2020 and polyfills `Symbol.dispose` and `Symbol.asyncDispose`, so it
-runs on Node.js 18+ and current browsers. Its only runtime dependency is `events`.
+StateFlow's types need **TypeScript 5.6+**: `implement` uses `NoInfer` (5.4), and `Items` returns `MapIterator`
+(5.6). The package is built for ES2020 and polyfills `Symbol.dispose` and `Symbol.asyncDispose`, so it runs on
+Node.js 18+ and current browsers.
 {% /callout %}
+
+`@state-flow/core` is the engine. `@state-flow/tools`, the tools for testing and reading code built on it (the
+dummies, the walk, the outcome check, the diagram), is a development dependency, shipped as TypeScript source: it
+needs `typescript` installed beside it.
 
 ### Using npm
 
 ```bash
 npm install @state-flow/core
+npm install --save-dev @state-flow/tools
 ```
 
 ### Using yarn
 
 ```bash
 yarn add @state-flow/core
+yarn add --dev @state-flow/tools
 ```
 
 ### Using pnpm
 
 ```bash
 pnpm add @state-flow/core
+pnpm add --save-dev @state-flow/tools
 ```
 
 ## TypeScript Configuration
@@ -57,13 +64,13 @@ A `tsconfig.json` for an application that uses StateFlow:
 
 ## Framework Integration
 
-StateFlow needs no adapter: a UI subscribes with `observe()` (or `watch()`, or an event of the flow) and sends
-signals through `lock()`. `observe()` checks its variants against the target's type, so each helper below names the
-state it watches. The helpers share an `app-state` module:
+StateFlow needs no adapter: a state declares the events the UI hears, a component listens with `listen()`, and it
+sends signals through `lock()`. The helpers below share an `app-state` module, whose playback state tells every change
+of its instance as its event `changed`:
 
 ```typescript
 // app-state.ts
-import { applyFlow, defineFlow, defineSignal, defineState, type Infer } from "@state-flow/core";
+import { applyFlow, defineFlow, defineSignal, defineState, type InstanceOf } from "@state-flow/core";
 
 export const signals = { play: defineSignal("play"), pause: defineSignal("pause") };
 
@@ -72,17 +79,21 @@ export const playbackState = defineState<{ position: number }>()
   .signals(signals)
   .variant("paused", { initial: true })
   .variant("playing")
+  // The instance after a change; a top-level state's builder runs wherever anything in the flow changed.
+  .events({ changed: (before, after) => (after !== before ? after : undefined) })
   .build();
 
-defineFlow(playbackState.paused, { play: (p) => playbackState.playing(p) });
-defineFlow(playbackState.playing, { pause: (p) => playbackState.paused(p) });
+defineFlow(playbackState.paused, { signals: { play: (p) => playbackState.playing(p) } });
+defineFlow(playbackState.playing, { signals: { pause: (p) => playbackState.paused(p) } });
 
-export type MyApp = { playback: Infer<typeof playbackState> };
+export type Playback = InstanceOf<typeof playbackState>;
 
-export function createApp(): MyApp {
-  const app: MyApp = { playback: { position: 0 } };
-  applyFlow(app, [playbackState], () => {});
-  return app;
+export class MyApp {
+  playback: Playback = playbackState.paused({ position: 0 });
+
+  constructor() {
+    applyFlow(this, [playbackState], () => {});
+  }
 }
 ```
 
@@ -90,18 +101,16 @@ export function createApp(): MyApp {
 
 ```tsx {% unchecked="needs React, which this repository does not install" %}
 import { useEffect, useState } from "react";
-import { isIn, lock, observe, type InstanceOf } from "@state-flow/core";
-import { playbackState, signals, type MyApp } from "./app-state";
+import { isIn, listen, lock } from "@state-flow/core";
+import { type MyApp, type Playback, playbackState, signals } from "./app-state";
 
-type Playback = InstanceOf<typeof playbackState>;
-
-function usePlayback(app: MyApp): Playback | null {
-  const [playback, setPlayback] = useState<Playback | null>(null);
+function usePlayback(app: MyApp): Playback {
+  const [playback, setPlayback] = useState(app.playback);
 
   useEffect(() => {
-    // Not `using`: that would dispose the observer as soon as this callback returns.
-    const observer = observe(app, [playbackState.playing, playbackState.paused], setPlayback);
-    return () => observer[Symbol.dispose]();
+    // Not `using`: that would stop listening as soon as this callback returns.
+    const listener = listen(app, playbackState.events.changed, (state) => setPlayback(state));
+    return () => listener[Symbol.dispose]();
   }, [app]);
 
   return playback;
@@ -109,9 +118,6 @@ function usePlayback(app: MyApp): Playback | null {
 
 export function PlayerControls({ app }: { app: MyApp }) {
   const playback = usePlayback(app);
-  if (playback === null) {
-    return null;
-  }
 
   const toggle = async () => {
     await using send = await lock(app);
@@ -125,17 +131,17 @@ export function PlayerControls({ app }: { app: MyApp }) {
 ### Vue Integration
 
 ```typescript {% unchecked="needs Vue, which this repository does not install" %}
-import { onUnmounted, ref } from "vue";
-import { observe, type InstanceOf } from "@state-flow/core";
-import { playbackState, type MyApp } from "./app-state";
+import { onUnmounted, shallowRef } from "vue";
+import { listen } from "@state-flow/core";
+import { type MyApp, playbackState } from "./app-state";
 
 export function usePlayback(app: MyApp) {
-  const playback = ref<InstanceOf<typeof playbackState> | null>(null);
+  const playback = shallowRef(app.playback);
 
-  const observer = observe(app, [playbackState.playing, playbackState.paused], (state) => {
+  const listener = listen(app, playbackState.events.changed, (state) => {
     playback.value = state;
   });
-  onUnmounted(() => observer[Symbol.dispose]());
+  onUnmounted(() => listener[Symbol.dispose]());
 
   return playback;
 }
@@ -146,26 +152,30 @@ export function usePlayback(app: MyApp) {
 ```typescript {% unchecked="needs Angular and RxJS, which this repository does not install" %}
 import { Injectable, type OnDestroy } from "@angular/core";
 import { BehaviorSubject } from "rxjs";
-import { observe, type InstanceOf } from "@state-flow/core";
-import { playbackState, type MyApp } from "./app-state";
+import { listen } from "@state-flow/core";
+import { type MyApp, type Playback, playbackState } from "./app-state";
 
 @Injectable({ providedIn: "root" })
 export class PlaybackService implements OnDestroy {
-  private readonly observers: Disposable[] = [];
+  private readonly listeners: Disposable[] = [];
 
-  observePlayback(app: MyApp): BehaviorSubject<InstanceOf<typeof playbackState> | null> {
-    const subject = new BehaviorSubject<InstanceOf<typeof playbackState> | null>(null);
-    this.observers.push(observe(app, [playbackState.playing, playbackState.paused], (state) => subject.next(state)));
+  playback(app: MyApp): BehaviorSubject<Playback> {
+    const subject = new BehaviorSubject(app.playback);
+    this.listeners.push(listen(app, playbackState.events.changed, (state) => subject.next(state)));
     return subject;
   }
 
   ngOnDestroy(): void {
-    for (const observer of this.observers) {
-      observer[Symbol.dispose]();
+    for (const listener of this.listeners) {
+      listener[Symbol.dispose]();
     }
   }
 }
 ```
+
+An event is decided when the lock that changed the state is released, or at once after a commit made with no lock
+held, and delivered on a later turn of the flow's timers (see [Events](/docs/api-reference#events) for every delivery
+point). A binding that must see every commit, including those inside one lock, uses `subscribeFlow()` instead.
 
 ## Bundlers
 
@@ -175,13 +185,13 @@ for ES2020. A bundler that targets ES2020 or later takes it as it is.
 ## First Steps Checklist
 
 {% callout type="note" title="Quick Start Checklist" %}
-1. Install the package
+1. Install the packages
 2. Configure TypeScript 5.6+ with `strict` and `ESNext.Disposable`
-3. Define signals and a state
-4. Define its reducers with `defineFlow`
-5. Put it on a target with `applyFlow`, registering its handlers
-6. Send signals through `lock()`
-7. Observe the committed states for the UI
+3. Define signals, facts and a state, with the events it tells
+4. Give each variant its rows and declare its handlers with `defineFlow`
+5. Test the logic on the tools' dummies
+6. Put the state on a target with `applyFlow`, and register the real handlers with `implement`
+7. Send signals through `lock()`, and listen to the events in the UI
 {% /callout %}
 
 ## Minimal Working Example
@@ -198,7 +208,7 @@ const counterState = defineState<{ count: number }>()
   .stringRepr((s) => `count=${s.count}`)
   .build();
 
-defineFlow(counterState.active, { increment: (s) => ({ count: s.count + 1 }) });
+defineFlow(counterState.active, { signals: { increment: (s) => ({ count: s.count + 1 }) } });
 
 const app = { counter: { count: 0 } };
 applyFlow(app, [counterState], () => {});
@@ -215,6 +225,8 @@ console.log(`${app.counter}`); // "counter.active(count=1)"
 - **Type errors in StateFlow's types**: TypeScript older than 5.6, or a `lib` without `ESNext.Disposable`.
 - **`State object <name> not found`** from `applyFlow`: the target holds no props under that state's name.
 - **`<target> doesn't contain state flows`**: a call on a target that `applyFlow` never set up.
+- **`no implementation is set for <handlers>`** from the first send: a declared handler has no implementation;
+  register each with `implement`, or stand in for them in a test (`dummies` of the tools).
 - **`Lock is held`** or **`A transition is pending`** from `dispatch()`: send through `lock()` instead.
 - **`Cannot dispatch to <name> from inside its own dispatch`**: a handler sent a signal to its own target; a
   follow-up belongs to the same dispatch (see [Signal system](/docs/signal-system#follow-ups-belong-to-the-same-dispatch)).
@@ -224,4 +236,4 @@ console.log(`${app.counter}`); // "counter.active(count=1)"
 - [Core Concepts](/docs/core-concepts): the model, piece by piece
 - [Signal System](/docs/signal-system): signals, results and declared transitions
 - [Media Player Example](/docs/media-player-example): a complete application
-- [Testing](/docs/testing): simulation with handlers off, mocks and controlled time
+- [Testing](/docs/testing): the logic on dummies, the handlers on a fake world, and controlled time

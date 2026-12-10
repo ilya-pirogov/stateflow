@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type Answers,
   applyFlow,
   Box,
   defineFlow,
@@ -7,15 +8,17 @@ import {
   defineState,
   definitionOf,
   dispatch,
-  FAILURE,
-  HandlerResult,
   Items,
+  ok,
   ResultKind,
+  rejected,
   StateFlowError,
   type StateFlowLogEntry,
   StateResult,
 } from "..";
 import { FrozenMap, FrozenSet } from "../collections";
+// An implementation's answer, which the package does not export.
+import type { AnswerOf } from "../outcomes";
 import { ITEMS } from "../symbols";
 
 /**
@@ -143,6 +146,14 @@ describe("Items", () => {
     expect(() => member.items().with(c)).toThrow("Items of member: a map takes with(key, item)");
   });
 
+  it("key is a keyed set's key function, kept by with and without, and undefined for a map", () => {
+    const byId = (item: { id: string }) => item.id;
+    const set = member.items({ key: byId });
+
+    expect([set.key, set.with(a).key, set.with(a).without("a").key]).toEqual([byId, byId, byId]);
+    expect(member.items().with("a", a).key).toBeUndefined();
+  });
+
   it("a keyed-set element whose reducer changes its key is an Error, and nothing commits", () => {
     const rename = defineSignal<{ id: string; to: string }>("rename");
     const bump = defineSignal<{ id: string }>("bump");
@@ -151,18 +162,27 @@ describe("Items", () => {
       .signals({ rename, bump })
       .variant("on", { initial: true })
       .build();
-    defineFlow(tag.on, {
-      rename: (t, { id, to }, ctx) => (ctx.key === id ? { ...t, id: to } : t),
-      bump: (t, { id }, ctx) => (ctx.key === id ? { ...t, n: t.n + 1 } : t),
+    const tagOn = defineFlow(tag.on, {
+      signals: {
+        rename: (t, { id, to }, ctx) => (ctx.key === id ? { ...t, id: to } : t),
+        bump: (t, { id }, ctx) => (ctx.key === id ? { ...t, n: t.n + 1 } : t),
+      },
+      handlers: {
+        note: { on: "update", args: (t, { key }) => ({ key, element: t }), outcomes: { noted: ok() } },
+      },
     });
-    const board = defineState<{ tags: Items<typeof tag> }>().name("board").variant("open", { initial: true }).build();
+    const board = defineState<{ tags: Items<typeof tag> }>()
+      .name("board")
+      .holds({ tags: tag })
+      .variant("open", { initial: true })
+      .build();
     const tags = tag.items({ key: (t) => t.id }).with(tag.on({ id: "a", n: 0 }));
     const target = { board: { tags } };
     const updates: unknown[] = [];
     applyFlow(target, [board], (sm) => {
-      sm.addUpdateHandler(tag.on, (t, _snapshot, _prev, key) => {
-        updates.push([key, String(t)]);
-        return HandlerResult.ok();
+      sm.implement(tagOn.note, ({ key, element }, { answer }) => {
+        updates.push([key, String(element)]);
+        return answer.noted();
       });
     });
     const before = target.board;
@@ -185,40 +205,61 @@ describe("Items", () => {
   describe("a keyed-set element whose key changes", () => {
     const rename = defineSignal<{ id: string }>("rename");
 
-    /** A board of tags keyed by id; tag.on's rename reducer is left to the test, and entering lit is refused. */
+    /**
+     * A board of tags keyed by id; tag.on's rename reducer is left to the test, and so is how lit's enter handler
+     * light answers: relabel, whose row takes the id it carries, lit, or refused.
+     */
     function defineBoard() {
       const tag = defineState<{ id: string; n: number }>()
         .name("tag")
         .signals({ rename })
         .variant("on", { initial: true })
-        .variant("lit", { results: { relabel: (data) => String(data) } })
+        .variant("lit")
         .variant("off")
         .build();
-      const board = defineState<{ tags: Items<typeof tag> }>().name("board").variant("open", { initial: true }).build();
-      return { tag, board };
+      const tagLit = defineFlow(tag.lit, {
+        handlers: {
+          light: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: {
+              relabel: ok<{ id: string }>().row((t, { id }) => ({ ...t, id })),
+              lit: ok(),
+              refused: rejected(),
+            },
+          },
+        },
+      });
+      const board = defineState<{ tags: Items<typeof tag> }>()
+        .name("board")
+        .holds({ tags: tag })
+        .variant("open", { initial: true })
+        .build();
+      return { tag, tagLit, board };
     }
+    type Board = ReturnType<typeof defineBoard>;
+    type Light = Board["tagLit"]["light"];
 
-    function makeBoard({ tag, board }: ReturnType<typeof defineBoard>, enterLit: () => HandlerResult<"tag.lit">) {
+    function makeBoard({ tag, tagLit, board }: Board, enterLit: (answer: Answers<Light>) => AnswerOf<Light>) {
       const target = { board: { tags: tag.items({ key: (t) => t.id }).with(tag.on({ id: "a", n: 0 })) } };
       applyFlow(target, [board], (sm) => {
-        sm.addEnterHandler(tag.lit, enterLit);
+        sm.implement(tagLit.light, (_args, { answer }) => enterLit(answer));
       });
       return target;
     }
 
-    it("through a result reducer: an entry failure, and nothing commits", () => {
+    it("through an outcome's row: an entry failure, and nothing commits", () => {
       const made = defineBoard();
       const { tag } = made;
-      defineFlow(tag.on, { rename: (t, { id }, ctx) => (ctx.key === id ? tag.lit(t) : t) });
-      defineFlow(tag.lit, {}, { relabel: (t, id) => ({ ...t, id }) });
-      const target = makeBoard(made, () => tag.lit.results.relabel("z"));
+      defineFlow(tag.on, { signals: { rename: (t, { id }, ctx) => (ctx.key === id ? tag.lit(t) : t) } });
+      const target = makeBoard(made, (answer) => answer.relabel({ id: "z" }));
       const before = target.board;
 
       const r = dispatch(target, rename({ id: "a" }));
 
       expect(r.kind).toBe(ResultKind.Error);
       expect(r.error?.message).toBe(
-        "board.tags[a]: the result reducer relabel of tag.lit returned tag.lit(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
+        "board.tags[a]: the row relabel of tag.lit returned tag.lit(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
       );
       expect(target.board).toBe(before);
     });
@@ -227,12 +268,14 @@ describe("Items", () => {
       const made = defineBoard();
       const { tag } = made;
       defineFlow(tag.on, {
-        rename: (t, { id }, ctx) => (ctx.key === id ? StateResult.ok(tag.lit(t), tag.off({ ...t, id: "z" })) : t),
+        signals: {
+          rename: (t, { id }, ctx) => (ctx.key === id ? StateResult.ok(tag.lit(t), tag.off({ ...t, id: "z" })) : t),
+        },
       });
       let entered = false;
-      const target = makeBoard(made, () => {
+      const target = makeBoard(made, (answer) => {
         entered = true;
-        return HandlerResult.ok();
+        return answer.lit();
       });
       const before = target.board;
 
@@ -246,20 +289,20 @@ describe("Items", () => {
       expect(target.board).toBe(before);
     });
 
-    it("through a FAILURE reducer: the failed step skips it, so failed commits as its reducer declared it, and the Error joins the result", () => {
+    it("through a failure row: the failed step skips it, so failed commits as its reducer declared it, and the Error joins the result", () => {
       const made = defineBoard();
       const { tag } = made;
       defineFlow(tag.on, {
-        rename: (t, { id }, ctx) => (ctx.key === id ? StateResult.ok(tag.lit(t), tag.off(t)) : t),
+        signals: { rename: (t, { id }, ctx) => (ctx.key === id ? StateResult.ok(tag.lit(t), tag.off(t)) : t) },
       });
-      defineFlow(tag.off, {}, { [FAILURE]: (t) => ({ ...t, id: "z" }) });
-      const target = makeBoard(made, () => HandlerResult.rejected("not now"));
+      defineFlow(tag.off, { failure: (t) => ({ ...t, id: "z" }) });
+      const target = makeBoard(made, (answer) => answer.refused());
 
       const r = dispatch(target, rename({ id: "a" }));
 
       expect(r.kind).toBe(ResultKind.Error);
       expect(r.error?.message).toBe(
-        "board.tags[a]: the result reducer FAILURE of tag.off returned tag.off(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
+        "board.tags[a]: the row failure of tag.off returned tag.off(id=z n=0), whose key z is not its own [SF057] Keep the props the key is made of; add a new element to change the key.",
       );
       expect(String(target.board.tags.get("a"))).toBe("tag.off(id=a n=0)");
     });
@@ -272,8 +315,12 @@ describe("Items", () => {
       .signals({ bump })
       .variant("on", { initial: true })
       .build();
-    defineFlow(tag.on, { bump: (t) => ({ ...t, n: t.n + 1 }) });
-    const board = defineState<{ tags: Items<typeof tag> }>().name("board").variant("open", { initial: true }).build();
+    defineFlow(tag.on, { signals: { bump: (t) => ({ ...t, n: t.n + 1 }) } });
+    const board = defineState<{ tags: Items<typeof tag> }>()
+      .name("board")
+      .holds({ tags: tag })
+      .variant("open", { initial: true })
+      .build();
 
     it("runs where user code builds an element and on a reducer's new element, never in the engine's rebuild", () => {
       let calls = 0;
@@ -320,15 +367,16 @@ describe("Items", () => {
       .variant("a", { initial: true })
       .variant("b")
       .build();
-    defineFlow(el.a, { poke: (e, { key }, ctx) => (ctx.key === key ? el.b(e) : StateResult.ignored()) });
+    defineFlow(el.a, { signals: { poke: (e, { key }, ctx) => (ctx.key === key ? el.b(e) : StateResult.ignored()) } });
     const host = defineState<{ els: Items<typeof el, unknown> }>()
       .name("host")
       .signals({ add })
+      .holds({ els: el })
       .variant("x", { initial: true })
       .build();
     // String() throws on an object with no prototype.
     const bare: unknown = Object.create(null);
-    defineFlow(host.x, { add: (h) => ({ els: h.els.with(bare, el.a({ n: 2 })) }) });
+    defineFlow(host.x, { signals: { add: (h) => ({ els: h.els.with(bare, el.a({ n: 2 })) }) } });
     const entries: StateFlowLogEntry[] = [];
     const target = { host: { els: el.items<unknown>().with("cam", el.a({ n: 1 })) } };
     applyFlow(target, [host], () => {}, { logHandlers: [(entry) => entries.push(entry)] });

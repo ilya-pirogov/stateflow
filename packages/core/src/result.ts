@@ -1,140 +1,157 @@
 /**
- * Results. A reducer returns a {@link StateResult} (or props or an instance bare), a handler returns a
- * {@link HandlerResult}, and everything the engine makes (a merge, a refusal it finds, a timeout, an abort)
- * is an internal Verdict. `send()` and `dispatch()` return a {@link Result}, the abstract base of all three.
+ * Results.
+ * - A row returns a {@link StateResult}, or props or an instance bare (reducers.ts runs the rows).
+ * - A handler's outcome becomes a {@link HandlerResult} in its step.
+ * - Every result the engine makes is an internal Verdict: a merge, a refusal it finds, a timeout, an abort.
+ * `send()` and `dispatch()` return a {@link Result}, the abstract base of all three.
  *
- * Merging ranks Error > Rejected > OK > Ignored (see {@link Result.merge}); an `InTransition` result (a
- * declared or pending transition) cannot be merged.
+ * Its words, defined at the top of index.ts: a row, fold, to refuse, a step, the failed step, a background handler, a
+ * commit delegate.
  *
  * @example ```ts
- *   // a reducer: the instance it commits, or a refusal
+ *   // a row: the instance it commits, or a refusal
  *   return StateResult.ok(audio.unmuted({ volume: 0.7 }));
  *   return StateResult.rejected("not allowed");
- *
- *   // a handler
- *   return HandlerResult.ok();
- *   return HandlerResult.ignored("already muted");
- *   try {
- *     // ...
- *   } catch (err) {
- *     return HandlerResult.error(err);
- *   }
  * ```
  */
 
-import type { StateFlowLogEntry } from "./logger";
+import {
+  delegatesOf,
+  type HandlerRef,
+  type HandlerSpec,
+  type Outcome,
+  type OutcomeRecord,
+  type RecordOf,
+} from "./outcomes";
 import type { Signal } from "./signal";
-import { isState, type StateInstance, type StateVariant } from "./state";
-import { DEF, VARIANT, VARIANT_ID } from "./symbols";
-import { StateFlowError } from "./utils";
+import { isState, type StateInstance } from "./state";
+import { DEF, VARIANT } from "./symbols";
+import { checkTimeout, StateFlowError } from "./utils";
 
+/** What a result says happened. */
 export enum ResultKind {
-  /**
-   * The signal committed: a reducer returned a state, or a declared transition's next committed.
-   */
+  /** It went through: a row's decision, a row's call (which changes no state), a transition's next state, or a
+   * handler's ok outcome. */
   OK,
 
-  /**
-   * No reducer handled the signal; nothing committed.
-   */
+  /** Nothing changed: no row took the signal, or a handler answered an ignored outcome. */
   Ignored,
 
   /**
-   * A transition declared by a reducer (`StateResult.transition`), or the pending result `send()` returns
-   * while its work runs; `done()` resolves to its outcome.
+   * A transition a row declared, or the result of a send that waits for a transition's end: one it declared, one it is
+   * queued behind, or one it aborts. `done()` resolves to the result it waits for. A send that waits for background
+   * handlers only keeps its own kind (see done).
    */
   InTransition,
 
   /**
-   * A reducer rejected the signal, and nothing committed; or an exit, update or enter handler, or another state's
-   * reducer of a named result, rejected it, and each state whose reducer declared a failed committed that failed, while
-   * nothing else committed; or, as a declared transition's outcome: a handler of its work or end, or a result reducer,
-   * rejected, and the node went to its failed; or an accepted abort cut it off ("aborted by <signal>"); or the send
-   * came after disposeFlow, whatever its lock ("<name> is disposed"), and nothing was dispatched.
+   * A refusal: a row, a handler or an abort refused, or the flow is disposed. At most the failed states commit: a row's
+   * refusal and a disposed flow commit nothing.
    */
   Rejected,
 
   /**
-   * A reducer threw or returned an error, or its answers broke a rule of the dispatch, and nothing committed; or an
-   * exit, update or enter handler threw or returned an error, or a named result it returned did not fold, another
-   * state's answer to it failed, or the named results broke a DisposableBox rule as they folded, and each state whose
-   * reducer declared a failed committed that failed, while nothing else committed; or that failed committed but one of
-   * its own handlers refused, or a result reducer that folds into it failed, the FAILURE reducer included; or, as a
-   * declared transition's outcome: a handler of its work, or of its end, failed, its end broke a DisposableBox rule, or
-   * the work outlasted its timeout (the error is then a TransitionAborted of kind timeout), and the node went to its
-   * failed; or the flow was disposed during the transition, and nothing more committed, which is also the outcome of an
-   * abort waiting for its work ("flow disposed during the abort of <path>") and of every send queued behind the
-   * transition ("flow disposed before <signal> was reduced"); or a string form threw while a step made after the call
-   * returned (a queued send, an abort's step, a transition's end) was logged, and that step did not commit.
+   * A failure: something threw, broke a rule or ran out of time. At most the failed states commit: a row's throw or
+   * broken rule commits nothing.
    */
   Error,
 }
 
 /** Options of {@link StateResult.transition}. */
 export interface TransitionOptions {
-  /** Milliseconds the work may run before `failed` commits. Default 500. A positive finite number up to
-   * 2_147_483_647, the largest delay setTimeout honours (above it the timer fires at once). */
+  /** Milliseconds the work may run before the failed state commits. Default 500. A positive finite number up to
+   * 2_147_483_647, the largest delay setTimeout honours: above it the timer fires at once. It bounds each handler of
+   * the work that declares no `timedOut(ms)`; one that declares it is bounded by its own. */
   timeoutMs?: number;
 }
 
-/** @internal What a declared transition adds to its answer: the temp it commits first, and its timeout. */
+/** @internal What a declared transition adds to its row's decision. */
 export interface DeclaredTransition {
+  /** The temp state: what the node holds while the work runs. The temp step commits it first. */
   temp: StateInstance<any>;
+  /** How long the work may run (see TransitionOptions). */
   timeoutMs: number;
 }
 
-/**
- * @internal What a reducer's StateResult decided: the instance it commits, where a refused step takes the node
- * (undefined, which only an ok answer leaves it: it stays as it was), and, for a transition, the rest.
- */
-export interface ReducerAnswer {
-  next: StateInstance<any>;
-  failed: StateInstance<any> | undefined;
-  transition: DeclaredTransition | null;
+/** @internal What a row's StateResult.call asks for. */
+export interface AskedCall {
+  /** The call handler to run: its name among the handlers of the row's variant. */
+  handler: string;
+  /** Its arguments, as the row passed them. */
+  args: object;
 }
 
-/** @internal A named result's data and where it folds: the result reducer `name` of `variant`. */
+/** @internal A row's decision: what its StateResult decided for its node, such as `audio.muted(a)`. */
+export interface Decision {
+  /** The instance the node takes. For a call it is the node's own instance. */
+  next: StateInstance<any>;
+  /** Where a refused step takes the node. Undefined keeps the node as it was; only an ok decision can leave it so. */
+  failed: StateInstance<any> | undefined;
+  /** The temp state and timeout of a declared transition; null for any other decision. */
+  transition: DeclaredTransition | null;
+  /** The call handler a StateResult.call asks for; absent for any other decision. */
+  call?: AskedCall;
+}
+
+/** @internal An ok outcome's data, which folds by the row its declaration carries. */
 interface NamedData {
-  variant: StateVariant;
+  /** The outcome's name, which finds its declaration. */
   name: string;
+  /** The data the row folds. */
   data: unknown;
 }
-
-// The largest delay setTimeout accepts; a larger one overflows its 32-bit field and fires at once.
-const MAX_TIMEOUT_MS = 2_147_483_647;
 
 // The order merge() ranks kinds in: a later kind wins over an earlier one.
 const MERGE_ORDER: readonly ResultKind[] = [ResultKind.Ignored, ResultKind.OK, ResultKind.Rejected, ResultKind.Error];
 
 /**
- * A verdict on a signal or on a handler's work. Abstract: reducers return {@link StateResult}s, handlers
- * {@link HandlerResult}s, and `send()` and `dispatch()` return what the engine made.
+ * What a result gains after it is made (see Result): the engine's records, times and names, and the kinds a caller's
+ * expect() stores. expect()'s message names the signal, the handler and what it was doing.
+ */
+type ResultContext = {
+  /** The records of the outcomes of the declared handlers a send ran (see outcomes). Set by withOutcomes. */
+  outcomes: readonly OutcomeRecord[];
+  /** When the result started and finished (see startedAt, finishedAt). Set by withTimestamps. */
+  timestamps: [number, number];
+  /** The signal the result is about. Set by withSignal. */
+  signal: Signal | null;
+  /** The handler whose result this is. Set by withHandlerName. */
+  handler: string | null;
+  /** What that handler was doing, such as "enter media.producers[cam]". Set by withStateUpdating. */
+  stateUpdating: string | null;
+  /** The kinds the last expect() that passed was given. done() checks the result it resolves to against them. */
+  expectedKinds: ResultKind[] | null;
+};
+
+/**
+ * A verdict on a signal or on a handler's work. Each subclass freezes its results.
+ *
+ * What a result says is fixed when it is made: its kind, reason, code, data, outcome name and what done() waits for.
+ * Its context (see ResultContext) is the one part that changes afterwards.
  */
 export abstract class Result {
   readonly kind: ResultKind;
 
-  // The message of an Ignored or Rejected result, or the error of an Error result.
+  // The text of a result that is no Error (an ok outcome's message included), or the error of an Error result.
   readonly #reason: string | Error;
 
   // The code of a refusal whose text the engine wrote, or of a merge of Errors (see `code`); null otherwise.
   readonly #code: string | null;
 
-  // The plain data a handler's Rejected carries (see `data`); undefined otherwise. Not readonly: a copy or a merge
-  // sets it on the Verdict it makes, as it sets the signal, handler and state (see #verdictWith).
-  #data: Readonly<Record<string, unknown>> | undefined;
+  // The plain data a rejected outcome carries (see `data`); undefined otherwise.
+  readonly #data: Readonly<Record<string, unknown>> | undefined;
 
-  // What done() waits for: set only on the pending result of a send whose end is still to come.
+  // The name of the declared outcome a handler answered, which this result reports (see `outcomeName`); undefined
+  // otherwise.
+  readonly #outcomeName: string | undefined;
+
+  // What done() waits for. Set only on the result of a send whose end is still to come, or whose steps started
+  // background handlers. A result waits when it is InTransition or when this field is set (see done):
+  // - a declared transition (StateResult.transition) is InTransition with nothing here;
+  // - a send that waits for background handlers only keeps its own kind (see awaiting).
   readonly #pending: Promise<Result> | null;
 
-  // kinds the caller asserted via expect() on an InTransition result.
-  // The assertion is deferred to the FINAL resolved result and enforced in done().
-  #expectedKinds: ResultKind[] | null = null;
-
-  // contexts for logging purposes
-  #timestamps: [number, number];
-  #signal: Signal | null = null;
-  #handler: string | null = null;
-  #state: string | null = null;
+  readonly #context: ResultContext;
 
   /** @internal Called only by the constructors of StateResult, HandlerResult and Verdict. */
   protected constructor(
@@ -143,12 +160,13 @@ export abstract class Result {
     pending: Promise<Result> | null = null,
     code: string | null = null,
     data: Readonly<Record<string, unknown>> | undefined = undefined,
+    outcomeName: string | undefined = undefined,
   ) {
     // `abstract` binds TypeScript callers only; this check also binds a cast and plain JavaScript.
     if (new.target === Result) {
       throw new StateFlowError(
         "SF065",
-        "Result is abstract: a reducer returns a StateResult, a handler a HandlerResult",
+        "Result is abstract: a reducer returns a StateResult, a handler answers an outcome",
       );
     }
     this.kind = kind;
@@ -156,43 +174,62 @@ export abstract class Result {
     this.#pending = pending;
     this.#code = code;
     this.#data = data;
+    this.#outcomeName = outcomeName;
     const now = Date.now();
-    this.#timestamps = [now, now];
+    this.#context = {
+      outcomes: [],
+      timestamps: [now, now],
+      signal: null,
+      handler: null,
+      stateUpdating: null,
+      expectedKinds: null,
+    };
   }
 
+  /** When the result was made, or the earliest of the results a merge joined (Date.now()). */
   get startedAt(): number {
-    return this.#timestamps[0];
+    return this.#context.timestamps[0];
   }
 
+  /** When the result was made, or the latest of the results a merge joined (Date.now()). */
   get finishedAt(): number {
-    return this.#timestamps[1];
+    return this.#context.timestamps[1];
   }
 
+  /** Whether the result's kind is one of `args`. */
   in(...args: ResultKind[]): boolean {
     return args.includes(this.kind);
   }
 
   /**
-   * Resolves to the outcome of a pending result (the end a declared transition reached, or a queued send's
-   * own result once it is reduced, or the Error of disposeFlow when it ended the transition first); resolves to the
-   * result itself for every other result. Applies a deferred `expect()` to that outcome.
+   * The send's final result, once all the send started has ended. It checks that result against `expect()`'s kinds.
+   * The send's steps are its own and the ends of the transitions it declared.
+   * - A result that does not wait resolves to itself.
+   * - A pending result resolves to the end its declared transition reached, or to a queued send's own result once it
+   *   is reduced, or to the Error of disposeFlow when that ended the transition first.
+   * - When the send's steps started background handlers, it resolves once each one's outcome has made its step or the
+   *   handler ended. It resolves then to the merge (see merge) of the result above with the result of each such step.
+   * - It does not wait for the background handlers that such a step started.
+   * - Its `outcomes` come in the order {@link outcomes} lists.
+   *
+   * Where it is awaited:
+   * - Inside the lock whose send started a background handler, it resolves: the outcome's step runs under that lock.
+   * - Inside a later lock of the same target, it never resolves: the outcome waits for that lock's release. The same
+   *   holds for settled() under one's own lock.
    */
   async done(): Promise<Result> {
     const final = this.#pending != null ? await this.#pending : this;
     return this.#assertExpected(final);
   }
 
-  /**
-   * Error object for `Error` results
-   * Or null for all other kinds of results
-   */
+  /** The error of an Error result; null for any other kind. */
   get error(): Error | null {
     return this.#reason instanceof Error ? this.#reason : null;
   }
 
   /**
-   * Message string for `Ignored` or `Rejected` kinds
-   * Or null for all other kinds of results
+   * The message of a result that is no Error: a refusal's or an ignore's text, or a handler's outcome as
+   * {@link HandlerResult} writes it. Null for an Error result and for a result with no text.
    */
   get message(): string | null {
     if (typeof this.#reason === "string" && this.#reason !== "") {
@@ -202,65 +239,134 @@ export abstract class Result {
   }
 
   /**
-   * The code of this result's cause in error-codes.json: its error's code when that is a StateFlowError, the code of
-   * a refusal whose text the engine wrote itself (listed in the API reference), and null for every other result, one
-   * a reducer or a handler built from its own text included. A refusal's message stays the engine's text alone. A
-   * merge keeps the winner's code; a merge that joins two messages (two Ignored, two Errors) the earlier one's, or the
-   * later one's when the earlier has none.
+   * The code of this result's cause in error-codes.json, which the API reference lists:
+   * - its error's code, when that is a StateFlowError;
+   * - the code of a refusal whose text the engine wrote itself (the message stays that text alone);
+   * - null for every other result, one a row or a handler built from its own text included.
+   * A merge keeps the winner's code. A merge that joins two messages (two Ignored, two Errors) keeps the earlier one's,
+   * or the later one's when the earlier has none.
    */
   get code(): string | null {
     return this.#reason instanceof StateFlowError ? this.#reason.code : this.#code;
   }
 
   /**
-   * The plain data a handler gave with its refusal (`HandlerResult.rejected(message, data)`), the same object, not a
-   * copy; undefined for a refusal without data and for every other result. A tap reads it here, on the handler's
-   * result.
+   * The records of the outcomes of the declared handlers a send ran, one per handler and node.
+   * - At once, on the send's own result: the records of the exit, update, enter and call handlers of the steps it ran
+   *   before it returned, in the order of the calls.
+   * - After `done()`, on the result it resolves to, in this order whatever the timing:
+   *   1. the records of the send's own result;
+   *   2. those of each transition's end, in the order of the transitions' nodes;
+   *   3. per background handler, in the order they started: its own record, then those of its fold's step.
+   * - A commit handler's outcome is only logged.
+   *
+   * A record gives the outcome's kind, its name, its reason (see OutcomeRecord), and its data. The engine adds two
+   * kinds of record (see OutcomeRecord):
+   * - `error`: the handler threw, or its step refused its outcome;
+   * - `dropped`: a background handler ended unanswered.
+   */
+  get outcomes(): readonly OutcomeRecord[] {
+    return this.#context.outcomes;
+  }
+
+  /**
+   * The records of {@link outcomes} of the declared handler `handler`, typed by it.
+   * - One record per node it ran on.
+   * - What is there at once and what only after `done()` is as {@link outcomes} says.
+   * - A commit handler has no records, so a call with one does not compile.
+   */
+  outcomesOf<R extends HandlerRef<string, Exclude<HandlerSpec, { readonly on: "commit" }>>>(
+    handler: R,
+  ): ReadonlyArray<RecordOf<R>> {
+    return this.#context.outcomes.filter((record) => record.handler === handler.id) as ReadonlyArray<RecordOf<R>>;
+  }
+
+  /** @internal Sets the records of the outcomes this result reports (see {@link outcomes}). */
+  withOutcomes(records: readonly OutcomeRecord[]): this {
+    this.#context.outcomes = records;
+    return this;
+  }
+
+  /**
+   * @internal A new Verdict whose done() resolves to `final`, with this result's kind, reason, data, signal, handler,
+   * state, times and records. The engine makes it for a send whose steps started background handlers.
+   */
+  awaiting(final: Promise<Result>): Verdict {
+    return this.#verdictWith(this.#reason, this.#code, final)
+      .withTimestamps(...this.#context.timestamps)
+      .withOutcomes(this.#context.outcomes);
+  }
+
+  /**
+   * The data of the rejected outcome a handler answered: the same object, not a copy. Undefined for a refusal without
+   * data and for every other result. A tap reads it here, on the handler's result.
    */
   get data(): Readonly<Record<string, unknown>> | undefined {
     return this.#data;
   }
 
-  expect(...kinds: ResultKind[]): this {
-    if (this.kind === ResultKind.InTransition) {
-      // Defer the assertion to the FINAL resolved result. No side promise is parked here: one that
-      // rejected would be an unhandled rejection whenever done() is never called. done() applies
-      // #expectedKinds to whatever the transition resolves to, so `.expect(...).done()` composes in
-      // any order.
-      this.#expectedKinds = kinds;
-      return this;
-    }
+  /** The name of the declared outcome this result reports (a merge keeps the winner's), or undefined when no declared
+   * handler answered it. */
+  get outcomeName(): string | undefined {
+    return this.#outcomeName;
+  }
 
-    if (!kinds.includes(this.kind)) {
+  /** @internal The id of the handler whose result this is (see withHandlerName); null when none is named. A merge
+   * keeps the winner's. */
+  get handlerName(): string | null {
+    return this.#context.handler;
+  }
+
+  /**
+   * Throws unless the result's kind is one of `kinds`; returns the result. It checks what is known when it is called,
+   * and done() checks what comes later:
+   * - A result whose kind is not InTransition is checked at once. One whose done() waits for background handlers is
+   *   checked again when done() resolves, against the result it resolves to.
+   * - An InTransition result is checked only when done() resolves, against the end it resolves to.
+   * `.expect(...).done()` and `.done()` after `.expect(...)` are the same.
+   *
+   * @throws StateFlowError (SF066) naming the kind the result got, its signal and its handler.
+   */
+  expect(...kinds: ResultKind[]): this {
+    if (this.kind !== ResultKind.InTransition && !kinds.includes(this.kind)) {
       throw new StateFlowError(
         "SF066",
-        buildErrorMessages(this.kind, this.error, this.message, this.#signal, this.#handler, this.#state),
+        buildErrorMessages(
+          this.kind,
+          this.error,
+          this.message,
+          this.#context.signal,
+          this.#context.handler,
+          this.#context.stateUpdating,
+        ),
         this.error,
       );
     }
+    // done() checks the result it resolves to against these kinds. No side promise is parked for it: one that rejected
+    // would be an unhandled rejection whenever done() is never called.
+    this.#context.expectedKinds = kinds;
     return this;
   }
 
   /**
-   * Applies the kinds expect() stored on an InTransition result to the FINAL
-   * resolved result. Throws if the final kind is not allowed. No-op when no
-   * expectation was registered.
-   * @internal
+   * @internal Checks `final`, the result done() resolved to, against the kinds expect() stored. Throws when its kind
+   * is not among them. Does nothing when expect() stored none.
    */
   #assertExpected(final: Result): Result {
-    if (this.#expectedKinds == null) {
+    const expected = this.#context.expectedKinds;
+    if (expected == null) {
       return final;
     }
-    if (!this.#expectedKinds.includes(final.kind)) {
+    if (!expected.includes(final.kind)) {
       throw new StateFlowError(
         "SF066",
         buildErrorMessages(
           final.kind,
           final.error,
           final.message,
-          final.#signal ?? this.#signal,
-          final.#handler ?? this.#handler,
-          final.#state ?? this.#state,
+          final.#context.signal ?? this.#context.signal,
+          final.#context.handler ?? this.#context.handler,
+          final.#context.stateUpdating ?? this.#context.stateUpdating,
         ),
         final.error,
       );
@@ -268,40 +374,40 @@ export abstract class Result {
     return final;
   }
 
-  /**
-   * @internal
-   */
+  /** @internal Sets the times the result spans: the earliest and the latest of `ts`. */
   withTimestamps(...ts: number[]): this {
-    this.#timestamps = [Math.min(...ts), Math.max(...ts)];
+    this.#context.timestamps = [Math.min(...ts), Math.max(...ts)];
     return this;
   }
 
   /** @internal Names the signal the result is about, for expect()'s message. */
   withSignal(signal: Signal | null): this {
-    this.#signal = signal;
+    this.#context.signal = signal;
     return this;
   }
 
   /** @internal Names the handler whose result this is, for expect()'s message. */
   withHandlerName(name: string | null): this {
-    this.#handler = name;
+    this.#context.handler = name;
     return this;
   }
 
   /** @internal Names what the handler was doing ("enter media.producers[cam]"), for expect()'s message. */
   withStateUpdating(state: string | null): this {
-    this.#state = state;
+    this.#context.stateUpdating = state;
     return this;
   }
 
   /**
-   * Combines this result with a later one into a new result that carries no named result: Error > Rejected > OK >
-   * Ignored. Of one kind this result, the earlier, wins, except that two Ignored join their messages and two
-   * Errors become one Error whose error is an AggregateError of both and whose message joins theirs ("a; b").
-   * Each merge aggregates only its two sides, so merging a third Error into that result nests the first
-   * AggregateError in a new one: its `errors` are [AggregateError(a, b), c], its message "a; b; c".
-   * The new result keeps the winner's signal, handler, state and refusal data (see `data`), and spans both results'
-   * times.
+   * Combines this result with a later one into a new result, which carries no outcome's data to fold.
+   * - The higher kind wins: Error > Rejected > OK > Ignored.
+   * - Of one kind this result, the earlier, wins, except:
+   *   - two Ignored join their messages;
+   *   - two Errors become one Error whose error is an AggregateError of both, its message theirs joined ("a; b").
+   * - Each merge joins its two sides only. A third Error merged into that result nests the first AggregateError in a
+   *   new one: its `errors` are [AggregateError(a, b), c], its message "a; b; c".
+   * - The new result keeps the winner's signal, handler, state and refusal data (see `data`). It spans both results'
+   *   times.
    *
    * @throws StateFlowError when either result is InTransition (a declared or pending transition).
    */
@@ -323,37 +429,35 @@ export abstract class Result {
       reason = new MergedErrors(errors, joinMessages(errors[0].message, errors[1].message));
       code = this.code ?? other.code;
     }
-    return winner.#verdictWith(reason, code).withTimestamps(...this.#timestamps, ...other.#timestamps);
+    return winner.#verdictWith(reason, code).withTimestamps(...this.#context.timestamps, ...other.#context.timestamps);
   }
 
   /**
    * @internal A new Verdict of this result's kind, reason, data, signal, handler, state and times.
-   * The engine names and tags copies, never a result a reducer or a handler returned: several handlers may
-   * return one constant.
+   * The engine names and tags copies only. Several rows may return one constant, so it never tags a result a row
+   * returned or a handler's outcome became.
    *
    * @throws StateFlowError when this result is InTransition, as {@link Result.merge} does.
    */
   copy(): Verdict {
     this.#refuseTransition();
-    return this.#verdictWith(this.#reason, this.#code).withTimestamps(...this.#timestamps);
+    return this.#verdictWith(this.#reason, this.#code).withTimestamps(...this.#context.timestamps);
   }
 
-  // A declared or pending transition is not a verdict: the engine never merges or copies one, and a merge or
-  // a copy would drop the declared transition's answer or the outcome a pending result waits for.
+  // A declared or pending transition is no verdict, so the engine never merges or copies one. A merge or a copy would
+  // drop the declared transition's decision, or the result a pending result waits for.
   #refuseTransition(): void {
     if (this.kind === ResultKind.InTransition) {
       throw new StateFlowError("SF067", "a pending or declared transition result cannot be merged or copied");
     }
   }
 
-  // A new Verdict of this result's kind with `reason` and `code`, keeping its data, signal, handler and state.
-  #verdictWith(reason: string | Error, code: string | null): Verdict {
-    const verdict = new Verdict(this.kind, reason, null, code);
-    verdict.#data = this.#data;
-    verdict.#signal = this.#signal;
-    verdict.#handler = this.#handler;
-    verdict.#state = this.#state;
-    return verdict;
+  // A new Verdict of this result's kind with `reason`, `code` and `pending`. It keeps the data, the outcome's name, and
+  // the signal, handler and stateUpdating of the context.
+  #verdictWith(reason: string | Error, code: string | null, pending: Promise<Result> | null = null): Verdict {
+    const verdict = new Verdict(this.kind, reason, pending, code, this.#data, this.#outcomeName);
+    const { signal, handler, stateUpdating } = this.#context;
+    return verdict.withSignal(signal).withHandlerName(handler).withStateUpdating(stateUpdating);
   }
 
   get [Symbol.toStringTag](): string {
@@ -369,47 +473,92 @@ export abstract class Result {
   }
 }
 
-/**
- * What a signal reducer returns. A reducer may also return props or an instance bare: an instance is the same as
- * `StateResult.ok(instance)`, and props have no other way in, since ok and transition take instances only.
- */
-export class StateResult extends Result {
-  // What the reducer decided; null for ignored, rejected and error.
-  readonly #answer: ReducerAnswer | null;
+// Type-only key: no object holds it at run time.
+declare const CALL: unique symbol;
 
-  private constructor(kind: ResultKind, reason: string | Error, answer: ReducerAnswer | null) {
+/**
+ * The call a row asks for (see {@link StateResult.call}): the call handler `N`, by its name, `A`, the arguments it
+ * passes, and `K`, their names, always derived from `A` and never passed. Type-only. Bare `CallOf` (its
+ * defaults) is any call.
+ * - `K` holds the names of every member when `A` is a union (the conditional distributes over it; `keyof` of a union
+ *   gives only the names its members share). An object type admits more properties than it names, so a call that
+ *   passes an argument its handler does not declare fits `args`, but not the declared names.
+ * - `K` is a type parameter rather than a member computed from `A` so that TypeScript checks `A` in one direction
+ *   only: a call's arguments may be narrower than the declared ones (a literal, a class instance), and its names
+ *   fewer (an optional argument left out). A member computed from `A` makes TypeScript require `A` to fit both ways.
+ */
+export interface CallOf<
+  N extends string = string,
+  A extends object = any,
+  K extends PropertyKey = A extends unknown ? keyof A : never,
+> {
+  readonly handler: N;
+  readonly args: A;
+  readonly argNames: K;
+}
+
+/**
+ * What a row returns. A row may also return props or an instance bare:
+ * - an instance is the same as `StateResult.ok(instance)`;
+ * - props have no other way in, since ok and transition take instances only.
+ * `TCall` is set on a {@link StateResult.call} only: the call it asks for. So a row's return type admits the calls of
+ * its own variant only, with their declared arguments.
+ */
+export class StateResult<TCall extends CallOf = never> extends Result {
+  // Type-only: the call this result asks for. Public, because a private member loses its type in the emitted
+  // declarations.
+  declare readonly [CALL]?: TCall;
+
+  // The row's decision; null for ignored, rejected, error and a call.
+  readonly #decision: Decision | null;
+
+  // The handler a call asks for; null for every other decision.
+  readonly #call: AskedCall | null;
+
+  private constructor(
+    kind: ResultKind,
+    reason: string | Error,
+    decision: Decision | null,
+    call: AskedCall | null = null,
+  ) {
     super(kind, reason);
-    this.#answer = answer;
+    this.#decision = decision;
+    this.#call = call;
     Object.freeze(this);
   }
 
-  /** @internal What the reducer decided, read by the engine; null for ignored, rejected and error. */
-  get answer(): ReducerAnswer | null {
-    return this.#answer;
+  /** @internal The row's decision, read by the engine; null for ignored, rejected, error and a call. */
+  get answer(): Decision | null {
+    return this.#decision;
+  }
+
+  /** @internal The handler a call asks for, with its arguments, read by the engine; null for every other decision. */
+  get call(): AskedCall | null {
+    return this.#call;
   }
 
   /**
-   * The reducer's answer: `next`, an instance of the reducer's own state, commits when every handler of the step
-   * passes. When a handler refuses the step, the node goes to `failed` and the dispatch's result is the refusal, with
-   * the refusals of the failed step's own handlers added as an Error (see StateManager); without `failed` it stays as
-   * it was and nothing of the step commits.
+   * A row's decision: the node takes `next`, an instance of the row's own state, when every handler of the step passes.
+   * When a handler refuses the step:
+   * - with `failed`, the node goes to it. The dispatch's result is the refusal, with the refusals of the failed step's
+   *   own handlers added as an Error (runFailedStep in failed-step.ts).
+   * - without `failed`, the node stays as it was and nothing of the step commits.
    *
    * @param next - The instance the node takes.
-   * @param failed - An instance of the same state, checked when the reducer returns. The refusal reaches its props
-   *   through the result reducer its variant has for FAILURE, if any (see defineFlow). It may be next itself or hold
-   *   the instances next holds: the failed step calls the handlers of its diff from the instances before the signal,
-   *   so it enters or updates again an instance the refused step entered or updated, as it exits again one the refused
-   *   step exited; an enter or update handler may run twice in one dispatch, as an exit handler may (see StateManager).
-   * @throws StateFlowError when `next` is not a state instance (a reducer answers with props by returning them
-   *   bare), or `failed` is not an instance of next's state. Inside a reducer the throw becomes an Error result; a
-   *   `next` of a state other than the reducer's own is an Error when the reducer returns.
+   * @param failed - An instance of next's state, checked when the row returns. Its variant's `failure` row, if any,
+   *   takes the refusal into its props (see defineFlow). It may be next itself, or hold the instances next holds. The
+   *   failed step calls the handlers of its diff from the instances before the signal. So an enter, update or exit
+   *   handler the refused step ran may run again on the same instance in one dispatch.
+   * @throws StateFlowError when `next` is not a state instance (a row answers with props by returning them bare), or
+   *   `failed` is not an instance of next's state. Inside a row the throw becomes an Error result. A `next` of a state
+   *   other than the row's own is an Error when the row returns.
    *
    * @example
    * ```ts
-   * // on's enter handler switches the bulb on; when it refuses or throws, the lamp goes to broken.
-   * defineFlow(lamp.off, { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) });
+   * // When an enter handler of lamp.on refuses or throws, the lamp goes to broken.
+   * defineFlow(lamp.off, { signals: { switchOn: (s) => StateResult.ok(lamp.on(s), lamp.broken(s)) } });
    * // broken takes the refusal's reason into its props.
-   * defineFlow(lamp.broken, {}, { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
+   * defineFlow(lamp.broken, { failure: (s, { reason }) => ({ ...s, reason: reason ?? null }) });
    * ```
    */
   // `any` in every slot: a concrete instance is not assignable to `StateInstance` with its defaults, because
@@ -426,27 +575,29 @@ export class StateResult extends Result {
   }
 
   /**
-   * Declares a transition into `next`, an entry that waits for the world; returned by a reducer only. A first step
-   * commits `temp` at once, together with the dispatch's other answers. The work is every transition handler of every
-   * asynchronous variant the step from temp to next enters, started together with one AbortSignal. When every handler
-   * settles OK or Ignored, the named results they returned fold and next commits; when one refuses or fails, or the
-   * work outlasts `timeoutMs`, the node goes to `failed`. The work never chooses a state, and the target's lock stays
-   * held until the end. A transition whose end enters no asynchronous variant, or none with a transition handler
-   * registered, has no work, so next commits inside the send that declared it.
+   * Declares a transition into `next`, an entry that waits for the world. Only a row returns it.
+   * - The temp step commits `temp` at once, with the dispatch's other answers.
+   * - The work is every transition handler of every asynchronous variant that the step from temp to next enters. They
+   *   start together, with one AbortSignal.
+   * - When each settles OK or Ignored, the outcomes with data they answered fold, and the next state commits.
+   * - When one refuses or fails, or outlasts its bound (see TransitionOptions), the node goes to the failed state.
+   * - The work never chooses a state. The target's lock stays held until the end.
+   * - A transition with no work commits the next state inside the send that declared it. It has none when its end
+   *   enters no asynchronous variant, or none with a transition handler set.
    *
    * @param next - The instance the node takes when the work succeeds.
    * @param temp - The instance the node holds while the work runs. Its own instance (`def(ctx)` for a top-level
-   *   state) keeps it as it is: the temp step then changes nothing there.
-   * @param failed - An instance of next's state, checked when the reducer returns: the node takes it when the work
-   *   refuses, fails or outlasts its timeout, or the end step is refused. The failure reaches its props through the
-   *   result reducer its variant has for FAILURE, if any (see defineFlow). It may hold temp's and next's instances:
-   *   as for ok's failed, the step into failed enters or updates again an instance the refused temp step or end step
-   *   entered or updated, so an enter or update handler may run twice in one dispatch.
-   * @param options - `timeoutMs`, default 500.
-   * @throws StateFlowError when next, temp or failed is not a state instance (a reducer answers with props by
-   *   returning them bare), the instances are not of one state definition, or the options are not an object that
-   *   holds only a timeoutMs, a positive finite number up to 2_147_483_647. Inside a reducer the throw becomes an
-   *   Error result.
+   *   state) keeps it as it is, so the temp step changes nothing there.
+   * @param failed - An instance of next's state, checked when the row returns. The node takes it when the work
+   *   refuses, fails or outlasts its timeout, or when the end step is refused. Its variant's `failure` row, if any,
+   *   takes the failure into its props (see defineFlow). It may hold temp's and next's instances. As for ok's
+   *   `failed`, the step into it may run again an enter or update handler that the refused temp step or end step ran.
+   * @param options - `timeoutMs`, default 500 (see TransitionOptions).
+   * @throws StateFlowError when:
+   *   - next, temp or failed is not a state instance (a row answers with props by returning them bare);
+   *   - the instances are not of one state definition;
+   *   - the options are not an object that holds only `timeoutMs`, a positive finite number up to 2_147_483_647.
+   *   Inside a row the throw becomes an Error result.
    *
    * @example
    * ```ts
@@ -498,74 +649,108 @@ export class StateResult extends Result {
       throw new StateFlowError("SF075", `StateResult.transition: the options take timeoutMs only, not ${other}`);
     }
     const timeoutMs = options.timeoutMs ?? 500;
-    if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
-      throw new StateFlowError(
-        "SF076",
-        `StateResult.transition: timeoutMs must be a positive finite number <= ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
-      );
-    }
+    checkTimeout("StateResult.transition", timeoutMs);
     return new StateResult(ResultKind.InTransition, "", { next, failed, transition: { temp, timeoutMs } });
   }
 
-  /** The reducer does not take the signal: its state stays as it is. */
+  /**
+   * The node stays as it is, and the call handler named `handler` of the row's own variant (see CallSpec in
+   * outcomes.ts) runs in the step with `args`.
+   * - The name and the arguments are checked where the row's return type is, against the calls of the row's variant.
+   * - It runs after the step's enter handlers, with the step's AbortSignal, in the order the rows answered.
+   * - Its outcome is recorded and logged, and folds nowhere: a call's outcomes carry no data.
+   * - A rejected outcome refuses the step, as an enter handler's does.
+   * - The other nodes the signal reaches answer as they would. A dispatch whose answers are calls only is OK.
+   * - The row of a signal, a fact or a background handler's outcome may return it. A row of another state's outcome
+   *   that returns it is an Error.
+   *
+   * @example
+   * ```ts
+   * // sendPing is a call handler of the row's own variant
+   * keepaliveDue: (s) => StateResult.call("sendPing", { ws: s.ws }),
+   * ```
+   */
+  // `const`: nothing at the call says what the handler declares, so the arguments keep the types they are written with
+  // ("low", not string), and the row's return type holds them to the declaration (ReadonlyDeep in rows.ts).
+  static call<N extends string, const A extends object>(handler: N, args: A): StateResult<CallOf<N, A>> {
+    return new StateResult(ResultKind.OK, "", null, { handler, args });
+  }
+
+  /** The row does not take the signal: its state stays as it is. */
   static ignored(message = ""): StateResult {
     return new StateResult(ResultKind.Ignored, message, null);
   }
 
-  /** The reducer refuses the signal: nothing commits. */
+  /** The row refuses the signal: nothing commits. */
   static rejected(message: string): StateResult {
     return new StateResult(ResultKind.Rejected, message, null);
   }
 
-  /** The reducer fails with `error`; a value that is not an Error becomes one. Nothing commits. */
+  /** The row fails with `error`; a value that is not an Error becomes one. Nothing commits. */
   static error(error: unknown): StateResult {
     return new StateResult(ResultKind.Error, toError(error), null);
   }
 }
 
-/**
- * A named result of the variant `TVariantId` ("<state>.<variant>"), an OK whose data the variant's result reducer
- * folds into the instance its handler entered or updated, and which every other state with a result reducer of its
- * name takes. Built only by the variant's factories, `driver.active.results.loaded(data)`.
- * @internal
- */
-export let namedResult: <TVariantId extends string>(named: NamedData) => HandlerResult<TVariantId>;
+// The result kind of each kind of outcome.
+const KIND_OF_OUTCOME = { ok: ResultKind.OK, ignored: ResultKind.Ignored, rejected: ResultKind.Rejected } as const;
 
 /**
- * What an enter, exit or update handler returns: one of the four plain results, which fit every handler, or a
- * named result of the variant `TVariantId`, which only an enter or an update handler of that variant may return. Any
- * of them, a transition handler's too, may carry commit delegates (see {@link HandlerResult.onCommit}).
+ * What a handler's outcome becomes in its step (see HandlerResult.of): a Result of the outcome's kind.
+ * - Its message is the outcome's name, then the string form of its data where its declaration gives one:
+ *   `playRefused: NotAllowedError`. So it prints as `Rejected: playRefused: NotAllowedError`, or `OK: lit`.
+ * - Its `outcomeName` is the outcome's name.
+ * - It carries the data an ok outcome folds, and the commit delegates the outcome carries.
+ * A tap is told it as the handler's result. A tap or a tool tells it by `instanceof` from a result the engine made in
+ * the handler's place.
  */
-export class HandlerResult<TVariantId extends string = never> extends Result {
-  // Type-only: the variant whose result reducer folds this result; the four plain results leave it never, so they
-  // fit every handler. Public, because a private member loses its type in the emitted declarations.
-  declare readonly [VARIANT_ID]?: TVariantId;
-
-  // The variant, result name and data of a named result; null for the four plain results.
+export class HandlerResult extends Result {
+  // The name and data of an ok outcome with data, which folds; null for any other.
   readonly #named: NamedData | null;
 
-  // The commit delegates, in the order they run (see onCommit).
+  // The commit delegates, in the order they run (see DelegatingOutcome.onCommit).
   readonly #delegates: ReadonlyArray<() => void>;
 
   private constructor(
     kind: ResultKind,
-    reason: string | Error,
-    named: NamedData | null = null,
-    delegates: ReadonlyArray<() => void> = [],
-    data: Readonly<Record<string, unknown>> | undefined = undefined,
+    reason: string,
+    named: NamedData | null,
+    delegates: ReadonlyArray<() => void>,
+    data: Readonly<Record<string, unknown>> | undefined,
+    outcomeName: string | undefined,
   ) {
-    super(kind, reason, null, null, data);
+    super(kind, reason, null, null, data, outcomeName);
     this.#named = named;
     this.#delegates = delegates;
     Object.freeze(this);
   }
 
-  // Assigns namedResult, declared above this class: the one place that reaches its private constructor.
-  static {
-    namedResult = (named) => new HandlerResult(ResultKind.OK, "", named);
+  /**
+   * @internal The HandlerResult a step takes for `outcome`, an outcome of an exit, update, enter, call, commit or
+   * transition handler.
+   * - An ok outcome with data folds by the row its declaration carries. Other states' rows under `takes` that name the
+   *   handler take it.
+   * - A rejected outcome carries its data as the refusal's `data`, and its name as `outcomeName`. The failed step's
+   *   `failure` row gets both.
+   */
+  static of(outcome: Outcome): HandlerResult {
+    const { kind, name, data, reason } = outcome;
+    return new HandlerResult(
+      KIND_OF_OUTCOME[kind],
+      reason === undefined ? name : `${name}: ${reason}`,
+      kind === "ok" && data !== undefined ? { name, data } : null,
+      delegatesOf(outcome),
+      kind === "rejected" ? (data as Readonly<Record<string, unknown>> | undefined) : undefined,
+      name,
+    );
   }
 
-  /** @internal The variant, result name and data of a named result, read by the engine; null for a plain one. */
+  /** @internal The HandlerResult of a stand-in's noOutcome: OK, with no outcome, no data and no commit delegates. */
+  static none(): HandlerResult {
+    return new HandlerResult(ResultKind.OK, "", null, [], undefined, undefined);
+  }
+
+  /** @internal The name and data of an ok outcome with data, read by the engine; null for any other. */
   get named(): NamedData | null {
     return this.#named;
   }
@@ -574,81 +759,12 @@ export class HandlerResult<TVariantId extends string = never> extends Result {
   get delegates(): ReadonlyArray<() => void> {
     return this.#delegates;
   }
-
-  static ok(): HandlerResult {
-    return new HandlerResult(ResultKind.OK, "");
-  }
-
-  /** The handler had nothing to do; it does not refuse the step. */
-  static ignored(message = ""): HandlerResult {
-    return new HandlerResult(ResultKind.Ignored, message);
-  }
-
-  /**
-   * The handler refuses the step. `data`, when given, is a record of plain data about the refusal, for a decision
-   * that must not read the message: the failed end the refusal leads to gets it as the `data` of its FAILURE result
-   * (see FailureData), from a transition handler and from an exit, update or enter handler alike, and a tap reads it
-   * as the result's `data`, so a recording keeps it and a replay gives it back.
-   *
-   * The failed end gets a frozen shallow copy, as a reducer gets a signal's payload, and the engine checks nothing in
-   * it: what it holds deeper is the handler's own object, which the refusal neither copies nor freezes. As for a
-   * payload, a reducer that keeps a deeper value in a prop of its own has it frozen there, in place. No text the
-   * engine writes prints the data.
-   */
-  static rejected(message: string, data?: Readonly<Record<string, unknown>>): HandlerResult {
-    return new HandlerResult(ResultKind.Rejected, message, null, [], data);
-  }
-
-  /** The handler fails the step with `error`; a value that is not an Error becomes one. */
-  static error(error: unknown): HandlerResult {
-    return new HandlerResult(ResultKind.Error, toError(error));
-  }
-
-  /**
-   * This result, of the same kind, with `delegates` added after the ones it carries. When the step whose exit, update
-   * or enter handler returned it commits, the engine calls them right after the commit, before the commit handlers, in
-   * the order of the handler calls that returned them; a step that does not commit drops them. So a handler that
-   * replaces a resource releases the old one here, and a refused step leaves the world as it leaves the state.
-   *
-   * The kind does not decide: an Ignored in a step that commits runs its delegates, and so do a Rejected and an Error
-   * in a failed step, which commits whatever its handlers return. An exit handler runs in every step that leaves its
-   * variant, so when the failed step after a refused one leaves the instance that step left, its exit call returns its
-   * delegates anew and they run at the failed step's commit (see StateHandler). A transition handler's delegates run
-   * when the transition's end step commits, before those of the end step's own handlers, in the order of the work's
-   * calls; an end that does not commit, whatever kept it, drops them.
-   *
-   * A delegate is synchronous and its return value is ignored. A throw is logged as a commit handler's is, as a commit
-   * result named by the handler that returned the delegate, and the next delegate still runs. Like a handler, a
-   * delegate must not dispatch to or dispose its own target synchronously: that throws.
-   *
-   * @example
-   * ```ts
-   * sm.addEnterHandler(source.online, (s, _snapshot, prev) =>
-   *   source.online.results.polled({ poll: Box.of(startPoll(s.url)) }).onCommit(() => prev?.poll?.deref().stop()),
-   * );
-   * ```
-   */
-  onCommit(...delegates: Array<() => void>): HandlerResult<TVariantId> {
-    // The reason is private to Result: an Error result's is its error, any other's its message, "" when it has none.
-    return new HandlerResult(
-      this.kind,
-      this.error ?? this.message ?? "",
-      this.#named,
-      [...this.#delegates, ...delegates],
-      this.data,
-    );
-  }
-
-  /** `OK(loaded)` for a named result, so its handler result in a log entry names it; as any result otherwise. */
-  [Symbol.toPrimitive](): string {
-    return this.#named !== null ? `OK(${this.#named.name})` : super[Symbol.toPrimitive]();
-  }
 }
 
 /**
- * @internal Every result the engine makes: a merge, a refusal it finds, a timeout, an abort or a dispose,
- * and the pending result of a send whose end is still to come. The package does not export it, and a reducer or
- * a handler that returns one returns neither a StateResult nor a HandlerResult, which is an Error.
+ * @internal Every result the engine makes: a merge, a refusal it finds, a timeout, an abort or a dispose, and the
+ * pending result of a send whose end is still to come. The package does not export it. A row that returns one returns
+ * no StateResult, which is an Error.
  */
 export class Verdict extends Result {
   constructor(
@@ -656,11 +772,14 @@ export class Verdict extends Result {
     reason: string | Error,
     pending: Promise<Result> | null = null,
     code: string | null = null,
+    data: Readonly<Record<string, unknown>> | undefined = undefined,
+    outcomeName: string | undefined = undefined,
   ) {
-    super(kind, reason, pending, code);
+    super(kind, reason, pending, code, data, outcomeName);
     Object.freeze(this);
   }
 
+  /** An OK result. */
   static ok(): Verdict {
     return new Verdict(ResultKind.OK, "");
   }
@@ -675,6 +794,7 @@ export class Verdict extends Result {
     return new Verdict(ResultKind.Rejected, message, null, code);
   }
 
+  /** An Error result of `error`; a value that is not an Error becomes one (see toError). */
   static error(error: unknown): Verdict {
     return new Verdict(ResultKind.Error, toError(error));
   }
@@ -686,9 +806,9 @@ export class Verdict extends Result {
 }
 
 /**
- * The Error an Error result carries: `error` itself, or for any other thrown value an Error with its string
- * form as the message. Never throws, so logging the result by its string form later cannot throw either:
- * the engine maps every handler's throw through here.
+ * The Error an Error result carries: `error` itself, or for any other thrown value an Error with its string form as
+ * the message. It never throws, so logging the result by its string form later cannot throw either. The engine maps
+ * every handler's throw through here.
  */
 function toError(error: unknown): Error {
   try {
@@ -702,24 +822,12 @@ function toError(error: unknown): Error {
   }
 }
 
-/** The AggregateError of two Errors that merged (see Result.merge): the only kind of error a log entry's data lists
- * flat. Its name stays "AggregateError", so the text of a result is the same as before. */
-class MergedErrors extends AggregateError {}
-
 /**
- * The name and message of `error`, or of each error a merge of the engine holds, at any depth (Result.merge nests a
- * merge of merges); none for null. Any other error, an AggregateError a handler threw included, is one entry: a
- * missing (null or undefined) name reads "Error", a missing message "", and anything else its string form.
+ * @internal The AggregateError of two Errors that merged (see Result.merge). A log entry's data lists this kind of
+ * error flat, and no other (flatErrors in log-entry.ts). Its name stays "AggregateError", so a result's text is the
+ * same as an AggregateError's.
  */
-function flatErrors(error: Error | null): NonNullable<StateFlowLogEntry["finalResultData"]>["errors"] {
-  if (error == null) {
-    return [];
-  }
-  if (!(error instanceof MergedErrors)) {
-    return [{ name: String(error.name ?? "Error"), message: String(error.message ?? "") }];
-  }
-  return error.errors.flatMap((inner: Error) => flatErrors(inner));
-}
+export class MergedErrors extends AggregateError {}
 
 /** Two messages joined with "; ", leaving out an empty one. */
 function joinMessages(a: string, b: string): string {
@@ -732,6 +840,7 @@ function joinMessages(a: string, b: string): string {
   return `${a}; ${b}`;
 }
 
+/** The message of expect()'s SF066: the signal or the result, the handler, the kind it got, and its error or text. */
 function buildErrorMessages(
   got: ResultKind,
   error: Error | null,
@@ -783,127 +892,9 @@ function buildErrorMessages(
   return msg;
 }
 
-// Global step-start counter shared by ALL flows on the page: each entry takes the next value when its
-// collector is made, which gives a total order of step starts that delivery-ordered logs and
-// same-millisecond startTime ties cannot provide.
-let dispatchCounter = 0;
-
-/** Builds the log entry of one step: a dispatch, a declared transition's end, or an accepted abort. */
-export class ResultCollector {
-  /**
-   * The entry's `dispatchOrder`, as a number: the entry's type leaves it optional for hand-built entries. A field is
-   * initialized before the constructor's body runs, so a collector whose signal's string form throws there has taken
-   * its number all the same, and the next entry's is one more.
-   */
-  readonly dispatchOrder = ++dispatchCounter;
-  /** The entry as written so far; finish completes it. The engine reads its transition mark and its observers when
-   * it tells the taps a step ended (see FlowTap.ended in flow.ts). */
-  readonly entry: StateFlowLogEntry;
-
-  /** Starts an entry of flow `flowName` for `signal`; it takes the next `dispatchOrder`. */
-  constructor(flowName: string, signal: unknown) {
-    this.entry = {
-      message: "",
-      flowName,
-      signal: String(signal),
-      isAsync: false,
-      startTime: Date.now(),
-      dispatchOrder: this.dispatchOrder,
-      finalStates: {},
-      stateChanges: [],
-      handlerResults: [],
-      observers: [],
-      finalResult: "",
-    };
-  }
-
-  /** The signal's string form, as the entry records it. */
-  get signal(): string {
-    return this.entry.signal;
-  }
-
-  /** Marks the entry as a declared transition's: its temp step, or the end it reached (next, or failed). */
-  setTransition(which: "temp" | "final" | "failed"): void {
-    this.entry.transition = which;
-  }
-
-  /** Marks the entry as an accepted abort of the transition of the node at `path` (`media.producers[cam]`). */
-  setAborted(path: string): void {
-    this.entry.aborted = path;
-  }
-
-  /** Marks the entry as an asynchronous end of a transition that started at `startTime`. */
-  markAsync(startTime: number): void {
-    this.entry.isAsync = true;
-    this.entry.duration = Date.now() - startTime;
-  }
-
-  /** Adds a state change to the entry, named by the node's path. An undefined side is a nested state's position
-   * empty on that side, written "(none)". */
-  logStateChange(stateName: string, oldState: StateInstance | undefined, newState: StateInstance | undefined) {
-    this.entry.stateChanges.push({
-      stateName,
-      oldState: oldState === undefined ? "(none)" : String(oldState),
-      newState: newState === undefined ? "(none)" : String(newState),
-    });
-  }
-
-  /** Adds a handler result to the entry: the handler's kind and name, its node's path, and the Result it
-   * returned, the error it threw, or what became of a transition handler's work. */
-  logHandler(
-    stateName: string,
-    type: "enter" | "exit" | "update" | "commit" | "transition",
-    handlerName: string,
-    result: unknown,
-  ): void {
-    this.entry.handlerResults.push({
-      type,
-      handlerName,
-      stateName,
-      result: String(result),
-    });
-  }
-
-  /** Adds an observer's result on a change to the entry, named by the node's path: whether its compare asked for its
-   * callback, or, when the compare threw, the Error result of the throw, whose string form the entry records. */
-  logObserver(stateName: string, observerName: string, needObserve: boolean, thrown?: Result) {
-    this.entry.observers.push({
-      stateName,
-      observerName,
-      needObserve,
-      ...(thrown === undefined ? {} : { error: String(thrown) }),
-    });
-  }
-
-  /** Completes the entry with the final states and the result. It resolves on a later microtask, so an
-   * entry is delivered after the dispatch that wrote it returns. */
-  async finish(snapshot: Record<string, StateInstance>, result: Result): Promise<StateFlowLogEntry> {
-    this.entry.finalStates = Object.fromEntries(Object.entries(snapshot).map(([k, v]) => [k, String(v)]));
-    this.entry.finalResult = String(result);
-    // The data reads an error's name and message again after the text did, and a getter may throw on a later read
-    // only. Such an entry goes out without the data rather than not at all.
-    try {
-      this.entry.finalResultData = {
-        kind: ResultKind[result.kind],
-        message: result.message,
-        code: result.code,
-        errors: flatErrors(result.error),
-      };
-    } catch {}
-
-    const timing = this.entry.duration != null ? `[${this.entry.duration}ms] ` : "";
-
-    this.entry.message = `[SF/${this.entry.flowName}] ${this.entry.signal} - ${
-      this.entry.isAsync ? "async " : ""
-    }${timing}${this.entry.finalResult}`;
-    return this.entry;
-  }
-}
-
 /**
- * The merge of `results`, folded left from the first (see {@link Result.merge}), so the first of a kind wins
- * with its handler and state. Always a new result, which the engine may tag: a copy of a single result, and
- * Ignored for none.
+ * The merge of `results`, folded left from the first (see {@link Result.merge}), so the first of a kind wins with its
+ * handler and state. Always a new result, which the engine may tag: a copy of a single result, and Ignored for none.
  */
 export function mergeResults(results: readonly Result[]): Result {
   if (results.length === 0) {

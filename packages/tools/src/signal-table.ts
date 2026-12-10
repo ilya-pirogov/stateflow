@@ -1,10 +1,9 @@
 import { listStates } from "@state-flow/core";
 
 /**
- * Every signal of the definitions `states` against every variant of its own definition: one row per variant and
- * signal, with whether the variant has a reducer for it, in listStates' order: definitions as named (one named twice
- * gives its rows twice, as listStates lists it twice), variants as the definition walks them, signals as its signal
- * object lists them.
+ * Every signal of the definitions `states` against every variant of its own definition: one entry per variant and
+ * signal, its `reducer` true when the variant has a row for the signal, in listStates' order: definitions as named,
+ * variants as the definition walks them, signals as its signal object lists them.
  */
 export function signalTable(states: Parameters<typeof listStates>[0]) {
   return listStates(states).flatMap((state) =>
@@ -18,8 +17,8 @@ export function signalTable(states: Parameters<typeof listStates>[0]) {
   );
 }
 
-/** `rows`, as signalTable gives them, as one Markdown table in their order, a reducer marked "yes" or "no". A "|" in a
- * name is escaped, as a Markdown table cell needs. */
+/** `rows`, the entries signalTable gives, as one Markdown table in their order, `reducer` written "yes" or "no". A "|"
+ * in a name is escaped, as a Markdown table cell needs. */
 export function signalTableMarkdown(rows: ReturnType<typeof signalTable>): string {
   const lines = rows.map(
     (row) =>

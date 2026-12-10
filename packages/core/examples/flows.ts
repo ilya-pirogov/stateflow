@@ -1,13 +1,13 @@
 /**
- * The engine's examples for the tools' command (packages/tools/src/flow-command.ts): every definition the examples
- * export, and a walk subject on the session's media. The builder registers no handler: Player and Session take no flow
- * config, so they cannot start from given states, and every reducer is the definitions' own, so a plain target reaches
+ * The engine's examples for the tools' command (packages/tools/src/flow-command.ts): the definitions their flows are
+ * applied with, and a walk subject on the session's media. The builder registers no handler: Player and Session take no flow
+ * config, so they cannot start from given states, and every row is the definitions' own, so a plain target reaches
  * every state they reach. The signals are made here by name, as the examples keep theirs to themselves.
  */
 import { applyFlow, Box, defineSignal, type FlowConfig, lock } from "../src";
 import { driverState, media, producer, transport } from "./examples";
 
-export const definitions = [driverState, media, producer, transport];
+export const definitions = [driverState, media];
 
 export const subject = {
   /** A target of media on `flow`, which starts as a Session's does unless `flow.start` names media. */
@@ -16,8 +16,15 @@ export const subject = {
     applyFlow(target, [media], () => {}, flow);
     return target;
   },
+  definitions,
   actions: {
-    open: { fact: () => defineSignal("open")() },
+    // Opening is a command: told again after an attempt that failed, it starts again, so it is a call that sends once.
+    open: {
+      call: async (target: object) => {
+        await using send = await lock(target);
+        await send(defineSignal("open")()).done();
+      },
+    },
     "add cam": {
       fact: () => defineSignal<Record<string, unknown>>("addProducer")({ key: "cam", track: Box.of({ id: "cam" }) }),
     },
@@ -29,6 +36,16 @@ export const subject = {
       },
     },
     close: { fact: () => defineSignal("close")() },
+  },
+  // What the walk answers the transition handlers with.
+  samples: {
+    facts: {},
+    outcomes: {
+      loaded: { manifest: { url: "a", tracks: [] } },
+      noManifest: undefined,
+      opened: { socket: Box.of({ close() {} }) },
+      created: { producer: Box.of({ close() {}, pause() {}, resume() {} }) },
+    },
   },
   invariants: {},
   stepTime: 0,

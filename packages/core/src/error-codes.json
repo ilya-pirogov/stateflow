@@ -1,8 +1,8 @@
 {
   "SF001": {
-    "message": "Cannot deref a Box inside a reducer; read it in a handler (enter, exit, update, transition or commit) or an observer.",
+    "message": "Cannot deref a Box inside a reducer; read it in a handler or in a listener of an event.",
     "cause": "A reducer called deref() on a Box. Reducers are pure, and a Box holds a live resource.",
-    "fix": "Read the Box in a handler or an observer; give the reducer what it needs as payload or props."
+    "fix": "Read the Box in a handler or in a listener of an event; give the reducer what it needs as payload or props."
   },
   "SF002": {
     "message": "Items of <definition>: a map takes with(key, item)",
@@ -59,16 +59,6 @@
     "cause": "A nested state of the initial instance would enter a variant marked async, which only a declared transition enters.",
     "fix": "Start in a synchronous variant and enter this one with StateResult.transition."
   },
-  "SF013": {
-    "message": "<flow> has no emit method, which defineEvent(\"<event>\") needs",
-    "cause": "The initializer defined an event on an object that has no emit method.",
-    "fix": "Give the object an emit(name, payload) method, or drop the event."
-  },
-  "SF014": {
-    "message": "<state> and <state> both declare a result named <name>; every state with a result reducer of that name takes it, so one state of a flow declares it",
-    "cause": "Two state definitions of one flow declare a named result of the same name.",
-    "fix": "Rename one of the results, or declare it on one state only."
-  },
   "SF015": {
     "message": "Cannot dispatch from inside a reducer",
     "cause": "A reducer called dispatch or a lock's send. Reducers are pure.",
@@ -76,8 +66,8 @@
   },
   "SF016": {
     "message": "Cannot dispatch to <flow> from inside its own dispatch",
-    "cause": "A handler, observer or tap sent to the object whose step is running.",
-    "fix": "Return a named result from the handler, or send after the dispatch returns."
+    "cause": "A handler, a listener or a tap sent to the object whose step is running.",
+    "fix": "Answer an outcome from the handler, or send after the dispatch returns."
   },
   "SF017": {
     "message": "nothing to abort: no transition is pending and the lock is held",
@@ -141,27 +131,27 @@
   },
   "SF029": {
     "message": "<the refusal of the failed step>",
-    "cause": "A handler of the failed step, or a result reducer folding into it, refused. A failed step commits whatever its handlers answer, so the refusal is an Error of the result.",
+    "cause": "A handler of the failed step, or a row folding into it, refused. A failed step commits whatever its handlers answer, so the refusal is an Error of the result.",
     "fix": "Make the failed variant's handlers succeed; report trouble there through state, not a refusal."
   },
   "SF030": {
     "message": "<where> answered for <path>, which this step changes already; two answers would decide one state",
-    "cause": "A result reducer of another state answered for a node the step changes already.",
-    "fix": "Let one of the two decide that node: drop the result reducer's change or the step's."
+    "cause": "A row of another state answered for a node the step changes already. This also happens when an update handler whose arguments read what its own row writes runs again after its fold and another state takes its outcome: the second answer would decide that state again, so keep what the row writes out of the handler's arguments.",
+    "fix": "Let one of the two decide that node: drop the row's change or the step's."
   },
   "SF031": {
     "message": "<where> answered for a node the transition of <path> decides at its next or failed; two answers would decide one state",
-    "cause": "A result reducer answered for a node that a pending transition's next or failed decides.",
-    "fix": "Fold the result into the transition's next and failed, or into a node outside them."
+    "cause": "A row of an outcome answered for a node a pending transition decides at its next or failed: in that transition's temp step, or by replacing or removing its node at another transition's end.",
+    "fix": "Fold the outcome into the transition's next and failed, or into a node outside them."
   },
   "SF032": {
     "message": "<where> would leave <path> in a transitional variant, which commits only as the temp of a declared transition",
-    "cause": "A result reducer's answer leaves a node in a variant marked transitional.",
-    "fix": "Return a variant that is not transitional from the result reducer."
+    "cause": "A row's answer to an outcome leaves a node in a variant marked transitional.",
+    "fix": "Return a variant that is not transitional from the row."
   },
   "SF033": {
     "message": "<where>: <path> enters <variant>, whose entry is asynchronous; declare a transition",
-    "cause": "A result reducer's answer enters a variant marked async, which only a declared transition enters.",
+    "cause": "A row's answer to an outcome enters a variant marked async, which only a declared transition enters.",
     "fix": "Enter that variant through a signal reducer that returns StateResult.transition."
   },
   "SF034": {
@@ -171,12 +161,12 @@
   },
   "SF035": {
     "message": "<path> did not reach <variant> within <timeoutMs> ms",
-    "cause": "A transition's work outlasted its timeoutMs (TransitionAborted of kind timeout); the failed end committed.",
+    "cause": "A transition's work outlasted its timeoutMs, or a handler that declares timedOut(ms) had not answered within ms (TransitionAborted of kind timeout); the failed end committed.",
     "fix": "Make the work answer sooner or raise timeoutMs; release what it acquired on abort."
   },
   "SF036": {
     "message": "an abort of <path> is already in progress",
-    "cause": "A Rejected result: an abort was sent while another abort of the same transition was waiting for its work.",
+    "cause": "A Rejected result: an abort was sent while another abort was waiting for the work of the transitions it aborts.",
     "fix": "Send one abort per transition and wait for its result."
   },
   "SF037": {
@@ -229,55 +219,25 @@
     "cause": "The reason of a transition's AbortSignal (TransitionAborted of kind disposed) when disposeFlow ran during its work.",
     "fix": "Stop the work on abort and release what it acquired."
   },
-  "SF047": {
-    "message": "<variant>: mockHandlers mocks enter, exit, update, transition and commit handlers, not <key>",
-    "cause": "mockHandlers got a key that is not a handler kind.",
-    "fix": "Use only the keys enter, exit, update, transition and commit."
-  },
-  "SF048": {
-    "message": "<variant>: its <kind> handlers are mocked already; dispose that mock first",
-    "cause": "mockHandlers mocked a kind of a variant that a live mock covers already.",
-    "fix": "Dispose the first mock (using mocks = ...) before mocking again."
-  },
-  "SF049": {
-    "message": "<variant> is not asynchronous: only a variant declared with { async: true } has transition handlers",
-    "cause": "A transition handler was registered or mocked on a variant not marked async.",
-    "fix": "Declare the variant with { async: true }, or use an enter handler."
-  },
   "SF050": {
-    "message": "Handler '<handler>' returned a promise; enter, exit and update handlers are synchronous",
-    "cause": "An enter, exit or update handler is async or returned a promise.",
-    "fix": "Return a HandlerResult synchronously; put the waiting in a transition handler."
-  },
-  "SF051": {
-    "message": "exit handler '<handler>' returned the named result <name>; only an enter, update or transition handler may",
-    "cause": "An exit handler returned a named result; the node it leaves holds no instance to fold it into.",
-    "fix": "Return the named result from an enter, update or transition handler."
+    "message": "Handler '<handler>' returned a promise; enter, exit, update and call handlers are synchronous",
+    "cause": "An enter, exit, update or call handler is async or returned a promise.",
+    "fix": "Answer synchronously; put the waiting in a transition or background handler."
   },
   "SF052": {
     "message": "Transition handler '<handler>' returned no promise",
     "cause": "A transition handler returned a value that is not a promise.",
-    "fix": "Make the transition handler async, or return a promise of its HandlerResult."
+    "fix": "Make the transition handler async, or return a promise of its outcome."
   },
   "SF053": {
-    "message": "Handler '<handler>' did not return a HandlerResult",
-    "cause": "A handler returned, or its promise resolved to, something other than a HandlerResult.",
-    "fix": "Return HandlerResult.ok(), a refusal, an error, or a named result of the variant."
-  },
-  "SF054": {
-    "message": "Handler '<handler>' on <variant> returned <variant>'s named result <name>",
-    "cause": "A handler returned a named result of another variant than the one it was registered on.",
-    "fix": "Return a named result of the handler's own variant."
-  },
-  "SF055": {
-    "message": "two transitions declared in one dispatch: <path> and <path>",
-    "cause": "Two reducers answered one signal with StateResult.transition; an object has one pending transition.",
-    "fix": "Declare the transition in one reducer; let the other answer with next."
+    "message": "Handler '<handler>' did not answer with one of its outcomes",
+    "cause": "A handler returned, or its promise resolved to, a value no answer factory of its declaration made.",
+    "fix": "Answer through the factories the implementation gets, answer.<outcome>()."
   },
   "SF056": {
-    "message": "<where> returned a transition or a failed; it answers with next only",
-    "cause": "A result reducer of another state returned StateResult.transition or a failed.",
-    "fix": "Return the next instance or props only from a result reducer."
+    "message": "<where> returned <what>; it answers with next only",
+    "cause": "A row by which another state takes an outcome returned StateResult.transition, a failed or StateResult.call.",
+    "fix": "Return the next instance or props only from a row of another state's outcome."
   },
   "SF057": {
     "message": "<where> returned <instance>, whose key <key> is not its own",
@@ -291,7 +251,7 @@
   },
   "SF059": {
     "message": "<where> returned a promise; reducers are synchronous",
-    "cause": "A signal or result reducer is async or returned a promise.",
+    "cause": "A signal reducer or a row of an outcome is async or returned a promise.",
     "fix": "Return the next state synchronously; put the waiting in a transition handler."
   },
   "SF060": {
@@ -304,14 +264,9 @@
     "cause": "A reducer returned an instance of another state definition than its own.",
     "fix": "Return an instance of the reducer's own state, made by one of its variants."
   },
-  "SF062": {
-    "message": "<call>: <variant> has no result reducer for <name>",
-    "cause": "A named result reached a variant that declares no result reducer of that name.",
-    "fix": "Add the result reducer to the variant's defineFlow, or return the result from the variant that has it."
-  },
   "SF063": {
     "message": "<where> changed a nested state; nested states change only through a step",
-    "cause": "A result reducer returned props whose nested states differ from the ones it got.",
+    "cause": "A row of an outcome returned props whose nested states differ from the ones it got.",
     "fix": "Keep the nested states as they are; change them with a signal their own reducers take."
   },
   "SF064": {
@@ -320,9 +275,9 @@
     "fix": "Add a reducer for the signal to the variant, or expect Ignored where it is not handled."
   },
   "SF065": {
-    "message": "Result is abstract: a reducer returns a StateResult, a handler a HandlerResult",
+    "message": "Result is abstract: a reducer returns a StateResult, a handler answers an outcome",
     "cause": "Result was constructed directly.",
-    "fix": "Use StateResult in a reducer and HandlerResult in a handler."
+    "fix": "Return a StateResult from a reducer, and answer through the answer factories from a handler."
   },
   "SF066": {
     "message": "<the result expect() refused: its signal, handler, kind, state, and error or message>",
@@ -375,9 +330,9 @@
     "fix": "Pass timeoutMs only."
   },
   "SF076": {
-    "message": "StateResult.transition: timeoutMs must be a positive finite number <= <max>, got <value>",
-    "cause": "timeoutMs is not a positive finite number up to the largest delay setTimeout honours.",
-    "fix": "Pass a timeoutMs above 0 and at most 2147483647."
+    "message": "<where>: timeoutMs must be a positive finite number <= <max>, got <value>",
+    "cause": "A transition's timeoutMs, or the ms of timedOut(ms), is not a positive finite number up to the largest delay setTimeout honours.",
+    "fix": "Pass a timeout above 0 and at most 2147483647."
   },
   "SF078": {
     "message": "State prop `<key>` holds a non-plain class instance `<class>`; wrap live resources in `Box(...)` or expose frozen plain data.",
@@ -445,18 +400,73 @@
     "fix": "Declare at least one variant, one of them initial."
   },
   "SF091": {
-    "message": "<name>: a variant cannot be named items, which is the definition's items() method",
-    "cause": "A variant was named items, the name of the definition's own method.",
+    "message": "<name>: a variant cannot be named <variant>: the definition has a member of that name",
+    "cause": "A variant was named after a member the definition, a function, has already: its items() method, its declared events, the name and length every function has, or caller and arguments, which a function inherits and which throw when set.",
     "fix": "Name the variant otherwise."
   },
   "SF092": {
-    "message": "<name>: the signal <signal> is listed under the key <key>; a reducer keyed <key> would never run",
-    "cause": "A key of the object given to .signals() is not the name of the signal under it.",
-    "fix": "List each signal under the name given to its defineSignal(name)."
+    "message": "<name>: the <kind> <message> is listed under the key <key>; a reducer keyed <key> would never run",
+    "cause": "A key of the object given to .signals() or .facts() is not the name of the signal or fact under it.",
+    "fix": "List each signal or fact under the name given to its defineSignal(name) or defineFact(name)."
   },
   "SF093": {
     "message": "Flow is already defined: <variant>",
     "cause": "defineFlow ran twice for one variant.",
     "fix": "Call defineFlow once per variant, with all its reducers."
+  },
+  "SF094": {
+    "message": "<handler> has an implementation already; a declared handler takes one per target",
+    "cause": "implement was called a second time for one declared handler on one target.",
+    "fix": "Register each declared handler once, in applyFlow's setup."
+  },
+  "SF095": {
+    "message": "<answer> came after its background handler's run ended; the answer is dropped",
+    "cause": "An Ignored result: a background handler's answer waited for its turn, and meanwhile a step ended that run: it left the variant that declares the handler at its node, or started the handler again.",
+    "fix": "Expect it where a background handler's node may move on before its answer is taken; the engine disposed the answer's DisposableBoxes."
+  },
+  "SF096": {
+    "message": "<path> left <variant>; its background handler <handler> is dropped",
+    "cause": "The reason of a background handler's AbortSignal (TransitionAborted of kind dropped): a step left the variant that declares the handler, at its node, before its answer was taken.",
+    "fix": "Have the handler stop on abort and release what it acquired; its answer will not be taken."
+  },
+  "SF098": {
+    "message": "<signal> answers for none of the pending transitions; they continue",
+    "cause": "A Rejected result: no answer of an abort's reducers is at or inside a pending transition's declaring node, and none replaces or removes one, so the abort would end no transition.",
+    "fix": "Give the abort signal a reducer on the temp of the transition it should end."
+  },
+  "SF099": {
+    "message": "<where> answered for a node the waiting abort decides at <path>; two answers would decide one state",
+    "cause": "A row of an outcome, at the end of a transition an accepted abort leaves pending, answered for a node the abort's reducers decided; the abort's step applies their answers once its wait ends.",
+    "fix": "Fold the outcome into a node the abort does not decide, or let the abort end that transition too."
+  },
+  "SF100": {
+    "message": "<path>: its background handler <handler> did not answer within <ms> ms",
+    "cause": "The reason of a background handler's AbortSignal (TransitionAborted of kind timeout): the handler declares timedOut(ms) and had not answered when that time passed, so the engine answered the timedOut outcome in its place.",
+    "fix": "Have the handler stop on abort and release what it acquired; its answer will not be taken. Raise the timedOut's ms if the handler needs longer."
+  },
+  "SF101": {
+    "message": "the arguments of <path>'s background handler <handler> changed; the handler starts again",
+    "cause": "The reason of a background handler's AbortSignal (TransitionAborted of kind dropped): a step gave the handler's node another instance of its variant, and the handler's builder makes other arguments from it.",
+    "fix": "Have the handler stop on abort and release what it acquired; it runs again with the new arguments, and the answer of this run will not be taken."
+  },
+  "SF102": {
+    "message": "<variant>: <prop> holds <the definition of the nested state or Items there>; <definition> declares <the states it may hold there, or none> there",
+    "cause": "An instance was built one of whose props holds a nested state or an Items where its definition's .holds() does not declare it: in a prop it leaves out, or of a definition that is none of those it names there, or anywhere when the definition declares nothing it holds.",
+    "fix": "Declare the prop in .holds() with the state it holds, or put the nested state in the prop declared for it."
+  },
+  "SF103": {
+    "message": "<flow>: no implementation is set for <handlers>; register each with implement, or replace the handlers with replaceHandlers",
+    "cause": "The target's first send, or its first after a replaceHandlers was disposed, found handlers its flow declares (on the definitions its states hold, or whose .holds() name them) with no implementation and no stand-in.",
+    "fix": "Register an implementation for each named handler in applyFlow's setup (sm.implement), or replace the target's handlers before its first send, as a test does."
+  },
+  "SF104": {
+    "message": "the step did not settle within 100 rounds; its last round ran <each handler on its node>",
+    "cause": "The outcomes that a step's handlers answered kept changing what other handlers' builders read, or their own, as a row that changes on every answer what its handler's builder reads (a list it appends to, a counter) does: each round's folds ran another round of handlers, and the step was still not settled after 100 rounds. Outside a failed step nothing commits; a failed step commits what its last round left, with this error.",
+    "fix": "Make the rows of those outcomes write values that settle, so a handler's next answer folds an equal value, or keep the value a row writes out of the builders that run on it."
+  },
+  "SF105": {
+    "message": "<variant>: takes <handler id>:<outcome> twice",
+    "cause": "The variant's takes lists one handler's outcome twice: two entries list the handler and each has a row for the outcome, or one entry's from lists the handler twice. Nothing says which row decides.",
+    "fix": "List the handler once, in one entry's from, or drop the outcome from the rows of every other entry that lists it."
   }
 }

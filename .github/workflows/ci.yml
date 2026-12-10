@@ -35,14 +35,14 @@ jobs:
         run: npm run typecheck
 
       # The tools use DisposableStack, a global Node has from version 24, so their tests run on that row only.
-      # The library is tested on every row.
+      # The library is tested on every row, except the documentation's examples, which run the tools.
       - name: Run tests
         if: matrix.node-version == 24
         run: npm test
 
       - name: Run the library's tests
         if: matrix.node-version != 24
-        run: npm test --workspace @state-flow/core
+        run: npm test --workspace @state-flow/core -- --exclude src/.tests/docs-examples.spec.ts
 
       - name: Build
         run: npm run build

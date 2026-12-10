@@ -7,26 +7,27 @@ import {
   defineState,
   dispatch,
   type FlowSnapshot,
-  HandlerResult,
   type InstanceOf,
   type Items,
-  mockHandlers,
+  ok,
+  type ReducerContext,
   ResultKind,
+  rejected,
+  replaceHandlers,
   type StateFlowLogEntry,
   type StateInstance,
   type StateManager,
   StateResult,
-  type StateVariant,
   stateVar,
   subscribeFlow,
 } from "..";
 import { instanceAt, originOf, replaceAt } from "../tree";
 
 /**
- * Nested states: a prop holding an instance, an Items map or a keyed set holds nested states, at any depth
- * and with no declaration. After the reducers, the engine diffs each tree position by position and runs the nested
- * states' handlers, which get their key in the parent's Items. Every reducer of every node the signal reaches runs on
- * the snapshot from before the signal, and the answers compose: a nested answer lands at its position in what its
+ * Nested states: a prop that `.holds()` declares holds an instance, an Items map or a keyed set of nested states, at
+ * any depth. After the reducers, the engine diffs each tree position by position and runs the nested states' handlers,
+ * whose argument builders (`args`) get their key in the parent's Items. Every reducer of every node the signal reaches runs on the
+ * snapshot from before the signal, and the answers compose: a nested answer lands at its position in what its
  * ancestors answered. Every definition with reducers is made inside its test, because defineFlow binds once per
  * variant.
  */
@@ -34,77 +35,102 @@ describe("nested states", () => {
   // Log entries are delivered after the dispatch returns.
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-  type Call = { label: string; state: unknown; prev: unknown; key: unknown };
+  type Recorded = { label: string; state: unknown; key: unknown };
 
-  /** Adds an enter, exit and update handler to each variant, each recording its call as "<variant> <kind>". */
-  function recordAll(sm: StateManager, variants: Array<StateVariant<any, any, any, any>>, calls: Call[]) {
-    for (const variant of variants) {
-      for (const kind of ["enter", "exit", "update"] as const) {
-        const record = (state: unknown, _snapshot: FlowSnapshot, prev: unknown, key: unknown): HandlerResult => {
-          calls.push({ label: `${String(variant)} ${kind}`, state, prev, key });
-          return HandlerResult.ok();
-        };
-        if (kind === "enter") {
-          sm.addEnterHandler(variant, record);
-        } else if (kind === "exit") {
-          sm.addExitHandler(variant, record);
-        } else {
-          sm.addUpdateHandler(variant, record);
-        }
-      }
-    }
+  /** What an enter, exit or update handler that records its call builds: its instance and its key, which the second
+   * argument of every moment's builder holds. */
+  const record = (state: unknown, { key }: { key: unknown }) => ({ state, key });
+
+  /** An enter, exit and update handler, each building what `record` builds, for the variants whose calls a test
+   * records. */
+  const recorders = {
+    enter: { on: "enter", args: record, outcomes: { entered: ok() } },
+    exit: { on: "exit", args: record, outcomes: { left: ok() } },
+    update: { on: "update", args: record, outcomes: { updated: ok() } },
+  } as const;
+
+  /** What a stand-in's tools hold: the factories of its handler's outcomes. */
+  type Tools = { answer: Readonly<Record<string, () => unknown>> };
+
+  /**
+   * Stands in for every declared handler of `target`: each records its call as "<variant> <handler name>", which
+   * recorders names by moment, with the instance and the key its builder made, and answers its first outcome.
+   */
+  function recordDeclared(target: object, calls: Recorded[]): Disposable {
+    return replaceHandlers(target, (handler) => (args, tools) => {
+      const { state, key } = args as ReturnType<typeof record>;
+      calls.push({ label: handler.id.replace(/\.(\w+)$/, " $1"), state, key });
+      return Object.values((tools as Tools).answer)[0]();
+    });
   }
 
   /** The calls as "<label> <key>", the key left out when undefined. */
-  const labels = (calls: Call[]) => calls.map((c) => (c.key === undefined ? c.label : `${c.label} ${String(c.key)}`));
+  const labels = (calls: Recorded[]) =>
+    calls.map((c) => (c.key === undefined ? c.label : `${c.label} ${String(c.key)}`));
 
-  // A room holds members by key and one host. A member may hold a badge, so a gone member has a subtree.
+  // A room holds members by key and one host. A member may hold a badge, so a gone member has a subtree. A member's
+  // and a badge's variants declare handlers that record their calls; a member's exit while waiting may also refuse.
   const badge = defineState<{ n: number }>().name("badge").variant("on", { initial: true }).variant("off").build();
+  defineFlow(badge.on, { handlers: recorders });
+  defineFlow(badge.off, { handlers: recorders });
   const member = defineState<{ id: number; badge?: InstanceOf<typeof badge> }>()
     .name("member")
+    .holds({ badge })
     .variant("waiting", { initial: true })
     .variant("active")
     .build();
-  const guest = defineState<{ id: number }>().name("guest").variant("in", { initial: true }).build();
+  const memberWaiting = defineFlow(member.waiting, {
+    handlers: {
+      ...recorders,
+      exit: { on: "exit", args: record, outcomes: { memberLeft: ok(), memberRefused: rejected() } },
+    },
+  });
+  defineFlow(member.active, { handlers: recorders });
   type Members = Items<typeof member>;
-  type Host = InstanceOf<typeof member> | InstanceOf<typeof guest>;
-  type RoomProps = { members?: Members; host?: Host };
 
-  const set = defineSignal<{ to: "open" | "closed"; members?: Members; host?: Host }>("set");
+  // A room that declares what it holds: members by key and a member as its host. Its variants record their calls.
+  type Member = InstanceOf<typeof member>;
+  type DeclaredRoomProps = { members?: Members; host?: Member };
+  const arrange = defineSignal<{ to: "open" | "closed"; members?: Members; host?: Member }>("arrange");
 
-  /** A fresh room whose one reducer moves it to the variant, members and host the signal names. */
-  function defineRoom() {
-    const room = defineState<RoomProps>()
+  /** A fresh declared room whose one reducer moves it to the variant, members and host the signal names. */
+  function defineDeclaredRoom() {
+    const room = defineState<DeclaredRoomProps>()
       .name("room")
-      .signals({ set })
+      .signals({ arrange })
+      .holds({ members: member, host: member })
       .variant("open", { initial: true })
       .variant("closed")
       .build();
-    defineFlow(room.open, { set: (_s, { to, members, host }) => room[to]({ members, host }) });
-    defineFlow(room.closed, { set: (_s, { to, members, host }) => room[to]({ members, host }) });
+    defineFlow(room.open, {
+      signals: { arrange: (_s, { to, members, host }) => room[to]({ members, host }) },
+      handlers: recorders,
+    });
+    defineFlow(room.closed, {
+      signals: { arrange: (_s, { to, members, host }) => room[to]({ members, host }) },
+      handlers: recorders,
+    });
     return room;
   }
 
-  /** A room target with `props`, every handler of the room and what it holds recording its call. */
-  function makeRoom(props: RoomProps, entries: StateFlowLogEntry[] = []) {
-    const room = defineRoom();
-    const calls: Call[] = [];
+  /**
+   * A declared room target with `props`, every declared handler of the room and of what it holds recording its call.
+   * The stand-ins stay in force for the target's life, which is its test's.
+   */
+  function makeDeclaredRoom(props: DeclaredRoomProps, entries: StateFlowLogEntry[] = []) {
+    const room = defineDeclaredRoom();
+    const calls: Recorded[] = [];
     const t = { room: props };
-    applyFlow(
-      t,
-      [room],
-      (sm) =>
-        recordAll(sm, [room.open, room.closed, member.waiting, member.active, badge.on, badge.off, guest.in], calls),
-      { logHandlers: [(entry) => entries.push(entry)] },
-    );
-    return { room, t: t as unknown as { room: StateInstance<RoomProps> }, calls };
+    applyFlow(t, [room], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+    recordDeclared(t, calls);
+    return { room, t: t as unknown as { room: StateInstance<DeclaredRoomProps> }, calls };
   }
 
   const members = (...entries: Array<[string, InstanceOf<typeof member>]>): Members =>
     entries.reduce((items, [key, m]) => items.with(key, m), member.items());
 
   describe("values", () => {
-    it("a prop holding an instance, an Items map or a keyed set is a nested state at any depth, with no declaration", () => {
+    it("a prop that .holds() declares, holding an instance, an Items map or a keyed set, is a nested state at any depth", () => {
       const poke = defineSignal("poke");
       const leaf = defineState<{ id: string; n: number }>()
         .name("leaf")
@@ -114,28 +140,32 @@ describe("nested states", () => {
       const cell = defineState<{ n: number }>().name("cell").signals({ poke }).variant("x", { initial: true }).build();
       const mid = defineState<{ n: number; leaves: Items<typeof leaf, string> }>()
         .name("mid")
+        .holds({ leaves: leaf })
         .signals({ poke })
         .variant("x", { initial: true })
         .build();
       const top = defineState<{ mid: InstanceOf<typeof mid>; cells: Items<typeof cell> }>()
         .name("top")
+        .holds({ mid, cells: cell })
         .variant("x", { initial: true })
         .build();
-      defineFlow(leaf.x, { poke: (s) => ({ ...s, n: s.n + 1 }) });
-      defineFlow(cell.x, { poke: (s) => ({ n: s.n + 1 }) });
-      defineFlow(mid.x, { poke: (s) => ({ ...s, n: s.n + 1 }) });
+      defineFlow(leaf.x, { signals: { poke: (s) => ({ ...s, n: s.n + 1 }) }, handlers: recorders });
+      defineFlow(cell.x, { signals: { poke: (s) => ({ n: s.n + 1 }) }, handlers: recorders });
+      defineFlow(mid.x, { signals: { poke: (s) => ({ ...s, n: s.n + 1 }) }, handlers: recorders });
+      defineFlow(top.x, { handlers: recorders });
       const t = {
         top: {
           mid: mid.x({ n: 0, leaves: leaf.items({ key: (l) => l.id }).with(leaf.x({ id: "l", n: 0 })) }),
           cells: cell.items().with("c", cell.x({ n: 0 })),
         },
       };
-      const calls: Call[] = [];
-      applyFlow(t, [top], (sm) => recordAll(sm, [top.x, mid.x, cell.x, leaf.x], calls));
+      const calls: Recorded[] = [];
+      applyFlow(t, [top], () => {});
+      using _recorded = recordDeclared(t, calls);
 
       expect(dispatch(t, poke()).kind).toBe(ResultKind.OK);
 
-      expect(labels(calls)).toEqual(["mid.x update", "leaf.x update l", "cell.x update c"]);
+      expect(labels(calls)).toEqual(["top.x update", "mid.x update", "leaf.x update l", "cell.x update c"]);
       expect(String(t.top)).toBe(
         "top.x(mid=mid.x(n=1 leaves=Items(1){l=leaf.x(id=l n=1)}) cells=Items(1){c=cell.x(n=1)})",
       );
@@ -143,79 +173,65 @@ describe("nested states", () => {
   });
 
   describe("the diff, position by position", () => {
-    it("a new position enters with no prev; a gone one exits with its subtree, children first", () => {
+    it("a new position enters; a gone one exits with its subtree, children first", () => {
       const a = member.waiting({ id: 1, badge: badge.on({ n: 1 }) });
-      const { t, calls } = makeRoom({ members: members(["a", a]) });
-      const open = t.room;
+      const { t, calls } = makeDeclaredRoom({ members: members(["a", a]) });
 
-      dispatch(t, set({ to: "open", members: members(["b", member.waiting({ id: 2 })]) }));
+      dispatch(t, arrange({ to: "open", members: members(["b", member.waiting({ id: 2 })]) }));
 
       const b = t.room.members?.get("b");
       expect(calls).toEqual([
-        { label: "badge.on exit", state: a.badge, prev: a.badge, key: undefined },
-        { label: "member.waiting exit", state: a, prev: a, key: "a" },
-        { label: "room.open update", state: t.room, prev: open, key: undefined },
-        { label: "member.waiting enter", state: b, prev: undefined, key: "b" },
+        { label: "badge.on exit", state: a.badge, key: undefined },
+        { label: "member.waiting exit", state: a, key: "a" },
+        { label: "room.open update", state: t.room, key: undefined },
+        { label: "member.waiting enter", state: b, key: "b" },
       ]);
     });
 
-    it("the same variant updates; another variant exits, then enters with the instance it replaces as prev", () => {
+    it("the same variant updates; another variant exits, then enters", () => {
       const a = member.waiting({ id: 1 });
       const b = member.waiting({ id: 2 });
-      const { t, calls } = makeRoom({ members: members(["a", a], ["b", b]) });
+      const { t, calls } = makeDeclaredRoom({ members: members(["a", a], ["b", b]) });
       const a2 = member.waiting({ id: 10 });
       const b2 = member.active(b);
 
-      dispatch(t, set({ to: "open", members: members(["a", a2], ["b", b2]) }));
+      dispatch(t, arrange({ to: "open", members: members(["a", a2], ["b", b2]) }));
 
       expect(calls.filter((c) => c.label.startsWith("member"))).toEqual([
-        { label: "member.waiting exit", state: b, prev: b, key: "b" },
-        { label: "member.waiting update", state: a2, prev: a, key: "a" },
-        { label: "member.active enter", state: b2, prev: b, key: "b" },
-      ]);
-    });
-
-    it("another definition at a position exits, and the new one enters with no prev", () => {
-      const host = member.active({ id: 1 });
-      const { t, calls } = makeRoom({ host });
-      const visitor = guest.in({ id: 2 });
-
-      dispatch(t, set({ to: "open", host: visitor }));
-
-      expect(calls.filter((c) => !c.label.startsWith("room"))).toEqual([
-        { label: "member.active exit", state: host, prev: host, key: undefined },
-        { label: "guest.in enter", state: visitor, prev: undefined, key: undefined },
+        { label: "member.waiting exit", state: b, key: "b" },
+        { label: "member.waiting update", state: a2, key: "a" },
+        { label: "member.active enter", state: b2, key: "b" },
       ]);
     });
 
     it("a parent that changes variant and drops its Items exits every member, before its own exit", () => {
       const a = member.waiting({ id: 1 });
       const b = member.active({ id: 2 });
-      const { room, t, calls } = makeRoom({ members: members(["a", a], ["b", b]) });
+      const { room, t, calls } = makeDeclaredRoom({ members: members(["a", a], ["b", b]) });
       const open = t.room;
 
-      dispatch(t, set({ to: "closed" }));
+      dispatch(t, arrange({ to: "closed" }));
 
       expect(stateVar(t.room)).toBe(room.closed);
       expect(calls).toEqual([
-        { label: "member.active exit", state: b, prev: b, key: "b" },
-        { label: "member.waiting exit", state: a, prev: a, key: "a" },
-        { label: "room.open exit", state: open, prev: open, key: undefined },
-        { label: "room.closed enter", state: t.room, prev: open, key: undefined },
+        { label: "member.active exit", state: b, key: "b" },
+        { label: "member.waiting exit", state: a, key: "a" },
+        { label: "room.open exit", state: open, key: undefined },
+        { label: "room.closed enter", state: t.room, key: undefined },
       ]);
     });
 
     it("a key reused for another instance reads by position: the same variant updates, another variant exits and enters", () => {
       const first = member.waiting({ id: 1 });
-      const { t, calls } = makeRoom({ members: members(["a", first]) });
+      const { t, calls } = makeDeclaredRoom({ members: members(["a", first]) });
       const second = member.waiting({ id: 2 });
 
-      dispatch(t, set({ to: "open", members: members(["a", second]) }));
+      dispatch(t, arrange({ to: "open", members: members(["a", second]) }));
 
       expect(labels(calls)).toEqual(["room.open update", "member.waiting update a"]);
 
       calls.length = 0;
-      dispatch(t, set({ to: "open", members: members(["a", member.active({ id: 3 })]) }));
+      dispatch(t, arrange({ to: "open", members: members(["a", member.active({ id: 3 })]) }));
 
       expect(labels(calls)).toEqual(["member.waiting exit a", "room.open update", "member.active enter a"]);
     });
@@ -226,27 +242,37 @@ describe("nested states", () => {
       const both = defineSignal("both");
       const m1 = defineState<{ id: number; badge?: InstanceOf<typeof badge> }>()
         .name("m1")
+        .holds({ badge })
         .variant("w", { initial: true })
         .variant("a")
         .build();
+      defineFlow(m1.w, { handlers: recorders });
+      defineFlow(m1.a, { handlers: recorders });
       const r1 = defineState<{ members: Items<typeof m1> }>()
         .name("r1")
         .signals({ both })
+        .holds({ members: m1 })
         .variant("open", { initial: true })
         .variant("closed")
         .build();
       const r2 = defineState<{ host: InstanceOf<typeof m1> }>()
         .name("r2")
         .signals({ both })
+        .holds({ host: m1 })
         .variant("open", { initial: true })
         .variant("closed")
         .build();
       const promote = (m: InstanceOf<typeof m1>) => m1.a({ ...m, badge: m.badge && badge.off(m.badge) });
       defineFlow(r1.open, {
-        both: (s) =>
-          r1.closed({ members: [...s.members].reduce((items, [k, m]) => items.with(k, promote(m)), s.members) }),
+        signals: {
+          both: (s) =>
+            r1.closed({ members: [...s.members].reduce((items, [k, m]) => items.with(k, promote(m)), s.members) }),
+        },
+        handlers: recorders,
       });
-      defineFlow(r2.open, { both: (s) => r2.closed({ host: promote(s.host) }) });
+      defineFlow(r1.closed, { handlers: recorders });
+      defineFlow(r2.open, { signals: { both: (s) => r2.closed({ host: promote(s.host) }) }, handlers: recorders });
+      defineFlow(r2.closed, { handlers: recorders });
       const t = {
         r1: {
           members: m1
@@ -256,10 +282,9 @@ describe("nested states", () => {
         },
         r2: { host: m1.w({ id: 3 }) },
       };
-      const calls: Call[] = [];
-      applyFlow(t, [r1, r2], (sm) =>
-        recordAll(sm, [r1.open, r1.closed, r2.open, r2.closed, m1.w, m1.a, badge.on, badge.off], calls),
-      );
+      const calls: Recorded[] = [];
+      applyFlow(t, [r1, r2], () => {});
+      using _recorders = recordDeclared(t, calls);
 
       dispatch(t, both());
 
@@ -282,10 +307,10 @@ describe("nested states", () => {
     it("a parent's variant change alongside a nested state's update at a kept position: exits (child, then parent), the update, the parent's enter", () => {
       const host = member.active({ id: 1 });
       const leaving = member.waiting({ id: 2 });
-      const { t, calls } = makeRoom({ host, members: members(["gone", leaving]) });
+      const { t, calls } = makeDeclaredRoom({ host, members: members(["gone", leaving]) });
       const updated = member.active({ id: 10 });
 
-      dispatch(t, set({ to: "closed", host: updated, members: members() }));
+      dispatch(t, arrange({ to: "closed", host: updated, members: members() }));
 
       expect(labels(calls)).toEqual([
         "member.waiting exit gone",
@@ -300,15 +325,15 @@ describe("nested states", () => {
     it("the same instance at a position runs nothing; a reducer's new instance of the parent's variant updates the parent only", () => {
       const a = member.waiting({ id: 1, badge: badge.on({ n: 1 }) });
       const kept = members(["a", a]);
-      const { t, calls } = makeRoom({ members: kept, host: guest.in({ id: 9 }) });
+      const { t, calls } = makeDeclaredRoom({ members: kept, host: member.waiting({ id: 9 }) });
       const host = t.room.host;
 
-      dispatch(t, set({ to: "open", members: kept, host }));
+      dispatch(t, arrange({ to: "open", members: kept, host }));
 
       expect(labels(calls)).toEqual(["room.open update"]);
     });
 
-    it("a node the engine rebuilt only to hold a changed nested state gets no call; a reducer's new instance of the same variant updates", () => {
+    it("a node the engine rebuilt to hold a changed nested state updates, as a reducer's new instance of the same variant does", () => {
       const poke = defineSignal<{ id: number }>("poke");
       const cell = defineState<{ id: number; n: number }>()
         .name("cell")
@@ -318,11 +343,18 @@ describe("nested states", () => {
       const grid = defineState<{ n: number; cells: Items<typeof cell> }>()
         .name("grid")
         .signals({ poke })
+        .holds({ cells: cell })
         .variant("x", { initial: true })
         .build();
-      defineFlow(cell.x, { poke: (c, { id }) => (c.id === id ? { ...c, n: c.n + 1 } : StateResult.ignored()) });
+      defineFlow(cell.x, {
+        signals: { poke: (c, { id }) => (c.id === id ? { ...c, n: c.n + 1 } : StateResult.ignored()) },
+        handlers: recorders,
+      });
       // The grid answers only for id 0: then both the grid and its cell change.
-      defineFlow(grid.x, { poke: (g, { id }) => (id === 0 ? { ...g, n: g.n + 1 } : StateResult.ignored()) });
+      defineFlow(grid.x, {
+        signals: { poke: (g, { id }) => (id === 0 ? { ...g, n: g.n + 1 } : StateResult.ignored()) },
+        handlers: recorders,
+      });
       const t = {
         grid: {
           n: 0,
@@ -332,15 +364,16 @@ describe("nested states", () => {
             .with("b", cell.x({ id: 1, n: 0 })),
         },
       };
-      const calls: Call[] = [];
-      applyFlow(t, [grid], (sm) => recordAll(sm, [grid.x, cell.x], calls));
+      const calls: Recorded[] = [];
+      applyFlow(t, [grid], () => {});
+      using _recorders = recordDeclared(t, calls);
 
-      // Twice: a rebuild of a rebuild keeps the origin of the instance the reducer built.
+      // Twice: a rebuild of a rebuild updates too. The grid's builder gets its instance, which each rebuild changes.
       for (const n of [1, 2]) {
         calls.length = 0;
         dispatch(t, poke({ id: 1 }));
 
-        expect(labels(calls)).toEqual(["cell.x update b"]);
+        expect(labels(calls)).toEqual(["grid.x update", "cell.x update b"]);
         expect(String(t.grid)).toBe(`grid.x(n=0 cells=Items(2){a=cell.x(id=0 n=0) b=cell.x(id=1 n=${n})})`);
       }
 
@@ -354,14 +387,18 @@ describe("nested states", () => {
     it("a nested reducer that returns its own instance leaves its parent the same object, runs no handler and logs no change", async () => {
       const poke = defineSignal("poke");
       const cell = defineState<{ n: number }>().name("cell").signals({ poke }).variant("x", { initial: true }).build();
-      const grid = defineState<{ cells: Items<typeof cell> }>().name("grid").variant("x", { initial: true }).build();
-      defineFlow(cell.x, { poke: (c) => c });
+      const grid = defineState<{ cells: Items<typeof cell> }>()
+        .name("grid")
+        .holds({ cells: cell })
+        .variant("x", { initial: true })
+        .build();
+      defineFlow(cell.x, { signals: { poke: (c) => c }, handlers: recorders });
+      defineFlow(grid.x, { handlers: recorders });
       const entries: StateFlowLogEntry[] = [];
       const t = { grid: { cells: cell.items().with("a", cell.x({ n: 0 })) } };
-      const calls: Call[] = [];
-      applyFlow(t, [grid], (sm) => recordAll(sm, [grid.x, cell.x], calls), {
-        logHandlers: [(entry) => entries.push(entry)],
-      });
+      const calls: Recorded[] = [];
+      applyFlow(t, [grid], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      using _recorders = recordDeclared(t, calls);
       const before = t.grid;
 
       expect(dispatch(t, poke()).kind).toBe(ResultKind.OK);
@@ -373,9 +410,9 @@ describe("nested states", () => {
     });
 
     it("nested states of the initial snapshot get no enter", () => {
-      const { calls } = makeRoom({
+      const { calls } = makeDeclaredRoom({
         members: members(["a", member.waiting({ id: 1, badge: badge.on({ n: 1 }) })]),
-        host: guest.in({ id: 2 }),
+        host: member.active({ id: 2 }),
       });
 
       expect(calls).toEqual([]);
@@ -396,24 +433,31 @@ describe("nested states", () => {
       const watch = defineState<{ n: number; hand: InstanceOf<typeof hand>; face: InstanceOf<typeof face> }>()
         .name("watch")
         .signals({ tick })
+        .holds({ hand, face })
         .variant("x", { initial: true })
         .build();
       defineFlow(watch.x, {
-        tick: (w, _signal, ctx) => {
-          seen.push(`watch sees clock ${String(clock(ctx))}`);
-          return { ...w, n: w.n + 1 };
+        signals: {
+          tick: (w, _signal, ctx) => {
+            seen.push(`watch sees clock ${String(clock(ctx))}`);
+            return { ...w, n: w.n + 1 };
+          },
         },
       });
       defineFlow(hand.x, {
-        tick: (h, _signal, ctx) => {
-          seen.push(`hand sees parent ${String(ctx.parent)}, clock ${String(clock(ctx))}`);
-          return { n: h.n + 1 };
+        signals: {
+          tick: (h, _signal, ctx) => {
+            seen.push(`hand sees parent ${String(ctx.parent)}, clock ${String(clock(ctx))}`);
+            return { n: h.n + 1 };
+          },
         },
       });
       defineFlow(clock.x, {
-        tick: (c, _signal, ctx) => {
-          seen.push(`clock sees watch ${String(watch(ctx))}`);
-          return { n: c.n + 1 };
+        signals: {
+          tick: (c, _signal, ctx) => {
+            seen.push(`clock sees watch ${String(watch(ctx))}`);
+            return { n: c.n + 1 };
+          },
         },
       });
       const t = { watch: { n: 0, hand: hand.x({ n: 0 }), face: face.x({ n: 0 }) }, clock: { n: 0 } };
@@ -441,21 +485,26 @@ describe("nested states", () => {
         .variant("paused")
         .build();
       defineFlow(producer.active, {
-        pause: (p, { key }, ctx) => (ctx.key === key ? producer.paused(p) : StateResult.ignored()),
+        signals: { pause: (p, { key }, ctx) => (ctx.key === key ? producer.paused(p) : StateResult.ignored()) },
+        handlers: recorders,
       });
+      defineFlow(producer.paused, { handlers: recorders });
       const media = defineState<{ producers: Items<typeof producer> }>()
         .name("media")
+        .holds({ producers: producer })
         .variant("active", { initial: true })
         .build();
+      defineFlow(media.active, { handlers: recorders });
       const cam = producer.active({ n: 1 });
       const mic = producer.active({ n: 2 });
       const t = { media: { producers: producer.items().with("cam", cam).with("mic", mic) } };
-      const calls: Call[] = [];
-      applyFlow(t, [media], (sm) => recordAll(sm, [media.active, producer.active, producer.paused], calls));
+      const calls: Recorded[] = [];
+      applyFlow(t, [media], () => {});
+      using _recorders = recordDeclared(t, calls);
 
       expect(dispatch(t, pause({ key: "cam" })).kind).toBe(ResultKind.OK);
 
-      expect(labels(calls)).toEqual(["producer.active exit cam", "producer.paused enter cam"]);
+      expect(labels(calls)).toEqual(["producer.active exit cam", "media.active update", "producer.paused enter cam"]);
       expect(stateVar(t.media.producers.get("cam") as InstanceOf<typeof producer>)).toBe(producer.paused);
       expect(t.media.producers.get("mic")).toBe(mic);
     });
@@ -475,19 +524,22 @@ describe("nested states", () => {
         .variant("failed")
         .build();
       defineFlow(producer.idle, {
-        go: (p, { key }, ctx) =>
-          ctx.key === key
-            ? StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p))
-            : StateResult.ignored(),
+        signals: {
+          go: (p, { key }, ctx) =>
+            ctx.key === key
+              ? StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p))
+              : StateResult.ignored(),
+        },
       });
       const media = defineState<{ producers: Items<typeof producer> }>()
         .name("media")
         .signals({ go })
+        .holds({ producers: producer })
         .variant("idle", { initial: true })
         .variant("busy")
         .build();
       // The parent answers too, keeping its producers.
-      defineFlow(media.idle, { go: (m) => media.busy(m) });
+      defineFlow(media.idle, { signals: { go: (m) => media.busy(m) } });
       return { producer, media };
     }
 
@@ -504,16 +556,50 @@ describe("nested states", () => {
       return t as unknown as { media: InstanceOf<typeof media> };
     }
 
-    it("a nested transition lifts: temp, next and failed are the parent's answer with the child's temp, next and failed in place, and its transition handlers get the child's key", async () => {
-      for (const work of [() => HandlerResult.ok(), () => HandlerResult.rejected("no camera")]) {
-        const made = defineMedia();
+    it("a nested transition lifts: temp, next and failed are the parent's answer with the child's temp, next and failed in place, and its transition handlers' builders get the child's key", async () => {
+      for (const answered of ["created", "refused"] as const) {
+        // defineMedia's producer and media, but for active's transition handler create, which answers created, or
+        // refused for "no camera".
+        const producer = defineState<{ id: string }>()
+          .name("producer")
+          .signals({ go })
+          .variant("idle", { initial: true })
+          .variant("creating", { transitional: true })
+          .variant("active", { async: true })
+          .variant("failed")
+          .build();
+        defineFlow(producer.idle, {
+          signals: {
+            go: (p, { key }, ctx) =>
+              ctx.key === key
+                ? StateResult.transition(producer.active(p), producer.creating(p), producer.failed(p))
+                : StateResult.ignored(),
+          },
+        });
+        const producerActive = defineFlow(producer.active, {
+          handlers: {
+            create: {
+              on: "transition",
+              args: (_p, ctx) => ({ key: ctx.key }),
+              outcomes: { created: ok(), refused: rejected() },
+            },
+          },
+        });
+        const media = defineState<{ producers: Items<typeof producer> }>()
+          .name("media")
+          .signals({ go })
+          .holds({ producers: producer })
+          .variant("idle", { initial: true })
+          .variant("busy")
+          .build();
+        defineFlow(media.idle, { signals: { go: (m) => media.busy(m) } });
         const keys: unknown[] = [];
-        let finish: (r: HandlerResult) => void = () => {};
-        const t = makeMedia(made, (sm) =>
-          sm.addTransitionHandler(made.producer.active, (_next, _snapshot, _prev, key) => {
+        let finish: () => void = () => {};
+        const t = makeMedia({ producer, media }, (sm) =>
+          sm.implement(producerActive.create, ({ key }, { answer }) => {
             keys.push(key);
-            return new Promise<HandlerResult>((resolve) => {
-              finish = resolve;
+            return new Promise((resolve) => {
+              finish = () => resolve(answer[answered]());
             });
           }),
         );
@@ -526,35 +612,16 @@ describe("nested states", () => {
           "media.busy(producers=Items(2){cam=producer.creating(id=cam) mic=producer.idle(id=mic)})",
         );
         expect(keys).toEqual(["cam"]);
-        finish(work());
+        finish();
         await r.done();
         expect(String(t.media)).toBe(
-          `media.busy(producers=Items(2){cam=${work().kind === ResultKind.OK ? "producer.active" : "producer.failed"}(id=cam) mic=producer.idle(id=mic)})`,
+          `media.busy(producers=Items(2){cam=${answered === "created" ? "producer.active" : "producer.failed"}(id=cam) mic=producer.idle(id=mic)})`,
         );
         expect(t.media.producers.get("mic")).toBe(mic);
       }
     });
 
-    it("a transition mock on a nested variant gets the child's key, and gives work to a variant with no handler", async () => {
-      const made = defineMedia();
-      const t = makeMedia(made, () => {});
-      const keys: unknown[] = [];
-      using _mock = mockHandlers(made.producer.active, {
-        transition: async (_next, _snapshot, _prev, key) => {
-          keys.push(key);
-          return HandlerResult.ok();
-        },
-      });
-
-      const r = dispatch(t, go({ key: "mic" }));
-
-      expect(r.kind).toBe(ResultKind.InTransition);
-      await r.done();
-      expect(keys).toEqual(["mic"]);
-      expect(stateVar(t.media.producers.get("mic") as InstanceOf<typeof made.producer>)).toBe(made.producer.active);
-    });
-
-    it("two transitions anywhere in the flow are an Error, and nothing commits", () => {
+    it("transitions declared anywhere in the flow in one dispatch merge: a nested node's and a top-level state's both run, and each reaches its own next", () => {
       const { producer, media } = defineMedia();
       const lamp = defineState<{ n: number }>()
         .name("lamp")
@@ -562,21 +629,19 @@ describe("nested states", () => {
         .variant("off", { initial: true })
         .variant("on")
         .build();
-      defineFlow(lamp.off, { go: (l) => StateResult.transition(lamp.on(l), lamp.off(l), lamp.off(l)) });
+      defineFlow(lamp.off, { signals: { go: (l) => StateResult.transition(lamp.on(l), lamp.off(l), lamp.off(l)) } });
       const target = {
         media: { producers: producer.items().with("cam", producer.idle({ id: "cam" })) },
         lamp: { n: 0 },
       };
       applyFlow(target, [media, lamp], () => {});
-      const before = [target.media, target.lamp];
 
       const r = dispatch(target, go({ key: "cam" }));
 
-      expect(r.kind).toBe(ResultKind.Error);
-      expect(r.error?.message).toBe(
-        "two transitions declared in one dispatch: media.producers[cam] and lamp [SF055] Declare the transition in one reducer; let the other answer with next.",
-      );
-      expect([target.media, target.lamp]).toEqual(before);
+      // Neither next has work, so both ends run inside the send.
+      expect(r.kind).toBe(ResultKind.OK);
+      expect(String(target.media)).toBe("media.busy(producers=Items(1){cam=producer.active(id=cam)})");
+      expect(String(target.lamp)).toBe("lamp.on(n=0)");
     });
 
     it("a transitional variant commits at any depth only inside the declaring node's temp: an answer that puts one at depth 2 outside it is an Error", () => {
@@ -587,17 +652,23 @@ describe("nested states", () => {
         .build();
       const media = defineState<{ producers: Items<typeof producer> }>()
         .name("media")
+        .holds({ producers: producer })
         .variant("idle", { initial: true })
         .build();
       const root = defineState<{ media: InstanceOf<typeof media> }>()
         .name("root")
         .signals({ go })
+        .holds({ media })
         .variant("x", { initial: true })
         .build();
       // root's answer puts a creating producer two levels down, with no transition.
       defineFlow(root.x, {
-        go: (r) =>
-          root.x({ media: media.idle({ producers: r.media.producers.with("cam", producer.creating({ id: "cam" })) }) }),
+        signals: {
+          go: (r) =>
+            root.x({
+              media: media.idle({ producers: r.media.producers.with("cam", producer.creating({ id: "cam" })) }),
+            }),
+        },
       });
       const target = { root: { media: media.idle({ producers: producer.items() }) } };
       applyFlow(target, [root], () => {});
@@ -627,12 +698,14 @@ describe("nested states", () => {
       const inner = defineState<{ n: number; core: InstanceOf<typeof core> }>()
         .name("inner")
         .signals({ go })
+        .holds({ core })
         .variant("x", { initial: true })
         .variant("y")
         .build();
       const outer = defineState<{ n: number; inner?: InstanceOf<typeof inner> }>()
         .name("outer")
         .signals({ go })
+        .holds({ inner })
         .variant("open", { initial: true })
         .variant("closed")
         .build();
@@ -649,12 +722,12 @@ describe("nested states", () => {
     it("a child's answer lands at its position in a parent that kept it or did not answer", () => {
       for (const parentAnswers of [true, false]) {
         const s = shapes();
-        defineFlow(s.core.on, { go: (c) => s.core.off(c) });
+        defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
         if (parentAnswers) {
           // `...o` keeps the child: the same instance at its position.
-          defineFlow(s.outer.open, { go: (o) => ({ ...o, n: o.n + 1 }) });
+          defineFlow(s.outer.open, { signals: { go: (o) => ({ ...o, n: o.n + 1 }) } });
         }
-        defineFlow(s.inner.x, { go: (i) => ({ ...i, n: i.n + 1 }) });
+        defineFlow(s.inner.x, { signals: { go: (i) => ({ ...i, n: i.n + 1 }) } });
         const t = makeTree(s);
 
         expect(dispatch(t, go()).kind, String(parentAnswers)).toBe(ResultKind.OK);
@@ -667,7 +740,7 @@ describe("nested states", () => {
 
     it("at depth 2 with no answer above, the answer lands in the committed nodes", () => {
       const s = shapes();
-      defineFlow(s.core.on, { go: (c) => s.core.off(c) });
+      defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
       const t = makeTree(s);
       const inner = t.outer.inner;
 
@@ -681,10 +754,12 @@ describe("nested states", () => {
 
     it("an ancestor that replaced the node in between, keeping the answered node, commits both changes", () => {
       const s = shapes();
-      defineFlow(s.core.on, { go: (c) => s.core.off(c) });
+      defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
       // inner has no reducer; outer replaces it with another variant that holds the same core.
       defineFlow(s.outer.open, {
-        go: (o) => s.outer.closed({ ...o, inner: o.inner && s.inner.y({ ...o.inner, n: 5 }) }),
+        signals: {
+          go: (o) => s.outer.closed({ ...o, inner: o.inner && s.inner.y({ ...o.inner, n: 5 }) }),
+        },
       });
       const t = makeTree(s);
 
@@ -701,8 +776,8 @@ describe("nested states", () => {
       };
       for (const [label, reducer] of Object.entries(reducers)) {
         const s = shapes();
-        defineFlow(s.inner.x, { go: (i) => ({ ...i, n: i.n + 1 }) });
-        defineFlow(s.outer.open, { go: reducer(s) });
+        defineFlow(s.inner.x, { signals: { go: (i) => ({ ...i, n: i.n + 1 }) } });
+        defineFlow(s.outer.open, { signals: { go: reducer(s) } });
         const t = makeTree(s);
         const before = t.outer;
 
@@ -724,8 +799,8 @@ describe("nested states", () => {
       };
       for (const [label, reducer] of Object.entries(reducers)) {
         const s = shapes();
-        defineFlow(s.core.on, { go: (c) => s.core.off(c) });
-        defineFlow(s.outer.open, { go: reducer(s) });
+        defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
+        defineFlow(s.outer.open, { signals: { go: reducer(s) } });
         const t = makeTree(s);
         const before = t.outer;
 
@@ -741,9 +816,9 @@ describe("nested states", () => {
 
     it("a nested answer that removes an answering node below it is an Error too, and nothing commits", () => {
       const s = shapes();
-      defineFlow(s.core.on, { go: (c) => s.core.off(c) });
+      defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
       // inner answers without its core, whose own reducer answered.
-      defineFlow(s.inner.x, { go: (i) => ({ n: i.n + 1 }) as never });
+      defineFlow(s.inner.x, { signals: { go: (i) => ({ n: i.n + 1 }) as never } });
       const t = makeTree(s);
       const before = t.outer;
 
@@ -759,13 +834,15 @@ describe("nested states", () => {
     it("a transition's temp or failed that removes an answering node below the declaring state is an Error, and nothing commits", () => {
       for (const which of ["temp", "failed"] as const) {
         const s = shapes();
-        defineFlow(s.inner.x, { go: (i) => ({ ...i, n: i.n + 1 }) });
+        defineFlow(s.inner.x, { signals: { go: (i) => ({ ...i, n: i.n + 1 }) } });
         // A valid transition but for the one end that drops inner: temp closed, next and failed open.
         defineFlow(s.outer.open, {
-          go: (o) =>
-            which === "temp"
-              ? StateResult.transition(s.outer.open(o), s.outer.closed({ n: o.n }), s.outer.open(o))
-              : StateResult.transition(s.outer.open(o), s.outer.closed(o), s.outer.open({ n: o.n })),
+          signals: {
+            go: (o) =>
+              which === "temp"
+                ? StateResult.transition(s.outer.open(o), s.outer.closed({ n: o.n }), s.outer.open(o))
+                : StateResult.transition(s.outer.open(o), s.outer.closed(o), s.outer.open({ n: o.n })),
+          },
         });
         const t = makeTree(s);
         const before = t.outer;
@@ -782,10 +859,11 @@ describe("nested states", () => {
 
     it("a parent whose parser throws after its first construction still commits a child's change: a rebuild runs no parser", () => {
       const s = shapes();
-      defineFlow(s.core.on, { go: (c) => s.core.off(c) });
+      defineFlow(s.core.on, { signals: { go: (c) => s.core.off(c) } });
       let parsed = 0;
       const strict = defineState<{ inner: InstanceOf<Shapes["inner"]> }>()
         .name("strict")
+        .holds({ inner: s.inner })
         .variant("x", { initial: true })
         .parser((p) => {
           parsed += 1;
@@ -806,10 +884,11 @@ describe("nested states", () => {
 
     it("a rebuild keeps what the parser built: an own getter, which then reads the rebuilt node, and a null prototype", () => {
       const s = shapes();
-      defineFlow(s.inner.x, { go: (i) => ({ ...i, n: i.n + 1 }) });
+      defineFlow(s.inner.x, { signals: { go: (i) => ({ ...i, n: i.n + 1 }) } });
       type Inner = InstanceOf<Shapes["inner"]>;
       const host = defineState<{ inner: Inner; readonly innerN: number }>()
         .name("host")
+        .holds({ inner: s.inner })
         .variant("x", { initial: true })
         .parser((p) =>
           Object.create(null, {
@@ -837,11 +916,25 @@ describe("nested states", () => {
     });
 
     it("a getter that returns a nested state is a value derived from the props, not a position: the node runs its reducer and handlers once", () => {
-      const s = shapes();
-      defineFlow(s.core.on, { go: (c) => s.core.off(c) });
-      type Inner = InstanceOf<Shapes["inner"]>;
+      // shapes()'s core and inner, but core's variants record their calls.
+      const core = defineState<{ n: number }>()
+        .name("core")
+        .signals({ go })
+        .variant("on", { initial: true })
+        .variant("off")
+        .build();
+      const inner = defineState<{ n: number; core: InstanceOf<typeof core> }>()
+        .name("inner")
+        .signals({ go })
+        .holds({ core })
+        .variant("x", { initial: true })
+        .build();
+      defineFlow(core.on, { signals: { go: (c) => core.off(c) }, handlers: recorders });
+      defineFlow(core.off, { handlers: recorders });
+      type Inner = InstanceOf<typeof inner>;
       const alias = defineState<{ inner: Inner; readonly core: Inner["core"] }>()
         .name("alias")
+        .holds({ inner })
         .variant("x", { initial: true })
         .parser((p) => ({
           inner: (p as { inner: Inner }).inner,
@@ -850,11 +943,12 @@ describe("nested states", () => {
           },
         }))
         .build();
-      const t = { alias: { inner: s.inner.x({ n: 0, core: s.core.on({ n: 0 }) }) } } as unknown as {
+      const t = { alias: { inner: inner.x({ n: 0, core: core.on({ n: 0 }) }) } } as unknown as {
         alias: InstanceOf<typeof alias>;
       };
-      const calls: Call[] = [];
-      applyFlow(t, [alias], (sm) => recordAll(sm, [s.core.on, s.core.off], calls));
+      const calls: Recorded[] = [];
+      applyFlow(t, [alias], () => {});
+      using _recorders = recordDeclared(t, calls);
 
       expect(dispatch(t, go()).kind).toBe(ResultKind.OK);
 
@@ -865,55 +959,70 @@ describe("nested states", () => {
   });
 
   describe("handlers and the log", () => {
-    it("a nested handler gets the step's snapshot, frozen and holding the committed tree", () => {
-      const room = defineRoom();
-      const t = { room: {} } as unknown as { room: StateInstance<RoomProps> };
-      const seen: FlowSnapshot[] = [];
-      applyFlow(t, [room], (sm) =>
-        sm.addEnterHandler(member.waiting, (_m, snapshot) => {
-          seen.push(snapshot);
-          return HandlerResult.ok();
+    it("a nested handler's builder reads the step's snapshot through its ctx, frozen and holding the committed tree", () => {
+      const seat = defineState<{ id: number }>().name("seat").variant("taken", { initial: true }).build();
+      const seatTaken = defineFlow(seat.taken, {
+        handlers: { take: { on: "enter", args: (_s, ctx) => ({ ctx }), outcomes: { seated: ok() } } },
+      });
+      const fill = defineSignal("fill");
+      const hall = defineState<{ seat?: InstanceOf<typeof seat> }>()
+        .name("hall")
+        .signals({ fill })
+        .holds({ seat })
+        .variant("open", { initial: true })
+        .build();
+      defineFlow(hall.open, { signals: { fill: () => ({ seat: seat.taken({ id: 1 }) }) } });
+      const t = { hall: {} } as unknown as { hall: InstanceOf<typeof hall> };
+      const seen: ReducerContext[] = [];
+      applyFlow(t, [hall], (sm) =>
+        sm.implement(seatTaken.take, ({ ctx }, { answer }) => {
+          seen.push(ctx);
+          return answer.seated();
         }),
       );
 
-      dispatch(t, set({ to: "open", members: members(["a", member.waiting({ id: 1 })]) }));
+      dispatch(t, fill());
 
       expect(seen).toHaveLength(1);
       expect(Object.isFrozen(seen[0])).toBe(true);
-      expect(seen[0].room).toBe(t.room);
+      expect(seen[0].read("hall")).toBe(t.hall);
     });
 
-    it("a nested exit handler's Rejected refuses the dispatch: nothing commits, and its handler result names the handler and the node by path", async () => {
+    it("a nested exit handler's refusal refuses the dispatch: nothing commits, and its handler result names the handler and the node by path", async () => {
       const entries: StateFlowLogEntry[] = [];
-      const room = defineRoom();
+      const room = defineDeclaredRoom();
       const t = { room: { members: members(["a", member.waiting({ id: 1 })]) } } as unknown as {
-        room: StateInstance<RoomProps>;
+        room: StateInstance<DeclaredRoomProps>;
       };
-      function onMemberExit(): HandlerResult {
-        return HandlerResult.rejected("not now");
-      }
-      applyFlow(t, [room], (sm) => sm.addExitHandler(member.waiting, onMemberExit), {
-        logHandlers: [(entry) => entries.push(entry)],
+      applyFlow(t, [room], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      using _standIns = replaceHandlers(t, (handler) => (_args, tools) => {
+        const { answer } = tools as Tools;
+        return handler === memberWaiting.exit ? answer.memberRefused() : Object.values(answer)[0]();
       });
       const before = t.room;
 
-      const r = dispatch(t, set({ to: "open", members: members() }));
+      const r = dispatch(t, arrange({ to: "open", members: members() }));
       await tick();
 
       expect(r.kind).toBe(ResultKind.Rejected);
       expect(t.room).toBe(before);
       expect(entries[0].handlerResults).toEqual([
-        { type: "exit", handlerName: "onMemberExit", stateName: "room.members[a]", result: "Rejected: not now" },
+        {
+          type: "exit",
+          handlerName: "member.waiting.exit",
+          stateName: "room.members[a]",
+          result: "Rejected: memberRefused",
+        },
       ]);
     });
 
     it("handler results and changes are named by path, and finalStates show the nested variants", async () => {
       const entries: StateFlowLogEntry[] = [];
-      const { t } = makeRoom({ host: member.waiting({ id: 1, badge: badge.on({ n: 1 }) }) }, entries);
+      const { t } = makeDeclaredRoom({ host: member.waiting({ id: 1, badge: badge.on({ n: 1 }) }) }, entries);
 
       dispatch(
         t,
-        set({
+        arrange({
           to: "open",
           host: member.waiting({ id: 1, badge: badge.off({ n: 1 }) }),
           members: members(["cam", member.active({ id: 2 })]),
@@ -951,6 +1060,7 @@ describe("nested states", () => {
       const job = defineState<{ part: InstanceOf<typeof part> }>()
         .name("job")
         .signals({ start })
+        .holds({ part })
         .variant("idle", { initial: true })
         .variant("running")
         .variant("done")
@@ -958,18 +1068,22 @@ describe("nested states", () => {
         .build();
       const panel = defineState<{ lamp: InstanceOf<typeof lamp> }>()
         .name("panel")
+        .holds({ lamp })
         .variant("x", { initial: true })
         .build();
-      defineFlow(part.x, { start: (p) => ({ n: p.n + 1 }) });
-      defineFlow(lamp.off, { start: (l) => lamp.on(l) });
+      defineFlow(part.x, { signals: { start: (p) => ({ n: p.n + 1 }) }, handlers: recorders });
+      defineFlow(lamp.off, { signals: { start: (l) => lamp.on(l) }, handlers: recorders });
+      defineFlow(lamp.on, { handlers: recorders });
+      defineFlow(panel.x, { handlers: recorders });
       // temp, next and failed keep the part the reducer ran on, so the part's own answer lands in each of them.
-      defineFlow(job.idle, { start: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) });
-      const entries: StateFlowLogEntry[] = [];
-      const calls: Call[] = [];
-      const t = { job: { part: part.x({ n: 0 }) }, panel: { lamp: lamp.off({ on: false }) } };
-      applyFlow(t, [job, panel], (sm) => recordAll(sm, [part.x, lamp.off, lamp.on, panel.x], calls), {
-        logHandlers: [(entry) => entries.push(entry)],
+      defineFlow(job.idle, {
+        signals: { start: (j) => StateResult.transition(job.done(j), job.running(j), job.failed(j)) },
       });
+      const entries: StateFlowLogEntry[] = [];
+      const calls: Recorded[] = [];
+      const t = { job: { part: part.x({ n: 0 }) }, panel: { lamp: lamp.off({ on: false }) } };
+      applyFlow(t, [job, panel], () => {}, { logHandlers: [(entry) => entries.push(entry)] });
+      using _recorders = recordDeclared(t, calls);
       const changes: string[] = [];
       using _sub = subscribeFlow(t, (change) => changes.push(`${change.stateName} ${change.nextVariant}`));
 
@@ -979,7 +1093,7 @@ describe("nested states", () => {
 
       expect(String(t.job)).toBe("job.done(part=part.x(n=1))");
       expect(String(t.panel)).toBe("panel.x(lamp=lamp.on(on=F))");
-      expect(labels(calls)).toEqual(["lamp.off exit", "part.x update", "lamp.on enter"]);
+      expect(labels(calls)).toEqual(["lamp.off exit", "part.x update", "panel.x update", "lamp.on enter"]);
       expect(entries.map((entry) => entry.stateChanges.map((change) => change.stateName))).toEqual([
         ["job", "job.part", "panel", "panel.lamp"],
         ["job"],
@@ -990,9 +1104,13 @@ describe("nested states", () => {
     it("the nested states a transition's temp holds enter in the temp step, before the work starts", async () => {
       const start = defineSignal("start");
       const seat = defineState<{ n: number }>().name("seat").variant("free", { initial: true }).build();
+      const seatFree = defineFlow(seat.free, {
+        handlers: { take: { on: "enter", args: (_s, ctx) => ({ key: ctx.key }), outcomes: { taken: ok() } } },
+      });
       const hall = defineState<{ seats?: Items<typeof seat> }>()
         .name("hall")
         .signals({ start })
+        .holds({ seats: seat })
         .variant("idle", { initial: true })
         .variant("loading")
         .variant("ready", { async: true })
@@ -1000,7 +1118,12 @@ describe("nested states", () => {
         .build();
       const seats = seat.items().with("s1", seat.free({ n: 1 }));
       defineFlow(hall.idle, {
-        start: () => StateResult.transition(hall.ready({ seats }), hall.loading({ seats }), hall.failed({})),
+        signals: {
+          start: () => StateResult.transition(hall.ready({ seats }), hall.loading({ seats }), hall.failed({})),
+        },
+      });
+      const hallReady = defineFlow(hall.ready, {
+        handlers: { load: { on: "transition", args: () => ({}), outcomes: { loaded: ok() } } },
       });
       const order: string[] = [];
       const t = { hall: {} } as unknown as { hall: InstanceOf<typeof hall> };
@@ -1008,13 +1131,13 @@ describe("nested states", () => {
         t,
         [hall],
         (sm) => {
-          sm.addEnterHandler(seat.free, (_s, _snapshot, _prev, key) => {
+          sm.implement(seatFree.take, ({ key }, { answer }) => {
             order.push(`seat ${String(key)} enters while hall is ${String(stateVar(t.hall))}`);
-            return HandlerResult.ok();
+            return answer.taken();
           });
-          sm.addTransitionHandler(hall.ready, async () => {
+          sm.implement(hallReady.load, async (_args, { answer }) => {
             order.push(`work runs while hall is ${String(stateVar(t.hall))}`);
-            return HandlerResult.ok();
+            return answer.loaded();
           });
         },
         { logHandlers: [() => {}] },
@@ -1032,8 +1155,16 @@ describe("nested states", () => {
   describe("tree helpers below the top level", () => {
     it("instanceAt reads a node through an Items position; replaceAt puts a node there, rebuilding its ancestors in place with their origin", () => {
       const leaf = defineState<{ n: number }>().name("leaf").variant("x", { initial: true }).build();
-      const mid = defineState<{ leaves: Items<typeof leaf> }>().name("mid").variant("x", { initial: true }).build();
-      const top = defineState<{ mid: InstanceOf<typeof mid> }>().name("top").variant("x", { initial: true }).build();
+      const mid = defineState<{ leaves: Items<typeof leaf> }>()
+        .name("mid")
+        .holds({ leaves: leaf })
+        .variant("x", { initial: true })
+        .build();
+      const top = defineState<{ mid: InstanceOf<typeof mid> }>()
+        .name("top")
+        .holds({ mid })
+        .variant("x", { initial: true })
+        .build();
       const b = leaf.x({ n: 2 });
       const leaves = leaf
         .items()

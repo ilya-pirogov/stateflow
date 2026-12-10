@@ -1,6 +1,5 @@
 import { addFlowTap } from "@state-flow/core";
-// index.ts re-exports this module; the cycle is safe, as this module uses what it imports only inside its function.
-import { handlersOff } from ".";
+import { handlersOff } from "./handlers-off";
 import { printValue } from "./print";
 
 /** One step as the tap's `ended` told it: its signal's name, and each node it committed, by path, as its print. */
@@ -8,25 +7,30 @@ type Taken = { signal: string; print: string; states: Map<string, string> };
 /** How much later the second take's clock reads inside a step. */
 const LATER = 90_061_001;
 /**
- * Runs `run` twice with every handler off and names the first step whose reducers answered differently the second
- * time: `state` the first node whose committed instance differs, children before their parents, by path as the log
- * names it, and `signal` the name of the step's signal; null when all committed alike. `run` builds its objects anew,
- * so while earlier steps committed alike, the k-th step of each take starts from the same states. Steps are the tap's
- * `ended` tellings on any target, in order; a node commits alike when its instance prints alike (printValue), so a
- * new Box or collection of the same content is no difference.
- * Until it returns it replaces Date.now, performance.now and Math.random. The engine runs a step's reducers in the
- * same synchronous run of code as the tap's `dispatched` (a dispatch) or `handled` (a work's answer, before the end it
- * makes); from such a telling to the step's `ended` or the end of that run of code, the second take reads LATER ms
- * after the check's start and 0.75, and everything else reads the start and 0.25. So a method's read before it sends
- * is alike in both takes; a module counter or a remembered value differs.
- * Not seen: `new Date()`, `Date()`, a `Date.now` kept before the check, `crypto`; a read whose use is equal for both
- * values; a read in the reducers of a timeout's failed end, which no telling precedes; a reducer that changes its
- * payload in place when each take sends a new payload; a difference only in a reason. A read in `run`'s own code
- * right after an accepted abort's dispatch, before it awaits, gets the step's values. A step that differs for a cause
- * outside its reducers is named too; a parent's reducer that puts a child in differently names the child. A node
- * that commits in the second take only is compared after every node of the first take's step, so a parent that
- * commits in both may be named instead of it. A `run` that waits for the clock to move waits forever. One check at a
- * time: two at once leave the replacements in place.
+ * Runs `run` twice, every declared handler standing in (handlersOff), and names the first step whose rows answered
+ * differently the second time: `state` the first node whose committed instance differs, children before their parents,
+ * by path as the log names it, and `signal` the name of the step's signal; null when all committed alike. `run` builds
+ * its objects anew, so while earlier steps committed alike, the k-th step of each take starts from the same states.
+ * Steps are the tap's `ended` tellings on any target, in order; a node commits alike when its instance prints alike
+ * (printValue), so a new Box or collection of the same content is no difference.
+ *
+ * How it tells a difference: until it returns it replaces Date.now, performance.now and Math.random. The engine runs a
+ * step's rows in the same synchronous run of code as the tap's `dispatched` (a dispatch) or `handled` (a work's
+ * answer, before the end it makes); from such a telling to the step's `ended` or the end of that run of code, the
+ * second take reads LATER ms after the check's start and 0.75, and everything else reads the start and 0.25. So a
+ * method's read before it sends is alike in both takes; a module counter or a remembered value differs.
+ *
+ * Not seen:
+ * - `new Date()`, `Date()`, a `Date.now` kept before the check, `crypto`;
+ * - a read whose use is equal for both values;
+ * - a read in the rows of a timeout's failed end, which no telling precedes;
+ * - a row that changes its payload in place when each take sends a new payload;
+ * - a difference only in a reason.
+ * A read in `run`'s own code right after an accepted abort's dispatch, before it awaits, gets the step's values. A
+ * step that differs for a cause outside its rows is named too; a parent's row that puts a child in differently names
+ * the child. A node that commits in the second take only is compared after every node of the first take's step, so a
+ * parent that commits in both may be named instead of it. A `run` that waits for the clock to move waits forever. One
+ * check at a time: two at once leave the replacements in place.
  */
 export async function checkPurity(run: () => Promise<unknown>) {
   const first: Taken[] = [];

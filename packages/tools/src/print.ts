@@ -20,7 +20,7 @@ export function statesOf(target: object): Record<string, StateInstance> {
  * The canonical print of the states `target` holds (statesOf), every prop in full, as one JSON text in the format of
  * the package's docs/canonical-print.md. States the engine holds equal print alike, and states that print alike are
  * equal, except where that file lists otherwise. The engine's string forms are not read: they truncate, and a state's
- * own may hide props. It reads each box's value with Box.deref, so it throws inside a reducer, as deref does there.
+ * own may hide props. It reads each box's value with Box.deref, so it throws inside a row, as deref does there.
  */
 export function printStates(target: object): string {
   return printValue(statesOf(target));
@@ -74,7 +74,7 @@ function write(value: unknown, numbers: Map<unknown, number>, out: string[]): vo
     return;
   }
   if (isState(value)) {
-    // Its props by key in ascending order: a state's props are a fixed set, and the order a reducer wrote them in
+    // Its props by key in ascending order: a state's props are a fixed set, and the order a row wrote them in
     // is no data.
     out.push(`{"$state":${JSON.stringify(String(stateVar(value)))},"props":`);
     writeProps(value, Object.keys(value).sort(), numbers, out);
@@ -83,10 +83,11 @@ function write(value: unknown, numbers: Map<unknown, number>, out: string[]): vo
   }
   if (value instanceof Items) {
     // Its [key, state] pairs as an array, in its own order: it sets the order of the nested states' handler calls.
-    // Then its definition's name, which an empty one is built again from.
+    // Then its definition's name, which an empty one is built again from, and on a keyed set a mark: a key function
+    // cannot be written, so a reader takes one from elsewhere (see parsePrint).
     out.push(`{"$items":`);
     write([...value], numbers, out);
-    out.push(`,"of":${JSON.stringify(String(definitionOf(value)))}}`);
+    out.push(`,"of":${JSON.stringify(String(definitionOf(value)))}${value.key === undefined ? "" : `,"keyed":true`}}`);
     return;
   }
   if (value instanceof Map || value instanceof Set) {
@@ -111,10 +112,18 @@ function write(value: unknown, numbers: Map<unknown, number>, out: string[]): vo
   }
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Object.prototype || prototype === null) {
-    // Its own enumerable string-keyed props in its own order, which a reducer can read (Object.keys of a map of data
+    // Its own enumerable string-keyed props in its own order, which a row can read (Object.keys of a map of data
     // the world gave). A cast: the switch returned for undefined, which TypeScript does not narrow out of unknown
     // there.
     writeProps(value as object, Object.keys(value as object), numbers, out);
+    return;
+  }
+  if (value instanceof Error) {
+    // By its name and message, which a row may keep as text. What is thrown comes from outside the program's types, so
+    // either may be no string: String() keeps the print valid JSON.
+    out.push(
+      `{"$error":{"message":${JSON.stringify(String(value.message))},"name":${JSON.stringify(String(value.name))}}}`,
+    );
     return;
   }
   out.push(`{"$ref":${numberOf(value, numbers)}}`);

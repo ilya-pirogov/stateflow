@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { type DispatchFn, dispatch } from "..";
-import { HandlerResult, mergeResults, Result, ResultKind, StateResult, Verdict } from "../result";
+import { applyFlow, type DispatchFn, defineFlow, dispatch, HandlerResult, ignored, ok, rejected } from "..";
+import { answersOf, type OutcomeKind } from "../outcomes";
+import { mergeResults, Result, ResultKind, StateResult, Verdict } from "../result";
 import { defineSignal } from "../signal";
 import { defineState } from "../state";
 
@@ -26,11 +27,18 @@ describe("Result", () => {
     .build();
   const other = defineState<{ n: number }>().name("other").signals({ go }).variant("a", { initial: true }).build();
 
-  // Each kind a reducer or a handler builds, and the plain factories of both classes.
-  const plain = [
-    ["StateResult", StateResult],
-    ["HandlerResult", HandlerResult],
-  ] as const;
+  /**
+   * The result a step takes of an outcome of `kind` named `name`: what the engine makes of an implementation's
+   * `answer.<name>()`. The result is made from the outcome alone, so the id `job.idle.check`, which no state declares,
+   * stands in for the handler's.
+   */
+  function answered(kind: OutcomeKind, name: string): Result {
+    const declared = { ok, ignored, rejected }[kind]();
+    return HandlerResult.of(answersOf("job.idle.check", { [name]: declared })[name]());
+  }
+
+  // An OK of a reducer's, to merge with.
+  const okResult = (): Result => StateResult.ok(job.done({ n: 1 }));
 
   describe("Building results", () => {
     it("Result is abstract: building one directly throws", () => {
@@ -38,48 +46,113 @@ describe("Result", () => {
       const Abstract = Result as unknown as new (kind: ResultKind, reason: string) => Result;
 
       expect(() => new Abstract(ResultKind.OK, "")).toThrow(
-        "Result is abstract: a reducer returns a StateResult, a handler a HandlerResult",
+        "Result is abstract: a reducer returns a StateResult, a handler answers an outcome",
       );
     });
 
-    it.each(plain)("%s builds Ignored, Rejected and Error results", (_name, Class) => {
-      const ignored = Class.ignored("test message");
-      expect(ignored).toBeInstanceOf(Class);
-      expect(ignored.kind).toBe(ResultKind.Ignored);
-      expect(ignored.message).toBe("test message");
-      expect(ignored.error).toBeNull();
-      expect(Class.ignored().message).toBeNull();
+    it("StateResult builds Ignored, Rejected and Error results", () => {
+      const skipped = StateResult.ignored("test message");
+      expect(skipped).toBeInstanceOf(StateResult);
+      expect(skipped.kind).toBe(ResultKind.Ignored);
+      expect(skipped.message).toBe("test message");
+      expect(skipped.error).toBeNull();
+      expect(StateResult.ignored().message).toBeNull();
 
-      const rejected = Class.rejected("rejection reason");
-      expect(rejected).toBeInstanceOf(Class);
-      expect(rejected.kind).toBe(ResultKind.Rejected);
-      expect(rejected.message).toBe("rejection reason");
+      const refused = StateResult.rejected("rejection reason");
+      expect(refused).toBeInstanceOf(StateResult);
+      expect(refused.kind).toBe(ResultKind.Rejected);
+      expect(refused.message).toBe("rejection reason");
 
       const error = new Error("test error");
-      const failed = Class.error(error);
-      expect(failed).toBeInstanceOf(Class);
+      const failed = StateResult.error(error);
+      expect(failed).toBeInstanceOf(StateResult);
       expect(failed.kind).toBe(ResultKind.Error);
       expect(failed.error).toBe(error);
       expect(failed.message).toBeNull();
     });
 
-    it.each(plain)("%s.error makes an Error of a thrown value that is not one, and never throws", (_name, Class) => {
-      const fromString = Class.error("string error");
+    it("a handler's ignored and rejected answers are Ignored and Rejected results whose message is their outcome's name; a handler fails with an Error by throwing", () => {
+      const skipped = answered("ignored", "skipped");
+      expect(skipped.kind).toBe(ResultKind.Ignored);
+      expect(skipped.message).toBe("skipped");
+      expect(skipped.error).toBeNull();
+
+      const refused = answered("rejected", "refused");
+      expect(refused.kind).toBe(ResultKind.Rejected);
+      expect(refused.message).toBe("refused");
+
+      const error = new Error("test error");
+      const lamp = defineState<{ n: number }>()
+        .name("lamp")
+        .signals({ go })
+        .variant("off", { initial: true })
+        .variant("on")
+        .build();
+      defineFlow(lamp.off, { signals: { go: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+      });
+      const target = { lamp: { n: 0 } };
+      applyFlow(target, [lamp], (sm) =>
+        sm.implement(lampOn.light, () => {
+          throw error;
+        }),
+      );
+      const failed = dispatch(target, go());
+      expect(failed.kind).toBe(ResultKind.Error);
+      expect(failed.error).toBe(error);
+      expect(failed.message).toBeNull();
+    });
+
+    it("StateResult.error makes an Error of a thrown value that is not one, and never throws", () => {
+      const fromString = StateResult.error("string error");
       expect(fromString.error).toBeInstanceOf(Error);
       expect(fromString.error?.message).toBe("string error");
 
       const thrown = Object.create(null);
-      const noStringForm = Class.error(thrown);
+      const noStringForm = StateResult.error(thrown);
       expect(noStringForm.kind).toBe(ResultKind.Error);
       expect(noStringForm.error?.message).toBe("a thrown value with no string form");
       expect(noStringForm.error?.cause).toBe(thrown);
     });
 
-    it("HandlerResult.ok() is an OK with no message", () => {
-      const result = HandlerResult.ok();
-      expect(result).toBeInstanceOf(HandlerResult);
+    it("a handler's throw of a value that is not an Error is an Error result of one, and never throws", () => {
+      const lamp = defineState<{ thrown: unknown }>()
+        .name("lamp")
+        .signals({ go })
+        .variant("off", { initial: true })
+        .variant("on")
+        .build();
+      defineFlow(lamp.off, { signals: { go: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } } },
+      });
+      /** The result of entering on when its enter handler throws `thrown`. */
+      const throwing = (thrown: unknown) => {
+        const target = { lamp: { thrown: null } };
+        applyFlow(target, [lamp], (sm) =>
+          sm.implement(lampOn.light, () => {
+            throw thrown;
+          }),
+        );
+        return dispatch(target, go());
+      };
+
+      const fromString = throwing("string error");
+      expect(fromString.error).toBeInstanceOf(Error);
+      expect(fromString.error?.message).toBe("string error");
+
+      const thrown = Object.create(null);
+      const noStringForm = throwing(thrown);
+      expect(noStringForm.kind).toBe(ResultKind.Error);
+      expect(noStringForm.error?.message).toBe("a thrown value with no string form");
+      expect(noStringForm.error?.cause).toBe(thrown);
+    });
+
+    it("a handler's ok answer is an OK whose message is its outcome's name", () => {
+      const result = answered("ok", "fine");
       expect(result.kind).toBe(ResultKind.OK);
-      expect(result.message).toBeNull();
+      expect(result.message).toBe("fine");
       expect(result.error).toBeNull();
     });
 
@@ -124,6 +197,20 @@ describe("Result", () => {
       for (const result of [StateResult.ignored("x"), StateResult.rejected("x"), StateResult.error("x")]) {
         expect(result.answer, String(result)).toBeNull();
       }
+    });
+
+    it("StateResult.call(name, args) is an OK that asks for the call with those arguments and carries no instance; every other answer asks for none", () => {
+      const args = { ws: "w1" };
+
+      const result = StateResult.call("ping", args);
+
+      expect(result).toBeInstanceOf(StateResult);
+      expect(String(result)).toBe("OK");
+      expect(result.answer).toBeNull();
+      expect(result.call).toEqual({ handler: "ping", args });
+      expect(result.call?.args).toBe(args);
+      expect(StateResult.ok(job.done({ n: 1 })).call).toBeNull();
+      expect(StateResult.ignored().call).toBeNull();
     });
 
     it("ok takes an instance as next, and failed as an instance of next's state", () => {
@@ -217,10 +304,10 @@ describe("Result", () => {
   describe("Merging", () => {
     // Every kind merge ranks, lowest first: Ignored < OK < Rejected < Error.
     const ranked = (): Result[] => [
-      HandlerResult.ignored("ignored"),
-      HandlerResult.ok(),
-      HandlerResult.rejected("rejected"),
-      HandlerResult.error(new Error("error")),
+      StateResult.ignored("ignored"),
+      okResult(),
+      StateResult.rejected("rejected"),
+      StateResult.error(new Error("error")),
     ];
 
     it("Error > Rejected > OK > Ignored, whichever side the higher kind is on", () => {
@@ -246,36 +333,39 @@ describe("Result", () => {
       expect(merged).not.toBe(b);
       expect(merged).not.toBeInstanceOf(StateResult);
       expect(merged).not.toBeInstanceOf(HandlerResult);
-      // The receiver of a winning merge is a new result too.
-      const rejected = HandlerResult.rejected("no");
-      expect(rejected.merge(HandlerResult.ok())).not.toBe(rejected);
+      // The receiver of a winning merge is a new result too, a handler's answer as a reducer's.
+      const refused = StateResult.rejected("no");
+      expect(refused.merge(okResult())).not.toBe(refused);
+      const answer = answered("rejected", "refused");
+      expect(answer.merge(okResult())).not.toBe(answer);
     });
 
     it("of one kind the first wins", () => {
-      const first = HandlerResult.rejected("first");
-      const second = HandlerResult.rejected("second");
+      const first = StateResult.rejected("first");
+      const second = answered("rejected", "second");
       expect(first.merge(second).message).toBe("first");
       expect(second.merge(first).message).toBe("second");
     });
 
     it("two Ignored join their messages, leaving out an empty one", () => {
-      const first = HandlerResult.ignored("first message");
+      const first = answered("ignored", "first");
       vi.advanceTimersByTime(100);
-      const second = HandlerResult.ignored("second message");
+      const second = StateResult.ignored("second message");
 
       const merged = first.merge(second);
 
       expect(merged.kind).toBe(ResultKind.Ignored);
-      expect(merged.message).toBe("first message; second message");
-      expect(HandlerResult.ignored().merge(second).message).toBe("second message");
-      expect(HandlerResult.ignored().merge(HandlerResult.ignored()).message).toBeNull();
+      expect(merged.message).toBe("first; second message");
+      expect(answered("ignored", "skipped").merge(second).message).toBe("skipped; second message");
+      expect(answered("ignored", "skipped").merge(StateResult.ignored()).message).toBe("skipped");
     });
 
+    // Verdict.error makes an Error as the engine does of a handler's throw: no outcome factory answers one.
     it('two Errors become one Error whose error is an AggregateError of both, message "a; b", never "null; null"', () => {
       const a = new Error("a");
       const b = new TypeError("b");
 
-      const merged = HandlerResult.error(a).merge(StateResult.error(b));
+      const merged = Verdict.error(a).merge(StateResult.error(b));
 
       expect(merged.kind).toBe(ResultKind.Error);
       expect(merged.error).toBeInstanceOf(AggregateError);
@@ -285,24 +375,24 @@ describe("Result", () => {
       // A third Error joins in order. Each merge aggregates its two sides, so the first two stay one
       // AggregateError inside the new one.
       const c = new Error("c");
-      const three = merged.merge(HandlerResult.error(c));
+      const three = merged.merge(StateResult.error(c));
       expect(three.error?.message).toBe("a; b; c");
       expect((three.error as AggregateError).errors).toEqual([merged.error, c]);
     });
 
     it("the merged result keeps the winner's handler and state, so its expect() names them", () => {
-      const winner = HandlerResult.rejected("not now").withHandlerName("guard").withStateUpdating("exit light");
-      const loser = HandlerResult.ok().withHandlerName("other").withStateUpdating("enter light");
+      const winner = answered("rejected", "notNow").withHandlerName("guard").withStateUpdating("exit light");
+      const loser = answered("ok", "fine").withHandlerName("other").withStateUpdating("enter light");
 
       for (const merged of [winner.merge(loser), loser.merge(winner)]) {
         expect(() => merged.expect(ResultKind.OK)).toThrow(
-          "[SF] Result in handler 'guard()' was rejected while trying to exit light: Message: not now",
+          "[SF] Result in handler 'guard()' was rejected while trying to exit light: Message: notNow",
         );
       }
     });
 
     it("expect() on an Error result says the handler threw, and the state change it was making", () => {
-      const thrown = HandlerResult.error(new Error("boom")).withHandlerName("open").withStateUpdating("enter media");
+      const thrown = Verdict.error(new Error("boom")).withHandlerName("open").withStateUpdating("enter media");
 
       expect(() => thrown.expect(ResultKind.OK)).toThrow(
         "[SF] Result in handler 'open()' threw an error while trying to enter media: Error: boom",
@@ -312,10 +402,10 @@ describe("Result", () => {
     it("mergeResults folds left into a new result: Ignored for none, and a copy keeping the handler and state of a single one of any kind", () => {
       expect(String(mergeResults([]))).toBe("Ignored");
       const results = [
-        HandlerResult.ignored("x"),
-        HandlerResult.ok(),
-        HandlerResult.rejected("x"),
-        HandlerResult.error(new Error("x")),
+        StateResult.ignored("x"),
+        okResult(),
+        StateResult.rejected("x"),
+        StateResult.error(new Error("x")),
       ];
       for (const result of results) {
         const named = result.withHandlerName("h").withStateUpdating("enter s");
@@ -330,9 +420,9 @@ describe("Result", () => {
         );
       }
       // Of two Ignored the first keeps its handler.
-      const first = HandlerResult.ignored("a").withHandlerName("first");
-      expect(() => mergeResults([first, HandlerResult.ignored("b")]).expect(ResultKind.OK)).toThrow(
-        "[SF] Result in handler 'first()' was ignored: Message: a; b",
+      const first = answered("ignored", "skipped").withHandlerName("first");
+      expect(() => mergeResults([first, StateResult.ignored("b")]).expect(ResultKind.OK)).toThrow(
+        "[SF] Result in handler 'first()' was ignored: Message: skipped; b",
       );
     });
 
@@ -340,8 +430,8 @@ describe("Result", () => {
       const declared = StateResult.transition(job.done({ n: 1 }), job.running({ n: 0 }), job.failed({ n: 0 }));
       const pending = Verdict.pending(Promise.resolve(Verdict.ok()));
       const refusal = "a pending or declared transition result cannot be merged or copied";
-      expect(() => declared.merge(HandlerResult.ok())).toThrow(refusal);
-      expect(() => HandlerResult.ignored("x").merge(pending)).toThrow(refusal);
+      expect(() => declared.merge(okResult())).toThrow(refusal);
+      expect(() => answered("ignored", "skipped").merge(pending)).toThrow(refusal);
       expect(() => mergeResults([declared])).toThrow(refusal);
       expect(() => mergeResults([pending])).toThrow(refusal);
     });
@@ -350,15 +440,15 @@ describe("Result", () => {
   describe("Timestamps", () => {
     it("a new result starts and finishes now", () => {
       const now = Date.now();
-      const result = HandlerResult.ok();
+      const result = answered("ok", "fine");
       expect(result.startedAt).toBe(now);
       expect(result.finishedAt).toBe(now);
     });
 
     it("a merge spans both results' times, on either side", () => {
-      const early = HandlerResult.ok();
+      const early = answered("ok", "fine");
       vi.advanceTimersByTime(100);
-      const late = HandlerResult.error(new Error("late"));
+      const late = StateResult.error(new Error("late"));
 
       for (const merged of [early.merge(late), late.merge(early)]) {
         expect(merged.startedAt).toBe(early.startedAt);
@@ -367,11 +457,11 @@ describe("Result", () => {
     });
 
     it("a merge of merges spans every result", () => {
-      const first = HandlerResult.ok();
+      const first = answered("ok", "fine");
       vi.advanceTimersByTime(50);
-      const second = HandlerResult.ignored("test");
+      const second = answered("ignored", "skipped");
       vi.advanceTimersByTime(50);
-      const third = HandlerResult.rejected("reject");
+      const third = answered("rejected", "refused");
 
       const merged = first.merge(second).merge(third);
 
@@ -382,9 +472,9 @@ describe("Result", () => {
 
   describe("Expectations", () => {
     it("expect() passes a result of an expected kind and throws for any other", () => {
-      expect(() => HandlerResult.ok().expect(ResultKind.OK)).not.toThrow();
-      expect(() => HandlerResult.ok().expect(ResultKind.OK, ResultKind.Ignored)).not.toThrow();
-      expect(() => HandlerResult.error(new Error("test error")).expect(ResultKind.OK)).toThrow();
+      expect(() => answered("ok", "fine").expect(ResultKind.OK)).not.toThrow();
+      expect(() => answered("ok", "fine").expect(ResultKind.OK, ResultKind.Ignored)).not.toThrow();
+      expect(() => StateResult.error(new Error("test error")).expect(ResultKind.OK)).toThrow();
     });
 
     it("a pending result's done() resolves to its outcome, and its expect() applies to that outcome", async () => {
@@ -396,21 +486,21 @@ describe("Result", () => {
     });
 
     it("done() of any other result resolves to the result itself", async () => {
-      const result = HandlerResult.rejected("no");
+      const result = answered("rejected", "refused");
       expect(await result.done()).toBe(result);
     });
   });
 
-  it("the string form is the kind, with the message of an Ignored or a Rejected, or the error of an Error", () => {
-    expect(String(HandlerResult.ok())).toBe("OK");
+  it("the string form is the kind, with the message of an Ignored or a Rejected, or the error of an Error; a handler's answer names its outcome after the kind", () => {
+    expect(String(answered("ok", "fine"))).toBe("OK: fine");
     expect(String(StateResult.ok(job.done({ n: 1 })))).toBe("OK");
-    expect(String(HandlerResult.ignored("test message"))).toBe("Ignored: test message");
+    expect(String(answered("ignored", "skipped"))).toBe("Ignored: skipped");
     expect(String(StateResult.rejected("rejection reason"))).toBe("Rejected: rejection reason");
-    expect(String(HandlerResult.error(new Error("test error")))).toBe("Error: test error");
+    expect(String(StateResult.error(new Error("test error")))).toBe("Error: test error");
   });
 
   it("the string tag is Result.<kind>, a string as every tag of the library is", () => {
     expect(Object.prototype.toString.call(StateResult.rejected("no"))).toBe("[object Result.Rejected]");
-    expect(HandlerResult.ok()[Symbol.toStringTag]).toBe("Result.OK");
+    expect(answered("ok", "fine")[Symbol.toStringTag]).toBe("Result.OK");
   });
 });

@@ -14,7 +14,7 @@ const flow = `import { defineFlow, defineSignal, defineState } from "${engine}";
 export const signals = { dim: defineSignal<{ by: number }>("dim"), boost: defineSignal<{ by: number }>("boost") };
 export const light = defineState<{ level: number }>().name("light").signals(signals).variant("on", { initial: true }).build();
 function boost(s: { level: number }, { by }: { by: number }) { return { level: s.level + by > 10 ? 10 : s.level + by }; }
-defineFlow(light.on, { dim: (s, { by }) => ({ level: s.level > by ? s.level - by : 0 }), boost });
+defineFlow(light.on, { signals: { dim: (s, { by }) => ({ level: s.level > by ? s.level - by : 0 }), boost } });
 `;
 const spec = `import { applyFlow, dispatch } from "${engine}";
 import { expect, it } from "vitest";
@@ -63,8 +63,8 @@ describe.runIf(process.features.typescript)("the mutation command", () => {
       mutants: [
         { line: 4, column: 80, original: "s.level + by > 10", replacement: "true", exitCode: 0, outcome: "survived" },
         { line: 4, column: 80, original: "s.level + by > 10", replacement: "false", exitCode: 0, outcome: "survived" },
-        { line: 5, column: 54, original: "s.level > by", replacement: "true", exitCode: 1, outcome: "killed" },
-        { line: 5, column: 54, original: "s.level > by", replacement: "false", exitCode: 1, outcome: "killed" },
+        { line: 5, column: 65, original: "s.level > by", replacement: "true", exitCode: 1, outcome: "killed" },
+        { line: 5, column: 65, original: "s.level > by", replacement: "false", exitCode: 1, outcome: "killed" },
       ],
     });
     expect(readFileSync(join(dir, "light.ts"), "utf8")).toBe(flow);
@@ -130,12 +130,12 @@ describe.runIf(process.features.typescript)("the mutation command", () => {
     writeFileSync(
       join(dir, "branches.mjs"),
       `import { defineFlow } from "x";
-defineFlow(a.on, {
+defineFlow(a.on, { signals: {
   go(s, p) { if (p.flag ?? true) { return { n: 1 }; } return { n: 2 }; },
   add: (s, p) => p.ok && { ...s, n: 1 },
   pick: (s, p) => (p.ok ? (p.ok ? 1 : 2) : 3),
   ...shared,
-});
+} });
 const shared = { dim: (s, { by }) => ({ ...s, level: levelOf(by) }) };
 function levelOf(raw) { return typeof raw === "number" ? raw : 0; }
 `,
@@ -177,9 +177,9 @@ function levelOf(raw) { return typeof raw === "number" ? raw : 0; }
     // A test command that always passes, so every mutant survives and the report lists all of them.
     const { mutants } = JSON.parse(mutate(dir, "examples.ts", "true").stdout);
     expect(mutants.map((m: { line: number }) => m.line)).toEqual([
-      81, 81, 84, 84, 98, 98, 140, 140, 160, 160, 169, 169, 179, 179, 179, 179, 182, 182, 196, 196, 197, 197, 200, 200,
-      203, 203, 293, 293, 293, 293, 293, 293, 311, 311, 355, 355, 361, 361, 438, 438, 447, 447, 480, 480, 480, 480, 480,
-      480, 490, 490, 535, 535, 562, 562, 563, 563, 601, 601, 603, 603,
+      82, 82, 85, 85, 99, 99, 141, 141, 161, 161, 171, 171, 183, 183, 183, 183, 186, 186, 204, 204, 205, 205, 208, 208,
+      211, 211, 323, 323, 328, 328, 328, 328, 331, 331, 331, 331, 394, 394, 494, 494, 494, 494, 494, 494, 499, 499, 499,
+      499, 509, 509, 559, 559, 586, 586, 587, 587, 666, 666,
     ]);
   }, 60_000);
 });

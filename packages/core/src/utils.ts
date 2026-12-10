@@ -1,5 +1,5 @@
 import errorCodes from "./error-codes.json";
-import type { StateSignal } from "./signal";
+import type { Signal } from "./signal";
 import type { StateDefinition, StateVariant } from "./state";
 import { VARIANT } from "./symbols";
 
@@ -9,47 +9,13 @@ import { VARIANT } from "./symbols";
  * check does not distribute, a union payload would infer never.
  */
 export type Infer<T> =
-  T extends StateDefinition<infer TProps, infer _TVariants, infer _TSignals, infer _TName, infer _TResults>
+  T extends StateDefinition<infer TProps, infer _TVariants, infer _TSignals, infer _TName>
     ? TProps
-    : T extends StateVariant<
-          infer TProps,
-          infer _TVariants,
-          infer _TSignals,
-          infer _TName,
-          infer _TVariant,
-          infer _TResults
-        >
+    : T extends StateVariant<infer TProps, infer _TVariants, infer _TSignals, infer _TName, infer _TVariant>
       ? TProps
-      : T extends (props: infer TArgs) => StateSignal
+      : T extends (props: infer TArgs) => Signal
         ? TArgs
         : never;
-
-// biome-ignore lint/complexity/noBannedTypes: Utility function accepts any function type
-export function buildName(ctx: unknown, func?: Function): string {
-  let fnName: unknown = null;
-  let ctxName: unknown = null;
-
-  if (func != null) {
-    fnName =
-      Symbol.toStringTag in func && func[Symbol.toStringTag] !== "AsyncFunction" ? func[Symbol.toStringTag] : func.name;
-  }
-
-  if (ctx != null && typeof ctx === "object") {
-    // A null-prototype object (Object.create(null)) has no constructor.
-    ctxName = Symbol.toStringTag in ctx ? ctx[Symbol.toStringTag] : ctx.constructor?.name;
-  }
-
-  if (ctxName == null) {
-    return String(fnName);
-  } else if (fnName == null) {
-    return String(ctxName);
-  }
-
-  if (String(fnName).startsWith(String(ctxName))) {
-    return String(fnName);
-  }
-  return `${ctxName}.${fnName}`;
-}
 
 /**
  * An error the engine raises. Its message is the text the engine wrote, then always the same form: one space, the
@@ -79,22 +45,45 @@ export class StateFlowError extends Error {
 }
 
 /**
- * Why a transition's AbortSignal aborted: the reason of every abort of the signal its transition handlers get. On
- * every kind the result of the work will not commit, so a handler releases what it acquired:
+ * Why a transition's AbortSignal aborted: the reason of every abort of the signal its transition handlers get, and of
+ * a background handler's signal (see BackgroundSpec). On every kind the result of the work or
+ * of the background handler will not commit, so a handler releases what it acquired:
  * - `aborted`: an abort of the transition (`send(signal, { abort: true })`) was accepted: "aborted by <signal>".
- * - `timeout`: the work outlasted its timeoutMs, and the failed end has run.
- * - `disposed`: disposeFlow ran during the work.
- * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit
- *   (a handler refused it, a result reducer failed, a DisposableBox rule broke, or a string form threw while it
- *   was logged), and the failed end has run: "failed: <the refusal's message>".
+ * - `timeout`: a handler of the work outlasted its bound, the transition's timeoutMs or its own timedOut, and the
+ *   failed end has run; or a background handler did not answer within the timeout its timedOut outcome declares, and
+ *   the engine answered timedOut for it.
+ * - `disposed`: disposeFlow ran during the work or the background handler's run.
+ * - `failed`: a handler of the work refused or failed, or every handler succeeded and the end step did not commit (a
+ *   handler refused it, a row of an outcome failed, a DisposableBox rule broke, or a string form threw while it was
+ *   logged), and the failed end has run: "failed: <the refusal's message>".
+ * - `dropped`: a step left the variant that declares the background handler, at its node, before its answer was taken
+ *   (SF096), or gave the node an instance from which the handler's arguments differ, and the handler starts again
+ *   (SF101): `code` tells the two apart.
  */
 export class TransitionAborted extends StateFlowError {
-  readonly kind: "aborted" | "timeout" | "disposed" | "failed";
+  readonly kind: "aborted" | "timeout" | "disposed" | "failed" | "dropped";
 
   constructor(kind: TransitionAborted["kind"], code: string, message: string) {
     super(code, message);
     this.name = "TransitionAborted";
     this.kind = kind;
+  }
+}
+
+// The largest delay setTimeout accepts; a larger one overflows its 32-bit field and fires at once.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Checks `timeoutMs`, which the API named `where` took for a timer on the flow's timers; the message names it as the
+ * field a transition and a timedOut store it in.
+ * @throws StateFlowError unless it is a positive finite number up to the largest delay setTimeout honours
+ */
+export function checkTimeout(where: string, timeoutMs: number): void {
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
+    throw new StateFlowError(
+      "SF076",
+      `${where}: timeoutMs must be a positive finite number <= ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
+    );
   }
 }
 
@@ -126,6 +115,16 @@ export function isPlainObject(val: unknown): val is object {
 /** Whether `value` is a promise or any other object with a `then` method, as `await` reads one. */
 export function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
+}
+
+/** A promise and the function that resolves it. */
+export function deferred<T>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
+  // The executor runs synchronously, so `resolve` is replaced before this function returns.
+  let resolve: (value: T | PromiseLike<T>) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 function getClassName(val: object): string {

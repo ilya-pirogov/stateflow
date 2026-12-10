@@ -1,6 +1,6 @@
 import { bench, describe } from "vitest";
 
-import { applyFlow, Box, defineFlow, defineSignal, defineState, lock } from "..";
+import { applyFlow, Box, defineFlow, defineSignal, defineState, dispatch, lock, ok } from "..";
 
 // (a) small POD ------------------------------------------------------------
 const small = defineState<{ count: number }>()
@@ -91,13 +91,38 @@ const audio = defineState<{ volume: number }>()
   .signals({ setVol })
   .variant("playing", { initial: true })
   .build();
-defineFlow(audio.playing, { setVol: (_s, a) => audio.playing({ volume: a.v }) });
+defineFlow(audio.playing, { signals: { setVol: (_s, a) => audio.playing({ volume: a.v }) } });
 const player = { audio: audio.playing({ volume: 0 }) };
 applyFlow(player, [audio], () => {});
+
+// A dimmer whose update handler answers an outcome with data that its row folds and no handler reads: the common fold.
+const dim = defineSignal<{ level: number }>("dim");
+const dimmer = defineState<{ level: number; shown: number }>()
+  .name("dimmer")
+  .signals({ dim })
+  .variant("on", { initial: true })
+  .build();
+const dimmerOn = defineFlow(dimmer.on, {
+  signals: { dim: (d, { level }) => ({ ...d, level }) },
+  handlers: {
+    apply: {
+      on: "update",
+      args: (d) => ({ level: d.level }),
+      outcomes: { applied: ok<{ level: number }>().row((d, { level }) => ({ ...d, shown: level })) },
+    },
+  },
+});
+const lights = { dimmer: { level: 0, shown: 0 } };
+applyFlow(lights, [dimmer], (sm) => sm.implement(dimmerOn.apply, ({ level }, { answer }) => answer.applied({ level })));
+let level = 0;
 
 describe("dispatch", () => {
   bench("lock+send round-trip", async () => {
     await using send = await lock(player);
     await send(setVol({ v: 1 })).done();
+  });
+  bench("dispatch whose update handler's outcome folds", () => {
+    // A new level each time, so the handler runs.
+    dispatch(lights, dim({ level: ++level }));
   });
 });

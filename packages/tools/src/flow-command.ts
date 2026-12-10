@@ -8,10 +8,10 @@
  *   report now, `{ stale, added, removed }`, and fails when it is stale.
  * - `dry-run <module> <states> <signal> <payload>` builds an object with the module's builder from `<states>`, a file
  *   holding a canonical print of states (printStates writes one), and prints dryRun of the signal named `<signal>` with
- *   `<payload>`, a print given inline (plain JSON is one), on it. That object holds only the handlers the builder
- *   registers. States that hold a transitional variant are refused by the engine as a start; a temp without that mark
- *   is taken as an ordinary state. A state the builder's flow does not have is dropped, as FlowConfig.start drops a
- *   name that matches no state, and the answer is for the object built without it.
+ *   `<payload>`, a print given inline (plain JSON is one), on it. States that hold a transitional variant are refused
+ *   by the engine as a start; a temp without that mark is taken as an ordinary state. A state the builder's flow does
+ *   not have is dropped, as FlowConfig.start drops a name that matches no state, and the answer is for the object
+ *   built without it.
  * - `walk <module> <options>` prints the walk's report of the module's subject, `<options>` being walk's options as
  *   JSON (`{"depth":3,"runs":0,"runLength":0,"seed":1}`), and fails when it found a failure. The options are passed as
  *   parsed: a field left out is undefined, which walks less (no depth: the first state alone) and is no error.
@@ -19,8 +19,9 @@
  *   the module's builder, and fails when there is one.
  * - `compare <left> <right>` prints compareJson of the two JSON files (two prints, two records, two walk reports) and
  *   fails when they differ. Two flow reports are compared by describe --check.
- * `<module>` is a path to a module that exports `definitions`, every definition its flows hold, nested ones included,
- * and `subject`, a WalkSubject whose `build` is the builder the dry run and the replay use too.
+ * `<module>` is a path to a module that exports `definitions`, the definitions its flows are applied with (what they
+ * hold is read from their `.holds()`), and `subject`, a WalkSubject whose `build` is the builder the dry run and the
+ * replay use too.
  * Node's own TypeScript support cannot run this file: it needs a file extension on every relative import and takes no
  * directory import, and the engine's source, this package and a consumer's modules import without them. Run it with
  * vite-node, which resolves them as the tests do, given the config that maps @state-flow/core to one module: `npx
@@ -31,9 +32,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { defineSignal } from "@state-flow/core";
+import { TestClock } from "./clock";
 import { compareJson } from "./compare";
 import { dryRun } from "./dry-run";
-import { TestClock } from "./index";
 import { parsePrint, replay } from "./replay";
 import { flowReport, reportChanges } from "./report";
 import { walk } from "./walk";
@@ -62,9 +63,9 @@ switch (command) {
       start: parsePrint(readFileSync(second, "utf8"), definitions),
       timers: new TestClock(),
     });
-    // a factory made here gives the signal its name, by which its reducers are found
+    // a factory made here gives the signal its name, by which its rows are found
     const signal = defineSignal<Record<string, unknown>>(third)(parsePrint(fourth, definitions));
-    answer = await dryRun(target, signal, definitions, subject.build);
+    answer = await dryRun(target, signal, subject.build);
     break;
   }
   case "walk": {

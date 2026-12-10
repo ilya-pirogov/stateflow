@@ -1,16 +1,27 @@
+driver event failed
+driver event playing
 driver.activating
 driver.activating reducer stop
 driver.activating transitional
 driver.active
 driver.active async
+driver.active handler attach enter
+driver.active handler detach exit
+driver.active handler fetchManifest transition
+driver.active reducer driver.active.fetchManifest:loaded
 driver.active reducer stop
-driver.active result loaded
+driver.active.attach outcome attached ok
+driver.active.detach outcome detached ok
+driver.active.fetchManifest outcome loaded ok
+driver.active.fetchManifest outcome noManifest rejected
 driver.failed
 driver.failed reducer play
 driver.failed reducer stop
 driver.idle
 driver.idle initial
 driver.idle reducer play
+media holds producers producer
+media holds transport transport
 media.active
 media.active reducer addProducer
 media.active reducer close
@@ -21,11 +32,18 @@ media.idle reducer open
 media.opening
 media.opening reducer close
 media.opening transitional
+producer event sending
 producer.active
 producer.active async
+producer.active handler closeProducer exit
+producer.active handler pauseOrResume update
+producer.active handler produce transition
 producer.active reducer pause
+producer.active reducer producer.active.produce:created
 producer.active reducer resume
-producer.active result created
+producer.active.closeProducer outcome closed ok
+producer.active.pauseOrResume outcome applied ok
+producer.active.produce outcome created ok
 producer.creating
 producer.creating transitional
 producer.failed
@@ -33,4 +51,8 @@ transport.closed
 transport.closed initial
 transport.open
 transport.open async
-transport.open result opened
+transport.open handler closeSocket exit
+transport.open handler connect transition
+transport.open reducer transport.open.connect:opened
+transport.open.closeSocket outcome disconnected ok
+transport.open.connect outcome opened ok

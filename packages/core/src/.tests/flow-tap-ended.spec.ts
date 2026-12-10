@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type Answers,
   addFlowTap,
   addGlobalLogHandler,
   applyFlow,
@@ -10,14 +11,15 @@ import {
   dispatch,
   disposeFlow,
   type FlowTapStep,
-  HandlerResult,
   lock,
-  observe,
+  ok,
+  rejected,
   type StateFlowLogEntry,
   type StateInstance,
-  type StateManager,
   StateResult,
 } from "..";
+// An implementation's answer, a type the package does not export.
+import type { AnswerOf } from "../outcomes";
 import { writeTapLines } from "./fixtures/tap-lines";
 
 /**
@@ -34,9 +36,10 @@ describe("FlowTap.ended", () => {
   const slow = defineSignal("slow");
   const back = defineSignal("back");
 
+  /** A job that declares no handler: its start and slow declare a transition into ready, which has no work. */
   const job = defineState<{ n: number }>()
     .name("job")
-    .signals({ go, deny, risky, start, slow, back })
+    .signals({ go, deny, start, slow, back })
     .variant("off", { initial: true })
     .variant("on")
     .variant("busy")
@@ -44,36 +47,121 @@ describe("FlowTap.ended", () => {
     .variant("failed")
     .build();
   defineFlow(job.off, {
-    go: (s) => job.on({ n: s.n + 1 }),
-    deny: () => StateResult.rejected("denied"),
-    risky: (s) => StateResult.ok(job.on({ n: s.n + 1 }), job.failed(s)),
-    start: (s) => StateResult.transition(job.ready({ n: s.n + 1 }), job.busy(s), job.failed(s)),
-    slow: (s) => StateResult.transition(job.ready({ n: s.n + 1 }), job.busy(s), job.failed(s), { timeoutMs: 5 }),
+    signals: {
+      go: (s) => job.on({ n: s.n + 1 }),
+      deny: () => StateResult.rejected("denied"),
+      start: (s) => StateResult.transition(job.ready({ n: s.n + 1 }), job.busy(s), job.failed(s)),
+      slow: (s) => StateResult.transition(job.ready({ n: s.n + 1 }), job.busy(s), job.failed(s), { timeoutMs: 5 }),
+    },
   });
   // An abort of the transition with back, sent while busy, goes back to off; go has no reducer there, so an abort
   // with it is refused.
-  defineFlow(job.busy, { back: (s) => job.off(s) });
+  defineFlow(job.busy, { signals: { back: (s) => job.off(s) } });
+
+  /** A job whose transition into ready has work, the transition handler `work`. Named job too, so the tap's lines read
+   * as the plain job's. */
+  const worked = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go, start, slow, back })
+    .variant("off", { initial: true })
+    .variant("busy")
+    .variant("ready", { async: true })
+    .variant("failed")
+    .build();
+  defineFlow(worked.off, {
+    signals: {
+      start: (s) => StateResult.transition(worked.ready({ n: s.n + 1 }), worked.busy(s), worked.failed(s)),
+      slow: (s) =>
+        StateResult.transition(worked.ready({ n: s.n + 1 }), worked.busy(s), worked.failed(s), { timeoutMs: 5 }),
+    },
+  });
+  // As job's busy: back aborts the transition, and an abort with go is refused.
+  defineFlow(worked.busy, { signals: { back: (s) => worked.off(s) } });
+  const workedReady = defineFlow(worked.ready, {
+    handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+  });
+
+  /**
+   * A job that declares the enter handler `light` and the commit handler `show` on `on`, and the enter handler `note`
+   * on `failed`, each told to a tap as it runs. Named job too. A tap is told of every handler that runs, so the cases
+   * that pin the tellings of a step alone run on job, which declares none.
+   */
+  const handled = defineState<{ n: number }>()
+    .name("job")
+    .signals({ go, risky })
+    .variant("off", { initial: true })
+    .variant("on")
+    .variant("failed")
+    .build();
+  defineFlow(handled.off, {
+    signals: {
+      go: (s) => handled.on({ n: s.n + 1 }),
+      risky: (s) => StateResult.ok(handled.on({ n: s.n + 1 }), handled.failed(s)),
+    },
+  });
+  const handledOn = defineFlow(handled.on, {
+    handlers: {
+      light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), dark: rejected() } },
+      show: { on: "commit", args: () => ({}), outcomes: { shown: ok() } },
+    },
+  });
+  const handledFailed = defineFlow(handled.failed, {
+    handlers: { note: { on: "enter", args: () => ({}), outcomes: { noted: ok() } } },
+  });
 
   type Target = { job: StateInstance<{ n: number }> };
 
-  function make(init: (sm: StateManager) => void = () => {}): Target {
+  function make(): Target {
     const target = { job: { n: 0 } };
-    applyFlow(target, [job], init);
+    applyFlow(target, [job], () => {});
     return target as unknown as Target;
   }
 
-  /** A work that settles with what `settle` is given. */
-  function deferredWork(): { work: () => Promise<HandlerResult>; settle: (result: HandlerResult) => void } {
-    let settle: (result: HandlerResult) => void = () => {};
-    const promise = new Promise<HandlerResult>((resolve) => {
+  type WorkRef = typeof workedReady.work;
+  /** An implementation of work, the whole work of worked's transition, as implement takes it: one that answers by a
+   * promise. */
+  type Work = (args: object, tools: { answer: Answers<WorkRef>; signal: AbortSignal }) => Promise<AnswerOf<WorkRef>>;
+
+  /** A target of worked, with `work` as its work. */
+  function makeWorked(work: Work): Target {
+    const target = { job: { n: 0 } };
+    applyFlow(target, [worked], (sm) => sm.implement(workedReady.work, work));
+    return target as unknown as Target;
+  }
+
+  type LightRef = typeof handledOn.light;
+  /**
+   * A target of handled, with `light` as its enter handler light, an enter handler as implement takes it: one that
+   * answers at once. Its commit handler show calls `onShow`, and its note answers noted.
+   */
+  function makeHandled(
+    light: (args: object, tools: { answer: Answers<LightRef>; signal: AbortSignal }) => AnswerOf<LightRef>,
+    onShow: () => void = () => {},
+  ): Target {
+    const target = { job: { n: 0 } };
+    applyFlow(target, [handled], (sm) => {
+      sm.implement(handledOn.light, light);
+      sm.implement(handledOn.show, (_args, { answer }) => {
+        onShow();
+        return answer.shown();
+      });
+      sm.implement(handledFailed.note, (_args, { answer }) => answer.noted());
+    });
+    return target as unknown as Target;
+  }
+
+  /** A work that answers worked once `settle` is called. */
+  function deferredWork(): { work: Work; settle: () => void } {
+    let settle: () => void = () => {};
+    const settled = new Promise<void>((resolve) => {
       settle = resolve;
     });
-    return { work: () => promise, settle: (result) => settle(result) };
+    return { work: (_args, { answer }) => settled.then(() => answer.worked()), settle: () => settle() };
   }
 
   /** A work that never answers until its signal aborts, then rejects with the signal's reason, as fetch does. */
-  const answersAbort = (_next: unknown, _to: unknown, _prev: unknown, _key: unknown, signal: AbortSignal) =>
-    new Promise<HandlerResult>((_resolve, reject) => {
+  const answersAbort: Work = (_args, { signal }) =>
+    new Promise((_resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
 
@@ -112,7 +200,7 @@ describe("FlowTap.ended", () => {
   }
 
   it("a plain step: dispatched, its handlers, then ended with what it committed, before the dispatch returns", () => {
-    const target = make((sm) => sm.addEnterHandler(job.on, () => HandlerResult.ok()));
+    const target = makeHandled((_args, { answer }) => answer.lit());
     const lines = tapLines();
     const steps = endedSteps(target);
 
@@ -121,7 +209,7 @@ describe("FlowTap.ended", () => {
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 go{}",
-        "#1 handled enter c1 job job.on: OK",
+        "#1 handled enter c1 job job.on: OK: lit",
         "#1 ended s1 go{}: OK | changes job job.off->job.on",
       ]
     `);
@@ -132,7 +220,10 @@ describe("FlowTap.ended", () => {
   it("is told after the step's commit handlers, under the step guard", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const order: string[] = [];
-    const target = make((sm) => sm.addCommitHandler(job.on, () => void order.push("commit handler")));
+    const target = makeHandled(
+      (_args, { answer }) => answer.lit(),
+      () => order.push("commit handler"),
+    );
     removers.push(
       addFlowTap({
         dispatched: () => {},
@@ -168,10 +259,7 @@ describe("FlowTap.ended", () => {
   });
 
   it("a step a handler refuses whose failed step commits: the refused step's handlers, the failed step's, then ended with the failed step's changes", () => {
-    const target = make((sm) => {
-      sm.addEnterHandler(job.on, () => HandlerResult.rejected("no"));
-      sm.addEnterHandler(job.failed, () => HandlerResult.ok());
-    });
+    const target = makeHandled((_args, { answer }) => answer.dark());
     const lines = tapLines();
 
     dispatch(target, risky());
@@ -179,16 +267,16 @@ describe("FlowTap.ended", () => {
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 risky{}",
-        "#1 handled enter c1 job job.on: Rejected: no",
-        "#1 handled enter c2 job job.failed: OK",
-        "#1 ended s1 risky{}: Rejected: no | changes job job.off->job.failed",
+        "#1 handled enter c1 job job.on: Rejected: dark",
+        "#1 handled enter c2 job job.failed: OK: noted",
+        "#1 ended s1 risky{}: Rejected: dark | changes job job.off->job.failed",
       ]
     `);
   });
 
   it("a declared transition with work: ended temp, the work, then one more ended, final, with no dispatched", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(job.ready, work));
+    const target = makeWorked(work);
     const lines = tapLines();
     const steps = endedSteps(target);
     const signal = start();
@@ -200,12 +288,12 @@ describe("FlowTap.ended", () => {
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
       ]
     `);
-    settle(HandlerResult.ok());
+    settle();
     const end = await result.done();
 
     expect(lines.slice(2)).toMatchInlineSnapshot(`
       [
-        "#1 handled transition c1 job job.ready: OK",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
       ]
     `);
@@ -231,7 +319,7 @@ describe("FlowTap.ended", () => {
 
   it("a timeout lists the unsettled work, and its late answer is told to handled after that ended, with the same call", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(job.ready, work));
+    const target = makeWorked(work);
     const lines = tapLines();
     const steps = endedSteps(target);
     let late: unknown = null;
@@ -247,7 +335,7 @@ describe("FlowTap.ended", () => {
 
     dispatch(target, slow());
     await wait(20);
-    settle(HandlerResult.ok());
+    settle();
     await wait(0);
 
     expect(lines).toMatchInlineSnapshot(`
@@ -255,7 +343,7 @@ describe("FlowTap.ended", () => {
         "#1 dispatched s1 slow{}",
         "#1 ended s1 slow{} temp: InTransition | changes job job.off->job.busy",
         "#1 ended s1 slow{} failed: TransitionAborted: job did not reach job.ready within 5 ms [SF035] Make the work answer sooner or raise timeoutMs; release what it acquired on abort. | changes job job.busy->job.failed | unsettled c1 job",
-        "#1 handled transition c1 job job.ready: OK",
+        "#1 handled transition c1 job job.ready: OK: worked",
       ]
     `);
     expect(steps[1].result.code).toBe("SF035");
@@ -263,31 +351,55 @@ describe("FlowTap.ended", () => {
   });
 
   it("a work's refusal while another work is unsettled: the refusal, ended failed listing the other, then its late answer", async () => {
-    const other = deferredWork();
-    const target = make((sm) => {
-      sm.addTransitionHandler(job.ready, async () => HandlerResult.rejected("no"));
-      sm.addTransitionHandler(job.ready, other.work);
+    // A job whose ready has two works: check refuses at once, while work answers when the case says so.
+    const checked = defineState<{ n: number }>()
+      .name("job")
+      .signals({ start })
+      .variant("off", { initial: true })
+      .variant("busy")
+      .variant("ready", { async: true })
+      .variant("failed")
+      .build();
+    defineFlow(checked.off, {
+      signals: {
+        start: (s) => StateResult.transition(checked.ready({ n: s.n + 1 }), checked.busy(s), checked.failed(s)),
+      },
+    });
+    const checkedReady = defineFlow(checked.ready, {
+      handlers: {
+        check: { on: "transition", args: () => ({}), outcomes: { refused: rejected() } },
+        work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } },
+      },
+    });
+    let settle: () => void = () => {};
+    const target = { job: { n: 0 } };
+    applyFlow(target, [checked], (sm) => {
+      sm.implement(checkedReady.check, async (_args, { answer }) => answer.refused());
+      sm.implement(
+        checkedReady.work,
+        (_args, { answer }) => new Promise((resolve) => (settle = () => resolve(answer.worked()))),
+      );
     });
     const lines = tapLines();
 
     dispatch(target, start());
     await wait(0);
-    other.settle(HandlerResult.ok());
+    settle();
     await wait(0);
 
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 start{}",
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
-        "#1 handled transition c1 job job.ready: Rejected: no",
-        "#1 ended s1 start{} failed: Rejected: no | changes job job.busy->job.failed | unsettled c1 job",
-        "#1 handled transition c1 job job.ready: OK",
+        "#1 handled transition c1 job job.ready: Rejected: refused",
+        "#1 ended s1 start{} failed: Rejected: refused | changes job job.busy->job.failed | unsettled c1 job",
+        "#1 handled transition c1 job job.ready: OK: worked",
       ]
     `);
   });
 
   it("an accepted abort whose work settles on the abort: the work's answer, then the abort's ended; the transition gets no end", async () => {
-    const target = make((sm) => sm.addTransitionHandler(job.ready, answersAbort));
+    const target = makeWorked(answersAbort);
     const lines = tapLines();
     const steps = endedSteps(target);
 
@@ -308,7 +420,7 @@ describe("FlowTap.ended", () => {
 
   it("an accepted abort whose work never settles: the abort's ended lists it as unsettled, once the wait ends", async () => {
     const { work } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(job.ready, work));
+    const target = makeWorked(work);
     const lines = tapLines();
 
     dispatch(target, slow());
@@ -326,12 +438,12 @@ describe("FlowTap.ended", () => {
 
   it("a refused abort: dispatched, then its ended, marked abort; the transition goes on to its own end", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(job.ready, work));
+    const target = makeWorked(work);
     const lines = tapLines();
 
     const result = dispatch(target, start());
     dispatch(target, go(), { abort: true });
-    settle(HandlerResult.ok());
+    settle();
     await result.done();
 
     expect(lines).toMatchInlineSnapshot(`
@@ -340,28 +452,72 @@ describe("FlowTap.ended", () => {
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
         "#1 dispatched s2 go{}",
         "#1 ended s2 go{} abort: Rejected: go changes nothing; the transition continues",
-        "#1 handled transition c1 job job.ready: OK",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
       ]
     `);
   });
 
+  it("an accepted abort whose answer declares a transition: its temp step and that transition's end are both marked abort", async () => {
+    const again = defineSignal("again");
+    const retried = defineState<{ n: number }>()
+      .name("job")
+      .signals({ start, again })
+      .variant("off", { initial: true })
+      .variant("busy")
+      .variant("ready", { async: true })
+      .variant("retrying")
+      .variant("done", { async: true })
+      .variant("failed")
+      .build();
+    defineFlow(retried.off, {
+      signals: { start: (s) => StateResult.transition(retried.ready(s), retried.busy(s), retried.failed(s)) },
+    });
+    // The abort's answer declares a transition into done, which has no work, so its end comes inside the abort's send.
+    defineFlow(retried.busy, {
+      signals: { again: (s) => StateResult.transition(retried.done(s), retried.retrying(s), retried.failed(s)) },
+    });
+    const retriedReady = defineFlow(retried.ready, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
+    const target = { job: { n: 0 } };
+    applyFlow(target, [retried], (sm) =>
+      sm.implement(
+        retriedReady.work,
+        (_args, { signal }) =>
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+      ),
+    );
+    const steps = endedSteps(target);
+
+    dispatch(target, start());
+    await dispatch(target, again(), { abort: true }).done();
+
+    expect(steps.map((step) => [String(step.signal), step.abort, step.transition])).toEqual([
+      ["start{}", false, "temp"],
+      ["again{}", true, "temp"],
+      ["again{}", true, "final"],
+    ]);
+  });
+
   it("a queued send: dispatched and ended at its turn, after the end of the transition it waited for", async () => {
     const { work, settle } = deferredWork();
-    const target = make((sm) => sm.addTransitionHandler(job.ready, work));
+    const target = makeWorked(work);
     const lines = tapLines();
     await using send = await lock(target);
 
     send(start());
     const queued = send(go());
-    settle(HandlerResult.ok());
+    settle();
     await queued.done();
 
     expect(lines).toMatchInlineSnapshot(`
       [
         "#1 dispatched s1 start{}",
         "#1 ended s1 start{} temp: InTransition | changes job job.off->job.busy",
-        "#1 handled transition c1 job job.ready: OK",
+        "#1 handled transition c1 job job.ready: OK: worked",
         "#1 ended s1 start{} final: OK | changes job job.busy->job.ready",
         "#1 dispatched s2 go{}",
         "#1 ended s2 go{}: Ignored: no reducer for go in job.ready",
@@ -390,12 +546,10 @@ describe("FlowTap.ended", () => {
 
   it("a dispatch a handler makes to another target is told whole inside the handler's call, before the handler's result", () => {
     const inner = make();
-    const outer = make((sm) =>
-      sm.addEnterHandler(job.on, () => {
-        dispatch(inner, go());
-        return HandlerResult.ok();
-      }),
-    );
+    const outer = makeHandled((_args, { answer }) => {
+      dispatch(inner, go());
+      return answer.lit();
+    });
     const lines = tapLines();
 
     dispatch(outer, go());
@@ -405,7 +559,7 @@ describe("FlowTap.ended", () => {
         "#1 dispatched s1 go{}",
         "#2 dispatched s2 go{}",
         "#2 ended s2 go{}: OK | changes job job.off->job.on",
-        "#1 handled enter c1 job job.on: OK",
+        "#1 handled enter c1 job job.on: OK: lit",
         "#1 ended s1 go{}: OK | changes job job.off->job.on",
       ]
     `);
@@ -440,7 +594,7 @@ describe("FlowTap.ended", () => {
   });
 
   it("a transition pending when its flow is disposed gets no end", async () => {
-    const target = make((sm) => sm.addTransitionHandler(job.ready, deferredWork().work));
+    const target = makeWorked(deferredWork().work);
     const lines = tapLines();
 
     dispatch(target, start());
@@ -474,9 +628,11 @@ describe("FlowTap.ended", () => {
       })
       .build();
     defineFlow(broken.a, {
-      bad: () => broken.b({ n: 13 }),
-      badStart: (s) => StateResult.transition(broken.c(s), broken.b({ n: 13 }), broken.a(s)),
-      badEnd: (s) => StateResult.transition(broken.c({ n: 13 }), broken.b(s), broken.a({ n: 13 })),
+      signals: {
+        bad: () => broken.b({ n: 13 }),
+        badStart: (s) => StateResult.transition(broken.c(s), broken.b({ n: 13 }), broken.a(s)),
+        badEnd: (s) => StateResult.transition(broken.c({ n: 13 }), broken.b(s), broken.a({ n: 13 })),
+      },
     });
     const holder = { broken: { n: 0 } };
     applyFlow(holder, [broken], () => {});
@@ -520,18 +676,23 @@ describe("FlowTap.ended", () => {
       })
       .build();
     defineFlow(st.off, {
-      slow: (s) => StateResult.transition(st.ready(s), st.busy(s), st.failed(s), { timeoutMs: 5 }),
+      signals: { slow: (s) => StateResult.transition(st.ready(s), st.busy(s), st.failed(s), { timeoutMs: 5 }) },
     });
     defineFlow(st.busy, {
-      back: (s) => st.off(s),
-      // Planned, it would throw: its failed's string form is in the message that refuses it.
-      bad: (s) => {
-        reducerCalls++;
-        return StateResult.ok(st.off(s), st.t({ n: 13 }));
+      signals: {
+        back: (s) => st.off(s),
+        // Planned, it would throw: its failed's string form is in the message that refuses it.
+        bad: (s) => {
+          reducerCalls++;
+          return StateResult.ok(st.off(s), st.t({ n: 13 }));
+        },
       },
     });
+    const stReady = defineFlow(st.ready, {
+      handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+    });
     const holder = { st: { n: 0 } };
-    applyFlow(holder, [st], (sm) => sm.addTransitionHandler(st.ready, deferredWork().work));
+    applyFlow(holder, [st], (sm) => sm.implement(stReady.work, () => new Promise(() => {})));
     dispatch(holder, slow());
     const accepted = dispatch(holder, back(), { abort: true });
     const lines = tapLines();
@@ -578,30 +739,5 @@ describe("FlowTap.ended", () => {
       expect(order["back{}"]).toBeLessThan(order["go{}"] as number);
       expect(entries.find((entry) => entry.signal === "go{}")?.startTime).toBe(1000);
     });
-  });
-
-  it("names the observers that fired, as the entry does, and not one whose compare declined", () => {
-    const target = make();
-    const observer = observe(target, [job.on], function seen() {});
-    const declining = observe(
-      target,
-      [job.on],
-      function unseen() {},
-      () => false,
-    );
-    removers.push(
-      () => observer[Symbol.dispose](),
-      () => declining[Symbol.dispose](),
-    );
-    const lines = tapLines();
-
-    dispatch(target, go());
-
-    expect(lines).toMatchInlineSnapshot(`
-      [
-        "#1 dispatched s1 go{}",
-        "#1 ended s1 go{}: OK | changes job job.off->job.on | fired job seen",
-      ]
-    `);
   });
 });

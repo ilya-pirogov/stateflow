@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defineSignal, defineState, StateFlowError } from "..";
+import { defineSignal, defineState, type InstanceOf, type Items, StateFlowError } from "..";
 import { Box } from "../box";
 import { FrozenMap, FrozenSet } from "../collections";
 
@@ -18,6 +18,14 @@ describe("sealProps", () => {
     expect(Object.isFrozen(inst.meta.nested)).toBe(true);
     expect(Object.isFrozen(inst.list)).toBe(true);
     expect(Object.isFrozen(inst.list[0])).toBe(true);
+  });
+
+  it("trusts a value that is frozen already and freezes nothing under it", () => {
+    const owned = { n: 1 };
+    const inst = build({ list: Object.freeze([owned]) });
+    expect(Object.isFrozen(inst.list[0])).toBe(false);
+    owned.n = 2;
+    expect(inst.list[0].n).toBe(2);
   });
 
   it("accepts + freezes immutable-value-like props", () => {
@@ -55,8 +63,13 @@ describe("sealProps", () => {
     const inst = part.on({ n: 1 });
     const items = part.items().with("a", inst);
 
-    it("accepts an instance or an Items held directly in a prop: a nested state", () => {
-      expect(() => build({ one: inst, many: items })).not.toThrow();
+    it("accepts an instance or an Items held directly in a prop that .holds() declares: a nested state", () => {
+      const holder = defineState<{ one: InstanceOf<typeof part>; many: Items<typeof part> }>()
+        .name("t")
+        .holds({ one: part, many: part })
+        .variant("idle", { initial: true })
+        .build();
+      expect(() => holder.idle({ one: inst, many: items })).not.toThrow();
     });
 
     it("refuses an instance or an Items inside an array, a plain object, a FrozenMap or a FrozenSet, frozen or not", () => {

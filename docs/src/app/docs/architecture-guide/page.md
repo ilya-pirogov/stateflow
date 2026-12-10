@@ -3,46 +3,13 @@ title: Architecture Guide
 description: Patterns for building scalable StateFlow applications
 ---
 
-Patterns for large StateFlow applications, such as media players and real-time clients: how to organize signals and states, where each kind of work belongs, and how resources live and end with the states that hold them. {% .lead %}
+Patterns for large StateFlow applications, such as media players and real-time clients: how to organize messages and states, where each kind of work belongs, and how resources live and end with the states that hold them. {% .lead %}
 
-## Signal Organization at Scale
+## Message Organization at Scale
 
-### Grouping Signals
+### Grouping Signals and Facts
 
-Group signals by domain. Each state lists the group it takes. A reducer runs for the signal whose name is its key, so each key is its signal's name (`build()` throws for one that is not), and names stay unique across the groups of one flow: two signals that shared a name would run each other's reducers.
-
-```typescript
-const signals = {
-  connection: {
-    connect: defineSignal<{ url: string }>("connect"),
-    disconnect: defineSignal("disconnect"),
-  },
-  media: {
-    loadMedia: defineSignal<{ url: string }>("loadMedia"),
-    mediaError: defineSignal<{ code: number; message: string }>("mediaError"),
-  },
-  playback: {
-    play: defineSignal("play"),
-    pause: defineSignal("pause"),
-    seek: defineSignal<{ position: number; precise?: boolean }>("seek"),
-    tick: defineSignal<{ currentTime: number }>("tick"),
-  },
-};
-```
-
-A payload may be a union, `defineSignal<{ by: "time"; time: number } | { by: "frame"; frame: number }>("seekTo")`: the factory takes any member, and a reducer narrows the payload by its discriminant.
-
-### Naming Conventions
-
-- A request names the action: `connect`, `loadMedia`, `seek`.
-- A fact from the world names the event: `mediaError`, `tick`, `streamAdded`.
-- A named result names what the world produced: `opened`, `loaded`.
-
-## Multi-State Applications
-
-### Coordinated States
-
-An application is a set of focused states, each with its own signals, reducers and handlers. Declaring the flow's definitions on each state, `defineState<Props, AppStates>()`, types `ctx.read` by name:
+Group messages by domain: the signals the application sends, and the facts the world reports. Each state lists the groups it takes. A row runs for the message whose name is its key, so each key is its message's name (`build()` throws for one that is not), and names stay unique across the groups of one flow: two messages that shared a name would run each other's rows.
 
 ```typescript
 /** The app's socket: disposing it closes it. */
@@ -51,23 +18,48 @@ interface Socket extends Disposable {
   onDrop(listener: () => void): void;
 }
 
+const signals = {
+  connection: {
+    connect: defineSignal<{ url: string }>("connect"),
+    disconnect: defineSignal("disconnect"),
+  },
+  media: {
+    loadMedia: defineSignal<{ url: string }>("loadMedia"),
+  },
+  playback: {
+    play: defineSignal("play"),
+    pause: defineSignal("pause"),
+    seek: defineSignal<{ position: number; precise?: boolean }>("seek"),
+  },
+};
+
+const facts = {
+  connection: {
+    socketDropped: defineFact<{ socket: DisposableBox<Socket> }>("socketDropped"),
+  },
+  playback: {
+    tick: defineFact<{ currentTime: number }>("tick"),
+  },
+};
+```
+
+A payload may be a union, `defineSignal<{ by: "time"; time: number } | { by: "frame"; frame: number }>("seekTo")`: the factory takes any member, and a row narrows the payload by its discriminant.
+
+### Naming Conventions
+
+- A signal names the action: `connect`, `loadMedia`, `seek`.
+- A fact names what happened: `socketDropped`, `tick`, `trackEnded`.
+- A handler names what it does: `openSocket`, `probe`, `startVideo`.
+- An outcome names what the world gave or refused: `opened`, `loaded`, `unauthorized`.
+
+## Multi-State Applications
+
+### Coordinated States
+
+An application is a set of focused states, each with its own messages, rows and handlers. Declaring the flow's definitions on each state, `defineState<Props, AppStates>()`, types `ctx.read` by name. A state lists its variants; each variant's rows and handlers come in its `defineFlow`, below:
+
+```typescript
 type AppStates = { connection: typeof connectionState; media: typeof mediaState; playback: typeof playbackState };
-
-function parseOpened(data: unknown): { socket: DisposableBox<Socket> } {
-  const socket = (data as { socket?: unknown } | null)?.socket;
-  if (!(socket instanceof DisposableBox)) {
-    throw new TypeError("opened takes the socket in a DisposableBox");
-  }
-  return { socket };
-}
-
-function parseLoaded(data: unknown): { duration: number } {
-  const duration = (data as { duration?: unknown } | null)?.duration;
-  if (typeof duration !== "number" || duration < 0) {
-    throw new TypeError("loaded takes a duration in seconds");
-  }
-  return { duration };
-}
 
 const connectionState = defineState<
   { url: string; retryCount: number; socket: DisposableBox<Socket> | null; reason: string | null },
@@ -75,10 +67,15 @@ const connectionState = defineState<
 >()
   .name("connection")
   .signals(signals.connection)
+  .facts(facts.connection)
   .variant("disconnected", { initial: true })
   .variant("connecting", { transitional: true })
-  .variant("connected", { async: true, results: { opened: parseOpened } })
+  .variant("connected", { async: true })
   .variant("failed")
+  .events({
+    /** The connection failed or dropped; `reason` says why. */
+    lost: (before, after) => (isIn(after, "failed") && !isIn(before, "failed") ? { reason: after.reason } : undefined),
+  })
   .build();
 
 const mediaState = defineState<{ url: string; duration: number }, AppStates>()
@@ -86,13 +83,14 @@ const mediaState = defineState<{ url: string; duration: number }, AppStates>()
   .signals(signals.media)
   .variant("idle", { initial: true })
   .variant("loading", { transitional: true })
-  .variant("ready", { async: true, results: { loaded: parseLoaded } })
+  .variant("ready", { async: true })
   .variant("error")
   .build();
 
 const playbackState = defineState<{ position: number; duration: number }, AppStates>()
   .name("playback")
   .signals(signals.playback)
+  .facts(facts.playback)
   .variant("stopped", { initial: true })
   .variant("playing")
   .variant("paused")
@@ -101,7 +99,7 @@ const playbackState = defineState<{ position: number; duration: number }, AppSta
 
 ### Rules Over Several States
 
-A reducer reads the other states, as they were before the signal, through `ctx`. A rule over several states is a plain function of `ctx`, which every reducer it concerns calls; `isIn` checks a variant by name:
+A row reads the other states, as they were before the message, through `ctx`. A rule over several states is a plain function of `ctx`, which every row it concerns calls; `isIn` checks a variant by name:
 
 ```typescript
 // Playback needs a connection and loaded media.
@@ -115,37 +113,60 @@ function playbackRefusal(ctx: ReducerContext<AppStates>): StateResult | null {
   return null;
 }
 
-// Loading is a declared transition; its work reports the duration as ready's named result loaded.
+// Loading is a declared transition; its work answers the duration as ready's outcome loaded.
 defineFlow(mediaState.idle, {
-  loadMedia: (s, { url }) =>
-    StateResult.transition(mediaState.ready({ ...s, url }), mediaState.loading({ ...s, url }), mediaState.error({ ...s, url })),
+  signals: {
+    loadMedia: (s, { url }) =>
+      StateResult.transition(mediaState.ready({ ...s, url }), mediaState.loading({ ...s, url }), mediaState.error({ ...s, url })),
+  },
 });
-defineFlow(mediaState.ready, {}, { loaded: (s, { duration }) => ({ ...s, duration }) });
+const mediaReady = defineFlow(mediaState.ready, {
+  handlers: {
+    probe: {
+      on: "transition",
+      args: (m) => ({ url: m.url }),
+      outcomes: { loaded: ok<{ duration: number }>().row((s, { duration }) => ({ ...s, duration })) },
+    },
+  },
+});
 
-defineFlow(
-  playbackState.stopped,
-  { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) },
-  // loaded is a fact of the flow: a stopped playback takes it in the step that folds it into media.
-  { loaded: (s, { duration }: { duration: number }) => ({ ...s, duration }) },
-);
-defineFlow(playbackState.paused, { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) });
-defineFlow(playbackState.playing, {
-  pause: (s) => playbackState.paused(s),
-  tick: (s, { currentTime }) => ({ ...s, position: currentTime }),
+defineFlow(playbackState.stopped, {
+  signals: { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) },
+  // media's loaded reaches this row too, in the step that folds it into media.
+  takes: [{ from: () => [mediaReady.probe], rows: { loaded: (s, { duration }) => ({ ...s, duration }) } }],
+});
+const playbackPaused = defineFlow(playbackState.paused, {
+  signals: { play: (s, _, ctx) => playbackRefusal(ctx) ?? playbackState.playing(s) },
+  handlers: { pauseVideo: { on: "enter", args: () => ({}), outcomes: { halted: ok() } } },
+});
+const playbackPlaying = defineFlow(playbackState.playing, {
+  signals: {
+    pause: (s) => playbackState.paused(s),
+    seek: (s, { position }) => ({ ...s, position }),
+  },
+  facts: { tick: (s, { currentTime }) => ({ ...s, position: currentTime }) },
+  handlers: {
+    startVideo: { on: "enter", args: () => ({}), outcomes: { started: ok() } },
+    // Runs when the position changed by a seek or a tick: what the row approved.
+    seekVideo: { on: "update", args: (p) => ({ position: p.position }), outcomes: { moved: ok() } },
+    // Right after a step that entered playing committed; it cannot refuse it.
+    announce: { on: "commit", args: (p) => ({ position: p.position }), outcomes: { told: ok() } },
+  },
 });
 ```
 
-Every reducer of one signal runs on the same snapshot, so none sees another's answer to that signal. When one fact must move several states, each state has its own reducer for the signal that carries it, or a result reducer for the named result that carries it: a result reducer under a name its variant does not declare takes another state's result of that name in the step it folds in. One definition of a flow declares each result name; `applyFlow` throws for a second one.
+Every row of one message runs on the same snapshot, so none sees another's answer to that message. When one fact must move several states, each state has its own row for the message that carries it, or a row under `takes` for the outcome that carries it: an entry names the handlers whose outcome it takes, by their refs, and its row runs in the step that takes the outcome (see [Outcomes of other states](/docs/api-reference#outcomes-of-other-states)).
 
 ### State Machines with Complex Transitions
 
-A reducer branches on the signal and the state:
+A row branches on the message and the state:
 
 ```typescript
-const downloadSignals = {
-  pauseDownload: defineSignal("pauseDownload"),
-  progress: defineSignal<{ progress: number; bytes: number }>("progress"),
-  networkError: defineSignal<{ message: string; recoverable: boolean }>("networkError"),
+const downloadSignals = { pauseDownload: defineSignal("pauseDownload") };
+
+const downloadFacts = {
+  progress: defineFact<{ progress: number; bytes: number }>("progress"),
+  networkError: defineFact<{ message: string; recoverable: boolean }>("networkError"),
 };
 
 const downloadState = defineState<{
@@ -157,6 +178,7 @@ const downloadState = defineState<{
 }>()
   .name("download")
   .signals(downloadSignals)
+  .facts(downloadFacts)
   .variant("idle", { initial: true })
   .variant("downloading")
   .variant("paused")
@@ -165,19 +187,21 @@ const downloadState = defineState<{
   .build();
 
 defineFlow(downloadState.downloading, {
-  pauseDownload: (s) => downloadState.paused({ ...s, resumeFrom: s.bytes }),
-  progress: (s, { progress, bytes }) =>
-    progress >= 100 ? downloadState.completed({ ...s, progress: 100, bytes }) : { ...s, progress, bytes },
-  networkError: (s, { message, recoverable }) =>
-    recoverable
-      ? downloadState.paused({ ...s, resumeFrom: s.bytes, error: message })
-      : downloadState.failed({ ...s, error: message }),
+  signals: { pauseDownload: (s) => downloadState.paused({ ...s, resumeFrom: s.bytes }) },
+  facts: {
+    progress: (s, { progress, bytes }) =>
+      progress >= 100 ? downloadState.completed({ ...s, progress: 100, bytes }) : { ...s, progress, bytes },
+    networkError: (s, { message, recoverable }) =>
+      recoverable
+        ? downloadState.paused({ ...s, resumeFrom: s.bytes, error: message })
+        : downloadState.failed({ ...s, error: message }),
+  },
 });
 ```
 
 ### Composition in Depth
 
-A prop may hold another state's instance, or an `Items` of them: nested states, with their own signals, reducers and handlers. The parent decides its children: its instance says which children exist and in which variants, and the engine enters, exits and updates them as the parent's instance changes.
+A prop may hold another state's instance, or an `Items` of them: nested states, with their own messages, rows and handlers. The parent declares them with `.holds()` and decides its children: its instance says which children exist and in which variants, and the engine enters, exits and updates them as the parent's instance changes. A prop may also hold one of several states, `.holds({ driver: [webrtcDriver, hlsDriver] })`: putting in an instance of another listed state exits the old node and enters the new one.
 
 ```typescript
 const producerSignals = { pauseProducer: defineSignal<{ key: string }>("pauseProducer") };
@@ -202,26 +226,29 @@ const sessionSignals = {
 const session = defineState<{ transport: InstanceOf<typeof transport>; producers: Items<typeof producer> }>()
   .name("session")
   .signals(sessionSignals)
+  .holds({ transport, producers: producer })
   .variant("idle", { initial: true })
   .variant("active")
   .build();
 
 defineFlow(producer.active, {
-  pauseProducer: (p, { key }, ctx) => (ctx.key === key ? { ...p, paused: true } : p),
+  signals: { pauseProducer: (p, { key }, ctx) => (ctx.key === key ? { ...p, paused: true } : p) },
 });
 defineFlow(session.active, {
-  addProducer: (s, { key, track }) =>
-    session.active({ ...s, producers: s.producers.with(key, producer.active({ track, paused: false })) }),
-  // An empty map takes every producer out of its variant; the transport stays closed, as a new instance.
-  close: () => session.idle({ transport: transport.closed({ socket: null }), producers: producer.items() }),
+  signals: {
+    addProducer: (s, { key, track }) =>
+      session.active({ ...s, producers: s.producers.with(key, producer.active({ track, paused: false })) }),
+    // An empty map takes every producer out of its variant; the transport stays closed, as a new instance.
+    close: () => session.idle({ transport: transport.closed({ socket: null }), producers: producer.items() }),
+  },
 });
 ```
 
-On `close`, the exits run children first and later siblings first: the producers, the last added first, then the session. Then the transport, kept in `closed` as a new instance, gets its update, and the session enters `idle`: updates and enters run after every exit, parents first. A node that changes only because a child changed gets no call of its own, so `pauseProducer` runs the producer's handlers and none of the session's.
+On `close`, the exits run children first and later siblings first: the producers, the last added first, then the session. Then the transport, kept in `closed` as a new instance, gets its update, and the session enters `idle`: updates and enters run after every exit, parents first. A node that changes only because a child changed is rebuilt around it, which is an update of that node: its update handler runs when its builder makes other arguments from the new instance. So `pauseProducer` runs no handler of the session: it declares no update handler, and one it declared would run only when its builder read what the pause changes.
 
-## The Reducer Decides, the Handler Applies
+## The Row Decides, the Handler Applies
 
-The decision, validation and resolution live in the pure reducers, and the handlers only apply what the reducers resolved. A request the flow does not approve never reaches an effect:
+The decision, validation and resolution live in the pure rows, and the handlers only apply what the rows resolved. A request the flow does not approve never reaches an effect:
 
 ```typescript
 type Quality = { name: string; url: string };
@@ -230,18 +257,20 @@ type PlayerProps = {
   qualities: Quality[];
   preferredQuality: string | null;
   currentSourceUrl: string | null;
-  pendingSourceUrl: string | null; // the source the reducer approved, for the handler to load
+  pendingSourceUrl: string | null; // the source the row approved, for the handler to load
 };
 
-const qualitySignals = {
-  setQuality: defineSignal<{ name: string }>("setQuality"),
-  qualitiesLoaded: defineSignal<{ list: Quality[] }>("qualitiesLoaded"),
-  srcLoaded: defineSignal<{ url: string }>("srcLoaded"),
+const qualitySignals = { setQuality: defineSignal<{ name: string }>("setQuality") };
+
+const qualityFacts = {
+  qualitiesLoaded: defineFact<{ list: Quality[] }>("qualitiesLoaded"),
+  srcLoaded: defineFact<{ url: string }>("srcLoaded"),
 };
 
 const playerState = defineState<PlayerProps>()
   .name("player")
   .signals(qualitySignals)
+  .facts(qualityFacts)
   .variant("playing", { initial: true })
   .build();
 
@@ -259,75 +288,76 @@ function resolvePendingSource(s: PlayerProps): string | null | StateResult {
   return q.url === s.currentSourceUrl ? null : q.url;
 }
 
-defineFlow(playerState.playing, {
-  // The request: a refusal goes back to the caller, and the resolved source goes on the pending prop.
-  setQuality: (s, { name }) => {
-    const next = { ...s, preferredQuality: name };
-    const url = resolvePendingSource(next);
-    return url instanceof StateResult ? url : { ...next, pendingSourceUrl: url };
+const playerPlaying = defineFlow(playerState.playing, {
+  signals: {
+    // The request: a refusal goes back to the caller, and the resolved source goes on the pending prop.
+    setQuality: (s, { name }) => {
+      const next = { ...s, preferredQuality: name };
+      const url = resolvePendingSource(next);
+      return url instanceof StateResult ? url : { ...next, pendingSourceUrl: url };
+    },
   },
-  // The authoritative data: a stale preference must not refuse a fresh list, so it stays unapplied.
-  qualitiesLoaded: (s, { list }) => {
-    const next = { ...s, qualities: list };
-    const url = resolvePendingSource(next);
-    return { ...next, pendingSourceUrl: url instanceof StateResult ? null : url };
+  facts: {
+    // The authoritative data: a stale preference must not refuse a fresh list, so it stays unapplied.
+    qualitiesLoaded: (s, { list }) => {
+      const next = { ...s, qualities: list };
+      const url = resolvePendingSource(next);
+      return { ...next, pendingSourceUrl: url instanceof StateResult ? null : url };
+    },
+    // The record: the element loaded the source, which clears the pending prop.
+    srcLoaded: (s, { url }) => ({ ...s, currentSourceUrl: url, pendingSourceUrl: null }),
   },
-  // The record: the element loaded the source, which clears the pending prop, so the load does not fire again.
-  srcLoaded: (s, { url }) => ({ ...s, currentSourceUrl: url, pendingSourceUrl: null }),
+  handlers: {
+    // Runs only when the pending source changed, so a record that clears it loads nothing.
+    loadPending: { on: "update", args: (s) => ({ url: s.pendingSourceUrl }), outcomes: { loading: ok(), nothing: ignored() } },
+  },
 });
 
-// The handler loads only what the reducer resolved; the element's load event sends srcLoaded.
-sm.addUpdateHandler(playerState.playing, (s, snapshot, prev) => {
-  if (s.pendingSourceUrl !== null && s.pendingSourceUrl !== prev.pendingSourceUrl) {
-    loadSource(s.pendingSourceUrl);
+// The handler loads only what the row resolved; the element's load event sends srcLoaded.
+sm.implement(playerPlaying.loadPending, ({ url }, { answer }) => {
+  if (url === null) {
+    return answer.nothing();
   }
-  return HandlerResult.ok();
+  loadSource(url);
+  return answer.loading();
 });
 ```
 
 - **Reject or wait on "not found":** reject only when the list is loaded and the name is absent; while the list loads, keep the preference.
-- **Data updates do not refuse:** a reducer that takes the system's own data maps a refusal to "nothing to apply".
-- **No reload loop:** the effect keys on the resolved prop, and the record signal clears it.
+- **Data updates do not refuse:** a row that takes the system's own data maps a refusal to "nothing to apply".
+- **No reload loop:** the handler's argument is the resolved prop, so it runs only when that changes, and the record clears it.
 
 ## Where Each Kind of Work Belongs
 
 | You want to… | Use | When it runs |
 |---|---|---|
-| Decide the next state, validate, resolve | a reducer (pure) | first, before any effect |
-| Hold a rule over several states | a plain function the reducers call on `ctx` | inside each reducer |
-| Apply a state to the world on entry, exit or update | an enter, exit or update handler | before the commit; a Rejected or a throw refuses the step |
-| Bring the world's data into props | a named result, folded by the variant's result reducer | after the enter phase, before the commit |
-| Release what a refused step made | the step's `AbortSignal` (enter and update handlers) | when the step does not commit |
-| Release what a step replaces | a commit delegate, `HandlerResult.ok().onCommit(fn)`, or a `DisposableBox` | after the commit |
-| Tell the application that a state was entered | a commit handler | right after the commit; cannot fail |
-| Publish an event of the target | `sm.defineEvent` | a later timer turn after the commit |
-| Wait for the world on entry | an `{ async: true }` variant, entered by `StateResult.transition(next, temp, failed)`; the work is its transition handlers | temp at once; next or failed when the work settles or times out |
-| React to committed variants | `observe()` | a later timer turn |
-| React to any condition over the flow | `watch()` | a later timer turn |
+| Decide the next state, validate, resolve | a row (pure) | first, before any effect |
+| Hold a rule over several states | a plain function the rows call on `ctx` | inside each row |
+| Apply a state to the world on entry, exit or update | a handler `on: "enter"`, `"exit"` or `"update"` | before the commit; its refusal refuses the step |
+| Act once on a message, the state staying as it is | a handler `on: "call"`, which a row asks for with `StateResult.call` | inside the step |
+| Bring the world's data into props | an outcome's data, folded by the row on its declaration, `ok<D>().row(fn)` | in the step, before the commit |
+| Release what a refused step made | the step's `AbortSignal` (enter, update and call handlers) | when the step does not commit |
+| Release what a step replaces | a commit delegate, `answer.<outcome>(data).onCommit(fn)`, or a `DisposableBox` | after the commit |
+| Tell the world that a state was entered | a handler `on: "commit"` | right after the commit; cannot refuse |
+| Wait for the world on entry, holding the lock | an `{ async: true }` variant, entered by `StateResult.transition(next, temp, failed)`; the work is its handlers `on: "transition"` | temp at once; next or failed when the work settles or times out |
+| Wait for the world with the lock free | a handler `on: "background"` | once the variant was entered; its answer is a step of its own |
+| Tell the application what changed | an event the state declares, heard with `listen()` | a later timer turn after a [delivery point](/docs/api-reference#events) |
 | See every change | `subscribeFlow()` | a timer turn per change |
+| Report something the world did | a fact, sent through the lock by whoever hears it | in order, under the lock |
 | Follow up on another target | `lock(otherTarget)` and `send` | in order, under that target's lock |
 | Wait until the flow is quiet | `settled(target)` | after every delivery and the locks they asked for |
 
 Handlers read their arguments, never the target:
 
-```typescript
-sm.addUpdateHandler(playbackState.playing, (state, snapshot) => {
-  video.currentTime = state.position; // the new value of this step
-  const media = mediaState(snapshot); // a sibling's new value, from the step's snapshot
-  video.title = media.url;
-  return HandlerResult.ok();
-});
-```
-
-- **The arguments are the step's values.** During a handler the target still holds the values from before the commit; `state` and `snapshot` hold the new ones.
-- **A resource belongs to the state that holds it.** It is acquired by a handler of that variant (the transition handler, for an entry that waits for it), enters props as a named result in a `Box`, and is released when a committed step drops it. An event from the resource becomes a signal, sent through a lock, never a write from its callback.
-- **Handlers apply; reducers decide.** A check that must refuse a signal belongs in a reducer, which refuses before any effect.
+- **The arguments are the step's values.** During an enter, update, exit, call or transition handler the target still holds the instances from before the commit; an enter, update or transition handler's builder makes the arguments from the new instance, and may read the other states of the step's snapshot through its `ctx`; an exit handler's builder makes them from the instance it leaves, and its `ctx` reads the states as they stood beside it; a background handler's builder gets only `{ key }` in its place.
+- **A resource belongs to the state that holds it.** It is acquired by a handler of that variant (the transition handler, for an entry that waits for it), enters props as an outcome's data in a `Box`, and is released when a committed step drops it. An event from the resource becomes a fact, sent through a lock, never a write from its callback.
+- **Handlers apply; rows decide.** A check that must refuse a message belongs in a row, which refuses before any effect.
 
 ## Resource Management
 
 ### Acquire on Entry, Release on Drop
 
-Connecting is a declared transition: the work of the transition into `connected` opens the socket, which enters props as a named result in a `DisposableBox`. The engine disposes it once no committed state holds it: after the step that drops it, at `disposeFlow`, and when the transition ends without committing it. `auth.token`, `openSocket` and `probeDuration` are the application's, and each rejects when the signal aborts:
+Connecting is a declared transition: the work of the transition into `connected` opens the socket, which enters props as the outcome `opened` in a `DisposableBox`. The engine disposes it once no committed state holds it: after the step that drops it, at `disposeFlow`, and when the transition ends without committing it. A drop is a fact the socket reports, which its listener sends through the lock. `auth.token`, `openSocket` and `probeDuration` are the application's, and each rejects when the signal aborts:
 
 ```typescript
 const connect = (s: Infer<typeof connectionState>, url: string) =>
@@ -338,19 +368,36 @@ const connect = (s: Infer<typeof connectionState>, url: string) =>
     { timeoutMs: 5000 },
   );
 
-defineFlow(connectionState.disconnected, { connect: (s, { url }) => connect(s, url) });
-defineFlow(
-  connectionState.failed,
-  { connect: (s, { url }) => connect(s, url) },
-  { [FAILURE]: (s, { reason }) => ({ ...s, reason: reason ?? null }) },
-);
-// connecting's reducer is the abort reducer: disconnect while the socket opens.
-defineFlow(connectionState.connecting, { disconnect: (s) => connectionState.disconnected(s) });
-defineFlow(
-  connectionState.connected,
-  { disconnect: (s) => connectionState.disconnected({ ...s, socket: null }) },
-  { opened: (s, { socket }) => ({ ...s, socket }) },
-);
+defineFlow(connectionState.disconnected, { signals: { connect: (s, { url }) => connect(s, url) } });
+defineFlow(connectionState.failed, {
+  signals: { connect: (s, { url }) => connect(s, url) },
+  failure: (s, { reason }) => ({ ...s, reason: reason ?? null }),
+});
+// connecting's row is the abort row: disconnect while the socket opens.
+const connectionConnecting = defineFlow(connectionState.connecting, {
+  signals: { disconnect: (s) => connectionState.disconnected(s) },
+  handlers: { hideIndicator: { on: "exit", args: () => ({}), outcomes: { hidden: ok() } } },
+});
+const connectionConnected = defineFlow(connectionState.connected, {
+  signals: { disconnect: (s) => connectionState.disconnected({ ...s, socket: null }) },
+  facts: {
+    // The report waits for the lock, and the connection may hold another socket meanwhile.
+    socketDropped: (s, { socket }) =>
+      s.socket?.equals(socket) === true
+        ? connectionState.failed({ ...s, socket: null, reason: "the socket dropped" })
+        : StateResult.ignored("a socket the connection no longer holds"),
+  },
+  handlers: {
+    openSocket: {
+      on: "transition",
+      args: (c) => ({ url: c.url }),
+      outcomes: {
+        opened: ok<{ socket: DisposableBox<Socket> }>().row((s, { socket }) => ({ ...s, socket })),
+        unauthorized: rejected(), // The server refused the token.
+      },
+    },
+  },
+});
 
 const app = {
   connection: { url: "", retryCount: 0, socket: null, reason: null },
@@ -359,33 +406,41 @@ const app = {
 };
 
 applyFlow(app, [connectionState, mediaState, playbackState], (sm) => {
-  sm.addTransitionHandler(connectionState.connected, async (next, snapshot, prev, key, signal) => {
+  sm.implement(connectionConnected.openSocket, async ({ url }, { answer, signal }) => {
     const token = await auth.token({ signal });
-    const socket = await openSocket(next.url, token, { signal });
     // In a DisposableBox the socket is the engine's: it disposes it at every end that does not commit it.
-    return connectionState.connected.results.opened({ socket: DisposableBox.of(socket) });
-  });
-
-  // The load's work; playback takes the result it returns, as its result reducer above says.
-  sm.addTransitionHandler(mediaState.ready, async (next, snapshot, prev, key, signal) =>
-    mediaState.ready.results.loaded({ duration: await probeDuration(next.url, { signal }) }),
-  );
-
-  // A drop is a fact from the world: it becomes a signal, sent through a lock.
-  sm.addCommitHandler(connectionState.connected, (s) => {
-    s.socket?.deref().onDrop(async () => {
+    const socket = DisposableBox.of(await openSocket(url, token, { signal }));
+    socket.deref().onDrop(async () => {
       await using send = await lock(app);
-      await send(signals.connection.disconnect()).done();
+      send(facts.connection.socketDropped({ socket }));
     });
+    return answer.opened({ socket });
   });
 
   // The temp's exit handler runs in every step that leaves it: the end, the failed end, an abort's step. After a
   // refused end step it runs again in the failed end, so hiding twice must be harmless.
-  sm.addExitHandler(connectionState.connecting, () => {
+  sm.implement(connectionConnecting.hideIndicator, (_args, { answer }) => {
     hideConnectingIndicator();
-    return HandlerResult.ok();
+    return answer.hidden();
   });
+
+  // The load's work; playback takes the outcome it answers, as its row above says.
+  sm.implement(mediaReady.probe, async ({ url }, { answer, signal }) =>
+    answer.loaded({ duration: await probeDuration(url, { signal }) }),
+  );
+
+  registerVideo(sm, video);
+  registerAnalytics(sm, services);
 });
+
+{
+  await using send = await lock(app);
+  await send(signals.connection.connect({ url: "wss://example.com" })).done();
+  await send(signals.media.loadMedia({ url: "https://example.com/a.mp4" })).done();
+  await send(signals.playback.play()).done();
+}
+String(stateVar(app.playback)); // "playback.playing"
+app.playback.duration; // 120
 ```
 
 ### Replacing a Resource
@@ -395,26 +450,30 @@ A handler that replaces a resource keeps the old one until the step commits. Wit
 ```typescript
 type Decoder = { close(): void };
 
-function parseDecoding(data: unknown): { decoder: Box<Decoder> } {
-  const decoder = (data as { decoder?: unknown } | null)?.decoder;
-  if (!isBox(decoder)) {
-    throw new TypeError("decoding takes the decoder in a Box");
-  }
-  return { decoder: decoder as Box<Decoder> };
-}
-
 const stream = defineState<{ codec: string; decoder: Box<Decoder> | null }>()
   .name("stream")
   .signals({ setCodec: defineSignal<{ codec: string }>("setCodec") })
-  .variant("live", { initial: true, results: { decoding: parseDecoding } })
+  .variant("live", { initial: true })
   .build();
 
-defineFlow(stream.live, { setCodec: (s, { codec }) => ({ ...s, codec }) }, { decoding: (s, { decoder }) => ({ ...s, decoder }) });
+const streamLive = defineFlow(stream.live, {
+  signals: { setCodec: (s, { codec }) => ({ ...s, codec }) },
+  handlers: {
+    // `old` is the decoder the instance still holds: the row kept it, and the new one folds in after this handler.
+    recode: {
+      on: "update",
+      args: (s) => ({ codec: s.codec, old: s.decoder }),
+      outcomes: {
+        decoding: ok<{ decoder: Box<Decoder> }>().row((s, { decoder }) => ({ ...s, decoder })),
+      },
+    },
+  },
+});
 
-sm.addUpdateHandler(stream.live, (s, snapshot, prev, key, signal) => {
-  const decoder = createDecoder(s.codec);
+sm.implement(streamLive.recode, ({ codec, old }, { answer, signal }) => {
+  const decoder = createDecoder(codec);
   signal.addEventListener("abort", () => decoder.close(), { once: true });
-  return stream.live.results.decoding({ decoder: Box.of(decoder) }).onCommit(() => prev.decoder?.deref().close());
+  return answer.decoding({ decoder: Box.of(decoder) }).onCommit(() => old?.deref().close());
 });
 ```
 
@@ -422,27 +481,27 @@ With a `DisposableBox`, the engine does both. An exit handler runs in every step
 
 ### Disposal
 
-`disposeFlow(target)` tears the flow down: no exit handler runs, every `DisposableBox` the final states hold is disposed, a pending transition ends with an Error and its work's signal aborts (kind `disposed`), and from then on every send answers `Rejected`, whatever its lock: one taken before, one still waiting, or one asked for afterwards. `settled(target)` then waits for the deliveries set before it, such as the events of the last commits; an observer's or a watch's callback among them is dropped, since `disposeFlow` removed it:
+`disposeFlow(target)` tears the flow down: no exit handler runs, every `DisposableBox` the final states hold is disposed, a pending transition ends with an Error and its work's signal aborts (kind `disposed`), every background handler is aborted, its send's `done()` getting a record of kind `dropped`, and from then on every send answers `Rejected`, whatever its lock: one taken before, one still waiting, or one asked for afterwards. A payload decided before it still reaches its listeners, and `settled(target)` waits for those deliveries:
 
 ```typescript
 class VideoPlayerApplication implements AsyncDisposable {
-  readonly connection = { url: "", retryCount: 0, socket: null as DisposableBox<Socket> | null, reason: null as string | null };
-  readonly #observers: Disposable[] = [];
+  connection: InstanceOf<typeof connectionState> = connectionState.disconnected({
+    url: "",
+    retryCount: 0,
+    socket: null,
+    reason: null,
+  });
 
   constructor() {
     applyFlow(this, [connectionState], (sm) => {
       // the handlers of the connection, as above
     });
-
-    this.#observers.push(observe(this, [connectionState.failed], (s) => console.warn("connection failed:", s.reason)));
+    listen(this, connectionState.events.lost, ({ reason }) => console.warn("connection lost:", reason));
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
-    for (const observer of this.#observers) {
-      observer[Symbol.dispose]();
-    }
     disposeFlow(this); // closes the socket, which a DisposableBox holds
-    await settled(this);
+    await settled(this); // a `lost` decided before has been heard
   }
 }
 
@@ -453,7 +512,7 @@ class VideoPlayerApplication implements AsyncDisposable {
 
 ### Services
 
-A handler reaches a service by closure: its second argument is the step's snapshot, not a context. Registering the handlers of each concern in a function of its own keeps one initializer short:
+An implementation reaches a service by closure, and gets what it needs of the state as its arguments. Registering the handlers of each concern in a function of its own keeps one setup short:
 
 ```typescript
 interface Services {
@@ -461,79 +520,72 @@ interface Services {
 }
 
 function registerAnalytics(sm: StateManager, services: Services): void {
-  // An event to the outside belongs to a commit handler: it runs after the commit and cannot fail it.
-  sm.addCommitHandler(playbackState.playing, (state, snapshot) => {
-    services.analytics.track("playback_started", { url: mediaState(snapshot).url, position: state.position });
+  // A report to the outside belongs to a commit handler: it runs after the commit and cannot refuse it.
+  sm.implement(playbackPlaying.announce, ({ position }, { answer }) => {
+    services.analytics.track("playback_started", { position });
+    return answer.told();
   });
 }
 ```
 
 ### Events In and Out
 
-Events from the outside become signals, sent through a lock so that they queue behind a pending transition. What the states mean for the outside world is done by handlers:
+What happens outside becomes a fact, sent through a lock so that it queues behind a pending transition. What the states mean for the outside world is done by handlers:
 
 ```typescript
-function forwardVideoEvents(target: { playback: Infer<typeof playbackState> }, video: HTMLVideoElement): void {
-  video.addEventListener("pause", async () => {
-    await using send = await lock(target);
-    await send(signals.playback.pause()).done();
-  });
+function forwardVideoEvents(target: object, video: HTMLVideoElement): void {
   video.addEventListener("timeupdate", async () => {
     await using send = await lock(target);
-    // muted: no log entry for a signal four times a second
-    await send(signals.playback.tick({ currentTime: video.currentTime }), { mute: true }).done();
+    // muted: no log entry for a fact four times a second
+    await send(facts.playback.tick({ currentTime: video.currentTime }), { mute: true }).done();
   });
 }
 
-function applyToVideo(sm: StateManager, video: HTMLVideoElement): void {
-  sm.addEnterHandler(playbackState.paused, () => {
+function registerVideo(sm: StateManager, video: HTMLVideoElement): void {
+  sm.implement(playbackPlaying.startVideo, (_args, { answer }) => {
+    void video.play();
+    return answer.started();
+  });
+  sm.implement(playbackPlaying.seekVideo, ({ position }, { answer }) => {
+    if (Math.abs(video.currentTime - position) > 0.5) {
+      video.currentTime = position;
+    }
+    return answer.moved();
+  });
+  sm.implement(playbackPaused.pauseVideo, (_args, { answer }) => {
     video.pause();
-    return HandlerResult.ok();
+    return answer.halted();
   });
 }
 ```
 
-A target that emits events of its own defines them with the flow, `sm.defineEvent(name, changed, payload?)`, and the engine calls the target's `emit` after the commits that change what the event reports (see [State Visibility](/docs/state-visibility#events-of-the-target)).
+A state that the application must hear declares its events, as `connectionState` declares `lost`, and the application listens with `listen()` (see [State Visibility](/docs/state-visibility#declared-events)).
 
 ## Performance
 
-- **Observe narrowly.** An observer names its variants, and its compare decides which changes reach its callback, so an expensive callback runs only for the changes it needs.
-- **Count equal answers as no change.** With `equalAnswers: "value"` in the flow's config, a reducer answer of its node's variant with equal props counts as the node's instance, so no handler runs and nothing commits there; the price is a walk of the props for such answers.
-- **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry.
-- **Know the price of `DisposableBox`.** Until the process makes its first one, a dispatch skips the box checks and scans. From then on, every dispatch reads the props of every node of the states it may commit: on Node 24, a bare dispatch of a six-prop state with a nested state and a box takes about 9% longer than one with no box made (see [DisposableBox](/docs/api-reference#disposable-box)).
+- **Tell narrowly.** An event's builder returns a payload only for the changes the application needs, so a listener runs only for those; a release tells once for all the commits made under its lock since the last delivery point.
+- **Count equal answers as no change.** With `equalAnswers: "value"` in the flow's config, a row's answer of its node's variant with equal props counts as the node's instance, so no handler runs and nothing commits there; the price is a walk of the props for such answers.
+- **Run an update handler only for what it applies.** Its builder returns only what the handler reads, so a step that changes other props runs nothing.
+- **Mute what is frequent.** `send(signal, { mute: true })` writes no log entry, and a lock whose only commits are muted writes no `release` entry either. When rows ignore the signal most of the time and the log must show the one that acts on it, `{ mute: "ignored" }` writes none only for an Ignored result.
+- **Know the price of `DisposableBox`.** Until the process makes its first one, a send skips the box checks and scans. From then on, every send reads the props of every node of the states it may commit: on Node 24, a bare dispatch of a six-prop state with a nested state and a box takes about 10% longer than one with no box made (see [DisposableBox](/docs/api-reference#disposable-box)).
 
 ```typescript
-// Hands the latest instance of each variant to `handle` once per microtask.
-class BatchedObserver<S> {
-  readonly #pending = new Map<string, S>();
-  #scheduled = false;
-
-  constructor(private readonly handle: (state: S) => void) {}
-
-  readonly onChange = (state: S): void => {
-    this.#pending.set(String(stateVar(state)), state);
-    if (!this.#scheduled) {
-      this.#scheduled = true;
-      queueMicrotask(() => this.#flush());
-    }
-  };
-
-  #flush(): void {
-    for (const state of this.#pending.values()) {
-      this.handle(state);
-    }
-    this.#pending.clear();
-    this.#scheduled = false;
+// Renders the media at most once per microtask, with its latest instance.
+let scheduled = false;
+using onMedia = subscribeFlow(app, (change) => {
+  if (change.stateName === "media" && !scheduled) {
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      renderMedia(app.media);
+    });
   }
-}
-
-const batched = new BatchedObserver((state: InstanceOf<typeof mediaState>) => renderMedia(state));
-using mediaObserver = observe(app, [mediaState.ready, mediaState.error], batched.onChange, (prev, cur) => prev.url !== cur.url);
+});
 ```
 
 ### Validation at the Boundary
 
-A state's parser gets what a factory is given and returns the props, a plain object; a throw from it is the reducer's Error. A schema library's parse fits, as does a hand-written check:
+A state's parser gets what a factory is given and returns the props, a plain object; a throw from it is the row's Error. A schema library's parse fits, as does a hand-written check:
 
 ```typescript
 type TrackProps = { id: string; kind: "audio" | "video"; bitrate: number };
@@ -553,19 +605,19 @@ const trackState = defineState<TrackProps>()
 
 ## Error Handling and Recovery
 
-A failure is a state of its own: the reducer names it, and the reason reaches it through `FAILURE` (see [Acquire on Entry, Release on Drop](#acquire-on-entry-release-on-drop)). Degradation that the reducers can decide from the data is a variant too:
+A failure is a state of its own: the row names it, and the reason reaches it through its `failure` row (see [Refusals](/docs/refusals)). Degradation that the rows can decide from the data is a variant too:
 
 ```typescript
 type QualityLevel = { name: string; bitrate: number };
 
-const adaptiveSignals = {
-  networkDegraded: defineSignal<{ bandwidth: number; reason: string }>("networkDegraded"),
-  networkImproved: defineSignal<{ bandwidth: number }>("networkImproved"),
+const adaptiveFacts = {
+  networkDegraded: defineFact<{ bandwidth: number; reason: string }>("networkDegraded"),
+  networkImproved: defineFact<{ bandwidth: number }>("networkImproved"),
 };
 
 const adaptiveQuality = defineState<{ current: QualityLevel; available: QualityLevel[]; note: string | null }>()
   .name("adaptiveQuality")
-  .signals(adaptiveSignals)
+  .facts(adaptiveFacts)
   .variant("auto", { initial: true })
   .variant("degraded")
   .variant("unavailable")
@@ -576,20 +628,24 @@ const bestFor = (levels: QualityLevel[], bandwidth: number): QualityLevel | unde
   levels.filter((level) => level.bitrate <= bandwidth).sort((a, b) => b.bitrate - a.bitrate)[0];
 
 defineFlow(adaptiveQuality.auto, {
-  networkDegraded: (s, { bandwidth, reason }) => {
-    const fallback = bestFor(s.available, bandwidth);
-    return fallback === undefined
-      ? adaptiveQuality.unavailable({ ...s, note: "no level fits the network" })
-      : adaptiveQuality.degraded({ ...s, current: fallback, note: `downgraded: ${reason}` });
+  facts: {
+    networkDegraded: (s, { bandwidth, reason }) => {
+      const fallback = bestFor(s.available, bandwidth);
+      return fallback === undefined
+        ? adaptiveQuality.unavailable({ ...s, note: "no level fits the network" })
+        : adaptiveQuality.degraded({ ...s, current: fallback, note: `downgraded: ${reason}` });
+    },
   },
 });
 
 defineFlow(adaptiveQuality.degraded, {
-  networkImproved: (s, { bandwidth }) => {
-    const better = bestFor(s.available, bandwidth);
-    return better !== undefined && better.bitrate > s.current.bitrate
-      ? adaptiveQuality.auto({ ...s, current: better, note: null })
-      : StateResult.ignored("no better level");
+  facts: {
+    networkImproved: (s, { bandwidth }) => {
+      const better = bestFor(s.available, bandwidth);
+      return better !== undefined && better.bitrate > s.current.bitrate
+        ? adaptiveQuality.auto({ ...s, current: better, note: null })
+        : StateResult.ignored("no better level");
+    },
   },
 });
 ```

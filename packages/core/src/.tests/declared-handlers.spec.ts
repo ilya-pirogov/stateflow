@@ -1,0 +1,350 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  applyFlow,
+  Box,
+  defineFlow,
+  defineSignal,
+  defineState,
+  dispatch,
+  type Items,
+  ok,
+  ResultKind,
+  rejected,
+  type StateFlowLogEntry,
+  type StateManager,
+  StateResult,
+  stateVar,
+} from "..";
+import errorCodes from "../error-codes.json";
+
+/**
+ * Declared synchronous handlers: a variant's defineFlow declares an `enter`, `update`, `exit` or `commit` handler by
+ * name, with the builder of its arguments and its outcomes, and applyFlow's setup registers its implementation by the
+ * ref defineFlow returns. Definitions are made inside each test, because defineFlow binds once per variant.
+ */
+describe("declared synchronous handlers", () => {
+  const switchOn = defineSignal("switchOn");
+  const switchOff = defineSignal("switchOff");
+
+  type LampProps = { level: number; label: string };
+  type MeterProps = { count: number };
+
+  // Log entries are delivered after the dispatch returns.
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+  const variantOf = (instance: object): string => String(stateVar(instance));
+  const suffix = (code: string): string => ` [${code}] ${(errorCodes as Record<string, { fix: string }>)[code].fix}`;
+
+  /** A lamp: off's exit handler release, on's enter handler light and commit handler announce; switchOn moves it on. */
+  function defineLamp() {
+    const lamp = defineState<LampProps>()
+      .name("lamp")
+      .signals({ switchOn, switchOff })
+      .variant("off", { initial: true })
+      .variant("on")
+      .build();
+    const lampOff = defineFlow(lamp.off, {
+      signals: { switchOn: (l) => lamp.on({ ...l, level: 1 }) },
+      handlers: { release: { on: "exit", args: (l) => ({ level: l.level }), outcomes: { released: ok() } } },
+    });
+    const lampOn = defineFlow(lamp.on, {
+      signals: { switchOff: (l) => lamp.off(l) },
+      handlers: {
+        light: { on: "enter", args: (l) => ({ level: l.level, label: l.label }), outcomes: { lit: ok() } },
+        announce: { on: "commit", args: (l) => ({ label: l.label }), outcomes: { announced: ok() } },
+      },
+    });
+    return { lamp, lampOff, lampOn };
+  }
+
+  /** A meter whose update handler show gets its count; switchOn counts. */
+  function defineMeter() {
+    const meter = defineState<MeterProps>()
+      .name("meter")
+      .signals({ switchOn })
+      .variant("reading", { initial: true })
+      .build();
+    const meterReading = defineFlow(meter.reading, {
+      signals: { switchOn: (m) => ({ count: m.count + 1 }) },
+      handlers: { show: { on: "update", args: (m) => ({ count: m.count }), outcomes: { shown: ok() } } },
+    });
+    return { meter, meterReading };
+  }
+
+  function apply<T extends object>(target: T, states: object[], setup: (sm: StateManager) => void) {
+    const entries: StateFlowLogEntry[] = [];
+    applyFlow(target as never, states as never, setup, { logHandlers: [(entry) => entries.push(entry)] });
+    return entries;
+  }
+
+  describe("when each moment runs", () => {
+    it("a step runs the exit, then the update, then the enter handlers before its commit, then the commit handlers after it, each with the arguments its builder makes", () => {
+      const { lamp, lampOff, lampOn } = defineLamp();
+      const { meter, meterReading } = defineMeter();
+      const target = { lamp: { level: 0, label: "desk" }, meter: { count: 0 } };
+      const seen: Array<[string, unknown, string]> = [];
+      apply(target, [lamp, meter], (sm) => {
+        sm.implement(lampOff.release, (args, { answer }) => {
+          seen.push(["release", args, variantOf(target.lamp)]);
+          return answer.released();
+        });
+        sm.implement(meterReading.show, (args, { answer }) => {
+          seen.push(["show", args, variantOf(target.lamp)]);
+          return answer.shown();
+        });
+        sm.implement(lampOn.light, (args, { answer }) => {
+          seen.push(["light", args, variantOf(target.lamp)]);
+          return answer.lit();
+        });
+        sm.implement(lampOn.announce, (args, { answer }) => {
+          seen.push(["announce", args, variantOf(target.lamp)]);
+          return answer.announced();
+        });
+      });
+
+      expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
+
+      // The exit builder reads the instance left, the others the instance entered or updated.
+      expect(seen).toEqual([
+        ["release", { level: 0 }, "lamp.off"],
+        ["show", { count: 1 }, "lamp.off"],
+        ["light", { level: 1, label: "desk" }, "lamp.off"],
+        ["announce", { label: "desk" }, "lamp.on"],
+      ]);
+    });
+
+    it("a variant's declared handlers run in the order it declares them, whatever the order of their registration", () => {
+      const lamp = defineState<LampProps>()
+        .name("lamp")
+        .signals({ switchOn })
+        .variant("off", { initial: true })
+        .variant("on")
+        .build();
+      defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: {
+          second: { on: "enter", args: () => ({}), outcomes: { done: ok() } },
+          first: { on: "enter", args: () => ({}), outcomes: { done: ok() } },
+        },
+      });
+      const target = { lamp: { level: 0, label: "" } };
+      const order: string[] = [];
+      const entries = apply(target, [lamp], (sm) => {
+        // Registered in the other order than declared: the declaration decides.
+        sm.implement(lampOn.first, (_args, { answer }) => {
+          order.push("first");
+          return answer.done();
+        });
+        sm.implement(lampOn.second, (_args, { answer }) => {
+          order.push("second");
+          return answer.done();
+        });
+      });
+
+      dispatch(target, switchOn());
+
+      expect(order).toEqual(["second", "first"]);
+      return tick().then(() => {
+        expect(entries[0].handlerResults.map(({ handlerName, result }) => [handlerName, result])).toEqual([
+          ["lamp.on.second", "OK: done"],
+          ["lamp.on.first", "OK: done"],
+        ]);
+      });
+    });
+  });
+
+  describe("what an implementation gets", () => {
+    it("the builder's ctx reads a nested node's parent, its key and the other states, on the snapshot the step prepared", () => {
+      const bulb = defineState<{ watts: number }>()
+        .name("bulb")
+        .signals({ switchOn })
+        .variant("dark", { initial: true })
+        .variant("glowing")
+        .build();
+      defineFlow(bulb.dark, { signals: { switchOn: (b) => bulb.glowing(b) } });
+      const bulbGlowing = defineFlow(bulb.glowing, {
+        handlers: {
+          glow: {
+            on: "enter",
+            args: (b, ctx) => ({
+              watts: b.watts,
+              key: ctx.key,
+              parent: variantOf(ctx.parent as object),
+              meter: (ctx.read("meter") as unknown as MeterProps).count,
+            }),
+            outcomes: { glowed: ok() },
+          },
+        },
+      });
+      const room = defineState<{ bulbs: Items<typeof bulb> }>()
+        .name("room")
+        .holds({ bulbs: bulb })
+        .signals({ switchOn })
+        .variant("dim", { initial: true })
+        .variant("lit")
+        .build();
+      defineFlow(room.dim, { signals: { switchOn: (r) => room.lit(r) } });
+      defineFlow(room.lit, {});
+      const meter = defineState<MeterProps>()
+        .name("meter")
+        .signals({ switchOn })
+        .variant("reading", { initial: true })
+        .build();
+      defineFlow(meter.reading, { signals: { switchOn: (m) => ({ count: m.count + 1 }) } });
+      const target = { room: { bulbs: bulb.items().with("ceiling", bulb.dark({ watts: 60 })) }, meter: { count: 0 } };
+      const got: unknown[] = [];
+      apply(target, [room, meter], (sm) => {
+        sm.implement(bulbGlowing.glow, (args, { answer }) => {
+          got.push(args);
+          return answer.glowed();
+        });
+      });
+
+      dispatch(target, switchOn());
+
+      expect(got).toEqual([{ watts: 60, key: "ceiling", parent: "room.lit", meter: 1 }]);
+    });
+
+    it("a builder runs in reducer scope: a Box.deref there throws, which is its handler's Error", async () => {
+      const lamp = defineState<{ socket: Box<string> }>()
+        .name("lamp")
+        .signals({ switchOn })
+        .variant("off", { initial: true })
+        .variant("on")
+        .variant("broken")
+        .build();
+      defineFlow(lamp.off, { signals: { switchOn: (l) => StateResult.ok(lamp.on(l), lamp.broken(l)) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: (l) => ({ socket: l.socket.deref() }), outcomes: { lit: ok() } } },
+      });
+      defineFlow(lamp.broken, {});
+      const target = { lamp: { socket: Box.of("wall") } };
+      let called = false;
+      const entries = apply(target, [lamp], (sm) => {
+        sm.implement(lampOn.light, (_args, { answer }) => {
+          called = true;
+          return answer.lit();
+        });
+      });
+
+      const result = dispatch(target, switchOn());
+
+      expect(called).toBe(false);
+      expect(result.kind).toBe(ResultKind.Error);
+      expect(result.error).toMatchObject({ code: "SF001" });
+      expect(variantOf(target.lamp)).toBe("lamp.broken");
+      await tick();
+      expect(entries[0].handlerResults[0]).toMatchObject({ type: "enter", handlerName: "lamp.on.light" });
+    });
+
+    it("a commit builder's throw is logged as the commit handler's Error and refuses nothing", async () => {
+      const lamp = defineState<{ socket: Box<string> }>()
+        .name("lamp")
+        .signals({ switchOn })
+        .variant("off", { initial: true })
+        .variant("on")
+        .build();
+      defineFlow(lamp.off, { signals: { switchOn: (l) => lamp.on(l) } });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: {
+          announce: { on: "commit", args: (l) => ({ socket: l.socket.deref() }), outcomes: { announced: ok() } },
+        },
+      });
+      const target = { lamp: { socket: Box.of("wall") } };
+      const entries = apply(target, [lamp], (sm) => {
+        sm.implement(lampOn.announce, (_args, { answer }) => answer.announced());
+      });
+
+      expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
+
+      await tick();
+      expect(entries[0].handlerResults).toEqual([
+        {
+          type: "commit",
+          handlerName: "lamp.on.announce",
+          stateName: "lamp",
+          result: expect.stringContaining("Cannot deref a Box inside a reducer"),
+        },
+      ]);
+    });
+
+    it("an enter or update implementation gets the step's AbortSignal, which aborts when the step does not commit; an exit or commit implementation gets none", () => {
+      const lamp = defineState<LampProps>()
+        .name("lamp")
+        .signals({ switchOn })
+        .variant("off", { initial: true })
+        .variant("on")
+        .build();
+      const lampOff = defineFlow(lamp.off, {
+        signals: { switchOn: (l) => lamp.on(l) },
+        handlers: { release: { on: "exit", args: () => ({}), outcomes: { released: ok() } } },
+      });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: {
+          light: { on: "enter", args: () => ({}), outcomes: { lit: ok() } },
+          check: { on: "enter", args: () => ({}), outcomes: { fine: ok(), blown: rejected() } },
+          announce: { on: "commit", args: () => ({}), outcomes: { announced: ok() } },
+        },
+      });
+      const target = { lamp: { level: 0, label: "" } };
+      const tools: Record<string, object> = {};
+      let blow = true;
+      apply(target, [lamp], (sm) => {
+        sm.implement(lampOff.release, (_args, given) => {
+          tools.release = given;
+          return given.answer.released();
+        });
+        sm.implement(lampOn.light, (_args, given) => {
+          tools.light = given;
+          return given.answer.lit();
+        });
+        sm.implement(lampOn.check, (_args, { answer }) => (blow ? answer.blown() : answer.fine()));
+        sm.implement(lampOn.announce, (_args, given) => {
+          tools.announce = given;
+          return given.answer.announced();
+        });
+      });
+
+      expect(dispatch(target, switchOn()).kind).toBe(ResultKind.Rejected);
+      const refused = (tools.light as { signal: AbortSignal }).signal;
+      blow = false;
+      expect(dispatch(target, switchOn()).kind).toBe(ResultKind.OK);
+      const committed = (tools.light as { signal: AbortSignal }).signal;
+
+      expect(refused.aborted).toBe(true);
+      expect(committed.aborted).toBe(false);
+      expect(Object.keys(tools.release)).toEqual(["answer"]);
+      expect(Object.keys(tools.announce)).toEqual(["answer"]);
+    });
+  });
+
+  describe("declaration and registration", () => {
+    it("a variant's refs name its declared handlers by id, one per name, and one name on two variants is two handlers", () => {
+      const lamp = defineState<LampProps>().name("lamp").variant("off", { initial: true }).variant("on").build();
+      const lampOff = defineFlow(lamp.off, {
+        handlers: { light: { on: "exit", args: () => ({}), outcomes: { a: ok() } } },
+      });
+      const lampOn = defineFlow(lamp.on, {
+        handlers: { light: { on: "enter", args: () => ({}), outcomes: { b: ok() } } },
+      });
+
+      expect(lampOff.light.id).toBe("lamp.off.light");
+      expect(lampOn.light.id).toBe("lamp.on.light");
+      expect(lampOff.light).not.toBe(lampOn.light);
+    });
+
+    it("a second implement for one declared handler on one target throws, naming it (SF094)", () => {
+      const { lamp, lampOn } = defineLamp();
+      const target = { lamp: { level: 0, label: "" } };
+
+      expect(() =>
+        apply(target, [lamp], (sm) => {
+          sm.implement(lampOn.light, (_args, { answer }) => answer.lit());
+          sm.implement(lampOn.light, (_args, { answer }) => answer.lit());
+        }),
+      ).toThrow(
+        `lamp.on.light has an implementation already; a declared handler takes one per target${suffix("SF094")}`,
+      );
+    });
+  });
+});

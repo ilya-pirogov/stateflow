@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type Answers,
   applyFlow,
   Box,
   DisposableBox,
@@ -9,15 +10,20 @@ import {
   defineState,
   dispatch,
   disposeFlow,
-  HandlerResult,
   type InstanceOf,
   type Items,
   isBox,
+  type Moment,
+  ok,
   type Result,
   ResultKind,
+  rejected,
   type StateManager,
   StateResult,
 } from "..";
+// Types the package does not export: an implementation's answer, and the rows defineFlow takes for a variant.
+import type { AnswerOf } from "../outcomes";
+import type { Rows } from "../rows";
 
 /** A resource that counts its disposals. */
 class Conn {
@@ -31,8 +37,9 @@ class Conn {
 /**
  * DisposableBox: a Box the engine owns once the flow has it. The plan refuses a face that holds one box in two places
  * or a box the engine disposed, and a transition whose temp drops a box that one of its ends holds again; after every
- * step, the boxes the step carried that the committed states do not hold are disposed; and disposeFlow disposes every
- * box the final states hold. Definitions are made inside each test, because defineFlow binds once per variant.
+ * step, the boxes the step carried that the committed states do not hold are disposed, those of its handlers' outcomes
+ * included; and disposeFlow disposes every box the final states hold. Definitions are made inside each test, because
+ * defineFlow binds once per variant; each declares the handlers its test registers.
  */
 describe("DisposableBox", () => {
   type Resource = Disposable | AsyncDisposable;
@@ -43,42 +50,49 @@ describe("DisposableBox", () => {
   const rewrap = defineSignal<{ conn: Conn }>("rewrap");
   const swap = defineSignal("swap");
 
+  /** A variant that declares no handlers: the default of every shape's handlers. */
+  type NoneDeclared = Record<never, never>;
+  /** The handlers as written, `H`, that defineFlow takes for a variant: what it infers its refs from. */
+  type Declared = Readonly<Record<string, { readonly on: Moment }>>;
   /**
-   * A link. From down (initial), attach goes up with the payload's box as conn, and connect goes up with the props as
-   * they are. In up, rewrap wraps the payload's value anew as conn, and swap moves conn to spare. Up's named result
-   * connected sets the props it carries; opened, whose data is a box, sets conn.
+   * The handlers `H` as defineFlow takes them for the variant `V`. A helper's parameter of this type gives each
+   * handler's builder and each outcome's row their types where the test writes them, as defineFlow's own does.
    */
-  function defineLink() {
-    const link = defineState<LinkProps>()
+  type HandlersOf<V, H extends Declared> = Rows<V, H>["handlers"];
+
+  const linkShape = () =>
+    defineState<LinkProps>()
       .name("link")
       .signals({ attach, connect, rewrap, swap })
       .variant("down", { initial: true })
-      .variant("up", {
-        results: {
-          connected: (data) => data as Partial<LinkProps>,
-          opened: (data) => data as DisposableBox<Resource>,
-        },
-      })
+      .variant("up")
       .build();
+  type LinkDef = ReturnType<typeof linkShape>;
 
-    defineFlow(link.down, { attach: (s, { conn }) => link.up({ ...s, conn }), connect: (s) => link.up(s) });
-    defineFlow(
-      link.up,
-      {
+  /**
+   * A link whose up declares the handlers `up`, with its rows, and up's refs. From down (initial), attach goes up with
+   * the payload's box as conn, and connect goes up with the props as they are. In up, rewrap wraps the payload's value
+   * anew as conn, and swap moves conn to spare.
+   */
+  function defineLink<U extends Declared = NoneDeclared>(up?: HandlersOf<LinkDef["up"], U>) {
+    const link = linkShape();
+    defineFlow(link.down, {
+      signals: { attach: (s, { conn }) => link.up({ ...s, conn }), connect: (s) => link.up(s) },
+    });
+    const linkUp = defineFlow(link.up, {
+      signals: {
         rewrap: (s, { conn }) => ({ ...s, conn: DisposableBox.of(conn) }),
         swap: (s) => ({ conn: null, spare: s.conn }),
       },
-      { connected: (s, data) => ({ ...s, ...data }), opened: (s, conn) => ({ ...s, conn }) },
-    );
-
-    return link;
+      handlers: up,
+    });
+    return { link, linkUp };
   }
-  type Link = ReturnType<typeof defineLink>;
-  type LinkTarget = { link: InstanceOf<Link> };
+  type LinkTarget = { link: InstanceOf<LinkDef> };
 
   /** A target of the link's flow holding `conn`, with the handlers `init` registers. */
   function makeLink(
-    link: Link,
+    link: LinkDef,
     conn: DisposableBox<Resource> | null,
     init: (sm: StateManager) => void = () => {},
   ): LinkTarget {
@@ -93,66 +107,89 @@ describe("DisposableBox", () => {
   const clear = defineSignal("clear");
   const split = defineSignal<{ conn: Conn }>("split");
 
-  /**
-   * A dock, which holds a box in one of four places: its own conn, its nested bay, or the bay under the key a or b of
-   * its berths; and a yard, another state. Each shift moves the box one place on, in that order, and from b to the
-   * yard. put sets the dock's conn to the payload's box, clear empties it, and split wraps the payload's value twice,
-   * as the dock's conn and as its bay's.
-   */
-  function defineDock() {
-    const bay = defineState<{ conn: DisposableBox<Conn> | null }>()
-      .name("bay")
-      .variant("only", { initial: true })
-      .build();
-    const dock = defineState<{
-      conn: DisposableBox<Conn> | null;
-      bay: InstanceOf<typeof bay>;
-      berths: Items<typeof bay>;
-    }>()
+  const bay = defineState<{ conn: DisposableBox<Conn> | null }>()
+    .name("bay")
+    .variant("only", { initial: true })
+    .build();
+  type DockProps = { conn: DisposableBox<Conn> | null; bay: InstanceOf<typeof bay>; berths: Items<typeof bay> };
+
+  const dockShape = () =>
+    defineState<DockProps>()
       .name("dock")
       .signals({ shift, put, clear, split })
+      .holds({ bay, berths: bay })
       .variant("only", { initial: true })
       .build();
+  type DockDef = ReturnType<typeof dockShape>;
+
+  /**
+   * A dock whose only variant declares the handlers `only`, with its rows, which holds a box in one of four places: its
+   * own conn, its nested bay, or the bay under the key a or b of its berths; and a yard, another state. Each shift
+   * moves the box one place on, in that order, and from b to the yard. put sets the dock's conn to the payload's box,
+   * clear empties it, and split wraps the payload's value twice, as the dock's conn and as its bay's. Returns both
+   * states and only's refs.
+   */
+  function defineDock<O extends Declared = NoneDeclared>(only?: HandlersOf<DockDef["only"], O>) {
+    const dock = dockShape();
     const yard = defineState<{ conn: DisposableBox<Conn> | null }>()
       .name("yard")
       .signals({ shift })
       .variant("only", { initial: true })
       .build();
 
-    defineFlow(dock.only, {
-      shift: (s) => {
-        if (s.conn !== null) {
-          return { ...s, conn: null, bay: bay.only({ conn: s.conn }) };
-        }
-        if (s.bay.conn !== null) {
-          return { ...s, bay: bay.only({ conn: null }), berths: s.berths.with("a", bay.only({ conn: s.bay.conn })) };
-        }
-        const a = s.berths.get("a");
-        if (a?.conn) {
-          return { ...s, berths: s.berths.with("a", bay.only({ conn: null })).with("b", bay.only({ conn: a.conn })) };
-        }
-        return { ...s, berths: s.berths.with("b", bay.only({ conn: null })) };
+    const dockOnly = defineFlow(dock.only, {
+      signals: {
+        shift: (s) => {
+          if (s.conn !== null) {
+            return { ...s, conn: null, bay: bay.only({ conn: s.conn }) };
+          }
+          if (s.bay.conn !== null) {
+            return {
+              ...s,
+              bay: bay.only({ conn: null }),
+              berths: s.berths.with("a", bay.only({ conn: s.bay.conn })),
+            };
+          }
+          const a = s.berths.get("a");
+          if (a?.conn) {
+            return {
+              ...s,
+              berths: s.berths.with("a", bay.only({ conn: null })).with("b", bay.only({ conn: a.conn })),
+            };
+          }
+          return { ...s, berths: s.berths.with("b", bay.only({ conn: null })) };
+        },
+        put: (s, { conn }) => ({ ...s, conn }),
+        clear: (s) => ({ ...s, conn: null }),
+        split: (s, { conn }) => ({
+          ...s,
+          conn: DisposableBox.of(conn),
+          bay: bay.only({ conn: DisposableBox.of(conn) }),
+        }),
       },
-      put: (s, { conn }) => ({ ...s, conn }),
-      clear: (s) => ({ ...s, conn: null }),
-      split: (s, { conn }) => ({ ...s, conn: DisposableBox.of(conn), bay: bay.only({ conn: DisposableBox.of(conn) }) }),
+      handlers: only,
     });
 
     // The yard takes the box when the dock gives it up from b.
     defineFlow(yard.only, {
-      shift: (s, _, ctx) => {
-        const b = dock(ctx).berths.get("b");
-        return b?.conn ? { conn: b.conn } : s;
+      signals: {
+        shift: (s, _, ctx) => {
+          const b = dock(ctx).berths.get("b");
+          return b?.conn ? { conn: b.conn } : s;
+        },
       },
     });
 
-    return { bay, dock, yard };
+    return { dock, yard, dockOnly };
   }
-  type Dock = ReturnType<typeof defineDock>;
-  type DockTarget = { dock: InstanceOf<Dock["dock"]>; yard: InstanceOf<Dock["yard"]> };
+  type DockTarget = { dock: InstanceOf<DockDef>; yard: { conn: DisposableBox<Conn> | null } };
 
   /** A target of the dock's flow whose dock holds `conn` and an empty bay under the key a, with `init`'s handlers. */
-  function makeDock({ bay, dock, yard }: Dock, conn: DisposableBox<Conn> | null, init: (sm: StateManager) => void) {
+  function makeDock(
+    { dock, yard }: Pick<ReturnType<typeof defineDock>, "dock" | "yard">,
+    conn: DisposableBox<Conn> | null,
+    init: (sm: StateManager) => void,
+  ) {
     const target = {
       dock: { conn, bay: bay.only({ conn: null }), berths: bay.items().with("a", bay.only({ conn: null })) },
       yard: { conn: null },
@@ -166,45 +203,71 @@ describe("DisposableBox", () => {
   const hoist = defineSignal<{ conn: DisposableBox<Conn> }>("hoist");
   const stop = defineSignal("stop");
 
-  /**
-   * A crane. From idle, lift declares a transition to up, an asynchronous variant, through lifting, with failed as the
-   * failed end; lifting keeps the conn idle holds, or with `drop` drops it, while up and failed hold it. hoist declares
-   * that transition with the payload's box as up's conn, and none in lifting and failed. In lifting, stop goes back to
-   * idle, which aborts the transition. Up's named result loaded sets conn from its data's conn and leaves its spare out.
-   */
-  function defineCrane(drop = false) {
-    const crane = defineState<{ conn: DisposableBox<Conn> | null }>()
+  type CraneProps = { conn: DisposableBox<Conn> | null };
+
+  const craneShape = () =>
+    defineState<CraneProps>()
       .name("crane")
       .signals({ lift, hoist, stop })
       .variant("idle", { initial: true })
       .variant("lifting")
-      .variant("up", {
-        async: true,
-        results: { loaded: (data) => data as { conn: DisposableBox<Conn>; spare: DisposableBox<Conn> } },
-      })
+      .variant("up", { async: true })
       .variant("failed")
       .build();
+  type CraneDef = ReturnType<typeof craneShape>;
 
+  /**
+   * A crane whose lifting, up and failed declare the handlers `handlers` gives, with its rows. From idle, lift declares
+   * a transition to up, an asynchronous variant, through lifting, with failed as the failed end; lifting keeps the conn
+   * idle holds, or with `drop` drops it, while up and failed hold it. hoist declares that transition with the payload's
+   * box as up's conn, and none in lifting and failed. In lifting, stop goes back to idle, which aborts the transition.
+   * Returns the state and the refs of lifting, up and failed.
+   */
+  function defineCrane<
+    L extends Declared = NoneDeclared,
+    U extends Declared = NoneDeclared,
+    F extends Declared = NoneDeclared,
+  >(
+    handlers: {
+      lifting?: HandlersOf<CraneDef["lifting"], L>;
+      up?: HandlersOf<CraneDef["up"], U>;
+      failed?: HandlersOf<CraneDef["failed"], F>;
+    } = {},
+    drop = false,
+  ) {
+    const crane = craneShape();
     defineFlow(crane.idle, {
-      lift: (s) => StateResult.transition(crane.up(s), crane.lifting(drop ? { conn: null } : s), crane.failed(s)),
-      hoist: (_s, { conn }) =>
-        StateResult.transition(crane.up({ conn }), crane.lifting({ conn: null }), crane.failed({ conn: null })),
+      signals: {
+        lift: (s) => StateResult.transition(crane.up(s), crane.lifting(drop ? { conn: null } : s), crane.failed(s)),
+        hoist: (_s, { conn }) =>
+          StateResult.transition(crane.up({ conn }), crane.lifting({ conn: null }), crane.failed({ conn: null })),
+      },
     });
-    defineFlow(crane.lifting, { stop: (s) => crane.idle(s) });
-    defineFlow(crane.up, {}, { loaded: (s, { conn }) => ({ ...s, conn }) });
+    const craneLifting = defineFlow(crane.lifting, {
+      signals: { stop: (s) => crane.idle(s) },
+      handlers: handlers.lifting,
+    });
+    const craneUp = defineFlow(crane.up, { handlers: handlers.up });
+    const craneFailed = defineFlow(crane.failed, { handlers: handlers.failed });
 
-    return crane;
+    return { crane, craneLifting, craneUp, craneFailed };
   }
-  type Crane = ReturnType<typeof defineCrane>;
-  type CraneTarget = { crane: InstanceOf<Crane> };
+  type CraneTarget = { crane: InstanceOf<CraneDef> };
 
   /** A target of the crane's flow holding `conn`, with the handlers `init` registers. */
-  function makeCrane(crane: Crane, conn: DisposableBox<Conn> | null, init: (sm: StateManager) => void = () => {}) {
+  function makeCrane(crane: CraneDef, conn: DisposableBox<Conn> | null, init: (sm: StateManager) => void = () => {}) {
     const target = { crane: { conn } } as unknown as CraneTarget;
     applyFlow(target, [crane], init, { logHandlers: [() => {}] });
 
     return target;
   }
+
+  /** An enter handler with the one outcome entered. */
+  const enter = { on: "enter", args: () => ({}), outcomes: { entered: ok() } } as const;
+  /** A commit handler with the one outcome announced. */
+  const announce = { on: "commit", args: () => ({}), outcomes: { announced: ok() } } as const;
+  /** What up's transition handler load answers: a conn and a spare. Its row sets conn and leaves the spare out. */
+  type Loaded = { conn: DisposableBox<Conn>; spare: DisposableBox<Conn> };
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -223,12 +286,15 @@ describe("DisposableBox", () => {
 
   describe("the plan refuses, before any handler runs, with an Error that names the places", () => {
     it("a face that holds one box in two places, two wrappers of one value in two nodes included", () => {
-      const made = defineDock();
+      // Its builder reads conn, which split changes, so the handler would run if the plan accepted the step.
+      const made = defineDock({
+        note: { on: "update", args: (s) => ({ conn: s.conn }), outcomes: { noted: ok() } },
+      });
       const ran: string[] = [];
       const target = makeDock(made, null, (sm) => {
-        sm.addUpdateHandler(made.dock.only, () => {
+        sm.implement(made.dockOnly.note, (_args, { answer }) => {
           ran.push("update");
-          return HandlerResult.ok();
+          return answer.noted();
         });
       });
       const conn = new Conn();
@@ -262,13 +328,13 @@ describe("DisposableBox", () => {
     });
 
     it("a declared transition whose temp drops a box the committed states hold while its next holds it again", () => {
-      const crane = defineCrane(true);
+      const { crane, craneLifting } = defineCrane({ lifting: { enter } }, true);
       const ran: string[] = [];
       const conn = new Conn();
       const target = makeCrane(crane, DisposableBox.of(conn), (sm) => {
-        sm.addEnterHandler(crane.lifting, () => {
+        sm.implement(craneLifting.enter, (_args, { answer }) => {
           ran.push("lifting");
-          return HandlerResult.ok();
+          return answer.entered();
         });
       });
 
@@ -305,12 +371,17 @@ describe("DisposableBox", () => {
         .variant("broken")
         .build();
       defineFlow(crane.idle, {
-        go: (s) =>
-          StateResult.transition(crane.up(s), crane.lifting(s), crane.failed({ conn: DisposableBox.of(conn) })),
+        signals: {
+          go: (s) =>
+            StateResult.transition(crane.up(s), crane.lifting(s), crane.failed({ conn: DisposableBox.of(conn) })),
+        },
       });
-      defineFlow(crane.lifting, { halt: () => crane.idle({ conn: null }) });
+      defineFlow(crane.lifting, { signals: { halt: () => crane.idle({ conn: null }) } });
+      const craneUp = defineFlow(crane.up, {
+        handlers: { work: { on: "transition", args: () => ({}), outcomes: { worked: ok() } } },
+      });
       defineFlow(yard.empty, {
-        halt: (s) => StateResult.ok(yard.busy(s), yard.broken({ conn: DisposableBox.of(conn) })),
+        signals: { halt: (s) => StateResult.ok(yard.busy(s), yard.broken({ conn: DisposableBox.of(conn) })) },
       });
 
       const target = { crane: { conn: null }, yard: { conn: null } } as unknown as {
@@ -321,7 +392,7 @@ describe("DisposableBox", () => {
         target,
         [crane, yard],
         (sm) => {
-          sm.addTransitionHandler(crane.up, () => new Promise<HandlerResult>(() => {}));
+          sm.implement(craneUp.work, () => new Promise<never>(() => {}));
         },
         { logHandlers: [() => {}] },
       );
@@ -337,25 +408,30 @@ describe("DisposableBox", () => {
     });
   });
 
-  describe("the fold of a step's named results keeps the plan's rules: before the commit, the step is refused with an Error that names the places", () => {
+  // Up's enter handler open answers opened, whose data is a box; its row sets conn. Each test that declares it writes
+  // it in its defineLink call, where the row's state is typed.
+
+  describe("the fold of a step's outcomes keeps the plan's rules: before the commit, the step is refused with an Error that names the places", () => {
     const knock = defineSignal("knock");
 
-    /** A gate, another state, whose result reducer takes the link's result opened and stores its box. */
-    function defineGate() {
+    it("when two states' rows store one box from one outcome: the link's fold and the gate's answer", () => {
+      const { link, linkUp } = defineLink({
+        open: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<DisposableBox<Resource>>().row((s, conn) => ({ ...s, conn })) },
+        },
+      });
+      // A gate, another state, whose row takes the link's outcome opened and stores its box.
       const gate = defineState<{ conn: DisposableBox<Resource> | null }>()
         .name("gate")
         .signals({ knock })
         .variant("shut", { initial: true })
         .variant("open")
         .build();
-      defineFlow(gate.shut, {}, { opened: (_g, conn: DisposableBox<Resource>) => gate.open({ conn }) });
-
-      return gate;
-    }
-
-    it("when two states' result reducers store one box from one named result: the link's fold and the gate's answer", () => {
-      const link = defineLink();
-      const gate = defineGate();
+      defineFlow(gate.shut, {
+        takes: [{ from: () => [linkUp.open], rows: { opened: (_g, conn) => gate.open({ conn }) } }],
+      });
       const placed = new Conn();
       const opened = new Conn();
       const target = { link: { conn: null, spare: null }, gate: { conn: null } } as unknown as LinkTarget & {
@@ -365,7 +441,7 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addEnterHandler(link.up, () => link.up.results.opened(DisposableBox.of(opened)));
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
         },
         { logHandlers: [() => {}] },
       );
@@ -374,7 +450,7 @@ describe("DisposableBox", () => {
 
       expect(result.kind).toBe(ResultKind.Error);
       expect(result.error?.message).toMatch(
-        /^link\.conn and gate\.conn hold Box\(Conn#\d+\) when the named results fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
+        /^link\.conn and gate\.conn hold Box\(Conn#\d+\) when the outcomes fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
       );
       expect([String(target.link), String(target.gate)]).toEqual(["link.down(conn=N spare=N)", "gate.shut(conn=N)"]);
 
@@ -382,36 +458,53 @@ describe("DisposableBox", () => {
       expect([placed.disposed, opened.disposed]).toEqual([1, 1]);
     });
 
-    it("when a named result places a box the engine disposed already", () => {
-      const link = defineLink();
+    it("when an outcome places a box the engine disposed already", () => {
+      // Its builder reads conn, which rewrap changes to another resource, so the handler runs.
+      const { link, linkUp } = defineLink({
+        relink: {
+          on: "update",
+          args: (s) => ({ conn: s.conn }),
+          outcomes: { connected: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+        },
+      });
       const old = new Conn();
       const fresh = new Conn();
       const stale = DisposableBox.of(old);
       const target = makeLink(link, stale, (sm) => {
-        sm.addUpdateHandler(link.up, () => link.up.results.connected({ spare: stale }));
+        sm.implement(linkUp.relink, (_args, { answer }) => answer.connected({ spare: stale }));
       });
       dispatch(target, attach({ conn: DisposableBox.of(fresh) }));
       expect(old.disposed).toBe(1);
 
-      const result = dispatch(target, rewrap({ conn: fresh }));
+      const result = dispatch(target, rewrap({ conn: new Conn() }));
 
       expect(result.error?.message).toMatch(
-        /^link\.spare holds Box\(Conn#\d+\) when the named results fold, which the engine disposed already \[SF028\] Make a new box for the resource instead of reusing the disposed one\.$/,
+        /^link\.spare holds Box\(Conn#\d+\) when the outcomes fold, which the engine disposed already \[SF028\] Make a new box for the resource instead of reusing the disposed one\.$/,
       );
       expect(target.link.spare).toBeNull();
       expect([old.disposed, fresh.disposed]).toEqual([1, 0]);
     });
 
-    it("at a transition's end, when two states' result reducers store one box from the work's named result: the end goes to failed", async () => {
+    it("at a transition's end, when two states' rows store one box from the work's outcome: the end goes to failed", async () => {
       vi.useFakeTimers();
-      const crane = defineCrane();
+      const { crane, craneUp } = defineCrane({
+        up: {
+          load: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { loaded: ok<Loaded>().row((s, { conn }) => ({ ...s, conn })) },
+          },
+        },
+      });
       const hook = defineState<{ conn: DisposableBox<Conn> | null }>()
         .name("hook")
         .signals({ knock })
         .variant("empty", { initial: true })
         .variant("full")
         .build();
-      defineFlow(hook.empty, {}, { loaded: (_h, { conn }: { conn: DisposableBox<Conn> }) => hook.full({ conn }) });
+      defineFlow(hook.empty, {
+        takes: [{ from: () => [craneUp.load], rows: { loaded: (_h, { conn }) => hook.full({ conn }) } }],
+      });
 
       const conn = new Conn();
       const spare = new Conn();
@@ -422,8 +515,8 @@ describe("DisposableBox", () => {
         target,
         [crane, hook],
         (sm) => {
-          sm.addTransitionHandler(crane.up, async () =>
-            crane.up.results.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) }),
+          sm.implement(craneUp.load, async (_args, { answer }) =>
+            answer.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) }),
           );
         },
         { logHandlers: [() => {}] },
@@ -434,28 +527,36 @@ describe("DisposableBox", () => {
       const outcome = await done;
 
       expect(outcome.error?.message).toMatch(
-        /^crane\.conn and hook\.conn hold Box\(Conn#\d+\) when the named results fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
+        /^crane\.conn and hook\.conn hold Box\(Conn#\d+\) when the outcomes fold; a DisposableBox has one place in the states \[SF027\] Keep each DisposableBox in one prop; move it rather than copy it\.$/,
       );
       expect([String(target.crane), String(target.hook)]).toEqual(["crane.failed(conn=N)", "hook.empty(conn=N)"]);
       expect([conn.disposed, spare.disposed]).toEqual([1, 1]);
     });
 
-    it("at a transition's end with nothing to fold, when the temp step's named result folded over the box next holds again: the end is refused and goes to failed", () => {
+    it("at a transition's end with nothing to fold, when the temp step's outcome folded over the box next holds again: the end is refused and goes to failed", () => {
       const swing = defineSignal("swing");
       const jib = defineState<{ conn: DisposableBox<Conn> | null }>()
         .name("jib")
         .signals({ swing })
         .variant("idle", { initial: true })
-        .variant("swinging", { results: { swapped: (data) => data as DisposableBox<Conn> } })
+        .variant("swinging")
         .variant("out")
         .variant("failed")
         .build();
 
       // Temp keeps the box idle holds and next holds it again, which the plan accepts; failed holds none.
       defineFlow(jib.idle, {
-        swing: (s) => StateResult.transition(jib.out(s), jib.swinging(s), jib.failed({ conn: null })),
+        signals: { swing: (s) => StateResult.transition(jib.out(s), jib.swinging(s), jib.failed({ conn: null })) },
       });
-      defineFlow(jib.swinging, {}, { swapped: (s, conn) => ({ ...s, conn }) });
+      const jibSwinging = defineFlow(jib.swinging, {
+        handlers: {
+          swap: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { swapped: ok<DisposableBox<Conn>>().row((s, conn) => ({ ...s, conn })) },
+          },
+        },
+      });
 
       const held = new Conn();
       const swapped = new Conn();
@@ -465,7 +566,7 @@ describe("DisposableBox", () => {
         [jib],
         (sm) => {
           // The temp step swaps the box out, so the temp's commit disposes the one next holds.
-          sm.addEnterHandler(jib.swinging, () => jib.swinging.results.swapped(DisposableBox.of(swapped)));
+          sm.implement(jibSwinging.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(swapped)));
         },
         { logHandlers: [() => {}] },
       );
@@ -481,15 +582,21 @@ describe("DisposableBox", () => {
     });
   });
 
-  describe("the fold of a step's named results is accepted when each box keeps one place", () => {
-    it.each<[string, (s: InstanceOf<Link>) => Partial<LinkProps>, keyof LinkProps]>([
+  describe("the fold of a step's outcomes is accepted when each box keeps one place", () => {
+    it.each<[string, (s: LinkProps) => Partial<LinkProps>, keyof LinkProps]>([
       ["a fold that keeps the box where its node holds it", (s) => ({ conn: s.conn }), "conn"],
       ["a fold that moves the box to another prop of its node", (s) => ({ conn: null, spare: s.conn }), "spare"],
     ])("%s", (_what, data, place) => {
-      const link = defineLink();
+      const { link, linkUp } = defineLink({
+        fold: {
+          on: "enter",
+          args: (s) => ({ props: s }),
+          outcomes: { connected: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+        },
+      });
       const conn = new Conn();
       const target = makeLink(link, null, (sm) => {
-        sm.addEnterHandler(link.up, (s) => link.up.results.connected(data(s)));
+        sm.implement(linkUp.fold, ({ props }, { answer }) => answer.connected(data(props)));
       });
 
       expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).kind).toBe(ResultKind.OK);
@@ -513,7 +620,7 @@ describe("DisposableBox", () => {
       expect(target.yard.conn?.deref()).toBe(conn);
       expect(conn.disposed).toBe(0);
 
-      const link = defineLink();
+      const { link } = defineLink();
       const kept = new Conn();
       const linked = makeLink(link, null);
       dispatch(linked, attach({ conn: DisposableBox.of(kept) }));
@@ -524,7 +631,7 @@ describe("DisposableBox", () => {
     });
 
     it("a value wrapped anew in place of its box", () => {
-      const link = defineLink();
+      const { link } = defineLink();
       const conn = new Conn();
       const target = makeLink(link, null);
       dispatch(target, attach({ conn: DisposableBox.of(conn) }));
@@ -538,7 +645,7 @@ describe("DisposableBox", () => {
     });
 
     it("a declared transition whose temp keeps the box the committed states hold, through to its next", () => {
-      const crane = defineCrane();
+      const { crane } = defineCrane();
       const conn = new Conn();
       const target = makeCrane(crane, DisposableBox.of(conn));
 
@@ -552,18 +659,19 @@ describe("DisposableBox", () => {
   });
 
   it("after a commit, a box the committed states no longer hold is disposed at once, after every handler of the step, its commit delegates and the commit handlers included", () => {
-    const link = defineLink();
+    const { link, linkUp } = defineLink({ enter, announce });
     const old = new Conn();
     const fresh = new Conn();
 
     const seen: number[] = [];
     const target = makeLink(link, DisposableBox.of(old), (sm) => {
-      sm.addEnterHandler(link.up, () => {
+      sm.implement(linkUp.enter, (_args, { answer }) => {
         seen.push(old.disposed);
-        return HandlerResult.ok().onCommit(() => seen.push(old.disposed));
+        return answer.entered().onCommit(() => seen.push(old.disposed));
       });
-      sm.addCommitHandler(link.up, () => {
+      sm.implement(linkUp.announce, (_args, { answer }) => {
         seen.push(old.disposed);
+        return answer.announced();
       });
     });
 
@@ -581,7 +689,7 @@ describe("DisposableBox", () => {
       .signals({ drop })
       .variant("only", { initial: true })
       .build();
-    defineFlow(twin.only, { drop: () => ({ a: null, b: null }) });
+    defineFlow(twin.only, { signals: { drop: () => ({ a: null, b: null }) } });
 
     const conn = new Conn();
     const box = DisposableBox.of(conn);
@@ -593,29 +701,39 @@ describe("DisposableBox", () => {
     expect(conn.disposed).toBe(1);
   });
 
+  /** An enter handler that refuses for "no route". */
+  const route = { on: "enter", args: () => ({}), outcomes: { noRoute: rejected() } } as const;
+
   it("a box that a reducer placed from a payload in a step a handler refuses is disposed: the flow owns it once a reducer placed it", () => {
-    const link = defineLink();
+    const { link, linkUp } = defineLink({ route });
     const conn = new Conn();
     const target = makeLink(link, null, (sm) => {
-      sm.addEnterHandler(link.up, () => HandlerResult.rejected("no route"));
+      sm.implement(linkUp.route, (_args, { answer }) => answer.noRoute());
     });
 
-    expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).message).toBe("no route");
+    expect(dispatch(target, attach({ conn: DisposableBox.of(conn) })).message).toBe("noRoute");
 
     expect(String(target.link)).toMatch(/^link\.down/);
     expect(conn.disposed).toBe(1);
   });
 
-  it("an enter handler's named result replaces a box: the old one is disposed after the commit only", () => {
-    const link = defineLink();
+  it("an enter handler's outcome replaces a box: the old one is disposed after the commit only", () => {
+    const { link, linkUp } = defineLink({
+      replace: {
+        on: "enter",
+        args: () => ({}),
+        outcomes: { connected: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+      },
+      enter,
+    });
     const old = new Conn();
     const fresh = new Conn();
     const seen: number[] = [];
     const target = makeLink(link, DisposableBox.of(old), (sm) => {
-      sm.addEnterHandler(link.up, () => link.up.results.connected({ conn: DisposableBox.of(fresh) }));
-      sm.addEnterHandler(link.up, () => {
+      sm.implement(linkUp.replace, (_args, { answer }) => answer.connected({ conn: DisposableBox.of(fresh) }));
+      sm.implement(linkUp.enter, (_args, { answer }) => {
         seen.push(old.disposed);
-        return HandlerResult.ok();
+        return answer.entered();
       });
     });
 
@@ -627,13 +745,19 @@ describe("DisposableBox", () => {
     expect(fresh.disposed).toBe(0);
   });
 
-  describe("a box a reducer placed, which a named result of the same step folds over, is disposed", () => {
+  describe("a box a reducer placed, which an outcome of the same step folds over, is disposed", () => {
     it("after the commit", () => {
-      const link = defineLink();
+      const { link, linkUp } = defineLink({
+        open: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<DisposableBox<Resource>>().row((s, conn) => ({ ...s, conn })) },
+        },
+      });
       const placed = new Conn();
       const opened = new Conn();
       const target = makeLink(link, null, (sm) => {
-        sm.addEnterHandler(link.up, () => link.up.results.opened(DisposableBox.of(opened)));
+        sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
       });
 
       expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).kind).toBe(ResultKind.OK);
@@ -643,17 +767,29 @@ describe("DisposableBox", () => {
     });
 
     it("when a later round of the step refuses", () => {
-      const link = defineLink();
+      const { link, linkUp } = defineLink({
+        open: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<DisposableBox<Resource>>().row((s, conn) => ({ ...s, conn })) },
+        },
+      });
       const knock = defineSignal("knock");
 
-      // A gate, another state, opens when the link's result opened folds; its open refuses, in the step's second round.
+      // A gate, another state, opens when the link's outcome opened folds; its open refuses, in the step's second
+      // round.
       const gate = defineState<{ open: boolean }>()
         .name("gate")
         .signals({ knock })
         .variant("shut", { initial: true })
         .variant("open")
         .build();
-      defineFlow(gate.shut, {}, { opened: () => gate.open({ open: true }) });
+      defineFlow(gate.shut, {
+        takes: [{ from: () => [linkUp.open], rows: { opened: () => gate.open({ open: true }) } }],
+      });
+      const gateOpen = defineFlow(gate.open, {
+        handlers: { stick: { on: "enter", args: () => ({}), outcomes: { stuck: rejected() } } },
+      });
 
       const placed = new Conn();
       const opened = new Conn();
@@ -664,34 +800,50 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addEnterHandler(link.up, () => link.up.results.opened(DisposableBox.of(opened)));
-          sm.addEnterHandler(gate.open, () => HandlerResult.rejected("gate stuck"));
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+          sm.implement(gateOpen.stick, (_args, { answer }) => answer.stuck());
         },
         { logHandlers: [() => {}] },
       );
 
-      expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("gate stuck");
+      expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("stuck");
 
       expect(String(target.link)).toMatch(/^link\.down/);
       expect([placed.disposed, opened.disposed]).toEqual([1, 1]);
     });
 
-    it("by a later round, after the commit: another state's result reducer placed it in an earlier round", () => {
-      const link = defineLink();
+    it("by a later round, after the commit: another state's row placed it in an earlier round", () => {
+      const { link, linkUp } = defineLink({
+        open: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<DisposableBox<Resource>>().row((s, conn) => ({ ...s, conn })) },
+        },
+      });
       const knock = defineSignal("knock");
       const first = new Conn();
       const second = new Conn();
 
-      // A gate, another state, answers the link's result opened with a box of its own; its open's named result
-      // swapped replaces that box in the step's second round.
+      // A gate, another state, answers the link's outcome opened with a box of its own; its open's outcome swapped
+      // replaces that box in the step's second round.
       const gate = defineState<{ conn: DisposableBox<Conn> | null }>()
         .name("gate")
         .signals({ knock })
         .variant("shut", { initial: true })
-        .variant("open", { results: { swapped: (data) => data as DisposableBox<Conn> } })
+        .variant("open")
         .build();
-      defineFlow(gate.shut, {}, { opened: () => gate.open({ conn: DisposableBox.of(first) }) });
-      defineFlow(gate.open, {}, { swapped: (s, conn) => ({ ...s, conn }) });
+      defineFlow(gate.shut, {
+        takes: [{ from: () => [linkUp.open], rows: { opened: () => gate.open({ conn: DisposableBox.of(first) }) } }],
+      });
+      const gateOpen = defineFlow(gate.open, {
+        handlers: {
+          swap: {
+            on: "enter",
+            args: () => ({}),
+            outcomes: { swapped: ok<DisposableBox<Conn>>().row((s, conn) => ({ ...s, conn })) },
+          },
+        },
+      });
 
       const target = { link: { conn: null, spare: null }, gate: { conn: null } } as unknown as LinkTarget & {
         gate: InstanceOf<typeof gate>;
@@ -700,8 +852,8 @@ describe("DisposableBox", () => {
         target,
         [link, gate],
         (sm) => {
-          sm.addEnterHandler(link.up, () => link.up.results.opened(DisposableBox.of(new Conn())));
-          sm.addEnterHandler(gate.open, () => gate.open.results.swapped(DisposableBox.of(second)));
+          sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(new Conn())));
+          sm.implement(gateOpen.swap, (_args, { answer }) => answer.swapped(DisposableBox.of(second)));
         },
         { logHandlers: [() => {}] },
       );
@@ -713,12 +865,20 @@ describe("DisposableBox", () => {
     });
 
     it("at a transition's end, after the end's commit", async () => {
-      const crane = defineCrane();
+      const { crane, craneUp } = defineCrane({
+        up: {
+          load: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { loaded: ok<Loaded>().row((s, { conn }) => ({ ...s, conn })) },
+          },
+        },
+      });
       const placed = new Conn();
       const loaded = new Conn();
       const target = makeCrane(crane, null, (sm) => {
-        sm.addTransitionHandler(crane.up, async () =>
-          crane.up.results.loaded({ conn: DisposableBox.of(loaded), spare: DisposableBox.of(new Conn()) }),
+        sm.implement(craneUp.load, async (_args, { answer }) =>
+          answer.loaded({ conn: DisposableBox.of(loaded), spare: DisposableBox.of(new Conn()) }),
         );
       });
 
@@ -730,23 +890,32 @@ describe("DisposableBox", () => {
   });
 
   // A work that never settles, so the timeout, an accepted abort or disposeFlow ends the transition.
-  const hang = (): Promise<HandlerResult> => new Promise<HandlerResult>(() => {});
+  const hang = (): Promise<never> => new Promise<never>(() => {});
 
-  it.each<[string, () => Promise<HandlerResult>, (target: CraneTarget) => void]>([
-    ["the work refused", () => Promise.resolve(HandlerResult.rejected("jammed")), () => {}],
-    ["the end step refused", () => Promise.resolve(HandlerResult.ok()), () => {}],
+  /** A transition handler that answers worked, or jammed for "jammed". */
+  const work = { on: "transition", args: () => ({}), outcomes: { worked: ok(), jammed: rejected() } } as const;
+  /** A crane whose up's work is `work`, and whose entry into up refuses for "no room". */
+  const defineRefusingCrane = () =>
+    defineCrane({
+      up: { work, settle: { on: "enter", args: () => ({}), outcomes: { noRoom: rejected() } } },
+    });
+  type Work = ReturnType<typeof defineRefusingCrane>["craneUp"]["work"];
+
+  it.each<[string, (answer: Answers<Work>) => Promise<AnswerOf<Work>>, (target: CraneTarget) => void]>([
+    ["the work refused", (answer) => Promise.resolve(answer.jammed()), () => {}],
+    ["the end step refused", (answer) => Promise.resolve(answer.worked()), () => {}],
     ["the timeout", hang, () => {}],
     ["an accepted abort", hang, (target) => dispatch(target, stop(), { abort: true })],
     ["disposeFlow", hang, (target) => disposeFlow(target)],
-  ])("a box a reducer placed in a transition's next is disposed when the end does not commit: %s", async (_ending, work, meanwhile) => {
+  ])("a box a reducer placed in a transition's next is disposed when the end does not commit: %s", async (_ending, answering, meanwhile) => {
     vi.useFakeTimers();
-    const crane = defineCrane();
+    const { crane, craneUp } = defineRefusingCrane();
     const placed = new Conn();
     const target = makeCrane(crane, null, (sm) => {
-      sm.addTransitionHandler(crane.up, work);
+      sm.implement(craneUp.work, (_args, { answer }) => answering(answer));
 
       // Runs only where the end step runs.
-      sm.addEnterHandler(crane.up, () => HandlerResult.rejected("no room"));
+      sm.implement(craneUp.settle, (_args, { answer }) => answer.noRoom());
     });
 
     const done = dispatch(target, hoist({ conn: DisposableBox.of(placed) })).done();
@@ -759,17 +928,21 @@ describe("DisposableBox", () => {
   });
 
   it("a box a reducer placed in a transition's next is disposed once the failed step committed, when the temp step is refused", () => {
-    const crane = defineCrane();
+    const { crane, craneLifting, craneFailed } = defineCrane({
+      lifting: { hook: { on: "enter", args: () => ({}), outcomes: { noHook: rejected() } } },
+      failed: { announce },
+    });
     const placed = new Conn();
     const seen: number[] = [];
     const target = makeCrane(crane, null, (sm) => {
-      sm.addEnterHandler(crane.lifting, () => HandlerResult.rejected("no hook"));
-      sm.addCommitHandler(crane.failed, () => {
+      sm.implement(craneLifting.hook, (_args, { answer }) => answer.noHook());
+      sm.implement(craneFailed.announce, (_args, { answer }) => {
         seen.push(placed.disposed);
+        return answer.announced();
       });
     });
 
-    expect(dispatch(target, hoist({ conn: DisposableBox.of(placed) })).message).toBe("no hook");
+    expect(dispatch(target, hoist({ conn: DisposableBox.of(placed) })).message).toBe("noHook");
 
     expect(String(target.crane)).toMatch(/^crane\.failed/);
     expect(seen).toEqual([0]);
@@ -788,8 +961,10 @@ describe("DisposableBox", () => {
     /**
      * A socket. From empty, plug answers live with the payload's conn and meter, and dead, its failed, with the conn
      * only; wire declares the same as a transition through wiring, which holds neither. power declares a transition to
-     * powered, an asynchronous variant, through wiring, where plug answers as from empty, so with { abort: true } it
-     * aborts that transition. From dead, retry goes live with the props as they are.
+     * powered, an asynchronous variant whose work is wait, through wiring, where plug answers as from empty, so with
+     * { abort: true } it aborts that transition. From dead, retry goes live with the props as they are. Entering live
+     * answers powered or refuses for "no power"; dead declares an enter and a commit handler. Returns the state and the
+     * refs of powered, live and dead.
      */
     function defineSocket() {
       const socket = defineState<SocketProps>()
@@ -805,21 +980,34 @@ describe("DisposableBox", () => {
       const plugIn = (_s: SocketProps, { conn, meter }: Plugged) =>
         StateResult.ok(socket.live({ conn, meter }), socket.dead({ conn, meter: null }));
       defineFlow(socket.empty, {
-        plug: plugIn,
-        wire: (_s, { conn, meter }) =>
-          StateResult.transition(
-            socket.live({ conn, meter }),
-            socket.wiring({ conn: null, meter: null }),
-            socket.dead({ conn, meter: null }),
-          ),
-        power: (s) => StateResult.transition(socket.powered(s), socket.wiring(s), socket.dead(s)),
+        signals: {
+          plug: plugIn,
+          wire: (_s, { conn, meter }) =>
+            StateResult.transition(
+              socket.live({ conn, meter }),
+              socket.wiring({ conn: null, meter: null }),
+              socket.dead({ conn, meter: null }),
+            ),
+          power: (s) => StateResult.transition(socket.powered(s), socket.wiring(s), socket.dead(s)),
+        },
       });
-      defineFlow(socket.wiring, { plug: plugIn });
-      defineFlow(socket.dead, { retry: (s) => socket.live(s) });
+      defineFlow(socket.wiring, { signals: { plug: plugIn } });
+      const socketPowered = defineFlow(socket.powered, {
+        handlers: { wait: { on: "transition", args: () => ({}), outcomes: { waited: ok() } } },
+      });
+      const socketLive = defineFlow(socket.live, {
+        handlers: {
+          light: { on: "enter", args: () => ({}), outcomes: { lit: ok(), noPower: rejected() } },
+        },
+      });
+      const socketDead = defineFlow(socket.dead, {
+        signals: { retry: (s) => socket.live(s) },
+        handlers: { enter, announce },
+      });
 
-      return socket;
+      return { socket, socketPowered, socketLive, socketDead };
     }
-    type SocketTarget = { socket: InstanceOf<ReturnType<typeof defineSocket>> };
+    type SocketTarget = { socket: InstanceOf<ReturnType<typeof defineSocket>["socket"]> };
 
     it.each<[string, (target: SocketTarget, payload: Plugged) => Promise<Result>]>([
       [
@@ -841,7 +1029,7 @@ describe("DisposableBox", () => {
       ],
     ])("%s: the failed commits the conn both hold, which stays, and the meter only the refused step held is disposed once, after the failed step's commit delegates and commit handlers", async (_shape, run) => {
       vi.useFakeTimers();
-      const socket = defineSocket();
+      const { socket, socketPowered, socketLive, socketDead } = defineSocket();
       const conn = new Conn();
       const meter = new Conn();
 
@@ -852,11 +1040,14 @@ describe("DisposableBox", () => {
         target,
         [socket],
         (sm) => {
-          sm.addTransitionHandler(socket.powered, hang);
-          sm.addEnterHandler(socket.live, () => (refuse ? HandlerResult.rejected("no power") : HandlerResult.ok()));
-          sm.addEnterHandler(socket.dead, () => HandlerResult.ok().onCommit(() => seen.push(meter.disposed)));
-          sm.addCommitHandler(socket.dead, () => {
+          sm.implement(socketPowered.wait, hang);
+          sm.implement(socketLive.light, (_args, { answer }) => (refuse ? answer.noPower() : answer.lit()));
+          sm.implement(socketDead.enter, (_args, { answer }) =>
+            answer.entered().onCommit(() => seen.push(meter.disposed)),
+          );
+          sm.implement(socketDead.announce, (_args, { answer }) => {
             seen.push(meter.disposed);
+            return answer.announced();
           });
         },
         { logHandlers: [() => {}] },
@@ -864,7 +1055,7 @@ describe("DisposableBox", () => {
 
       const result = await run(target, { conn: DisposableBox.of(conn), meter: DisposableBox.of(meter) });
 
-      expect(String(result)).toBe("Rejected: no power");
+      expect(String(result)).toBe("Rejected: noPower");
       expect(String(target.socket)).toMatch(/^socket\.dead\(conn=Box\(Conn#\d+\) meter=N\)$/);
       expect(seen).toEqual([0, 0]);
       expect([conn.disposed, meter.disposed]).toEqual([0, 1]);
@@ -877,9 +1068,42 @@ describe("DisposableBox", () => {
     });
   });
 
-  it("when a step does not commit, the boxes it planned and those its named results carry are disposed, a result's data that is itself a box included, unless a node of the committed states holds them", () => {
-    const link = defineLink();
-    const { bay, dock, yard } = defineDock();
+  it("when a step does not commit, the boxes it planned and those its handlers' outcomes carry are disposed, an outcome's data that is itself a box included, unless a node of the committed states holds them", () => {
+    // A link of LinkProps that takes attach only, whose up declares five enter handlers: four answer outcomes that
+    // carry boxes, which up's rows fold, and the fifth refuses.
+    const link = defineState<LinkProps>()
+      .name("link")
+      .signals({ attach })
+      .variant("down", { initial: true })
+      .variant("up")
+      .build();
+    defineFlow(link.down, { signals: { attach: (s, { conn }) => link.up({ ...s, conn }) } });
+    const linkUp = defineFlow(link.up, {
+      handlers: {
+        place: {
+          on: "enter",
+          args: (s) => ({ conn: s.conn }),
+          outcomes: { connected: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+        },
+        keep: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { kept: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+        },
+        open: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { opened: ok<DisposableBox<Resource>>().row((s, conn) => ({ ...s, conn })) },
+        },
+        park: {
+          on: "enter",
+          args: () => ({}),
+          outcomes: { parked: ok<Partial<LinkProps>>().row((s, data) => ({ ...s, ...data })) },
+        },
+        route,
+      },
+    });
+    const { dock, yard } = defineDock();
     const before = new Conn();
     const placed = new Conn();
     const made = new Conn();
@@ -897,33 +1121,45 @@ describe("DisposableBox", () => {
       target,
       [link, dock, yard],
       (sm) => {
-        // s.conn is the box the reducer placed from the payload; prev.conn the one the node held before the step.
-        sm.addEnterHandler(link.up, (s) => link.up.results.connected({ conn: s.conn, spare: DisposableBox.of(made) }));
-        sm.addEnterHandler(link.up, (_s, _snapshot, prev) => link.up.results.connected({ spare: prev?.conn ?? null }));
-        sm.addEnterHandler(link.up, () => link.up.results.opened(DisposableBox.of(opened)));
-        sm.addEnterHandler(link.up, () => link.up.results.connected({ spare: parked }));
-        sm.addEnterHandler(link.up, () => HandlerResult.rejected("no route"));
+        // conn is the box the reducer placed from the payload.
+        sm.implement(linkUp.place, ({ conn }, { answer }) => answer.connected({ conn, spare: DisposableBox.of(made) }));
+        // A declared handler is not given the instance its step replaces; it runs before that step commits, so the
+        // target still holds that instance and its box.
+        sm.implement(linkUp.keep, (_args, { answer }) => answer.kept({ spare: target.link.conn }));
+        sm.implement(linkUp.open, (_args, { answer }) => answer.opened(DisposableBox.of(opened)));
+        sm.implement(linkUp.park, (_args, { answer }) => answer.parked({ spare: parked }));
+        sm.implement(linkUp.route, (_args, { answer }) => answer.noRoute());
       },
       { logHandlers: [() => {}] },
     );
 
-    expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("no route");
+    expect(dispatch(target, attach({ conn: DisposableBox.of(placed) })).message).toBe("noRoute");
 
     expect([before, placed, made, opened, elsewhere].map((conn) => conn.disposed)).toEqual([0, 1, 1, 1, 0]);
   });
 
-  describe("a transition handler's named result", () => {
-    it("when the end commits, the box its result reducer places stays, and the one it leaves out is disposed after the end's commit", async () => {
-      const crane = defineCrane();
+  describe("a transition handler's outcome", () => {
+    it("when the end commits, the box its row places stays, and the one it leaves out is disposed after the end's commit", async () => {
+      const { crane, craneUp } = defineCrane({
+        up: {
+          load: {
+            on: "transition",
+            args: () => ({}),
+            outcomes: { loaded: ok<Loaded>().row((s, { conn }) => ({ ...s, conn })) },
+          },
+          announce,
+        },
+      });
       const placed = new Conn();
       const left = new Conn();
       const seen: number[] = [];
       const target = makeCrane(crane, null, (sm) => {
-        sm.addTransitionHandler(crane.up, async () =>
-          crane.up.results.loaded({ conn: DisposableBox.of(placed), spare: DisposableBox.of(left) }),
+        sm.implement(craneUp.load, async (_args, { answer }) =>
+          answer.loaded({ conn: DisposableBox.of(placed), spare: DisposableBox.of(left) }),
         );
-        sm.addCommitHandler(crane.up, () => {
+        sm.implement(craneUp.announce, (_args, { answer }) => {
           seen.push(left.disposed);
+          return answer.announced();
         });
       });
 
@@ -937,15 +1173,24 @@ describe("DisposableBox", () => {
     it("when the end does not commit, its boxes are disposed with no handler listening: another work refused, the timeout, an accepted abort, disposeFlow, or a result that settles after the end", async () => {
       vi.useFakeTimers();
       for (const ending of ["refused", "timeout", "aborted", "disposed", "late"] as const) {
-        const crane = defineCrane();
+        const { crane, craneUp } = defineCrane({
+          up: {
+            load: {
+              on: "transition",
+              args: () => ({}),
+              outcomes: { loaded: ok<Loaded>().row((s, { conn }) => ({ ...s, conn })) },
+            },
+            work,
+          },
+        });
         const conn = new Conn();
         const spare = new Conn();
 
         // The first work settles with the boxes at once; in "late", once the second has refused.
         let settle: () => void = () => {};
         const target = makeCrane(crane, null, (sm) => {
-          sm.addTransitionHandler(crane.up, () => {
-            const result = crane.up.results.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) });
+          sm.implement(craneUp.load, (_args, { answer }) => {
+            const result = answer.loaded({ conn: DisposableBox.of(conn), spare: DisposableBox.of(spare) });
             if (ending !== "late") {
               return Promise.resolve(result);
             }
@@ -953,10 +1198,8 @@ describe("DisposableBox", () => {
               settle = () => resolve(result);
             });
           });
-          sm.addTransitionHandler(crane.up, () =>
-            ending === "refused" || ending === "late"
-              ? Promise.resolve(HandlerResult.rejected("jammed"))
-              : new Promise<HandlerResult>(() => {}),
+          sm.implement(craneUp.work, (_args, { answer }) =>
+            ending === "refused" || ending === "late" ? Promise.resolve(answer.jammed()) : hang(),
           );
         });
 
@@ -996,12 +1239,16 @@ describe("DisposableBox", () => {
 
     // The reducer builds its next itself, so the reads of its spread and of the build are counted before the plan's.
     let readsBuilt = -1;
-    defineFlow(gauge.only, {
-      swap: (s) => {
-        const next = gauge.only({ ...s, conn: null });
-        readsBuilt = reads;
-        return next;
+    const gaugeOnly = defineFlow(gauge.only, {
+      signals: {
+        swap: (s) => {
+          const next = gauge.only({ ...s, conn: null });
+          readsBuilt = reads;
+          return next;
+        },
       },
+      // Its builder reads conn alone, which swap changes, so the handler runs.
+      handlers: { track: { on: "update", args: (g) => ({ conn: g.conn }), outcomes: { tracked: ok() } } },
     });
 
     const conn = new Conn();
@@ -1013,8 +1260,8 @@ describe("DisposableBox", () => {
       target,
       [gauge],
       (sm) => {
-        sm.addUpdateHandler(gauge.only, () =>
-          HandlerResult.ok().onCommit(() => {
+        sm.implement(gaugeOnly.track, (_args, { answer }) =>
+          answer.tracked().onCommit(() => {
             readsAtCommit = reads;
           }),
         );
@@ -1035,6 +1282,7 @@ describe("DisposableBox", () => {
     const leaf = defineState<{ conn: DisposableBox<Conn> }>().name("leaf").variant("only", { initial: true }).build();
     const root = defineState<{ conn: DisposableBox<Conn>; leaf: InstanceOf<typeof leaf> }>()
       .name("root")
+      .holds({ leaf })
       .variant("only", { initial: true })
       .build();
 
@@ -1049,7 +1297,7 @@ describe("DisposableBox", () => {
   });
 
   it("an async dispose is called and not awaited; its rejection, like a sync dispose's throw, goes to console.error", async () => {
-    const link = defineLink();
+    const { link } = defineLink();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
     let calls = 0;
